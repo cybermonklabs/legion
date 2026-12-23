@@ -323,3 +323,37 @@ func TestMergeBotStagingByEndedReadsTheStagingsThatEndedOnTheDay(t *testing.T) {
 	}
 	assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/staging?repo=acme/widgets&day=2026-12-07&by=bogus", nil, "alice"), http.StatusBadRequest, "INVALID_QUERY")
 }
+
+func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "publisher-fixture-token"
+	const general = "ordinary-reader-fixture-token"
+	publisher := readOnlyToken(caller.jkt)
+	publisher.Service = "legion-full-suite-publisher"
+	rig.broker.Says(token, publisher)
+	rig.broker.Says(general, readOnlyToken(caller.jkt))
+	createInteractionIssue(t, rig.handler, "READER", "Unrelated issue", "This issue is not a staging receipt.")
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, rig.database, "cybermonklabs/legion", at, nil)
+	const endpoint = "/api/v2/merge-bot/staging?day=2026-12-07&repo="
+	const issue = "/api/v1/issues/READER-1"
+	if res := rig.serve(caller.presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion", token, nil)); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), id.String()) {
+		t.Fatalf("publisher cannot read its receipt: %d %s", res.Code, res.Body.String())
+	}
+	if res := rig.serve(caller.presenting(t, http.MethodGet, issue, general, nil)); res.Code != http.StatusOK {
+		t.Fatalf("control: ordinary reader cannot read the issue: %d %s", res.Code, res.Body.String())
+	}
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, issue},
+		{http.MethodGet, endpoint + "cybermonklabs%2Fother"},
+		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&repo=cybermonklabs%2Fother"},
+		{http.MethodPost, issue + "/comments"},
+	} {
+		res := rig.serve(caller.presenting(t, tc.method, tc.path, token, nil))
+		if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "only Legion merge-bot staging records") {
+			t.Errorf("publisher %s %s = %d %s, want the staging-only refusal", tc.method, tc.path, res.Code, res.Body.String())
+		}
+	}
+}

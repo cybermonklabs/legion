@@ -41,16 +41,20 @@ type Allow struct {
 	Method     string `json:"method"`
 	PathPrefix string `json:"pathPrefix"`
 	Host       string `json:"host,omitempty"`
-	// Operation is the GraphQL operation a row of POST admits alone: OperationQuery, or "" for a
-	// row of any body. The decision reads a row's method, path and host and not its operation
-	// (allowOK), so the Lean model holds no operation: the proxy, which reads the body, holds a
-	// request its rows admit only by rows of an operation to that operation (Operation).
+	// Operation is the request-body check a POST row requires, or "" for any body.
+	// The routing decision reads method, path and host (allowOK). The proxy checks
+	// the body before forwarding an operation-scoped request.
 	Operation string `json:"operation,omitempty"`
 }
 
-// OperationQuery is the one operation an allow row names (Allow.Operation): a GraphQL document of
-// one operation, a query, which reads and writes nothing.
-const OperationQuery = "query"
+const (
+	// OperationQuery allows GraphQL documents of one operation, a read-only query.
+	OperationQuery = "query"
+	// OperationLegionFullSuiteStatus allows only the legion/full-suite status body
+	// on the Legion repository's commit-status endpoint.
+	OperationLegionFullSuiteStatus = "legion-full-suite-status"
+	LegionFullSuiteStatusPrefix    = "/repos/cybermonklabs/legion/statuses/"
+)
 
 type Kind struct {
 	Name      string   `json:"name"`
@@ -257,17 +261,21 @@ func CheckKind(k Kind) error {
 	return nil
 }
 
-// CheckRow holds an allow row's operation, which the decision does not read (Allow.Operation):
-// none, or OperationQuery on a row of POST, the method a GraphQL request is sent with. The policy
-// load holds a kind's rows to it (CheckKind) and a profile's.
+// CheckRow holds an allow row's body check to the method and endpoint that use it.
 func CheckRow(a Allow) error {
 	switch {
 	case a.Operation == "":
 		return nil
-	case a.Operation != OperationQuery:
-		return fmt.Errorf("allow row %s %s names the operation %q: a row names the operation %q, or none", a.Method, a.PathPrefix, a.Operation, OperationQuery)
-	case a.Method != "POST":
-		return fmt.Errorf("allow row %s %s names the operation %s, which a GraphQL request carries on a POST alone", a.Method, a.PathPrefix, a.Operation)
+	case a.Operation == OperationLegionFullSuiteStatus:
+		if a.Method != "POST" || a.PathPrefix != LegionFullSuiteStatusPrefix {
+			return fmt.Errorf("allow row %s %s names %s, which requires POST %s", a.Method, a.PathPrefix, a.Operation, LegionFullSuiteStatusPrefix)
+		}
+	case a.Operation == OperationQuery:
+		if a.Method != "POST" {
+			return fmt.Errorf("allow row %s %s names the operation %s, which a GraphQL request carries on a POST alone", a.Method, a.PathPrefix, a.Operation)
+		}
+	default:
+		return fmt.Errorf("allow row %s %s names the unknown operation %q", a.Method, a.PathPrefix, a.Operation)
 	}
 	return nil
 }

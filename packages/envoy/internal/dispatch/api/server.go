@@ -2791,6 +2791,9 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if legionPublisherRefuses(r) {
+			return apicode.ReadOnlyToken, "this credential reads only Legion merge-bot staging records", true
+		}
 		if introspection {
 			return
 		}
@@ -2832,6 +2835,20 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		}
 		next(w, r)
 	}
+}
+
+// The broker verifies the service name before this gate. A session name or an
+// HTTP header cannot give a caller the Legion publisher's permission.
+func legionPublisherRefuses(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	if caller.err != nil || caller.actor.Service == nil || *caller.actor.Service != "legion-full-suite-publisher" {
+		return false
+	}
+	if readOnlyCredential(r.Context()) == nil || r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging" {
+		return true
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	return err != nil || len(query) != 2 || len(query["repo"]) != 1 || query.Get("repo") != "cybermonklabs/legion" || len(query["day"]) != 1
 }
 
 // signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
