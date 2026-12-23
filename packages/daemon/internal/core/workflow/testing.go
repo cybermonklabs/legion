@@ -207,7 +207,7 @@ func (st *stepping) decideTesting(ti int, cause string) bool {
 		}
 	}
 	if move.WaitsFor != "" {
-		if cause == causeReport {
+		if cause == causeReport && move.WaitsFor != WaitsForFence {
 			st.askTestingBound(testingWaitOf(t, row, entry, head))
 		}
 		st.testingWaits(t, row, entry, cause, move)
