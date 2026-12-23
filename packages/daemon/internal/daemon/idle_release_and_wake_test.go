@@ -1287,12 +1287,6 @@ func idleRigAwaitWakeAck(t *testing.T, rig *idleWakeRig, sequence uint64) {
 	})
 }
 
-// recordWaitingOn records issue of project as an issue the daemon started that waits on blocker,
-// as seedStartedWaiter (controller_tick_foreign_blocker_test.go) records one of its own:
-// Dispatch's mirror names blocker, not done, as what the issue waits on, and admission's release
-// for that wait takes the issue's slot back and marks it at at, in one statement
-// (record.Store.ReleaseSlotForWait). The issue's mirror row is written one sequence past the one
-// the mirror holds, so it replaces a row the rig wrote before.
 func recordWaitingOn(ctx context.Context, t *testing.T, pool *store.Pool, project, issue, blocker string, at time.Time) {
 	t.Helper()
 	records := record.NewStore()

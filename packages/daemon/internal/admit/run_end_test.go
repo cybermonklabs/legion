@@ -457,8 +457,6 @@ func zeroFact(t *testing.T, kind string) intake.Fact {
 		intake.RestartPhase{}, intake.SignOff{}, intake.DaemonBooted{}, intake.CutoverMergerRepair{}, intake.OwnersAcceptanceRepair{},
 		intake.CheckReport{}, intake.CheckLookEnded{}, intake.CheckWakeDue{}, intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{},
 		intake.ListenerWake{}, intake.PodBackstopDue{},
-		// The boot's step for a session on an older plugin, which names no issue here, so it
-		// queues nothing and moves nothing.
 		intake.OlderPluginTask{},
 		intake.ControllerTick{}, intake.SignalDeadline{}, intake.ChildAdoption{}, intake.DispatchConsumerPosition{}, intake.EntrySweep{},
 		intake.LingerDeadline{}, intake.OwedPass{},

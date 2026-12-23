@@ -29,20 +29,6 @@ func (e *Engine) PhaseWorkerTask(ctx context.Context, tx pgx.Tx, key string, gen
 	return e.resumeTaskNamingFrom(ctx, tx, read.scope.of(role), nil)
 }
 
-// owedPhaseWorkerStep is the record of the step the claim token, the worker of role's step of
-// issue key at run generation, owes now and would be answered the resume task of: the one rule the
-// plugin's ask (PhaseWorkerTask) and the boot's step for an older plugin (olderPluginTask) both
-// read. It reads the worker's record (phaseWorkerRecord) and holds the worker to
-// unpromptedPhaseWorker's terms (a live claim of the step's worker, up and between turns, in no
-// update round, holding no task it still works, with no acting stop and no queued start, on an
-// issue at work in a tree that does not linger), the phase still owed (PhaseWorkerOwedTurn), no
-// declared wait that still stands, and the claim level with the entry its step's run names
-// (OwedEntry false: a claim behind it is sent that entry's own work by admission's owed-entry
-// repair, and a resume there would have its completion refused as behind). An issue that gave its
-// admission slot back to wait on another issue still owes its worker here: the plugin's answer
-// writes no start row, holds no slot and starts no attempt, and the boot's start (olderPluginTask)
-// waits for no slot either. When a worker counts as silent is the plugin's to judge, so neither
-// worker_silence_minutes nor the session's report is read. nil where the claim owes no such step.
 func (e *Engine) owedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (*phaseWorkerReading, error) {
 	read, err := e.phaseWorkerRecord(ctx, tx, key, generation, role, token)
 	if err != nil || read == nil || read.waits {
@@ -72,20 +58,12 @@ func (e *Engine) OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, toke
 	return owed.step.task, owed.step.head, nil
 }
 
-// ownerOwing is the owner step an issue's own architect owes now (ownersOwedStep): the issue, the
-// architect's claim as its role run reads it, and the step with the exact run of its acceptance.
 type ownerOwing struct {
 	issue record.Issue
 	claim record.RoleClaim
 	step  owedStep
 }
 
-// ownersOwedStep is the owner step the claim token owes now, by the one rule the plugin's ask
-// (OwnersStepTask) and the boot's step for an older plugin (olderPluginOwnerStep) both read: token
-// is issue key's own architect (record.OwnerClaim), up and between turns and in no update round,
-// and the issue stands in an acceptance whose run started and has not ended, with no owner step of
-// that run still queued (owedOwnersStep), whose text the workflow tells that step with
-// (tellOwedStep). nil where the claim owes no such step.
 func (e *Engine) ownersOwedStep(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (*ownerOwing, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

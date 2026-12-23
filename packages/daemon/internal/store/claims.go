@@ -1640,8 +1640,6 @@ func resumeOf(column []byte, id string) ([]byte, error) {
 	return []byte(stored.Wait), nil
 }
 
-// A pending delivery's floor belongs to that delivery, not its claim. An
-// earlier daemon can replace the row without writing this column.
 type storedPluginContractFloor struct {
 	Delivery string `json:"delivery"`
 	Minimum  int    `json:"minimum"`

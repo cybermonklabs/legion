@@ -321,7 +321,6 @@ func TestAWorkerSentItsWorkAgainWhileTheMergeIsOpenIsHeld(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		// The run of the tester's entry where its task stands (entryRunOn).
 		entry, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
 		if err != nil {
 			return err

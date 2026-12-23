@@ -1,13 +1,5 @@
 package daemon
 
-// The boot's step for a session still on a plugin below the floor a phase worker's task needs
-// (api.TaskPluginFloor, supervision.raisePluginFloors). Such a plugin does not ask the daemon for
-// a task its agent missed, and the daemon sends no task again because an agent is silent, so the
-// boot gives the claim its recorded task with the floor, and the relaunch that main's stale-plugin
-// lane makes onto this daemon's plugin brings that task with it. These tests boot the whole daemon
-// over the pause rig with its plugin pair configured (floorRig), so the stale-plugin lane runs at
-// the boot as it does in a deployment.
-
 import (
 	"context"
 	"encoding/json"
@@ -32,18 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// olderPluginEntry is the phase entry the run of the implementer's step names, and the entry its
-// claim was last given the work of, so the claim is level with its run. It is above 1 so that a
-// start of some other entry reads as a failure.
 const olderPluginEntry int64 = 2
 
-// seedOwedPhase seeds issue in implementing with its implementer c, which holds no task: the run
-// of the implementer's step names olderPluginEntry, c was given that entry's work, and the
-// session's last turn completed it (the claim's phase completion, claims.completed_phase_*), with
-// no completion of the phase accepted on the role's phases row. So the worker owes its phase, and a
-// ready of that same session is given no task again (workflow's readyWorkerTask,
-// ReadyNoTaskCompleted): a relaunch alone brings it nothing, and only an ask of its plugin, or the
-// boot's step for an older plugin, gives it its phase's task.
 func seedOwedPhase(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Claim) {
 	t.Helper()
 	r.seed(r.root(issue, phase.Implementing), c)
@@ -66,8 +48,6 @@ func seedOwedPhase(t *testing.T, r *pauseDaemonRig, issue string, c supervise.Cl
 	}
 }
 
-// olderPluginStarts is every supervise start of issue's role the outbox still holds, decoded,
-// oldest first.
 func olderPluginStarts(t *testing.T, r *pauseDaemonRig, issue string, role claim.Role) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select payload from outbox
@@ -94,9 +74,6 @@ func olderPluginStarts(t *testing.T, r *pauseDaemonRig, issue string, role claim
 	return starts
 }
 
-// replacementUp is the process the relaunch of token started coming up on this daemon's plugin:
-// its shim says hello with that launch's boot token, and its agent registers in the session the
-// claim keeps at api.DaemonAPIVersion and says it is ready. It answers the shim.
 func replacementUp(t *testing.T, r *pauseDaemonRig, token claim.Token) *shim {
 	t.Helper()
 	launch := lastLaunch(t, r.rt.Runtime, token)
@@ -124,8 +101,6 @@ func replacementUp(t *testing.T, r *pauseDaemonRig, token claim.Token) *shim {
 	return sh
 }
 
-// firstTaskPrompt waits until token's pending task has been put to its agent, and answers that
-// task as the claim held it then and the prompt sh read, the first prompt of the replacement.
 func firstTaskPrompt(t *testing.T, r *pauseDaemonRig, sh *shim, token claim.Token) (supervise.Delivery, shimwire.Prompt) {
 	t.Helper()
 	var sent supervise.Delivery
@@ -164,9 +139,6 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	r.eventually("the stale-plugin lane's relaunch of the older plugin's session", func() bool {
 		return len(r.rt.launchesOf(old.Token)) >= 1
 	})
-	// The boot's step ran before the daemon served, so its start is queued by now, or the outbox
-	// has already handed the claim its task. The daemon's own delivery of what a relaunch ended is
-	// no task (supervise.HoldsTask).
 	if starts, c := olderPluginStarts(t, r, issue, old.Role), r.claim(old.Token); len(starts) == 0 && !supervise.HoldsTask(c.Pending) {
 		t.Fatalf("the relaunched %s holds no task and the outbox holds no start of it: nothing gave the older plugin's agent its phase's task", old.Token)
 	}
@@ -215,8 +187,6 @@ func TestTheBootLeavesAnIdleWorkerAtTheTaskFloorAlone(t *testing.T) {
 	seedOwedPhase(t, r, issue, current)
 	r.boot()
 
-	// The boot's step and the stale-plugin lane's posts ran before the daemon served; the mark
-	// goes behind every event posted to the claim's machine before it.
 	if starts := olderPluginStarts(t, r, issue, current.Role); len(starts) != 0 {
 		t.Fatalf("the boot queued %+v for %s, registered at the floor; want nothing", starts, current.Token)
 	}
@@ -271,7 +241,6 @@ func TestTheBootRaisesTheFloorOfAnOlderPluginsHeldTaskAndItsRelaunchCarriesIt(t 
 	}
 }
 
-// ownerStepNotices is how many owner-step notices of issue's acceptance the outbox holds now.
 func ownerStepNotices(t *testing.T, r *pauseDaemonRig, issue string) int {
 	t.Helper()
 	var queued int
@@ -282,10 +251,6 @@ func ownerStepNotices(t *testing.T, r *pauseDaemonRig, issue string) int {
 	return queued
 }
 
-// ownerStepReceipts is, by run of issue's acceptance (step_starts.starts), the session an owner
-// step of that run reached: an owner-step notice the listener took for that session (outbox's
-// ownerStepTold) or the confirmation of a task carrying that run's owner step (ownerToldStore). A
-// notice finished without being taken records none: owner_notice_ended_at is no receipt.
 func ownerStepReceipts(t *testing.T, r *pauseDaemonRig, issue string) map[int64]string {
 	t.Helper()
 	rows, err := r.pool.Query(r.ctx, `select starts, owner_told_session from step_starts
@@ -332,12 +297,6 @@ func ownerStepReceipts(t *testing.T, r *pauseDaemonRig, issue string) map[int64]
 func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	t.Parallel()
 	floor := api.TaskPluginFloor()
-	// boot seeds the older plugin's architect at an open run 1 of its acceptance and boots the
-	// daemon. Where keep is set, launch 1 ran the rebuilt catalog and run 1 records it began under
-	// launch 1 (its start totals), as a run a current daemon started does, so no launch splits it;
-	// otherwise launch 1 is a launch of a release that recorded no catalog, and run 1 records no
-	// launch, as a run an older daemon started does, so the relaunch onto the rebuilt catalog
-	// splits it.
 	boot := func(t *testing.T, keep bool) (*pauseDaemonRig, string, supervise.Claim, supervise.Delivery) {
 		t.Helper()
 		r := floorRig(t)
@@ -387,11 +346,6 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		}
 		return r, issue, old, held
 	}
-	// up has the replacement's session hold its role topic, as a role's process does once it is
-	// up, before it comes up, so the listener takes any owner-step notice published to it from the
-	// first; then brings it up. Before that it waits until the outbox holds no start that names the
-	// owner step: the boot's start has run and left its task on the claim, so the ready's catch-up
-	// reads the held task (ownerHoldsAcceptanceTask) rather than the queued start (OwnerStepPending).
 	up := func(t *testing.T, r *pauseDaemonRig, issue string, token claim.Token) *shim {
 		t.Helper()
 		r.eventually("the boot's owner-step start to have run", func() bool {
@@ -405,8 +359,6 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 		r.envoy.hold(token)
 		return replacementUp(t, r, token)
 	}
-	// readyApplied waits until the workflow fact of the replacement's ready has committed
-	// (applyTerminal, terminalEventID), so the catch-up it runs has queued whatever it queues.
 	readyApplied := func(t *testing.T, r *pauseDaemonRig, token claim.Token) {
 		t.Helper()
 		id := terminalEventID(r.claim(token), supervise.StateReady)
@@ -419,9 +371,6 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 			return applied
 		})
 	}
-	// noticesTaken is how many owner-step notices of issue's acceptance the listener took for
-	// token. The outbox publishes a notice's summary as its message (noticeSummary) and the notice
-	// itself as the payload, so the summary is what names an owner-step notice of issue.
 	noticesTaken := func(r *pauseDaemonRig, issue string, token claim.Token) int {
 		n := 0
 		for _, published := range r.envoy.publishedTo(token) {

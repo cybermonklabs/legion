@@ -52,7 +52,6 @@ const (
 
 var podUpdateStart = time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
 
-// issue its worker is on (supervise.Claim.ServingRun); given is the
 type podUpdateRole struct {
 	role        claim.Role
 	state       supervise.ClaimState
@@ -182,7 +181,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	sup.beforeDecision = opts.beforeDecision
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	// The workflow supplies outbox writes, record reads and the ready fact handler.
 	w := podUpdateWorkflow(pool, records, clock, log)
 	swept := opts.pod.over(rt)
 	s := &supervision{
@@ -258,8 +256,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 	return rig
 }
 
-// podUpdateWorkflow uses the rig's pool, records and clock. The workflow engine handles
-// the claim's ready fact. The rig does not admit issues, so it needs no admission handler.
 func podUpdateWorkflow(pool *store.Pool, records record.Store, clock *heldClock, log *slog.Logger) *workflowRuntime {
 	engine := workflow.New(records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: clock.Now}, log, workflowtest.Core)

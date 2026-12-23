@@ -106,8 +106,6 @@ type Pin struct {
 	OMPProfile string `json:"omp_profile,omitempty"`
 }
 
-// names is whether p names c: c's issue, and c's agent where p names an agent, else the plan task c
-// works (planTask).
 func (p Pin) names(c supervise.Claim) bool {
 	if p.Issue != c.Issue {
 		return false
@@ -188,26 +186,19 @@ type Seam struct {
 	path string
 	log  *slog.Logger
 
-	mu sync.Mutex
-	// file is the faults file as last read, read whether the seam has read it yet, and faults
-	// what it held: no fault for a file that is missing, unreadable or refused.
+	mu     sync.Mutex
 	file   fileState
 	read   bool
 	faults Faults
-	// first is, by target and claim, the delivery id of the target's first task the daemon sent
-	// that claim: every send of it is lost, and no later task of the claim is.
-	first map[firstOf]string
+	first  map[firstOf]string
 }
 
-// fileState is one read of the faults file: its bytes, whether it was missing, and the error of a
-// read that failed otherwise.
 type fileState struct {
 	data    string
 	missing bool
 	err     string
 }
 
-// firstOf keys Seam.first.
 type firstOf struct {
 	target Target
 	claim  claim.Token
@@ -218,8 +209,6 @@ func New(path string, log *slog.Logger) *Seam {
 	return &Seam{path: path, log: log, first: map[firstOf]string{}}
 }
 
-// current is the faults the file holds now, read at each call, since the run writes it while the
-// daemon runs; what it read is logged once for each change of the file. Its caller holds s.mu.
 func (s *Seam) current() Faults {
 	data, err := os.ReadFile(s.path)
 	now := fileState{data: string(data), missing: errors.Is(err, fs.ErrNotExist)}
@@ -246,8 +235,6 @@ func (s *Seam) current() Faults {
 	return s.faults
 }
 
-// planTask is the plan task c works: that of the delivery it holds, or else that of its agent
-// where the agent is a step's with no key.
 func planTask(c supervise.Claim) string {
 	if c.Pending != nil && c.Pending.PlanTask != "" {
 		return c.Pending.PlanTask
@@ -288,9 +275,6 @@ func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
 // starts confirms the delivery and reads no task.
 const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
 
-// droppingConn is one claim's connection, whose Prompt of a target's first task goes to the session
-// under its own delivery id with WithheldPrompt in place of the task (drop_first_task), or fails as
-// the transport losing it (lose_task).
 type droppingConn struct {
 	runtime.Conn
 	token  claim.Token
@@ -312,7 +296,6 @@ func (c droppingConn) Prompt(ctx context.Context, send runtime.Send, message str
 	return c.Conn.Prompt(ctx, send, message)
 }
 
-// fault is what the seam does to one send.
 type fault int
 
 const (
@@ -321,7 +304,6 @@ const (
 	lose
 )
 
-// line is the log line of a send f changed.
 func (f fault) line() string {
 	if f == lose {
 		return LostLine
@@ -329,9 +311,6 @@ func (f fault) line() string {
 	return DroppedLine
 }
 
-// drops is what the seam does to the send of delivery to token's claim: the delivery is the first
-// task of a target that the claim was sent, now or at an earlier send of it, and the target's list
-// says withhold its text or lose the send.
 func (s *Seam) drops(token claim.Token, delivery string, claims ClaimReader) fault {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -368,7 +347,6 @@ func (f Faults) fault(t Target) fault {
 	return none
 }
 
-// pin is the pin that names c (Pin.names), if one does.
 func (s *Seam) pin(c supervise.Claim) (Pin, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

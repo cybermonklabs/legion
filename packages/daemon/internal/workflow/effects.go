@@ -109,9 +109,6 @@ func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, rol
 	return c.ActivityBackground && PastBound(c.ActivityBackgroundSince, bound, now)
 }
 
-// last three terms are StartFor's, read the other way, so no claim already covered by a start
-// is named. Both SilentPhaseWorker and BackgroundStalledWorker use this test. current is the
-// phase of the selected task's step, not issue.Phase, which can describe another task's work.
 func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun) bool {
 	if run.Claim == nil {
 		return false
@@ -146,8 +143,6 @@ func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo
 	return row.CompletedAt.IsZero(), nil
 }
 
-// phaseWorkerReading holds the worker's task scope, tree and gate, the claim's run view
-// and the open step run that names its entry. A standing declared wait returns only waits.
 type phaseWorkerReading struct {
 	scope TaskScope
 	root  record.Issue
@@ -157,9 +152,6 @@ type phaseWorkerReading struct {
 	waits bool
 }
 
-// phaseWorkerRecord reads the step and claim the plugin's task answer and the older-plugin
-// boot recovery use to decide which task the worker owes. It finds the requested claim's
-// own step, not another claim of the same role, and excludes completed work.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, requested claim.Token) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -175,7 +167,6 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	// A worker's entry comes from the run of its step, not from another step of the same role.
 	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return nil, err
@@ -210,8 +201,6 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 			return &phaseWorkerReading{waits: true}, nil
 		}
 	}
-	// The root is the issue as recorded where the issue is its own root; the worker's step is
-	// read on its task's scope, using the run snapshot already read above.
 	root := issue
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {

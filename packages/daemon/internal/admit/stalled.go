@@ -190,12 +190,6 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	return nil
 }
 
-// Under R6, a tree is not stalled while any claim is at work. Idle, suspended, failed and
-// retired claims do not count as work. A ready phase worker that is between turns, holds
-// no task and is past its silence bound also does not count (workflow.SilentPhaseWorker).
-// Silence does not change the worker's phase or status, free a slot or send a phase task.
-// tellStalledTrees and lineCanMove both use this set. The same silence predicate and
-// worker_silence_minutes bound are used by the controller tick's silent list.
 func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
 	claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {

@@ -66,11 +66,6 @@ type Admission struct {
 
 	unclassifiedLogged map[string]uint64
 
-	// workerSilence is the last-step age used by the tick's silent list and the stalled-tree
-	// measure (workflow.SilentPhaseWorker). workerBackground is the age of continuous
-	// reported background work used by the tick (workflow.BackgroundStalledWorker).
-	// With neither bound registered, the tick names nothing silent and the stalled-tree
-	// measure counts every claim that is at work by state.
 	workerSilence    time.Duration
 	workerBackground time.Duration
 
@@ -846,17 +841,6 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 	return phaseWorker{issue: issue, root: issue, role: claim.RoleArchitect, token: token}, true
 }
 
-// silentWorkers lists the project's workers that are between turns, hold no task and still
-// owe work (workflow.PhaseWorkerOwedTurn). It lists a worker whose last step is past the
-// silence bound (worker_silence_minutes, workflow.SilentPhaseWorker), or whose session
-// has reported continuous background work past its own bound (worker_background_hours,
-// workflow.BackgroundStalledWorker). BackgroundSince marks the first report in that stretch.
-// The tick gives the controller a project-wide view. It does not send a separate notice to
-// the architect or send a phase task to the worker. A worker that needs its task asks
-// through its Legion plugin.
-// The candidates are the project's live issues, with one worker for each step that takes
-// work (phaseWorkerRoot, phaseWorkersOf). The claim's last step and report come from the
-// same batched read (phaseWorkers).
 func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts) ([]record.SilentIssue, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	for _, issue := range issues {
@@ -877,7 +861,6 @@ func (a *Admission) silentWorkers(ctx context.Context, tx pgx.Tx, issues []recor
 		if !stepped && !background {
 			continue
 		}
-		// A worker owed no turn is left out: a merged root's merger, or a role whose completion of this phase
 		rows, read := rowsOf[held.issue.Key]
 		if !read {
 			if rows, err = a.store.Phases(ctx, tx, held.issue.Key); err != nil {
@@ -2684,7 +2667,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 	}
 	var members []midPhaseMember
 	var keys []record.RoleRunKey
-	// as the entry repair. The root's parameter replaces its copy in issues.
 	var stepIssues []record.Issue
 	for _, member := range issues {
 		if member.Key != root.Key && member.Tree == root.Tree && !record.OutOfWorkflow(member.Status) &&

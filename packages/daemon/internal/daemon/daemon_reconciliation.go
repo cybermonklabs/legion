@@ -144,9 +144,6 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 	return false
 }
 
-// needs — carries every update round a step (reconcilePodUpdates), and ends the turn of every
-// claim whose agent has stopped stepping (backstopStalledTurns). Those four passes share the
-// claims read by sweepClaims instead of running timers of their own.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -163,8 +160,6 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 	}
 }
 
-// backstop runs outside that turn, and still runs while the mark holds: it makes no pod itself,
-// and the launch check refuses the relaunch it asks for.
 func (s *supervision) sweepOnce(ctx context.Context) {
 	claims, err := s.sweepClaims(ctx)
 	if err != nil {
@@ -196,8 +191,6 @@ func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.
 	}
 }
 
-// none, is judged by its machine. The stall backstop judges each claim by its listed state,
-// so it passes over a machine-only entry as it does a retired claim. A
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {

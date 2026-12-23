@@ -541,12 +541,6 @@ func TestPodUpdateBackgroundIsReadFromTheStoreAcrossARestart(t *testing.T) {
 	}
 }
 
-// reportsBackgroundWork is role's own session reporting, at the clock's moment, that background
-// work of its own is running, straight through the store's narrow call, which is where the
-// route's own write lands (api's claims activity route, store's PutClaimActivity), onto the
-// claim's current launch as the route writes it. A session sends a report when its reading
-// changes and at each turn's end, so a worker that takes no turn leaves one report standing until
-// the work it names ends.
 func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) time.Time {
 	r.t.Helper()
 	at := r.clock.Now().UTC()
@@ -560,11 +554,6 @@ func (r *podUpdateRig) reportsBackgroundWork(role claim.Role, kinds ...string) t
 	return at
 }
 
-// reportsNothingRunning is role's own session reporting, at its turn's end as Oh My Pi's and a
-// Claude Code worker's Stop hook do, that nothing of its own is running, onto the claim's current
-// launch through the store's narrow call. A process that reported so and was in no turn ends no
-// work when it is let go, so its relaunch records nothing and tells nothing (supervise's
-// recordEnd).
 func (r *podUpdateRig) reportsNothingRunning(role claim.Role) {
 	r.t.Helper()
 	known, err := r.st.PutClaimActivity(r.ctx, r.tokens[role], r.claimOf(role).Generation, claim.SessionActivity{

@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The issue and plan tasks of the staging scenario of v-silence-sweep:
-// three tasks of one issue, each with its own implementer.
 const (
 	project = "legion"
 	issue   = "STAGE-41"
@@ -31,7 +29,6 @@ const (
 	taskC   = "t-old"
 )
 
-// writeFaults writes text as the faults file at path, replacing what it held.
 func writeFaults(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -39,7 +36,6 @@ func writeFaults(t *testing.T, path, text string) {
 	}
 }
 
-// faultsFile is a faults file of the test's own holding text, and its path.
 func faultsFile(t *testing.T, text string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "faults.json")
@@ -47,7 +43,6 @@ func faultsFile(t *testing.T, text string) string {
 	return path
 }
 
-// logged is a logger whose JSON lines a test reads back.
 type logged struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -67,8 +62,6 @@ func (l *logged) lines(msg string) int {
 
 func (l *logged) logger() *slog.Logger { return slog.New(slog.NewJSONHandler(l, nil)) }
 
-// agents is the claims of the scenario's three implementers as the daemon's machines would publish
-// them, which the seam reads by token, with the connection of each.
 type agents struct {
 	t      *testing.T
 	mu     sync.Mutex
@@ -77,7 +70,6 @@ type agents struct {
 	fakes  map[claim.Token]*fake.Conn
 }
 
-// newAgents is the three implementers of issue, one per task, each on a connection of its own.
 func newAgents(t *testing.T) *agents {
 	t.Helper()
 	a := &agents{t: t, claims: map[claim.Token]supervise.Claim{}, conns: fake.NewConns(), fakes: map[claim.Token]*fake.Conn{}}
@@ -92,7 +84,6 @@ func newAgents(t *testing.T) *agents {
 	return a
 }
 
-// implementerToken is the token of the issue's implementer of the task at place (from 0).
 func implementerToken(t *testing.T, place int) claim.Token {
 	t.Helper()
 	agent := claim.Agent(claim.RoleImplementer)
@@ -106,10 +97,8 @@ func implementerToken(t *testing.T, place int) claim.Token {
 	return token
 }
 
-// stepAgent is the agent of task's one step, which has no key (plan.Agent.ID).
 func stepAgent(task string) plan.AgentID { return plan.Agent{Task: task, Place: 1}.ID() }
 
-// lookup is the seam's read of a claim, as the daemon gives it each machine's published claim.
 func (a *agents) lookup(token claim.Token) (supervise.Claim, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -117,8 +106,6 @@ func (a *agents) lookup(token claim.Token) (supervise.Claim, bool) {
 	return c, ok
 }
 
-// pending makes delivery id of task the claim at place holds, as the machine's queue of a start
-// row leaves it.
 func (a *agents) pending(place int, id, task string) claim.Token {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -129,8 +116,6 @@ func (a *agents) pending(place int, id, task string) claim.Token {
 	return token
 }
 
-// send is the daemon's prompt of the delivery the claim at place holds through conns, and its
-// error.
 func (a *agents) send(conns runtime.Conns, place int) error {
 	a.t.Helper()
 	token := implementerToken(a.t, place)
@@ -142,7 +127,6 @@ func (a *agents) send(conns runtime.Conns, place int) error {
 	return conn.Prompt(context.Background(), runtime.NewSend(c.Pending.ID), c.Pending.Task)
 }
 
-// prompted is the delivery ids the agent at place received with their task's own text, in order.
 func (a *agents) prompted(place int) []string {
 	var ids []string
 	for _, p := range a.fakes[implementerToken(a.t, place)].Prompts() {
@@ -153,8 +137,6 @@ func (a *agents) prompted(place int) []string {
 	return ids
 }
 
-// withheld is the delivery ids the agent at place received with stagefault.WithheldPrompt in place
-// of their task's text, in order.
 func (a *agents) withheld(place int) []string {
 	var ids []string
 	for _, p := range a.fakes[implementerToken(a.t, place)].Prompts() {
@@ -271,8 +253,6 @@ func TestTheSeamReadsTheFileAtEachDecision(t *testing.T) {
 const pinC = `{"plugin_pins": [{"issue": "STAGE-41", "plan_task": "t-old", "pi_legion": "27.31.0", "pi_envoy": "19.4.0", "contract": 230,
 	"omp_profile": "legion-older"}]}`
 
-// listing is a launch builder that answers the linked pair of a stale-plugin relaunch for every
-// claim, as the daemon's builder does for a claim on another contract.
 type listing struct{}
 
 func (listing) SpawnSpec(_ context.Context, _ supervise.Claim) (runtime.SpawnSpec, error) {

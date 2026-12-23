@@ -8,9 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// floorSeed is a database just below the floor migration as the release before leaves it: an
-// issue, an architect's claim holding a pending delivery, a supervise start of the issue and an
-// owner-step notice of its acceptance, whose payload already names its run (ownerStep).
 const floorSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('LEGION-209', 'LEGION-209', 'LEGION', 'a floor', 'accepting', 1, 'in_progress', 'a', 0);
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -53,9 +50,6 @@ func TestTheFloorMigrationAndItsWayBack(t *testing.T) {
 				deliveryPluginContractFloorVersion, againExtra, againMissing)
 		}
 	})
-	// back runs way, a way back of the migration, over rows this release wrote, and answers the
-	// keys of the supervise row and of the owner-step notice afterwards, and whether the delivery
-	// columns still stand.
 	back := func(t *testing.T, way string) (supervise, notice map[string]json.RawMessage, columns int) {
 		t.Helper()
 		st := emptyStore(t)

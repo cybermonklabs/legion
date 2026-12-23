@@ -31,11 +31,6 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, step record.No
 	return runs, nil
 }
 
-// ownerStepRunsIn is the one rule of whether the run of an owner step step names still stands,
-// read in tx: issue stands unheld and that exact run is open (record.Store.RunOfNotice). An
-// owner-step notice (ownerStepRuns), the boot's start that carries an owner step (the outbox's
-// supervise) and the task that start holds on the architect's claim (workflowRuntime's
-// stepStands) are each judged by it.
 func ownerStepRunsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, step record.NoticeStep) (bool, error) {
 	if issue.Hold != nil {
 		return false, nil

@@ -174,11 +174,6 @@ func startAtOf(s TaskScope) *record.StartAt {
 	return nextChangeStartAt(issue)
 }
 
-// A start with a task names floor as the plugin contract that task needs
-// (record.SuperviseRequest.MinPluginContract, Config.TaskPluginFloor): the daemon sends no task
-// again because an agent is silent, so only a plugin that asks for its agent's task recovers one
-// the agent missed, and a session below it is restarted onto a plugin that asks before it is sent
-// the task (supervise's gatePluginTask).
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks, floor int) record.SuperviseRequest {
 	issue := s.issue
 	view := s.of(role)

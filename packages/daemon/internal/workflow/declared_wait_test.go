@@ -87,7 +87,6 @@ const (
 
 func waitTesterClock() time.Time { return time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC) }
 
-// seedWaitTester records an open testing step and the ready session working its current entry.
 func seedWaitTester(t *testing.T, pool *pgxpool.Pool) record.Run {
 	t.Helper()
 	at := waitTesterClock()

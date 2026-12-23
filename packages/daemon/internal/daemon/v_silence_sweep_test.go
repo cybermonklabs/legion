@@ -1,9 +1,5 @@
 package daemon
 
-// The daemon sends no task on its own because an agent is silent, and the Legion plugin's ask
-// recovers a task its agent missed (dispatch://INFRA-3570, R42 of its spec; its verification
-// v-silence-sweep).
-
 import (
 	"bytes"
 	"context"
@@ -35,28 +31,18 @@ import (
 )
 
 const (
-	// vSilenceIssue is the issue of the quiet worker, implementing, beside the fleet rig's own
-	// issues; vSilencePod is the pod its implementer runs in.
 	vSilenceIssue = "LEGION-421"
 	vSilencePod   = "5e2a7c19-3d84-4b6f-a0c2-8f1e9d47b356"
 )
 
-// pluginAsksTask is the Legion plugin of issue's role asking the daemon's own route for its
-// agent's task as the plugin asks it (packages/pi-shared's daemon client): the claim, the session
-// the claim records and the secret its registration issued, under the plugin contract it states,
-// this daemon's. It answers the status, and the answer, read strictly, where the status is 200.
 func (r *fleetRig) pluginAsksTask(issue string, role claim.Role, secret string) (int, claimTaskAnswer) {
 	return r.pluginTaskRequest(issue, role, secret, "")
 }
 
-// pluginCarried is the same plugin telling the route that the turn it starts next carries the
-// asked delivery carried (api.ClaimTaskRequest.Carried, supervise.Machine.AskCarried): a turn the
-// plugin starts names no delivery itself, so this word is what confirms an asked delivery.
 func (r *fleetRig) pluginCarried(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {
 	return r.pluginTaskRequest(issue, role, secret, carried)
 }
 
-// pluginTaskRequest posts the plugin's claims/task request, with carried where it names one.
 func (r *fleetRig) pluginTaskRequest(issue string, role claim.Role, secret, carried string) (int, claimTaskAnswer) {
 	r.t.Helper()
 	c := r.claimOf(issue, role)
@@ -117,7 +103,6 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 
 	const first, later = "outbox:1", "outbox:2"
 	plannerToken := rig.token(planned, planner)
-	// The session's first work is its start prompt, and a turn takes it.
 	rig.handle(planned, planner, supervise.RequestDeliver{Claim: plannerToken, Task: "Plan " + planned + ".", ID: first, Phase: phase.Planning, Generation: 1})
 	rig.sent(planned, planner)
 	rig.handle(planned, planner, supervise.StreamTurnStart{Claim: plannerToken})
@@ -128,9 +113,6 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if c := rig.claimOf(planned, planner); c.State == supervise.StateWorking || c.Pending == nil || c.Pending.ID != first || c.Pending.ConfirmedAt.IsZero() {
 		t.Fatalf("the planner once its first turn ended = %s holding %+v, want it between turns, %s still held as the task its turn took", c.State, c.Pending, first)
 	}
-	// Its next authorized request is the delivery that is dropped. It takes the place of the task
-	// the turn took (supervise's TestANewerTaskTakesThePlaceOfOneATurnHasTaken), Oh My Pi
-	// acknowledges its prompt, and no turn takes it.
 	rig.handle(planned, planner, supervise.RequestDeliver{Claim: plannerToken, Task: "Plan " + planned + " again: the plan must name its tests.",
 		ID: later, Phase: phase.Planning, Generation: 1})
 	rig.sent(planned, planner)
@@ -170,8 +152,6 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 		t.Fatalf("past the former silence deadline the daemon sent the implementer %+v, want nothing", got)
 	}
 
-	// The answer is the stored request with the same attempt identity, its delivery id: no plan
-	// read and no other launch (D3 of the task route).
 	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
 	status, answer := rig.pluginAsksTask(planned, planner, plannerSecret)
 	if status != http.StatusOK || answer.Task != sent[1].Message || answer.DeliveryID != later {
@@ -186,10 +166,6 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if got := rig.prompts(planned, planner); len(got) != 2 {
 		t.Fatalf("the daemon sent the planner %+v by the sweep's finding after the answer, want the two prompts alone", got)
 	}
-	// The plugin tells the route that the turn it starts carries the asked delivery (carried), as
-	// the real plugin does, and the turn it starts names no delivery itself (shimwire's AgentStart
-	// carries a delivery id only on the shim's replay of a start it already saw): the carried word
-	// is what confirms the asked delivery.
 	if status, _ := rig.pluginCarried(planned, planner, plannerSecret, later); status != http.StatusOK {
 		t.Fatalf("the planner's plugin telling claims/task it carries %s = %d, want 200", later, status)
 	}
@@ -236,14 +212,6 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	}
 }
 
-// daemonWorkflow builds the workflow engine as the daemon configures it
-// (workflow_configuration.go): the rig's steps and repositories, on the rig's clock, with the
-// plugin floor a phase worker's task needs (api.TaskPluginFloor). The rig then serves the daemon's
-// HTTP handler over it as daemon_api.go wires it, the task route answered from the record
-// (Options.ClaimTasks) beside the completion route, on the rig's clock; its supervision applies
-// the boot's older-plugin task facts through it as workflowRuntime.attach wires them
-// (supervision.olderPluginTasks); and it reads the shipped worker_silence_minutes
-// (podUpdateSilence), which the daemon keeps for readers that send no task.
 func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 	r.t.Helper()
 	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
@@ -260,11 +228,6 @@ func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 	return engine
 }
 
-// seedQuietWorker seeds vSilenceIssue, implementing in a pod of its own, with an implementer that
-// has taken the work of its run's entry silenceEntry and retired it, as every phase worker given
-// its phase's work and taken it has (no_silence_task_test.go's silentWorker), registered on this
-// daemon's contract with the capability its registration issued secret for. It restores the claim
-// as the boot does and records the phase row and the run of its entry.
 func (r *fleetRig) seedQuietWorker(secret string) {
 	r.t.Helper()
 	role := claim.RoleImplementer
@@ -304,12 +267,6 @@ func (r *fleetRig) seedQuietWorker(secret string) {
 	}
 }
 
-// orphanSweepPasses runs the daemon's orphan sweep (reconcileOrphans), each pass of which carries
-// supervision's own sweeps over the claims it read (the stale-plugin refresh, the update rounds,
-// the stalled-turn backstop, and before this release the silence sweep), on a period a test can
-// wait out, at the rig's clock, for two whole passes, and stops it. Each pass asks the runtime to
-// reconcile its orphans before anything else, so the third such call comes after two passes have
-// run to their end.
 func (r *fleetRig) orphanSweepPasses() {
 	r.t.Helper()
 	r.s.plan.orphanSweep = 10 * time.Millisecond
@@ -328,8 +285,6 @@ func (r *fleetRig) orphanSweepPasses() {
 	<-stopped
 }
 
-// superviseRequestsOf is every supervise row queued for issue, decoded, oldest first; "" reads
-// every issue's.
 func (r *fleetRig) superviseRequestsOf(issue string) []record.SuperviseRequest {
 	r.t.Helper()
 	var requests []record.SuperviseRequest
@@ -346,9 +301,6 @@ func (r *fleetRig) superviseRequestsOf(issue string) []record.SuperviseRequest {
 	return requests
 }
 
-// storedClaimOf is the claim of issue's role as the store holds it, read as the orphan sweep reads
-// its claims (store.LiveClaims, sweepClaims): a turn's start is written there alone, through the
-// store's narrow step call (supervise's putStep), so the claim its machine holds does not carry it.
 func (r *fleetRig) storedClaimOf(issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -365,8 +317,6 @@ func (r *fleetRig) storedClaimOf(issue string, role claim.Role) supervise.Claim 
 	return supervise.Claim{}
 }
 
-// declareWaitOn records a wait id that the claim of issue's role declared on its own open run,
-// waking at wakeAt (record.RunWait, which the task route reads), and answers that run.
 func (r *fleetRig) declareWaitOn(issue string, role claim.Role, id string, wakeAt time.Time) record.Run {
 	r.t.Helper()
 	c := r.claimOf(issue, role)
@@ -392,7 +342,6 @@ func (r *fleetRig) declareWaitOn(issue string, role claim.Role, id string, wakeA
 	return run
 }
 
-// endWaitOn ends the wait id declared on run, as news the agent waited for ends it.
 func (r *fleetRig) endWaitOn(run record.Run, id string) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

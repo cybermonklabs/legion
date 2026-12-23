@@ -81,20 +81,10 @@ func (p PhaseCompletion) Matches(session string, generation uint64, current phas
 }
 
 type Delivery struct {
-	ID     string
-	Task   string
-	Reason string
-	// MinPluginContract is the daemon API contract the task needs its session's plugin to have
-	// registered (record.SuperviseRequest.MinPluginContract), zero for a task any plugin takes. A
-	// session registered below it is not sent the task: it waits for a process on a plugin that
-	// meets it (gatePluginTask), and is never sent to the older plugin instead.
-	MinPluginContract int
-	// OwnerStep is the run of the acceptance whose owner step the task carries: the boot's start
-	// for an architect on an older plugin (record.SuperviseRequest.OwnerStep), nil for every other
-	// task. It binds the task to that exact run, persisted with it: the send drops the task once
-	// that run no longer stands open (Deps.StepStands, internal/daemon's stepStands), and the
-	// workflow's owner-step rule passes over an owner holding it only for that run (workflow's
-	// ownerHoldsAcceptanceTask), so a later acceptance of the same generation is still told.
+	ID                      string
+	Task                    string
+	Reason                  string
+	MinPluginContract       int
 	OwnerStep               *OwnerStepRun
 	Branch                  string
 	WaitID                  string
@@ -447,10 +437,6 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	// Nor is a task whose plugin floor the session's registered plugin is below
-	// (gatePluginTask): it is never sent to the older plugin, and waits for a process on one that
-	// meets it. It is asked before the stale-plugin check below, because it holds the task whatever
-	// that check would read.
 	if m.gatePluginTask(*p) {
 		return nil
 	}

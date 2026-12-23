@@ -7,24 +7,16 @@ import (
 	"testing"
 )
 
-// A task can need a plugin newer than some sessions run: the task carries the contract it needs
-// (Delivery.MinPluginContract), and the daemon never sends it to a session whose registered plugin
-// is below that floor. These tests drive one machine over the fake runtime and connection.
-
 const (
 	floorContract = 30
 	olderContract = floorContract - 1
 	markedTask    = "work that needs the newer plugin"
 )
 
-// floorHarness is a ready claim whose session registered olderContract with a daemon of that same
-// contract, after which the daemon moved to floorContract: the session the daemon adopted at the
-// boot of a newer release.
 func floorHarness(t *testing.T) *harness {
 	t.Helper()
 	h := updateHarness(t, olderContract)
 	h.reach(StateReady)
-	// The harness's own deps are what its later registrations declare (register), so both move.
 	h.deps.PluginContract = floorContract
 	h.m.deps.PluginContract = floorContract
 	return h
@@ -80,7 +72,6 @@ func TestAMarkedTaskIsNeverSentToAnOlderPluginNoRelaunchCanMove(t *testing.T) {
 				t.Fatalf("no line says why the task waits; the log:\n%s", h.logs.String())
 			}
 
-			// The same claim with no marked task is sent ordinary work as before.
 			plain := floorHarness(t)
 			unmovable(plain)
 			plain.must(RequestDeliver{Claim: plain.token, Task: "ordinary work"})
@@ -109,8 +100,6 @@ func TestAFlooredTaskReadsTheClaimsInstallOncePerDelivery(t *testing.T) {
 
 	h.must(RequestDeliver{Claim: h.token, Task: markedTask, MinPluginContract: floorContract, ID: "outbox:1"})
 	for range 2 {
-		// Each later task is refused behind the held one, and that refusal sends the held task
-		// where a send can go now (refuseBehindPending).
 		if err := h.handle(RequestDeliver{Claim: h.token, Task: "later work", ID: "outbox:2"}); !errors.Is(err, ErrDeliveryPending) {
 			t.Fatalf("a later task was answered %v, want it refused behind the held one", err)
 		}
@@ -174,8 +163,6 @@ func TestARegistrationBelowAHeldTasksFloorIsAcceptedAndTheTaskStaysHeld(t *testi
 	}
 	h.must(RequestSpawn{Claim: h.token})
 	h.wantState(StateLaunching)
-	// The outbox hands the start's task to the claim after StartedBy, which queues none itself: the
-	// task is held while the agent starts, and its send comes at the ready.
 	h.must(task)
 	if p := h.pending(); p.Task != markedTask || p.MinPluginContract != floorContract {
 		t.Fatalf("while the agent starts the claim holds %+v, want the marked task with its floor", p)

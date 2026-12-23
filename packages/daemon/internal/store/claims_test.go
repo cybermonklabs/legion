@@ -510,8 +510,6 @@ func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
 		t.Fatalf("put marked delivery: %v", err)
 	}
 	check("outbox:43", 350)
-	// A daemon of an older release replaces the delivery of the same claim
-	// without naming this field.
 	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries
 		set delivery_id = 'outbox:44', task = 'Review it.' where claim_token = $1`, string(c.Token)); err != nil {
 		t.Fatalf("replace delivery as the previous release: %v", err)

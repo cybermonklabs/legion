@@ -811,7 +811,6 @@ func backstopFired(t *testing.T, pool *pgxpool.Pool, id int64) bool {
 	return fired
 }
 
-// releaseSlotForAWait sets the wait mark through the same store write admission uses.
 func releaseSlotForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -823,7 +822,6 @@ func releaseSlotForAWait(t *testing.T, pool *pgxpool.Pool, key string, at time.T
 	})
 }
 
-// giveTheSlotBack restores the slot and clears the wait mark in the same transaction.
 func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

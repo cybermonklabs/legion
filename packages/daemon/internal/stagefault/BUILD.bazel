@@ -20,8 +20,6 @@ go_test(
         "seam_test.go",
     ],
     deadline = 900,  # keep
-    # The machine tests read a claim back from a real store, cloned from the target's postgres
-    # service, a Postgres of its own, which gives them LEGION_TEST_PG_DSN (testpg).
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     deps = [

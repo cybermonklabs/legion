@@ -349,13 +349,10 @@ type RequestForgetSession struct {
 }
 
 type RequestDeliver struct {
-	Claim  claim.Token
-	Task   string
-	Reason string
-	// MinPluginContract is the task's floor (Delivery.MinPluginContract), zero for none.
-	MinPluginContract int
-	// OwnerStep is the run of the acceptance whose owner step the task carries
-	// (Delivery.OwnerStep), nil for every other task.
+	Claim                claim.Token
+	Task                 string
+	Reason               string
+	MinPluginContract    int
 	OwnerStep            *OwnerStepRun
 	ID                   string
 	Branch               string

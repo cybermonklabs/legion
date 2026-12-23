@@ -102,24 +102,12 @@ func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	}()
 }
 
-// ownerToldStore is the supervision's store with one write more: the write of a claim with a
-// confirmed delivery that carries an acceptance's owner step (supervise.Delivery.OwnerStep, the
-// boot's start for an architect on an older plugin) records, in that same transaction, whom that
-// step reached, by the one rule of told (ownerToldMark, with the claim's own session as the
-// recipient: the turn that took the task ran in it), as an owner-step notice's publish records it
-// (outbox's ownerStepTold). So no restart and no ready of the same session can come between the
-// confirmation and the mark: the owner's catch-up at a later ready of that session tells the step
-// no second time (workflow's toldThisSession). The mark binds to that exact run while it is open
-// (record.Store.MarkOwnerStepTold); a run that ended marks nothing. Every other write is the
-// store's own.
 type ownerToldStore struct {
 	supervise.Store
 	st      *store.Store
 	records record.Store
 }
 
-// recordingOwnerTold is st as the supervision writes it, with the owner-step receipt of a
-// confirmation written in the confirmation's own transaction (ownerToldStore).
 func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
 	return ownerToldStore{Store: st, st: st, records: records}
 }
@@ -136,13 +124,6 @@ func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 	})
 }
 
-// markOwnerToldTx records, in tx, whom the owner step a confirmed delivery d of claim c carries
-// reached (supervise.Delivery.OwnerStep), by the one rule of told (ownerToldMark, with the claim's
-// own session as the recipient), on that exact run while it is open
-// (record.Store.MarkOwnerStepTold). A delivery that carries no owner step, or that no turn has
-// confirmed, records nothing, and so does a run that ended. Every write of a claim with such a
-// confirmed delivery calls it in that write's transaction: the supervision's (ownerToldStore) and
-// a pause's stop (projectPause.stopTx).
 func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {
 	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
 		return nil

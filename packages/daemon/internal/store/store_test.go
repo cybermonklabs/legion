@@ -770,8 +770,6 @@ const (
 	claimAnsweredModelVersion = 20261220022005
 )
 
-// Older-schema fixtures that use the current claim reader also need this
-// delivery column.
 const deliveryPluginContractFloorVersion = 20261223101324
 
 const coreAgentWaitVersion = 20261217084907

@@ -273,8 +273,6 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
 
-// past its silence bound, and otherwise arms the backstop at the end of that bound
-// (workflow's ownerBackstopFired). A claim with an open resume gets none, as a worker's
 func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -352,8 +350,6 @@ func openStepRun(ctx context.Context, records record.Store, tx pgx.Tx, issue str
 	return run, at, true, nil
 }
 
-// readyWorkerTask) and to a suspended owner that the boot resumes (startSuspendedOwner).
-// Both send the resume task only to a claim level with the entry its run names. A claim behind that
 func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Phase, generation uint64) bool {
 	p := c.Pending
 	behind := record.EntriesDiffer(f.ServingEntry, f.RowEntry) && f.ServingEntry < f.RowEntry
@@ -363,8 +359,6 @@ func holdsUndeliveredEntryTask(c supervise.Claim, f pods.IdleClaim, at phase.Pha
 			f.MergedInMerging)
 }
 
-// admission's repair sends it again, so the backstop can deliver it to a claim level with its
-// entry. For a claim behind its entry, admission's
 func holdsUndeliveredNewsTask(c supervise.Claim, at phase.Phase, generation uint64) bool {
 	p := c.Pending
 	return supervise.HoldsTaskOf(p, generation, at) && p.NewsOnly && p.ConfirmedAt.IsZero()

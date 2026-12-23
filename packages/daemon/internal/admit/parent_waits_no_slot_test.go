@@ -366,9 +366,6 @@ type pnTestingPath struct {
 	move    func(*testing.T, *pgxpool.Pool, *Admission)
 }
 
-// phase before the wait. Four send the phase's resume task to a tester in testing: the catch-up of a
-// ready claim (readyWorkerTask), the boot's resume, a re-admitted tree's promotion
-// (StartPromotedWorker) and admission's send of an entry whose run names no task (sendOwedEntry).
 func pnTestingPaths(t *testing.T) []pnTestingPath {
 	t.Helper()
 	slotted := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase) {

@@ -39,10 +39,6 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		if err != nil || !stands {
 			return err
 		}
-		// A task that carries an owner step's run (supervise.Delivery.OwnerStep, the boot's start
-		// for an architect on an older plugin) stands only while that exact run stands
-		// (ownerStepRunsIn), as its start row and an owner-step notice of the run are judged: the
-		// phase alone also stands for a later acceptance of the same generation.
 		if d.OwnerStep != nil {
 			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
 				return err

@@ -157,11 +157,9 @@ const (
 	maxTimerSeconds = 2_147_483
 	maxTimerMinutes = maxTimerSeconds / 60
 
-	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence).
 	defaultWorkerSilence = 30 * time.Minute
 	minWorkerSilence     = 6 * time.Minute
 
-	// defaultWorkerBackground is `worker_background_hours`'s default (Config.WorkerBackground).
 	defaultWorkerBackground = 4 * time.Hour
 
 	defaultPodUpdateGrace = 30 * time.Minute
@@ -816,9 +814,6 @@ func readHours(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Hour, maxTimerSeconds/3600)
 }
 
-// A value too small to hold a nanosecond is refused, just like a non-positive value. A
-// non-positive silence bound would classify no phase worker as silent. An update round with
-// a zero bound would replace its pod at the tick that opens it, before any role read the ask.
 func readMinutes(value *yaml.Node, key string) (*time.Duration, error) {
 	return readUnit(value, key, time.Minute, maxTimerMinutes)
 }

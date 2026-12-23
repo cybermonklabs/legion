@@ -1,7 +1,5 @@
 package daemon
 
-// The daemon sends no task to a phase worker because the agent is silent.
-
 import (
 	"context"
 	"encoding/json"
@@ -47,7 +45,6 @@ func TestReconcileOrphansSendsASilentPhaseWorkerNothing(t *testing.T) {
 	}
 }
 
-// aSilentPhaseWorker seeds an implementer that has taken work at its current phase entry.
 func aSilentPhaseWorker(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, silentWorker(claim.RoleImplementer))
@@ -55,16 +52,11 @@ func aSilentPhaseWorker(t *testing.T) *podUpdateRig {
 	return rig
 }
 
-// The claim and the stored run both name this entry.
 const (
 	silenceEntry     int64 = 2
 	silenceEntryTask       = "Implement LEGION-207 again: the tester failed the round before."
 )
 
-// silentWorker is the worker these tests are about: a registered worker of the issue's pod, on
-// this daemon's contract, that has retired a confirmed task of the issue's one run — which is
-// every phase worker that has been given its phase's work and taken it — and was given the work
-// of silenceEntry.
 func silentWorker(role claim.Role) podUpdateRole {
 	worker := readyWorker(role)
 	worker.serving = 1
@@ -72,7 +64,6 @@ func silentWorker(role claim.Role) podUpdateRole {
 	return worker
 }
 
-// assigns records the phase worker's run and the entry it already serves.
 func (r *podUpdateRig) assigns(role claim.Role, entry int64) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -90,10 +81,6 @@ func (r *podUpdateRig) assigns(role claim.Role, entry int64) {
 	}
 }
 
-// goesQuiet is the worker taking one turn and falling silent: its turn starts, which is the
-// moment the record judges it from, the turn ends, and the clock moves past the bound. The
-// moment is the turn's own start because a claim whose agent sends no tool frame is judged from
-// that (supervise.StepRecord.LastStep).
 func (r *podUpdateRig) goesQuiet(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -103,7 +90,6 @@ func (r *podUpdateRig) goesQuiet(role claim.Role) {
 	r.clock.advance(podUpdateSilence + time.Minute)
 }
 
-// starts reads all queued supervise requests, including operations other than start.
 func (r *podUpdateRig) starts() []record.SuperviseRequest {
 	r.t.Helper()
 	var requests []record.SuperviseRequest
@@ -117,7 +103,6 @@ func (r *podUpdateRig) starts() []record.SuperviseRequest {
 	return requests
 }
 
-// silenceNotices reads all queued notices of this issue, not just a single kind.
 func (r *podUpdateRig) silenceNotices() []record.Notice {
 	r.t.Helper()
 	var notices []record.Notice

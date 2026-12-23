@@ -14,22 +14,12 @@ import (
 type SuperviseOp string
 
 type SuperviseRequest struct {
-	Op    SuperviseOp `json:"op"`
-	Tree  string      `json:"tree"`
-	Role  claim.Role  `json:"role"`
-	Claim claim.Token `json:"claim,omitempty"`
-	Task  string      `json:"task,omitempty"`
-	// MinPluginContract is the numbered daemon API contract the start's task needs its session's
-	// plugin to have registered (api.ContractNumber), or zero for work any plugin can take. Only a
-	// start with a task carries one, and only when it is nonzero, so a rollback past this field
-	// still decodes every row that names none (DisallowUnknownFields).
-	MinPluginContract int `json:"minPluginContract,omitempty"`
-	// OwnerStep is the run of the owner step whose text an architect's start carries, as an
-	// owner-step notice names its run (Notice.OwnerStep): the outbox finishes the start unsent once
-	// that run no longer stands open (internal/daemon's ownerStepRuns), as it finishes such a
-	// notice, so a start queued for one acceptance never reaches the architect after that
-	// acceptance ended and a later one of the same generation opened. Only an architect's start
-	// with a task carries one (workflow's olderPluginOwnerStep, the boot's step for an older plugin).
+	Op                   SuperviseOp    `json:"op"`
+	Tree                 string         `json:"tree"`
+	Role                 claim.Role     `json:"role"`
+	Claim                claim.Token    `json:"claim,omitempty"`
+	Task                 string         `json:"task,omitempty"`
+	MinPluginContract    int            `json:"minPluginContract,omitempty"`
 	OwnerStep            *NoticeStep    `json:"ownerStep,omitempty"`
 	WaitID               string         `json:"waitId,omitempty"`
 	PlanTask             string         `json:"planTask,omitempty"`

@@ -93,8 +93,6 @@ func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 			t.Errorf("the tick says the silence is %q, want %q: the length a reader of the day's report needs at a glance", named.Silent, want)
 		}
 	})
-	// prompts. Once that report has stood past the background bound the tick names the worker
-	// and the start of its background work (workflow.BackgroundStalledWorker). Both workers here last stepped hours ago, so
 	t.Run("a background report past its bound beside one inside it", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 2)

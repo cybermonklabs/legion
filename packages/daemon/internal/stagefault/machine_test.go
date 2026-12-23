@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// stillClock is time that never moves: the machine's timers are armed and never fire, so the test
-// sees only what its own events did, and no wait for a turn takes the task back.
 type stillClock struct{}
 
 func (stillClock) Now() time.Time { return time.Date(2026, 12, 22, 4, 0, 0, 0, time.UTC) }
@@ -32,18 +30,12 @@ type stopped struct{}
 
 func (stopped) Stop() bool { return true }
 
-// fixedSpecs is a launch the fake runtime accepts, installing no plugin pair: the daemon's builder
-// for a claim that registered no session yet.
 type fixedSpecs struct{}
 
 func (fixedSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
 	return runtime.SpawnSpec{Prompt: runtime.PromptParts{RolePromptPaths: []string{"/dev/null"}}}, nil
 }
 
-// machineRig is the real supervise machine of the implementer of one plan task of the scenario's
-// issue, on a store of the test's own and the fake runtime, wired through the seam as a staging
-// candidate's daemon wires it (internal/daemon's stagedSupervision): its connections, its launches,
-// and its read of the claim the machine last published.
 type machineRig struct {
 	t     *testing.T
 	ctx   context.Context
@@ -53,14 +45,10 @@ type machineRig struct {
 	token claim.Token
 }
 
-// newMachineRig spawns the implementer at place (from 0) of task under faults, and brings its agent
-// to ready on a connection of its own.
 func newMachineRig(t *testing.T, faults string, place int, task string) *machineRig {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	// stagefault_test gives this test a Postgres of its own (services), so under Bazel a missing one
-	// fails here rather than skip in CloneStore, which would cache a pass with nothing run.
 	testdb.RequireUnderBazel(t)
 	st := testpg.CloneStore(t, "legion_stagefault_test")
 	token := implementerToken(t, place)
@@ -111,7 +99,6 @@ func newMachineRig(t *testing.T, faults string, place int, task string) *machine
 	return r
 }
 
-// handle decides ev and waits for every send it started.
 func (r *machineRig) handle(ev supervise.Event) {
 	r.t.Helper()
 	if err := r.m.Handle(r.ctx, ev); err != nil {

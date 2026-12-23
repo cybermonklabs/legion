@@ -212,7 +212,6 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 			return IdleDecision{Hold: IdleHoldBackgroundWork, HoldKinds: c.ActivityKinds}
 		}
 	}
-	// and a past-due wake such a claim reported must not hold the pod until it leaves its phase.
 	open := IdleOpenSteps(view)
 	for _, c := range view.Claims {
 		if !c.Live() || c.WaitStanding || !idlePhaseOpen(view, open, c) || !record.PhaseOwed(c.ServingGeneration, view.Generation,

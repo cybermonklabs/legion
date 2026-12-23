@@ -106,15 +106,6 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
 }
 
-// ownerHoldsAcceptanceTask is whether issue's own architect (record.OwnerClaim) holds, unconfirmed
-// by any turn, the task that carries the owner step of the run step names
-// (supervise.Delivery.OwnerStep): the boot's start for an architect on an older plugin leaves it
-// that task with the floor (workflow's olderPluginOwnerStep), held for the relaunch onto a plugin
-// that asks, and the catch-up of that relaunch's ready would otherwise tell the step again. A held
-// task of another run of the acceptance does not count: a later acceptance of the same
-// generation is told, and the send drops the earlier run's task (internal/daemon's stepStands).
-// Only the owner's claim is read (record.Store.RoleClaims), after the queue (OwnerStepPending):
-// the guard needs the task the claim holds, and no row the outbox queues for the role.
 func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.NoticeStep) (bool, error) {
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -191,11 +182,6 @@ func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 	return since.IsZero() || bound <= 0 || PastBound(since, bound, now)
 }
 
-// owed acceptance is told when the released owner is past its silence bound, measured using
-// the full claim in record.Store.RoleRun. Inside the bound (WorkerSilence, SilenceBound) the
-// backstop is armed again at its end. Otherwise the backstop queues one owner-step and wakes
-// the claim (wakeReleased), whose start brings it back with the task that says why. A released
-// pod runs no background work or reminder, so neither defers the backstop.
 func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *record.Issue, released supervise.Claim) error {
 	owed, ok, err := e.owedOwnersStep(ctx, tx, *issue)
 	if err != nil {

@@ -1,10 +1,5 @@
 package workflow
 
-// The boot's step for a claim whose session registered a plugin below the floor a phase worker's
-// task needs, up between turns and holding no task (intake.OlderPluginTask, olderPluginTask): the
-// claim is queued, as a start row carrying the floor, the task the Legion plugin's ask would answer
-// it (PhaseWorkerTask, OwnersStepTask), so the restart onto a plugin that asks brings it.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -21,25 +16,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// olderPluginFloor is the task floor the engines below are built with (Config.TaskPluginFloor).
 const olderPluginFloor = 41
 
-// olderPluginTaskEngine is the test engine built with the task floor floor.
 func olderPluginTaskEngine(floor int) *Engine {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	engine.cfg.TaskPluginFloor = floor
 	return engine
 }
 
-// applyOlderPluginTask applies fact through engine as the boot applies it, once for its claim and
-// run.
 func applyOlderPluginTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.OlderPluginTask) {
 	t.Helper()
 	applyOwned(t, pool, engine, fmt.Sprintf("older-plugin-task:%s:%d:%d", fact.Claim, fact.Run, engine.cfg.TaskPluginFloor), fact)
 }
 
-// olderPluginRows is every supervise row key's outbox holds, decoded, oldest first, whatever its
-// operation.
 func olderPluginRows(t *testing.T, pool *pgxpool.Pool, key string) []record.SuperviseRequest {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select payload from outbox where kind = 'supervise' and issue = $1 order by id`, key)

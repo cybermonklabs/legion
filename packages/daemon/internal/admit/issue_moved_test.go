@@ -376,7 +376,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 			t.Fatalf("the starts of %s = %+v, want none: the transition's start must be gone for the sweep to be the one that delivers the entry", issueKey, starts)
 		}
 
-		// The minute sweep sends the owed entry, and the record stands where
 		now = transitioned.Add(time.Minute)
 		applyMovement(t, pool, admission, engine, "entry-sweep", "entry-sweep-"+issueKey, intake.EntrySweep{})
 		var sent bool
@@ -468,7 +467,6 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 	})
 
-	// (workflow's sendOwedEntry), which the owed-entry case above locks. Either start is the daemon
 	t.Run("the boot's resume of a claim level with its entry is no movement of its issue", func(t *testing.T) {
 		t.Parallel()
 		pool := migratedPool(t)

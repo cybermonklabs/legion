@@ -11,18 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The boot's step for a session still on a plugin below the task floor (internal/daemon's
-// raisePluginFloors) gives a task of the step the claim owes now, no turn having confirmed it, that
-// floor (Machine.RaisePluginFloor), so it waits for a process on a plugin that meets the floor
-// rather than going to the older plugin.
-
-// olderDaemonsTask is the task a daemon before this one queued for the claim.
 const olderDaemonsTask = "work the daemon before this one queued"
 
-// heldOlderTask is h's claim as this daemon restores it from the record of a daemon before it that
-// queued it a phase task, olderDaemonsTask, unsent and unconfirmed, with no floor, shaped by edit:
-// the store holds the delivery, and the restart builds the machine from it, on the daemon h's
-// machine runs.
 func heldOlderTask(t *testing.T, h *harness, edit func(*Delivery)) Delivery {
 	t.Helper()
 	held := Delivery{ID: "outbox:71", Task: olderDaemonsTask, Phase: phase.Implementing, Generation: 1, QueuedAt: h.clock.Now()}
@@ -40,7 +30,6 @@ func heldOlderTask(t *testing.T, h *harness, edit func(*Delivery)) Delivery {
 	return held
 }
 
-// wantNoFloor fails t unless h's claim still holds held with no floor, in memory and in the store.
 func wantNoFloor(t *testing.T, h *harness, held Delivery) {
 	t.Helper()
 	if p := h.pending(); p.ID != held.ID || p.MinPluginContract != 0 {
@@ -181,7 +170,6 @@ func TestRaisePluginFloorLeavesAClaimItDoesNotCover(t *testing.T) {
 			h := floorHarness(t)
 			held := heldOlderTask(t, h, tc.edit)
 			if tc.gone {
-				// Set after the restore, so the restart's own send does not drop the task first.
 				h.m.deps.StepStands = func(context.Context, Claim, Delivery) (bool, error) { return false, nil }
 			}
 			id := held.ID

@@ -87,7 +87,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	rig.replacedAndBack(worker)
 	conn := rig.workers[worker]
 
-	// The new process gets its task as soon as its ready fact is applied.
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to reach its new process", func() bool { return len(conn.Prompts()) > 0 })
@@ -95,7 +94,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 		t.Fatalf("the new process was sent %+v, want the one prompt of the task the worker held, %q", sent, task)
 	}
 
-	// Another outbox pass does not send the ready's task again.
 	rig.drain()
 	rig.settle(worker)
 	if sent := conn.Prompts(); len(sent) != 1 {
@@ -212,8 +210,6 @@ func TestAReplacedPhaseWorkerWhosePhaseIsOverIsSentNothing(t *testing.T) {
 	}
 }
 
-// drain runs the queued rows through the outbox over the rig's own store and supervisor.
-// RunOnce lists due rows once, so a row unblocked by another runs on the next pass.
 func (r *podUpdateRig) drain() *outboxPublisher {
 	r.t.Helper()
 	publisher := &outboxPublisher{}
@@ -227,7 +223,6 @@ func (r *podUpdateRig) drain() *outboxPublisher {
 	return publisher
 }
 
-// issue is the issue as the record holds it now.
 func (r *podUpdateRig) issue() record.Issue {
 	r.t.Helper()
 	var issue *record.Issue
@@ -241,9 +236,6 @@ func (r *podUpdateRig) issue() record.Issue {
 	return *issue
 }
 
-// movesTo writes the issue into the phase named, as a transition of the workflow's own leaves it,
-// on the rows the daemon computes it from (seedIssueAt): into held, held from the phase it stood at
-// for its claim's failure.
 func (r *podUpdateRig) movesTo(to phase.Phase) {
 	r.t.Helper()
 	issue := r.issue()

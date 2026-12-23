@@ -671,10 +671,7 @@ type Machine struct {
 	held                  *RequestSuspend
 	heldLaunch            bool
 	staleRelaunch         *string
-	// floorHeld is the id of the pending delivery whose wait for a plugin that meets its floor,
-	// with no relaunch able to bring one, this machine last logged (gatePluginTask), so a task
-	// that waits is logged once rather than at every send it is asked for.
-	floorHeld string
+	floorHeld             string
 	turnRepoint           *runtime.Observation
 	busyTurn              bool
 	turnsDelivery         string

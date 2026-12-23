@@ -128,8 +128,6 @@ func TestTheOwedReadSeesANoticeThatJustFinished(t *testing.T) {
 	now := stepClock.Add(time.Hour)
 	ended := now.Add(-time.Minute)
 	engine := engineAt(now)
-	// The finish commits on a transaction of its own inside the read's, so both run on the one
-	// counted pool, which allows that one nesting, as the outbox's finish and a fact do.
 	counted := testpg.ForProject(pool)
 	engine.store = finishingStore{Store: engine.store, pool: counted, end: ended}
 

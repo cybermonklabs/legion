@@ -56,8 +56,6 @@ func TestARoleRunReadsTheOwnerStepItsHeldTaskCarries(t *testing.T) {
 		t.Fatalf("the role run's claim holds %+v, want outbox:7 carrying the owner step of run %+v", held, run)
 	}
 
-	// A later task written by a daemon that names no owner step leaves the column as it was, under
-	// the earlier delivery's id; the read names no owner step on the later task.
 	inTx(t, st, func(tx pgx.Tx) {
 		if _, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:8' where claim_token = $1`, string(token)); err != nil {
 			t.Fatalf("write a later task over the delivery: %v", err)

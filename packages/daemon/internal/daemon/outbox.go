@@ -2966,10 +2966,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				payload = started
 			}
 		}
-		// A start that carries an owner step's text names that step's exact run
-		// (record.SuperviseRequest.OwnerStep), and is fenced on it as an owner-step notice is
-		// (ownerStepRuns): the phase fence above asks only whether some run of the claim stands at
-		// accepting, which a later acceptance of the same generation would answer.
 		if payload.OwnerStep != nil {
 			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
 			if err != nil {
@@ -3214,9 +3210,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if payload.CheckLook > 0 {
 				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 			}
-			// The boot's start of an owner step keeps that step's exact run on the delivery it
-			// queues, so the send and the workflow's owner-step rule judge the held task by that
-			// run, not by the phase another acceptance of the generation also stands at.
 			if step := payload.OwnerStep; step != nil {
 				run := supervise.OwnerStepRun(*step)
 				task.OwnerStep = &run
@@ -3392,10 +3385,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
 		}
-		// says what woke it; nor is the boot's start of an older plugin's architect, which carries
-		// its acceptance's owner step (OwnerStep, workflow's olderPluginOwnerStep): its task is held
-		// for the relaunch onto a plugin that asks, whose ready runs the catch-up, and a catch-up
-		// here would tell the older plugin that owner step too.
 		if !payload.FirstMessage && !payload.News && !payload.RetroWake && payload.OwnerStep == nil &&
 			supervise.SaidReady(state) && payload.Role == claim.RoleArchitect {
 			if err := r.settleKept(ctx, row, payload, gave); err != nil {

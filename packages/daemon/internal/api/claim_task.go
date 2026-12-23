@@ -87,11 +87,6 @@ const (
 	claimTaskLogLine = "api: answered a claim's ask for its task"
 )
 
-// (ClaimTaskReader.PhaseWorkerTask), with no start row, no delivery and no run, and with no
-// `legion working-copy` start line: the daemon decides nothing about where a task starts or on
-// which base (INFRA-3570's owner, Dispatch ask 2bc37ed4). The daemon sends no task on its own
-// because an agent is silent, so this answer is how such a worker gets a task it missed.
-// that step (ClaimTaskReader.OwnersStepTask), as the workflow tells it.
 func (s *server) claimTask(w http.ResponseWriter, r *http.Request) {
 	ended := func() bool { return r.Context().Err() != nil }
 	if ended() {
