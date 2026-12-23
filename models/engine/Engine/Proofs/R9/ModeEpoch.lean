@@ -97,6 +97,9 @@ private theorem nativeDrainEpoch {s next : NativeDrain.State} {f t p e i}
   case fence => exact nativeReflectEpoch (by assumption) (Nat.le_succ _)
   case finishSwitch => exact nativeReflectEpoch (by assumption) (Nat.le_of_eq (by assumption))
   case abortSwitch => exact nativeReflectEpoch (by assumption) (by omega)
+  case cancelWorkerReservation =>
+    unfold NativeDrain.writeWorkerRedecision
+    split <;> exact epochFrameEq rfl
 
 private theorem nativeWorkerEpoch {limits spent sourceFor workers next f t p e}
     (move : NativeWorker.Step limits spent sourceFor workers f p e next t) : EpochFrame f t := by
