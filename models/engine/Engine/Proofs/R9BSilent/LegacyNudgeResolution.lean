@@ -16,16 +16,16 @@ theorem legacyFenceCapturesInstalledNudge (s : NativeDutyDrain.State) (f : Timed
     (noPrevious : s.legacyWorkerCuts (issue, epoch, .work id) = none)
     (stored : s.workerNudges (issue, id) = some entry) (installed : entry.installed = some epoch)
     (scope : entry.source.clock.key.issue = issue) (source : NativeDutyDrain.source f (.work id) = some (debtOf entry))
-    (undecided : (NativeDutyDrain.world f).dispatch.decided id = none)
+    (undecided : (NativeDuties.world f).dispatch.decided id = none)
     (current : f.current entry.source.clock.key) :
     (s.fence f issue .a1 epoch).legacyWorkerCuts (issue, epoch, .work id) = some entry := by
   obtain ⟨row, found, key, active⟩ := current
-  have visible : (NativeDutyDrain.world f).dispatch.issues issue = some row := scope ▸ found
+  have visible : (NativeDuties.world f).dispatch.issues issue = some row := by simpa only [scope] using found
   have named : row.key issue = entry.source.clock.key := by simpa only [scope] using key.symm
-  simp only [NativeDutyDrain.State.fence, ite_eq_left (And.intro rfl rfl), noPrevious, Option.orElse_none, stored, Option.filter_some]
+  simp only [NativeDutyDrain.State.fence, eq_self, and_self, ite_true, noPrevious, Option.orElse_none, stored, Option.filter_some]
   change (if decide (entry.installed = some epoch) && (decide (entry.source.clock.key.issue = issue ∧
-      NativeDutyDrain.source f (.work id) = some (debtOf entry) ∧ (NativeDutyDrain.world f).dispatch.decided id = none) &&
-      ((NativeDutyDrain.world f).dispatch.issues issue).any (fun x =>
+      NativeDutyDrain.source f (.work id) = some (debtOf entry) ∧ (NativeDuties.world f).dispatch.decided id = none) &&
+      ((NativeDuties.world f).dispatch.issues issue).any (fun x =>
         letI : Decidable x.active := by unfold Issue.active; infer_instance
         decide (x.key issue = entry.source.clock.key ∧ x.active)))
       then some entry else none) = some entry
@@ -38,10 +38,10 @@ theorem legacyConclusionCarriesExactNudgeDebt (s : NativeDutyDrain.State) (f : T
     (captured : s.legacyWorkerCuts (issue, epoch, .work id) = some entry)
     (stored : s.workerNudges (issue, id) = some entry)
     (scope : entry.source.clock.key.issue = issue) (source : NativeDutyDrain.source f (.work id) = some (debtOf entry))
-    (undecided : (NativeDutyDrain.world f).dispatch.decided id = none)
+    (undecided : (NativeDuties.world f).dispatch.decided id = none)
     (current : f.current entry.source.clock.key)
-    (noClosed : ∀ row, (NativeDutyDrain.world f).dispatch.issues issue = some row → row.closed ≠ some entry.source.clock.key)
-    (noStopped : ∀ row, (NativeDutyDrain.world f).dispatch.issues issue = some row →
+    (noClosed : ∀ row, (NativeDuties.world f).dispatch.issues issue = some row → row.closed ≠ some entry.source.clock.key)
+    (noStopped : ∀ row, (NativeDuties.world f).dispatch.issues issue = some row →
       ∀ receipt, row.stopped = some receipt → receipt.stopped ≠ entry.source.clock.key)
     (noFinal : s.dispositions (issue, epoch, .work id) = none)
     (noSuccessor : s.successors (issue, epoch, .work id) = none) :
@@ -49,32 +49,32 @@ theorem legacyConclusionCarriesExactNudgeDebt (s : NativeDutyDrain.State) (f : T
     t.dispositions (issue, epoch, .work id) = some ⟨debtOf entry, .carry⟩ ∧
     t.successors (issue, epoch, .work id) = some ⟨debtOf entry, owner, installed⟩ := by
   obtain ⟨row, found, key, active⟩ := current
-  have visible : (NativeDutyDrain.world f).dispatch.issues issue = some row := scope ▸ found
+  have visible : (NativeDuties.world f).dispatch.issues issue = some row := by simpa only [scope] using found
   have named : row.key issue = entry.source.clock.key := by simpa only [scope] using key.symm
   have noStop : row.stopped.any (fun stop => decide (stop.stopped = entry.source.clock.key)) = false := by
     cases stopped : row.stopped with
     | none => rfl
     | some receipt => simp [noStopped row visible receipt stopped]
-  simp only [NativeDutyDrain.State.conclude, ite_eq_left (And.intro rfl rfl), noFinal, noSuccessor, Option.orElse_none]
+  simp only [NativeDutyDrain.State.conclude, eq_self, and_self, ite_true, noFinal, noSuccessor, Option.orElse_none]
   have resolve : (s.conclude f issue .a1 epoch owner installed).dispositions (issue, epoch, .work id) =
       some ⟨debtOf entry, .carry⟩ := by
-    simp only [NativeDutyDrain.State.conclude, ite_eq_left (And.intro rfl rfl), noFinal, Option.orElse_none]
+    simp only [NativeDutyDrain.State.conclude, eq_self, and_self, ite_true, noFinal, Option.orElse_none]
     change ((s.legacyWorkerCuts (issue, epoch, .work id)).bind fun record =>
       if s.workerNudges (issue, id) = some record then
-        if ((NativeDutyDrain.world f).dispatch.decided id).isSome then some ⟨debtOf record, .handled⟩
-        else if ((NativeDutyDrain.world f).dispatch.issues issue).any (fun x =>
+        if ((NativeDuties.world f).dispatch.decided id).isSome then some (⟨debtOf record, .handled⟩ : Disposition)
+        else if ((NativeDuties.world f).dispatch.issues issue).any (fun x =>
           decide (x.key issue ≠ record.source.clock.key ∨ x.closed = some record.source.clock.key) ||
           x.stopped.any (fun stop => decide (stop.stopped = record.source.clock.key))) then some ⟨debtOf record, .cancelled⟩
         else if decide (record.source.clock.key.issue = issue ∧ NativeDutyDrain.source f (.work id) = some (debtOf record) ∧
-          (NativeDutyDrain.world f).dispatch.decided id = none) &&
-          ((NativeDutyDrain.world f).dispatch.issues issue).any
+          (NativeDuties.world f).dispatch.decided id = none) &&
+          ((NativeDuties.world f).dispatch.issues issue).any
             (fun x =>
               letI : Decidable x.active := by unfold Issue.active; infer_instance
               decide (x.key issue = record.source.clock.key ∧ x.active)) then some ⟨debtOf record, .carry⟩
         else none
       else none) = some ⟨debtOf entry, .carry⟩
     simp [captured, stored, undecided, scope, source, visible, named, active, noClosed row visible, noStop]
-  simp only [NativeDutyDrain.State.conclude, ite_eq_left (And.intro rfl rfl), noFinal, Option.orElse_none] at resolve
+  simp only [NativeDutyDrain.State.conclude, eq_self, and_self, ite_true, noFinal, Option.orElse_none] at resolve
   rw [resolve]
   exact ⟨rfl, rfl⟩
 
