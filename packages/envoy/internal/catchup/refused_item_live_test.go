@@ -223,6 +223,68 @@ func TestARefusedItemOutsideTheRangeAReadServesIsPassedWithNoCount(t *testing.T)
 	})
 }
 
+// Each context of a predecessor P is judged by its own floor, with P's contexts C, whose floor is
+// above C2's. An item the frame builder refuses at C's floor is passed with no count, and the
+// inherited read sends the direct copy after it under C. The same item under C2, above C2's floor
+// and below C's, makes the read answer unavailable before it and send no frame of the copy after
+// it. A build that judges every context of P by one floor fails one of the two runs: each run reads
+// a copy of the other context before the item.
+func TestEachContextOfAPredecessorIsJudgedByItsOwnFloor(t *testing.T) {
+	chains := catchuptest.NewChains()
+	base := newLinkRig(t, replicaConfig{chain: chains}, "ses_floors_at_successor", "ses_floors_above_successor")
+	// link makes run's predecessor P gone and registers its successor's context, and answers that
+	// context, P and two fresh contexts of P, C and C2.
+	link := func(lr *linkRig, run string) (lc *linkContext, p, c, c2 string) {
+		successor, predecessor := "ses_floors_"+run+"_successor", "ses_floors_"+run+"_predecessor"
+		chains.Set(successor, chainRows(successor, catchup.PredecessorGone, time.Now().Add(time.Hour), predecessor)...)
+		return lr.scopedContext(successor), predecessor, newContext(), newContext()
+	}
+	floorAt := func(lr *linkRig, sid, ctx string, seq uint64) {
+		lr.r.writer.Position(sid, ctx, native.NativePosition{MailboxStreamID: lr.r.writer.MailboxIdentity(), MailboxSeq: seq})
+	}
+	t.Run("an_item_at_its_contexts_floor", func(t *testing.T) {
+		lr := base.on(t)
+		lc, p, c, c2 := link(lr, "at")
+		lr.linkCopy(p, c2, nil)
+		low := lr.linkCopy(p, c2, nil)
+		lr.linkCopy(p, c, nil)
+		refused := lr.r.writer.Marker(p, c, unknownMarker, "", "")
+		after := lr.linkCopy(p, c, nil)
+		floorAt(lr, p, c2, low)
+		floorAt(lr, p, c, refused)
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the inherited read of the unknown marker at %d under C, whose floor is %d, above C2's floor %d", refused, refused, low)
+		answer, frames := lc.c.inherit("", nil)
+		requireInherited(t, answer, frames, after)
+		requireMisses(t, what, lr.a.service, before, linkMisses{})
+	})
+	t.Run("an_item_above_its_contexts_floor_below_another_contexts", func(t *testing.T) {
+		lr := base.on(t)
+		lc, p, c, c2 := link(lr, "above")
+		lr.linkCopy(p, c, nil)
+		low := lr.linkCopy(p, c2, nil)
+		refused := lr.r.writer.Marker(p, c2, unknownMarker, "", "")
+		high := lr.linkCopy(p, c, nil)
+		after := lr.linkCopy(p, c, nil)
+		floorAt(lr, p, c2, low)
+		floorAt(lr, p, c, high)
+		before := mailboxMisses(t, lr.a.service)
+		what := fmt.Sprintf("the inherited read of the unknown marker at %d under C2, whose floor is %d, below C's floor %d", refused, low, high)
+		answer, frames := lc.c.inherit("", nil)
+		if refusal := answer.Refusal; refusal == nil || refusal.Code != listenerwire.CatchupRefusalUnavailable || refusal.RetryAfterMs == nil || *refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+			t.Errorf("%s was answered %s, want unavailable with retry_after_ms %d", what, encoded(answer), listenerwire.CatchupUnavailableRetryAfterMs)
+		}
+		var sent []uint64
+		for _, d := range frames {
+			sent = append(sent, d.frame.Sequence)
+		}
+		if len(sent) != 0 {
+			t.Errorf("%s sent the frames %v, want none: no frame of the copy at %d after it", what, sent, after)
+		}
+		requireMisses(t, what, lr.a.service, before, linkMisses{persisting: 1})
+	})
+}
+
 // putPredecessorProgress stores progress as the progress key of session sid's context cid through
 // predecessor pred.
 func (r *rig) putPredecessorProgress(sid, cid, pred string, progress listenerwire.CatchupPredecessorProgress) {
