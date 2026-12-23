@@ -829,6 +829,7 @@ go_test_part(
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
+            "TestNoProductionFileCarriesTheBaseWriteMarker",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
