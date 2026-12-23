@@ -398,9 +398,6 @@ private theorem pendingEstablishesMode {s t : RuleRunner.State} {p event key dut
     cases move
     cases ‹TimedFleet.Step _ _ _ _›
     exact carried (prior pending)
-  case mode =>
-    expose_names
-    exact carried (fun _ tracked => (Option.some.inj (tracked.symm.trans bound)).symm ▸ observes)
 
 private theorem bootedParentMode (r : Runner Original) (boot : Boots r) (key : ParentDutyKey)
     (duty : ParentDuty) (n : Nat) :

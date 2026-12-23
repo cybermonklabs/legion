@@ -6,11 +6,12 @@ open Engine.V6 TimedFleet
 
 private abbrev wakeLabel (i : IssueId) : TimedFleet.Event := .base (.engine (.engine (.wakePersonWait i)))
 
-/-- An answered wait has a genuine wake edge on the same ask and issue, even
-when there is no live architect or the replay cursor is disconnected. -/
+/-- An answered wait has a genuine wake edge on the same ask and issue at
+a quiet sample with a connected replay route, without a live architect. -/
 theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (ask : Nat)
     (wait : CurrentWait s key ask) (answered : (world s).dispatch.personAnswers ask = some ())
-    (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet) :
+    (quiet : s.native.pendingInput = none) (mode : s.keepsMode s.fleet)
+    (replay : ∀ cursor, s.gap = some cursor → (cursor.withFleet s.fleet).connected = true) :
     ∃ event after, timedEvent event = some (wakeLabel key.issue) ∧
       RuleRunner.Step Original s .daemon event after ∧ RuleRunner.NativeUrgency.permits Original s event ∧
       (world after).daemon.personWaits key.issue = none ∧ (fleet after).occupied = (fleet s).occupied ∧
@@ -55,7 +56,7 @@ theorem wakeEnabledAtAnsweredWait (s : RuleRunner.State) (key : EscalationKey) (
   | some cursor =>
     have step : GapControls.Step .original (cursor.withFleet s.fleet) .daemon (.fleet (wakeLabel key.issue))
         ((cursor.withFleet s.fleet).afterFleet .daemon t) :=
-      .native _ raw (Or.inl (by decide)) (Or.inl trivial)
+      .native _ raw (Or.inr (replay cursor gap)) (Or.inl trivial)
     have nativeGap : Original.permitsNativeGap s (.fleet (wakeLabel key.issue)) t := by
       unfold RuleRunner.Rules.permitsNativeGap
       split

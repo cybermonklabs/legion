@@ -52,6 +52,7 @@ private theorem addIssueStep (s : RuleRunner.State) (i : Nat) (parent : Option N
   · simp only [RuleRunner.Rules.permitsDrainFleet, configured]
     refine ⟨?_, ?_, ?_⟩
     · intro j row found
+      change (world s).dispatch.issues j = some row at found
       have other : j ≠ i := fun h => by subst j; rw [fresh] at found; cases found
       refine ⟨row, ?_, rfl, rfl⟩
       change ((s.fleet.afterBase (.engine (.engine (.create i))) _).fleet.engine.world.dispatch.issues j) = _
@@ -91,12 +92,12 @@ private theorem publishStep (s : RuleRunner.State) (v : RuleRunner.EligibilityVe
       refine .eligibility s v allowed (.native (.base _ _ _ _
         (.admission _ _ _ _ (.eligibility a i x holds row) trivial trivial) trivial trivial))
         ?_ (Or.inl ⟨?_, rfl⟩) (noBound bound _) ?_
-      · simp [TimedFleet.afterBaseFleet, Fleet.State.applyAdmission, put]
+      · change put a.eligibility i (some ⟨x.row.basis, holds⟩) i = some ⟨x.row.basis, holds⟩
+        simp [put]
       · cases source <;> intro h <;> cases h
       · simp only [RuleRunner.Rules.permitsDrainFleet, config]
         refine ⟨fun j before known => ⟨before, ?_, rfl, rfl⟩, ?_, ?_⟩
-        · change ((publish s v).fleet.fleet.engine.world.dispatch.issues j) = some before
-          simpa [publish, TimedFleet.afterBaseFleet, Fleet.State.applyAdmission] using known
+        · exact known
         · rintro j ⟨kind, addr⟩ effect recorded
           cases kind <;> cases recorded
         · rintro j ⟨kind, addr⟩ committed
@@ -123,6 +124,7 @@ private theorem reserveStep (s : RuleRunner.State) (i id : Nat)
   have ranks : ∀ j row route, (fleet s).admission.candidate j row route →
       (fleet s).admission.precedesOrTies i .needsGrant j route := by
     intro j row route other
+    have exactIssue := unique j row route other
     subst j
     have same := Option.some.inj (other.1.1.symm.trans candidate.1.1)
     subst row
@@ -154,13 +156,16 @@ private theorem reserveStep (s : RuleRunner.State) (i id : Nat)
           change (put (fleet s).grants id (some ⟨id, todo.key i, todo.row.basis, .needsGrant⟩) id).any _ = true at issue
           simpa [put, Issue.key] using issue)
         subst j
-        rw [candidate.1.1] at epoch wrote
+        have found : (world s).dispatch.issues i = some todo := candidate.1.1
+        rw [found] at epoch wrote
         have sameEpoch : todo.modeEpoch = generation := of_decide_eq_true epoch
         subst generation
         have saved := Option.some.inj wrote
         subst effect
         exact ⟨rfl, unstamped, todo, candidate.1.1, by
-          simp [NativeDrain.Ledger.activeAt, NativeDrain.State.ledger, unfenced, candidate.1.1, todo]⟩
+          change (s.native.drain.ledger s.fleet i).activeAt todo ⟨id, .admissionGrant 0, .a2, 0⟩
+          change (NativeDrain.world s.fleet).dispatch.issues i = some todo at found
+          simp [NativeDrain.Ledger.activeAt, NativeDrain.State.ledger, unfenced, found, NativeDrain.issueMode, todo]⟩
       · cases wrote
     · rintro j ⟨kind, number⟩ committed
       cases kind <;> cases committed
@@ -220,14 +225,14 @@ private theorem freshVerdict (s : RuleRunner.State) (i : Nat)
 
 private theorem parentReserveStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentEligible merge) .daemon (.fleet (admit (.reserve 3))) (parentHeld merge) := by
-  apply reserveStep _ 0 3 ⟨⟨rfl, rfl, rfl⟩, rfl, by simp [parentEligible, publish, TimedFleet.afterBaseFleet,
-    Fleet.State.applyAdmission, Fleet.State.admission, childAdded, parentAdded, initial, addIssue, base, captured]⟩
+  apply reserveStep _ 0 3 ⟨⟨rfl, rfl, rfl⟩, rfl, by change ∀ r ∈ ([] : List Admission.Reservation), _; simp⟩
     _ (by change 0 < 2; decide) rfl ⟨0, rfl⟩ rfl rfl rfl rfl rfl rfl
   intro j row route candidate
-  by_contra notParent
-  have published := candidate.1.2.2
-  change put (fun _ => none) 0 (some ⟨todo.row.basis, true⟩) j = some ⟨row.row.basis, true⟩ at published
-  simp [put, notParent] at published
+  by_cases parent : j = 0
+  · exact parent
+  · have published := candidate.1.2.2
+    change put (fun _ => none) 0 (some ⟨todo.row.basis, true⟩) j = some ⟨row.row.basis, true⟩ at published
+    simp [put, parent] at published
 
 private theorem parentAnswerStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentHeld merge) .dispatch (.fleet (admit (.reply 3))) (parentWorking merge) := by
@@ -244,6 +249,7 @@ private theorem parentAnswerStep (merge : OpaqueMerge.State) :
       subst row
       exact ⟨working, rfl, rfl, rfl⟩
     · refine ⟨row, ?_, rfl, rfl⟩
+      change (world s).dispatch.issues i = some row at found
       change put (world s).dispatch.issues 0 (some working) i = some row
       simpa [put, atParent] using found
   · rintro _ ⟨kind, _⟩ _ impossible
@@ -287,7 +293,7 @@ private theorem flatDrain {s : RuleRunner.State} {t : TimedFleet.State} {e : Tim
 private theorem waitStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (parentWorking merge) .daemon
       (.fleet (core (.eligibleChild pendingKey.child))) (childWaiting merge) := by
-  apply liftBase (.engine _ _ _ _ (.eligibleChild _ pendingKey.child 0 todo rfl rfl rfl rfl rfl)
+  apply liftBase (s := parentWorking merge) (.engine _ _ _ _ (.eligibleChild _ pendingKey.child 0 todo rfl rfl rfl rfl rfl)
     trivial trivial) rfl rfl trivial ⟨trivial, trivial⟩ _ trivial trivial
   exact flatDrain rfl rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 
@@ -302,7 +308,7 @@ private theorem currentAtOverdue (merge : OpaqueMerge.State) : pendingKey.curren
 
 private theorem enqueueStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (overdue merge) .daemon (.fleet (core (.enqueue pendingKey))) (parentQueued merge) := by
-  apply liftBase (.engine _ _ _ _ (.overdueChild _ pendingKey 0 1 1 3 rfl (currentAtOverdue merge)
+  apply liftBase (s := overdue merge) (.engine _ _ _ _ (.overdueChild _ pendingKey 0 1 1 3 rfl (currentAtOverdue merge)
     rfl (by change 1 ∉ ([0] : List Nat); decide) (by decide) (Or.inl rfl) rfl)
     trivial trivial) rfl rfl trivial _ _ trivial trivial
   · refine ⟨trivial, fun entry _ written => ?_⟩
@@ -322,14 +328,15 @@ private theorem childReserveStep (merge : OpaqueMerge.State) :
     subst res
     decide
   · intro j row route candidate
-    by_contra notChild
-    by_cases parent : j = 0
-    · subst j
-      exact candidate.2.2 parentRes (by change parentRes ∈ [parentRes]; simp) rfl
-    · have published := candidate.1.2.2
-      change put (put (fun _ => none) 0 (some ⟨todo.row.basis, true⟩)) 1 (some ⟨todo.row.basis, true⟩) j =
-        some ⟨row.row.basis, true⟩ at published
-      simp [put, parent, notChild] at published
+    by_cases child : j = 1
+    · exact child
+    · by_cases parent : j = 0
+      · subst j
+        exact (candidate.2.2 parentRes (by change parentRes ∈ [parentRes]; simp) rfl).elim
+      · have published := candidate.1.2.2
+        change put (put (fun _ => none) 0 (some ⟨todo.row.basis, true⟩)) 1 (some ⟨todo.row.basis, true⟩) j =
+          some ⟨row.row.basis, true⟩ at published
+        simp [put, parent, child] at published
 
 private theorem staleWhenHeld (merge : OpaqueMerge.State) : ¬ pendingKey.current (world (childHeld merge)) := by
   rintro ⟨_, _, _, _, _, _, _, _, misses⟩
@@ -338,13 +345,14 @@ private theorem staleWhenHeld (merge : OpaqueMerge.State) : ¬ pendingKey.curren
 private theorem staleReplyStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (childHeld merge) .dispatch
       (.fleet (core (.refuseStaleDuty pendingKey))) (parentRefused merge) := by
-  apply liftBase (.engine _ _ _ _ (.refuseStaleDuty _ pendingKey originalEnvelope rfl
+  apply liftBase (s := childHeld merge) (.engine _ _ _ _ (.refuseStaleDuty _ pendingKey originalEnvelope rfl
     (staleWhenHeld merge) rfl rfl) trivial trivial) rfl rfl trivial ⟨trivial, trivial⟩ _ trivial trivial
   exact flatDrain rfl rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 
 private theorem blockerEditAllowed (merge : OpaqueMerge.State) :
     blockedVerdict.authorized (parentRefused merge) := by
-  refine ⟨rfl, ?_, todo, rfl, rfl, ⟨by decide, by simp, (by intro impossible; cases impossible)⟩⟩
+  refine ⟨rfl, ?_, todo, rfl, rfl, ⟨by decide, (by change 0 ∉ ([] : List Nat); simp),
+    (by intro impossible; cases impossible)⟩⟩
   constructor
   · intro no
     cases no
@@ -358,7 +366,7 @@ private theorem blockerEditAllowed (merge : OpaqueMerge.State) :
 
 private theorem childAnswerStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (childBlocked merge) .dispatch (.fleet (admit (.reply 4))) (childRefused merge) := by
-  apply liftBase (.admission _ _ _ _ (.answer _ 4 childRes rfl rfl rfl) trivial trivial)
+  apply liftBase (s := childBlocked merge) (.admission _ _ _ _ (.answer _ 4 childRes rfl rfl rfl) trivial trivial)
     rfl rfl trivial ⟨trivial, trivial⟩ _ trivial trivial
   refine flatDrain rfl rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) ?_
   rintro issue ⟨kind, id⟩
@@ -373,7 +381,7 @@ private theorem childAnswerStep (merge : OpaqueMerge.State) :
 
 private theorem releaseStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (childRefused merge) .daemon (.fleet (admit (.release 4))) (childReleased merge) := by
-  apply liftBase (.admission _ _ _ _ (.release _ childRes (by change childRes ∈ [childRes, parentRes]; simp)
+  apply liftBase (s := childRefused merge) (.admission _ _ _ _ (.release _ childRes (by change childRes ∈ [childRes, parentRes]; simp)
     (Or.inl ⟨.noCurrentEligibility, rfl⟩)) trivial trivial) rfl rfl trivial ⟨trivial, trivial⟩ _ trivial trivial
   exact flatDrain rfl rfl (fun _ ⟨k, _⟩ => by cases k <;> rfl) (fun _ ⟨k, _⟩ => by cases k <;> rfl)
 
