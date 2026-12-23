@@ -320,7 +320,7 @@ private theorem causalTrainInput : CausalInputs configureTrainRun configuredInpu
       simp [configuredTrainEvents, configuredTrainOwners, configuredTrainNoSender,
         configuredInputAt, trainEvent, trainOwner, trainScript, nativeInputAt, Input.isNativeIntake,
         Seen, timedEvent, DispatchCommand, NativeDuties.Event.timedEvent, RuleRunner.Event.capturedFleet] <;>
-          (intro entry; cases entry <;> simp [Input.isNativeIntake])
+          (intro entry; cases entry <;> simp)
 
 /-- A protected result enters via the external train, is atomically recorded
 with its obligation, and is published by a later Dispatch step. -/
@@ -444,7 +444,7 @@ private theorem grantLaunchCausal : CausalInputs grantLaunchRun grantLaunchInput
         RuleRunner.grantLaunchEvent, RuleRunner.EligibilityVerdict.event,
         grantLaunchScript, nativeInputAt, Input.isNativeIntake, Seen, timedEvent,
         DispatchCommand, RuleRunner.Event.capturedFleet] <;>
-          (intro entry; cases entry <;> simp [Input.isNativeIntake])
+          (intro entry; cases entry <;> simp)
 
 /-- The same configured run observes a Dispatch grant receipt, a daemon
 reservation, and the daemon's different same-numbered outbox send. -/
