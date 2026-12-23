@@ -43,7 +43,7 @@ private theorem terminalCommitKeepsModes {req : TerminalRequest} {s t : World}
     · subst i
       have eq := Option.some.inj (found.symm.trans old)
       subst before
-      exact ⟨_, by simp [put], rfl, rfl⟩
+      exact ⟨{ x with row := x.row.edit .done true, closed := some key }, by simp [put], rfl, rfl⟩
     · exact ⟨before, by simp [put, same, old], rfl, rfl⟩
 
 private theorem terminalQueueAbsent (s : NativeDrain.State) (f t : TimedFleet.State) (id i : Nat)
@@ -159,8 +159,13 @@ theorem terminalHandlerEnabled (s : RuleRunner.State) (id : Nat) (req : Terminal
       .base s.fleet .dispatch (.terminal (.answer id)) ((fleet s).applyTerminal term)
         (.terminal (fleet s) .dispatch (.answer id) term
           (.refuse (fleet s).terminal id req sent pending ready) trivial) trivial trivial
-    have modes : SameModes (world s) t.fleet.engine.world := fun _ x found =>
-      ⟨x, by simpa only [t, TimedFleet.afterBaseFleet, Fleet.State.applyTerminal, term] using found, rfl, rfl⟩
+    have modes : SameModes (world s) t.fleet.engine.world := by
+      intro i x found
+      refine ⟨x, ?_, rfl, rfl⟩
+      change t.fleet.engine.world.dispatch.issues i = some x
+      rw [show t = s.fleet.afterBase (.terminal (.answer id)) ((fleet s).applyTerminal term) from rfl,
+        TimedFleet.afterBaseFleet]
+      exact found
     have wrongReply : t.fleet.finalReplies id = some .refused := by
       simp [t, TimedFleet.afterBaseFleet, Fleet.State.applyTerminal, term, put]
     have gate : s.native.drain.permitsFleet s.fleet (answer id) t Original.mode := by

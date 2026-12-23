@@ -36,8 +36,8 @@ private theorem exactQueue {s : NativeDrain.State} {f t : TimedFleet.State} {id 
     change (if decide (id = id ∧ f.fleet.finalRequests id = none) &&
         (t.fleet.finalRequests id).any (fun r => decide (r.key.issue = key.issue)) then
       ((NativeDuties.world f).dispatch.issues key.issue).map (fun y =>
-        ⟨id, .terminalRequest, NativeDrain.issueMode y,
-          ((t.fleet.finalRequests id).map requestEpoch).getD y.modeEpoch⟩) else none) = _
+        (⟨id, .terminalRequest, NativeDrain.issueMode y,
+          ((t.fleet.finalRequests id).map requestEpoch).getD y.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
     rw [written, found]
     simp [fresh, requestEpoch, TerminalRequest.key]
 
@@ -90,6 +90,10 @@ private theorem terminalReceiptHasCommit {f t : TimedFleet.State} {e i id}
             (f.fleet.finalRequests id).any (fun req => decide (req.key.issue = i)) = true := by
           simpa [NativeDrain.captureCommit] using captured
         exact exactFacts.1.2.2
+    all_goals
+      rename_i event
+      cases event <;> try cases captured
+      all_goals cases ‹Engine.V6.Event› <;> cases captured
 
 private def ReceiptFrame (s t : NativeDrain.State) (f : TimedFleet.State) (i id : Nat) : Prop :=
   (t.rows i).receipts (.terminalRequest, id) = (s.rows i).receipts (.terminalRequest, id) ∨
@@ -116,12 +120,21 @@ private theorem gapReceiptFrame (s : RuleRunner.State) (f : TimedFleet.State) (e
   | some limits =>
     cases e <;> first | exact Or.inl rfl | exact capturedFleetReceiptFrame _ _ _ _ _
 
+private theorem setRowsKeepsReceipt (s : NativeDrain.State) (owner i id : Nat) (row : NativeDrain.Rows)
+    (unchanged : row.receipts = (s.rows owner).receipts) :
+    ((s.setRows owner row).rows i).receipts (.terminalRequest, id) =
+      (s.rows i).receipts (.terminalRequest, id) := by
+  by_cases same : i = owner
+  · subst i
+    simp [NativeDrain.State.setRows, unchanged]
+  · simp [NativeDrain.State.setRows, same]
+
 private theorem cutoverReceiptFrame {s t : NativeDrain.State} {f after : TimedFleet.State}
     {p event} (move : NativeDrain.Step s f p event t after) (i id : Nat) : ReceiptFrame s t after i id := by
   cases move <;> first
   | exact Or.inl rfl
   | exact capturedReceiptFrame _ _ _ _ _ _
-  | apply Or.inl; unfold NativeDrain.State.setRows; split <;> rfl
+  | exact Or.inl (setRowsKeepsReceipt _ _ _ _ _ rfl)
 
 private theorem attachedReceiptFrame (s : RuleRunner.NativeState) (f : TimedFleet.State)
     (issue i id : Nat) (mode : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
