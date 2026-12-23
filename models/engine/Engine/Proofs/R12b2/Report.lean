@@ -24,8 +24,7 @@ private theorem worldRecords {s t : World} {p event} (move : Move s p event t) :
       have eq : data = report := Option.some.inj (by simpa [put] using wrote)
       subst report
       exact ⟨row, authored, found, epoch, allowed⟩
-    · have impossible : (none : Option AuthoredReport) = some report := by simpa [put, same, fresh] using wrote
-      cases impossible
+    · simp [put, same, fresh] at wrote
 
 private theorem admissionRecords {s t : Admission.State} {p e} (move : Admission.Step s p e t)
     (allowed : Fleet.allowAdmission e) : Records s.world t.world := by
@@ -75,7 +74,10 @@ private theorem dutyRecords {s t f next z z' p e} (move : NativeDuties.Step s f 
   cases move <;> try exact unchanged rfl
   case delivery =>
     exact unchanged (congrArg (fun w : World => w.dispatch.recordedReports) (NativeDuties.deliver_current ..))
-  case finalized => exact unchanged (trainFrame (by assumption))
+  case finalized =>
+    expose_names
+    have frame := trainFrame recorded
+    exact unchanged frame
 
 private theorem stepRecords {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) : Records (world s) (world t) := by
@@ -113,7 +115,7 @@ private theorem stepRecords {s t : RuleRunner.State} {p e}
     rcases applied with ⟨_, rfl⟩ | ⟨_, rfl⟩
     · exact timedRecords (Audit.originalStep publish)
     · exact unchanged rfl
-  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery, Original] at fault
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
 
 theorem originalReportCurrent (r : Runner Original) : ReportCurrent r := by
   intro n
@@ -122,7 +124,9 @@ theorem originalReportCurrent (r : Runner Original) : ReportCurrent r := by
     have valid := r.valid n
     rw [tag] at valid
     have plain : r.policy n = Original := by simp [Runner.policy]
-    exact stepRecords (plain ▸ valid.1)
+    have edge := (valid.1 : RuleRunner.Step (r.policy n) _ _ _ _)
+    rw [plain] at edge
+    exact stepRecords edge
   | some a =>
     rw [((r.senderMoveAt n a).mp tag).2.1]
     exact unchanged rfl
