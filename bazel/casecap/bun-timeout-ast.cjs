@@ -1,13 +1,11 @@
 // One syntax-tree pass for every source read by bun_timeouts.py. The compiler comes
 // from the repository's pinned Bazel target, not a globally installed parser.
 const fs = require("node:fs");
-const crypto = require("node:crypto");
 const ts = require(process.argv[2]);
 const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
-const clean = (text) => text.replaceAll("\r\n", "\n");
 
 function scan(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -64,7 +62,7 @@ function scan(file, text) {
       if (name === "./test-limit" && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
         for (const item of node.importClause.namedBindings.elements) {
           const builtin = simple(item.propertyName ?? item.name);
-          if (builtin === "rowWithLimit" || builtin === "onScenarioClock") aliases.set(symbol(item.name), builtin);
+          if (builtin === "rowWithLimit") aliases.set(symbol(item.name), builtin);
         }
       }
       if (name === "bun:test" && !node.importClause?.isTypeOnly) {
@@ -182,15 +180,9 @@ function scan(file, text) {
       return;
     }
     if (api.split(".").includes("unknown")) problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
-    let hookBody = title;
-    if (hooks.has(root)) {
-      if (spreadCall) hookBody = spreadCall.arguments[0];
-      else if (title && ts.isCallExpression(title) && callee(title.expression) === "onScenarioClock") {
-        hookBody = title.arguments[0];
-      }
-    }
-    const bodyHash = kind === "hook" ? crypto.createHash("sha256").update(clean(hookBody?.getText(source) ?? "")).digest("hex").slice(0, 16) : "";
-    const identity = kind === "hook" ? [...scopes, root, bodyHash] : kind === "default" ? [...scopes, root] : [...scopes, label];
+    // The ordinal is the site's position within this describe path and hook phase.
+    // Changing the callback must not create a new allowance or lose the old one.
+    const identity = kind === "hook" || kind === "default" ? [...scopes, root] : [...scopes, label];
     const key = JSON.stringify([kind, ...identity]);
     const ordinal = (occurrence.get(key) ?? 0) + 1;
     occurrence.set(key, ordinal);

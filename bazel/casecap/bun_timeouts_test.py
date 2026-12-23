@@ -72,6 +72,13 @@ class BunTimeoutTest(TestCase):
         self.assertIn("rose", self.compare(base, clean.replace("965_000", "965_001"), measured)[0])
         self.assertIn("literal", self.compare(clean, base)[0])
 
+    def test_hook_body_edit_keeps_its_position_and_budget(self):
+        imports = 'import { beforeAll, describe } from "bun:test";'
+        base = imports + "describe('suite', () => {beforeAll(setup, 730_000); beforeAll(warm, 2000);});"
+        edited = base.replace("beforeAll(setup,", "beforeAll(() => { record(); setup(); },")
+        self.assertEqual(self.compare(base, edited), [])
+        self.assertIn("rose", self.compare(base, edited.replace("730_000", "730_001"))[0])
+
     def test_unrelated_shadowed_function_is_not_a_test(self):
         imports = 'import {test as row} from "bun:test";'
         source = imports + "function f(row: Function) { row('unrelated', () => {}, external()); }"
