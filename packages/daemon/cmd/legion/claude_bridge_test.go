@@ -30,7 +30,6 @@ import (
 )
 
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("LEGION_ROLE", "implementer")
@@ -51,7 +50,6 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 }
 
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DISPATCH_URL", "")
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
@@ -62,12 +60,6 @@ func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
 	}
 }
 
-// Where its shim named its parent and the flag still reads dumpable after the clear, the bridge
-// refuses to start, exit 1, naming what it read and its shim, and goes no further: it never starts
-// the Claude Code it was given, so it opens no journal and no session connection. The kernel never
-// refuses the clear, so dumpableAfterClearing stands for one that read 1. The control, the same
-// start where the flag reads 0, goes on to start that Claude Code and names its failure. A named
-// parent that is no pid refuses the start before any clear.
 func TestClaudeBridgeRefusesToStartWhenItCannotBecomeNotDumpable(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("DISPATCH_URL", "")
@@ -119,8 +111,6 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	}
 }
 
-// The bridge reports the Sends it holds to Dispatch as its own Claude Code session, with the
-// pane's credential: a bridge that ends reports its held count back to 0 before it exits.
 func TestClaudeBridgeReportsItsHeldCountToDispatch(t *testing.T) {
 	t.Parallel()
 	type report struct{ method, path, auth, body string }

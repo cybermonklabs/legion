@@ -12,45 +12,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// claudeOutput reads Claude Code's pipe and tells the loop when everything already written has
-// been handed over. A ready channel send alone cannot establish this: bytes may still be in the
-// pipe, bufio's buffer, or a ReadBytes assembling a line.
-//
-// parked means the reader reached an empty pipe after handing over every byte it read. Before
-// each read it clears parked under mu, then reads without the lock. With mu held, unread can
-// therefore check the pipe without racing a read that moves bytes into the reader's buffers.
-// No lock is held while waiting for I/O or handing over a line.
 type claudeOutput struct {
 	raw     syscall.RawConn
 	settled chan struct{}
-	// queued answers how many bytes the pipe's buffer holds. It is a field so that a test can make
-	// the probe fail without depending on how any kernel answers FIONREAD.
-	queued func(fd int) (int, error)
-	lines  *nativeLines
+	queued  func(fd int) (int, error)
+	lines   *nativeLines
 
 	mu            sync.Mutex
 	parked, ended bool
 	failure       error
-	// held counts bytes read but not yet handed over, including partial lines and whitespace.
-	// Only the reader goroutine uses it.
-	held int
-	// tryReadFunc is tryRead bound to r once, so that a Read allocates no callback. Read passes
-	// its buffer to tryRead, and tryRead its result back, through readBuf, readN and readErr.
-	// Only the reader goroutine uses them, and Read leaves them zero.
-	tryReadFunc func(fd uintptr) bool
-	readBuf     []byte
-	readN       int
-	readErr     error
-	// probeFunc is probe bound to r once, so that an unread allocates no callback. probe passes
-	// queued's answer back to unread through probeN and probeErr. mu guards them: only unread
-	// uses them, with mu held while Control runs probe on its goroutine.
-	probeFunc func(fd uintptr)
-	probeN    int
-	probeErr  error
+	held          int
+	tryReadFunc   func(fd uintptr) bool
+	readBuf       []byte
+	readN         int
+	readErr       error
+	probeFunc     func(fd uintptr)
+	probeN        int
+	probeErr      error
 }
 
-// newClaudeOutput reads file; wrap, where set, wraps the raw connection it reads through
-// (Config.pipeRead).
 func newClaudeOutput(file *os.File, wrap func(syscall.RawConn) syscall.RawConn) (*claudeOutput, error) {
 	raw, err := file.SyscallConn()
 	if err != nil {
@@ -65,7 +45,6 @@ func newClaudeOutput(file *os.File, wrap func(syscall.RawConn) syscall.RawConn) 
 	return r, nil
 }
 
-// pipeBytes answers how many bytes the pipe fd's buffer holds.
 func pipeBytes(fd int) (int, error) {
 	return unix.IoctlGetInt(fd, fionread)
 }
@@ -91,14 +70,10 @@ func (r *claudeOutput) Read(p []byte) (int, error) {
 	return n, readErr
 }
 
-// tryRead is Read's RawConn callback. It reads into readBuf without blocking and returns false
-// on an empty pipe, so that RawConn waits for the pipe to become readable and calls it again.
 func (r *claudeOutput) tryRead(fd uintptr) bool {
 	r.mu.Lock()
 	r.parked = false
 	r.mu.Unlock()
-	// os.Pipe registers this descriptor with Go's poller in nonblocking mode. RawConn
-	// waits outside this callback when the read would block, just as os.File.Read does.
 	for {
 		r.readN, r.readErr = syscall.Read(int(fd), r.readBuf)
 		if !errors.Is(r.readErr, syscall.EINTR) {
@@ -109,8 +84,6 @@ func (r *claudeOutput) tryRead(fd uintptr) bool {
 		r.mu.Lock()
 		r.parked = r.held == 0
 		r.mu.Unlock()
-		// Wake a deferred stop even when this read produced no line (for example after
-		// blank lines). A stale wake is harmless: the loop checks the current state.
 		select {
 		case r.settled <- struct{}{}:
 		default:
@@ -123,8 +96,6 @@ func (r *claudeOutput) tryRead(fd uintptr) bool {
 	return true
 }
 
-// read preserves whole native lines. Its one fixed buffer and every in-memory pending line share
-// the output budget; a partial or pending line that does not fit is spooled instead.
 func (r *claudeOutput) read(line func(*nativeLine) bool, end func()) {
 	defer end()
 	var failure error
@@ -200,9 +171,6 @@ func (r *claudeOutput) read(line func(*nativeLine) bool, end func()) {
 	}
 }
 
-// unread reports whether output may still be unread. A false answer is linearized at the
-// kernel's empty-pipe check: every earlier byte has reached the loop; a later write races the
-// interrupt as it does for a non-deferred stop. A probe error never authorizes an interrupt.
 func (r *claudeOutput) unread() (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -218,7 +186,6 @@ func (r *claudeOutput) unread() (bool, error) {
 	return r.probeN != 0 || r.probeErr != nil, r.probeErr
 }
 
-// probe is unread's RawConn callback. It stores queued's answer for fd in probeN and probeErr.
 func (r *claudeOutput) probe(fd uintptr) {
 	r.probeN, r.probeErr = r.queued(int(fd))
 }

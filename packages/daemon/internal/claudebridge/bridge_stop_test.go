@@ -64,16 +64,12 @@ func (c *inboxClient) deliveryAnswer(id, errText, code string) {
 	}
 }
 
-// stopWait is the wait the current claude-envoy states in its stop line (STOP_ANSWER_MS in
-// packages/claude-envoy/src/legion-inbox.ts), stopBound the bound of a stop of that line, and
-// stopMargin its margin, where a stop settled from lines held behind its pending records answers.
 const (
 	stopWait   = 4500 * time.Millisecond
 	stopBound  = stopWait - stopAnswerRoom
 	stopMargin = stopBound - pendingMargin
 )
 
-// requestStop writes the stop line the current claude-envoy writes, which states its wait.
 func (r *rig) requestStop(id, turn string) *inboxClient {
 	r.t.Helper()
 	c := r.dialInbox()
@@ -81,7 +77,6 @@ func (r *rig) requestStop(id, turn string) *inboxClient {
 	return c
 }
 
-// requestLegacyStop writes the stop line claude-envoy 7.3.0 writes, which states no wait.
 func (r *rig) requestLegacyStop(id, turn string) *inboxClient {
 	r.t.Helper()
 	c := r.dialInbox()
@@ -131,9 +126,6 @@ func (r *rig) expectInterrupts(n int) {
 	}
 }
 
-// interruptBound is how long waitInterrupts waits. An interrupt the bridge owes reaches Claude
-// Code within seconds of the Stop, so a missing one fails its own test within this bound, rather
-// than at the test binary's deadline, which every test after it would then fail at too.
 const interruptBound = 20 * time.Second
 
 func (r *rig) waitInterrupts(n int) {
@@ -176,7 +168,6 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 	switch body {
 	case toolStop, "stoppable interrupt-at-init.jsonl", "stoppable interrupt-race-success.jsonl",
 		"stoppable interrupt-in-stop-hook.jsonl", "stop-provider":
-		// The model frame proves that the bridge has processed the step's init.
 		if got := r.nextRaw()["type"]; got != "legion_set_model" {
 			r.t.Fatalf("want the step's init before stop, got %s", got)
 		}
@@ -184,7 +175,6 @@ func (r *rig) startWatchedPrompt(w *inboxClient, body string) string {
 	return turn
 }
 
-// The feature sign is this socket's path; the old delivery shape still works.
 func TestTheBridgeTellsClaudeCodeItReadsAStopLine(t *testing.T) {
 	t.Parallel()
 	for _, inherited := range []string{"", "/different/inbox.sock"} {
@@ -213,9 +203,6 @@ func TestALineWithNoKindIsADeliveryWhateverElseItCarries(t *testing.T) {
 	}
 }
 
-// One subtest for each state of the bridge a stop line can find that no test of its own holds:
-// an exit of Claude Code, a held first line, a second stop of one turn and a stop before or after
-// the step's init each have a named test.
 func TestAStopLineInEachBridgeState(t *testing.T) {
 	t.Parallel()
 	for _, command := range []bool{false, true} {
@@ -288,7 +275,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		c := r.requestStop("held-stop", turn)
 		r.logged("held-stop waits for Claude Code's output")
 		r.expectInterrupts(0)
-		for range 3*framesHighWater + 1 { // the burst plus the tool call of interrupt-tool.jsonl
+		for range 3*framesHighWater + 1 {
 			if got := r.nextWithSummaries()["type"]; got != "tool_execution_start" {
 				t.Fatalf("while draining backpressure, got %s", got)
 			}
@@ -307,7 +294,7 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 		r.logged("held-stop waits for Claude Code's output")
 		r.release("stop-result")
 		r.sawInput("out natural result")
-		r.endPrompt("prompt", false) // also drains the tool summaries
+		r.endPrompt("prompt", false)
 		c.stopAnswer("held-stop", "nothing")
 		r.prompt("next", "say next")
 		r.expect("agent_start", nil)
@@ -316,11 +303,6 @@ func TestAStopLineInEachBridgeState(t *testing.T) {
 	})
 }
 
-// A stop put off while the shim is behind sends its interrupt only once the bridge has acted on
-// everything Claude Code wrote before the shim caught up. Here the result has reached the bridge
-// only in part, as a line written into a pipe the bridge has stopped reading does: the bridge
-// holds half a line that no channel offers the loop, and the rest of it ends the step, so the stop
-// is nothing and Claude Code reads no interrupt.
 func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
@@ -335,7 +317,6 @@ func TestADeferredStopWaitsForTheLineClaudeCodeIsWriting(t *testing.T) {
 			t.Fatalf("while draining backpressure, got %s", got)
 		}
 	}
-	// The loop has taken the shim's request with the shim caught up, so it has judged the stop.
 	if !r.state("judged") {
 		t.Fatal("the turn ended before the rest of its result was written")
 	}
@@ -358,7 +339,6 @@ func testEarlyStop(t *testing.T, command bool) {
 	if command {
 		r.sawInput(`"request_id":"command-open"`)
 	} else {
-		// The dropped interrupt was measured on a turn after the first.
 		r.prompt("warmup", "say first")
 		r.expect("agent_start", nil)
 		r.endPrompt("warmup", false)
@@ -379,7 +359,6 @@ func testEarlyStop(t *testing.T, command bool) {
 	r.expectInterrupts(2)
 }
 
-// Only the step's init spends the retry, and no next init inherits it.
 func TestAStopBeforeTheStepsInitIsWrittenAgainAtThatInit(t *testing.T) {
 	t.Parallel()
 	t.Run("a dropped interrupt is written again at the step's init", func(t *testing.T) {
@@ -438,7 +417,6 @@ func testAbortedResult(t *testing.T, body string, interrupts int) {
 	r.expectInterrupts(interrupts)
 }
 
-// The nested control response is never the result, regardless of result subtype.
 func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -456,7 +434,6 @@ func TestAStopIsAnsweredStoppedOnlyAtTheAbortedResult(t *testing.T) {
 	}
 }
 
-// The same process takes the next prompt and delivery in the same session.
 func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 	t.Parallel()
 	r := newReportingRig(t, "--resume", sessionID)
@@ -495,7 +472,6 @@ func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 	}
 }
 
-// Only unechoed person deliveries captured for the stop are withdrawn, in delivery order.
 func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 	t.Parallel()
 	for _, person := range []bool{true, false} {
@@ -512,8 +488,6 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 			r.expect("agent_start", nil)
 			inbox.person("queued", "dispatch-queued", "say must not run")
 			r.logged("Envoy delivery queued waits")
-			// The taking delivery is written before the stop, so its step, not its handover's
-			// record, is what the stop meets.
 			r.sawInput(beforePromptCheck)
 			c := r.requestStop("stop", turn)
 			r.waitInterrupts(2)
@@ -537,7 +511,6 @@ func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 	}
 }
 
-// A stop leaves non-person deliveries and post-press deliveries in order.
 func TestAStopLeavesAnAgentsDeliveryToStartTheNextTurn(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
@@ -585,9 +558,6 @@ func TestADeliveryAfterTheStopLineIsNotTheStops(t *testing.T) {
 	}
 }
 
-// A normal result can stop the bridge's next step, not the model step that ended. A turn Claude
-// Code started by itself has no next step of the bridge's, so its stop is nothing and its queue
-// starts the next turn.
 func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 	t.Parallel()
 	for _, queue := range []string{"none", "person", "agent"} {
@@ -679,7 +649,6 @@ func TestAStepThatEndsBeforeTheInterruptTakes(t *testing.T) {
 	})
 }
 
-// The timer starts when the loop takes the line, not when it writes control.
 func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 	t.Parallel()
 	for _, backpressure := range []bool{false, true} {
@@ -717,7 +686,7 @@ func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 				}
 			}
 			inbox.deliveryAnswer("keep", "", "")
-			r.endPrompt("prompt", false) // kept delivery is a step of the original turn
+			r.endPrompt("prompt", false)
 			if backpressure {
 				r.expectInterrupts(0)
 			} else {
@@ -727,15 +696,6 @@ func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 	}
 }
 
-// A stop line states how long its plugin waits for the answer, and the stop's bound is that wait
-// less the 500 ms the answer needs to reach the plugin. The current claude-envoy waits 4.5 s, so a
-// turn whose interrupted result comes 3.5 s after its stop's line is a stop that took: it is
-// answered stopped; and its stop whose turn has no result is answered not_taken at 4 s, while the
-// plugin still waits. claude-envoy 7.3.0's line states no wait, and that plugin gives the stop up
-// at 3.5 s and drops a later answer, so its stop keeps a 3 s bound and is answered not_taken then,
-// while the plugin still waits. A bridge with one 3 s bound answers the first not_taken; one that
-// leaves the answer no room answers the second only at 4.5 s, as the plugin gives it up; one that
-// bounds every stop at 4 s leaves the third unanswered until 7.3.0 has given it up.
 func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 	t.Run("the current claude-envoy's line", func(t *testing.T) {
 		clock := &stopClock{}
@@ -755,8 +715,6 @@ func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 		turn := r.beginStopPrompt("stop-no-init")
 		c := r.requestStop("stop", turn)
 		r.waitInterrupts(1)
-		// The plugin's 4.5 s less the 500 ms the answer needs to reach it, stated here rather than
-		// taken from the bridge's own constants.
 		clock.raise(4*time.Second - time.Nanosecond)
 		c.noAnswer()
 		clock.raise(4 * time.Second)
@@ -772,8 +730,6 @@ func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 		turn := r.beginStopPrompt("stop-no-init")
 		c := r.requestLegacyStop("stop", turn)
 		r.waitInterrupts(1)
-		// The 3.5 s at which a plugin whose line states no wait gives the stop up, less the 500 ms
-		// the answer needs to reach it, stated here rather than taken from the bridge's own constants.
 		clock.raise(3*time.Second - time.Nanosecond)
 		c.noAnswer()
 		clock.raise(3 * time.Second)
@@ -785,7 +741,6 @@ func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 	})
 }
 
-// Both callers get the same outcome and different request ids.
 func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
@@ -801,7 +756,6 @@ func TestASecondStopOfATurnGetsTheFirstsAnswer(t *testing.T) {
 	r.expectInterrupts(1)
 }
 
-// An earlier delivery awaiting its echo does not share the stop connection's queue.
 func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, &stopClock{}, "--resume", sessionID)
@@ -820,7 +774,6 @@ func TestAStopLineIsAnsweredOnItsOwnConnection(t *testing.T) {
 	r.expect("agent_end", nil)
 }
 
-// Two watches see the same edges, a late watch gets the current state, and turns have new ids.
 func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 	t.Parallel()
 	for _, delivery := range []bool{true, false} {
@@ -896,8 +849,6 @@ func TestTheTurnsWatchNamesATurnBeforeClaudeCodesInit(t *testing.T) {
 		t.Parallel()
 		clock := &stopClock{}
 		r := newRigOn(t, clock, "--resume", sessionID)
-		// Fill the socket with one large watch id and verify that the blocked reader does not
-		// prevent a turn's edges, or keep its connection open during shutdown.
 		w := r.watch(strings.Repeat("w", 1<<20))
 		r.logged("turn watch subscribed")
 		r.prompt("next", "say next")
@@ -949,9 +900,6 @@ func TestAnInboxLineOfAnUnknownKindIsRefused(t *testing.T) {
 	}
 }
 
-// A stop or turns line that lacks what its kind needs is refused naming that line and what it
-// lacks, and so is a stop line whose wait leaves the stop no time before its answer, or states
-// more than 60 s; the bridge writes no interrupt for any, though the turn it names runs.
 func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, "--resume", sessionID)
@@ -978,8 +926,6 @@ func TestAStopOrTurnsLineIsRefusedNamingWhatItLacks(t *testing.T) {
 	}
 	r.release("finish")
 	r.endPrompt("prompt", false)
-	// Claude Code reads its input in order, so an interrupt written for a refused line is read
-	// before the next prompt.
 	r.prompt("next", "say next")
 	r.expect("agent_start", nil)
 	r.endPrompt("next", false)
@@ -1006,7 +952,6 @@ func TestAStopWhenClaudeCodeHasExitedIsAnError(t *testing.T) {
 	turn := r.beginStopPrompt(toolStop)
 	c := r.requestStop("exited", turn)
 	r.waitInterrupts(1)
-	// SIGTERM ends the stand-in before it writes a result (the result gate remains closed).
 	r.stopped()
 	c.deliveryAnswer("exited", "Claude Code has exited", "")
 	r.expectInterrupts(1)
@@ -1083,8 +1028,6 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 		r.logged("Envoy delivery first waits")
 		r.release("initialize")
 		turn := w.turnState("watch", true)
-		// The frame is written before the stop, so its step, not its handover's record, is
-		// what the stop meets.
 		r.sawInput("stoppable resume-initialize.jsonl")
 		c := r.requestStop("first-stop", turn)
 		r.waitInterrupts(2)
@@ -1094,8 +1037,6 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 	})
 }
 
-// heldHandoverStore is a store that, where hold is set, takes no append of a handover record until
-// release is closed, as a store that stops answering does.
 type heldHandoverStore struct {
 	journalStore
 	hold             bool
@@ -1115,15 +1056,6 @@ func (s *heldHandoverStore) Append(ctx context.Context, data []byte) error {
 	return s.journalStore.Append(ctx, data)
 }
 
-// A stop that comes while a Send's handover record is being made durable, before the Send is
-// written, withdraws the Send. The record may reach the journal's local file all the same, and a
-// restart would then hand the Send over from it, so the stop names the Send only once its
-// withdrawal is durable: within its bound, while the journal records nothing,
-// the stop is answered stopped naming none, and the Send is answered withdrawn once the journal
-// holds the withdrawal. No interrupt reaches Claude Code, which has nothing of the turn, and the
-// Send is never written: not once its record is durable or fails, and not after a restart, from
-// the withdrawal the journal then holds. The record waits for its local sync, for a store that
-// does not answer, or for a store that refuses it. A bridge that names the Send at once fails here.
 func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 	for _, hold := range []string{"local sync", "store", "store refusal"} {
 		t.Run(hold, func(t *testing.T) {
@@ -1188,12 +1120,6 @@ func TestAStopWhileASendsRecordWaitsWithdrawsTheSend(t *testing.T) {
 	}
 }
 
-// A stop meets a Send whose handover record is in the journal's file while the
-// store refuses it. The journal then writes nothing more until the store confirms that batch, so
-// the withdrawal is in neither the file nor the store, and a restart while the store is down finds
-// the Send's handover with no withdrawal. The stop therefore names the Send nowhere before the
-// withdrawal is durable; once the store returns, a Send the stop did name would have run after the
-// restart. A bridge that names the Send at once fails here.
 func TestASendAStopNamedNeverRunsAfterARestartWhileTheStoreIsDown(t *testing.T) {
 	files, clock := &journalFiles{}, &stopClock{}
 	sink := &heldHandoverStore{entered: make(chan struct{}), release: make(chan struct{})}
@@ -1243,13 +1169,6 @@ func TestASendAStopNamedNeverRunsAfterARestartWhileTheStoreIsDown(t *testing.T) 
 	}
 }
 
-// A person's Send that comes while the journal cannot record is refused frame_unrecorded, unkept,
-// each time the plugin offers it, and the plugin goes on offering it. A stop then withdraws it as
-// it withdraws a Send it holds queued: the stop's answer names it, the journal records the
-// withdrawal once it records again, and each later offer of it is answered withdrawn and never
-// written, before a restart and after one. So does a relay's notice of it that the bridge holds
-// queued, which a relay that gave the frame up after its third refusal sends: the stop withdraws
-// it too, and Claude Code never reads it.
 func TestAStopWithdrawsASendRefusedUnrecorded(t *testing.T) {
 	for _, notice := range []bool{false, true} {
 		t.Run(map[bool]string{false: "offered again", true: "with the relay's notice queued"}[notice], func(t *testing.T) {
@@ -1305,9 +1224,6 @@ func TestAStopWithdrawsASendRefusedUnrecorded(t *testing.T) {
 	}
 }
 
-// crashed ends r as a crash does, with the held syncs in cut cut short: its journal keeps only what a
-// sync completed for (journalFiles.restore), and the next bridge of the session starts from that,
-// on clock, with configure, where set, changing its Config.
 func (r *rig) crashed(files *journalFiles, clock Clock, configure func(*Config), cut ...journalHeld) *rig {
 	r.t.Helper()
 	files.restore(r.t)
@@ -1321,8 +1237,6 @@ func (r *rig) crashed(files *journalFiles, clock Clock, configure func(*Config),
 	return r.restartFrom(data, clock, configure)
 }
 
-// restartFrom ends r and starts the next bridge of the session on clock from data, the journal's
-// local file as the crash left it, with configure, where set, changing that bridge's Config.
 func (r *rig) restartFrom(data []byte, clock Clock, configure func(*Config)) *rig {
 	r.t.Helper()
 	r.end()
@@ -1340,11 +1254,6 @@ func (r *rig) restartFrom(data []byte, clock Clock, configure func(*Config)) *ri
 	}, "-p", "--resume", sessionID)
 }
 
-// stoppedLegacySend runs a bridge on clock whose journal's syncs files holds, has claude-envoy
-// 7.3.0's line of a person's Send F wait behind a turn, and presses a stop that withdraws it, with
-// configure, where set, changing the bridge's Config. It answers the rig, the stop's connection,
-// F's connection, the held sync of F's withdrawn record, which the stop's result queued, and the
-// reason a withdrawal by that stop gives.
 func stoppedLegacySend(t *testing.T, files *journalFiles, clock *stopClock, configure func(*Config)) (*rig, *inboxClient, *inboxClient, journalHeld, string) {
 	t.Helper()
 	files.holdSyncs(t)
@@ -1366,12 +1275,6 @@ func stoppedLegacySend(t *testing.T, files *journalFiles, clock *stopClock, conf
 	return r, stop, chain, heldSyncOf(t, r, files, JournalWithdrawn, releasedCardMessage), "withdrawn by a stop of turn " + turn
 }
 
-// claude-envoy 7.3.0 keeps no withdrawal record of its own, so a stop withdraws its line of a
-// person's Send F only once the journal holds F's withdrawal durable. Until then the stop gives no
-// answer and F's line none: a crash between the stop's decision and the record's sync leaves F
-// neither refused nor withdrawn, the stop names it nowhere, and after the restart F's card, which
-// that client sends once its line's connection is gone, reaches Claude Code once. Refused before
-// the sync, F would be claimed withdrawn by the stop and still run.
 func TestALegacySendIsWithdrawnOnlyOnceItsRecordIsDurable(t *testing.T) {
 	files := &journalFiles{}
 	r, stop, chain, withdrawal, _ := stoppedLegacySend(t, files, &stopClock{}, nil)
@@ -1394,9 +1297,6 @@ func TestALegacySendIsWithdrawnOnlyOnceItsRecordIsDurable(t *testing.T) {
 	}
 }
 
-// A crash after F's withdrawn record is durable: the stop named F and F's line was answered
-// withdrawn only once the record's sync completed, and after the restart neither F's own line nor
-// its card reaches Claude Code.
 func TestALegacySendWithdrawnDurablyIsNeverHandedOverAfterACrash(t *testing.T) {
 	files := &journalFiles{}
 	r, stop, chain, withdrawal, reason := stoppedLegacySend(t, files, &stopClock{}, nil)
@@ -1420,12 +1320,6 @@ func TestALegacySendWithdrawnDurablyIsNeverHandedOverAfterACrash(t *testing.T) {
 	}
 }
 
-// F's withdrawn record not durable within the stop's bound: the stop is answered at its bound,
-// stopped and naming nothing, and F's line has no answer. F stays owned, and is never put back in
-// the queue: whether the record's sync completes late, or fails once and the journal
-// records it again, the journal then holds F withdrawn, so F is withdrawn, though the stop's
-// answer did not name it, and never reaches Claude Code: claude-envoy 7.3.0 reports a withdrawal
-// its stop's answer did not name to Dispatch itself.
 func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 	for _, late := range []bool{false, true} {
 		t.Run(map[bool]string{false: "the sync fails once", true: "the sync completes late"}[late], func(t *testing.T) {
@@ -1456,11 +1350,6 @@ func TestALegacySendWhoseRecordMissesTheStopsBoundIsNotNamed(t *testing.T) {
 	}
 }
 
-// mirrorDispatch is a stand-in Dispatch for the bridge's session holding one attempt of Send F,
-// claude-envoy 7.3.0's line releasedCardMessage, accepted with the fields fields holds; it refuses
-// a read while refusals is above zero, counting it down. A reply posted to F's attempt fails the
-// attempt with the reply's error, as Dispatch's reply route does, and is kept in replies, and so is
-// the time on clock at which it came; every other report is taken.
 type mirrorDispatch struct {
 	*httptest.Server
 	fields    atomic.Pointer[string]
@@ -1505,20 +1394,12 @@ func newMirrorDispatch(t *testing.T, clock *stopClock) *mirrorDispatch {
 	return m
 }
 
-// reporting has a bridge report to m's Dispatch on clock.
 func (m *mirrorDispatch) reporting(clock *stopClock) func(*Config) {
 	return func(cfg *Config) {
 		cfg.Held = NewHeldReporter(HeldReporterConfig{DispatchURL: m.URL, SessionID: sessionID, HTTP: m.Client(), Clock: clock})
 	}
 }
 
-// A crash after F's withdrawn record is durable and before Dispatch hears of the withdrawal: the
-// stop's answer and F's withdrawn answer reached claude-envoy 7.3.0, which died before passing
-// either on, so Dispatch shows F accepted, neither withdrawn nor refused. The bridge that opens the
-// journal next never hands F over, and posts 7.3.0's reply for a Send the bridge withdrew to F's
-// attempt through Dispatch's reply route, once: at once where Dispatch can be read, and at the
-// read that follows a refused one, rereadDelay later on the bridge's clock. A later open posts
-// nothing, since Dispatch shows F failed with that reply.
 func TestALegacySendWithdrawnBeforeDispatchHeardIsRepliedOnOpen(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		t.Run(map[bool]string{false: "Dispatch reads", true: "Dispatch refuses the first read"}[refused], func(t *testing.T) {
@@ -1572,13 +1453,6 @@ func TestALegacySendWithdrawnBeforeDispatchHeardIsRepliedOnOpen(t *testing.T) {
 	}
 }
 
-// F's withdrawn record syncs only after the stop's bound answered the stop without F: the journal
-// holds F withdrawn, so the bridge answers F's line withdrawn then, and has Dispatch hear of it as
-// it does at an open (replyWithdrawals), never relying on claude-envoy 7.3.0 to post its own reply.
-// Where Dispatch still shows F accepted, which its card shows as delivered, the bridge posts 7.3.0's
-// reply for a Send it withdrew to F's attempt once, within the recovery bound on the bridge's
-// clock, and Dispatch then shows F failed with that reply. Where Dispatch shows that reply already,
-// as after 7.3.0's own post, the bridge reads it and posts nothing.
 func TestALegacySendWithdrawnAfterTheStopsBoundIsRepliedToDispatch(t *testing.T) {
 	for _, posted := range []bool{false, true} {
 		t.Run(map[bool]string{false: "Dispatch shows F accepted", true: "Dispatch shows the reply already"}[posted], func(t *testing.T) {
@@ -1634,9 +1508,6 @@ func TestALegacySendWithdrawnAfterTheStopsBoundIsRepliedToDispatch(t *testing.T)
 	}
 }
 
-// The current plugin keeps a withdrawal record of its own, so its line keeps the path it has: the
-// stop names it, and the line is answered withdrawn, while the journal's sync of the record is
-// still held.
 func TestAMarkedSendIsWithdrawnBeforeItsRecordIsDurable(t *testing.T) {
 	files := &journalFiles{}
 	files.holdSyncs(t)

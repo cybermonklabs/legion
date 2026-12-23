@@ -67,6 +67,7 @@ describe("parseMode", () => {
   // If this test fails because it is brittle, delete it.
   test("reads each mode and refuses anything else", () => {
     expect(parseMode(["--out", "a"])).toEqual({ kind: "out", dir: "a" })
+    expect(parseMode(["--out", "a", "--reads", "r"])).toEqual({ kind: "out", dir: "a", reads: "r" })
     expect(parseMode(["--codex-out", "a"])).toEqual({ kind: "codex-out", dir: "a" })
     expect(parseMode(["--codex-out", "a", "--dist", "d"])).toEqual({
       kind: "codex-out",
@@ -78,6 +79,9 @@ describe("parseMode", () => {
       ["--out"],
       ["--out", "--codex-out"],
       ["--out", "a", "--dist", "d"],
+      ["--out", "a", "--reads"],
+      ["--out", "a", "--reads", "--dist"],
+      ["--codex-out", "a", "--reads", "r"],
       ["--codex-out", "a", "--dist"],
       ["--codex-out", "a", "--other", "d"],
       ["--codex-out", "a", "--dist", "d", "e"],

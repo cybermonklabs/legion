@@ -18,14 +18,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// storeRuntime is the runtime of goldenOptions under the session store store, with edits applied.
 func storeRuntime(t *testing.T, store ompsessions.Store, edits ...func(*Options)) *Runtime {
 	t.Helper()
 	return sandboxRuntime(t, SandboxConfig{}, append([]func(*Options){func(o *Options) { o.SessionStore = store }}, edits...)...)
 }
 
-// projectedTokens are the volumes of pod that project a ServiceAccount token, by the token's
-// audience.
 func projectedTokens(pod corev1.PodSpec) map[string][]string {
 	tokens := map[string][]string{}
 	for _, volume := range pod.Volumes {
@@ -41,8 +38,6 @@ func projectedTokens(pod corev1.PodSpec) map[string][]string {
 	return tokens
 }
 
-// mountsNamed are the mounts of the volume called name in every container of pod, init containers
-// included, each as `<container> <path>`, with ` read-only` after a read-only one.
 func mountsNamed(pod corev1.PodSpec, name string) []string {
 	var mounted []string
 	for _, c := range slices.Concat(pod.InitContainers, pod.Containers) {
@@ -60,9 +55,6 @@ func mountsNamed(pod corev1.PodSpec, name string) []string {
 	return mounted
 }
 
-// checkNoSessionWriter fails the test when pod carries any part of the session writer token: its
-// volume, a projected token of testWriterAudience, a mount of it or at or under SessionWriterDir in
-// any container, or the writer audience flag on any container's command.
 func checkNoSessionWriter(t *testing.T, pod corev1.PodSpec) {
 	t.Helper()
 	for _, volume := range pod.Volumes {
@@ -85,15 +77,6 @@ func checkNoSessionWriter(t *testing.T, pod corev1.PodSpec) {
 	}
 }
 
-// A pod whose session database names a writer audience carries one projected ServiceAccount token
-// of that audience, session-writer-token: an hour long, the admission policy's cap, at `token`,
-// readable by the pod's group (0440: the pod runs with an fsGroup). Its roles container alone
-// mounts it, once and read-only, at RolesDir/session-writer, which makes the token the file the
-// launcher reads under its --roles-dir; that is under RolesDir, which every role's namespace
-// covers, and in no role's own directory there, which role-init binds back, nor in the role homes.
-// No init container mounts it, and the launcher is told the audience right after the service
-// account it impersonates with it. A store that names no writer audience renders none of the
-// three: no such volume, no mount under SessionWriterDir, no flag.
 func TestAnIssuePodMountsTheSessionWriterTokenWhereNoRoleSeesIt(t *testing.T) {
 	t.Parallel()
 	pod := podOf(t, storeRuntime(t, cloudSQLWriterStore), rootSpec(t))
@@ -149,12 +132,6 @@ func TestAnIssuePodMountsTheSessionWriterTokenWhereNoRoleSeesIt(t *testing.T) {
 	}
 }
 
-// A microVM issue pod whose block names the metadata endpoint and whose session database names a
-// writer audience carries both tokens its launcher exchanges, each in a volume of its own for an
-// audience of its own — the metadata endpoint's for the Workload Identity pool, the session
-// proxy's for the writer audience — and no other projected token, since the admission policy
-// admits one volume per audience. Each is mounted read-only in the roles container at its own
-// directory of RolesDir, and the launcher is told both.
 func TestAMicroVMIssuePodCarriesTheWriterTokenBesideTheMetadataEndpointsToken(t *testing.T) {
 	t.Parallel()
 	r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}, func(o *Options) { o.SessionStore = cloudSQLWriterStore })
@@ -176,16 +153,6 @@ func TestAMicroVMIssuePodCarriesTheWriterTokenBesideTheMetadataEndpointsToken(t 
 	}
 }
 
-// A microVM issue pod under keep_volume, whose disk is the claim its Sandbox owns and keeps across
-// its pods (keptVolume), carries the writer token exactly as a microVM pod without it does: the
-// Sandbox its launch makes owns the kept claim, and its pod template has one projected token of the
-// writer audience beside the metadata endpoint's, mounted once, read-only, in the roles container
-// at SessionWriterDir under RolesDir, which no role's namespace shows, and in no init container,
-// with the launcher told the audience. The same pod of a store that names no writer audience
-// carries none of it. And the writer audience is part of the session store the kept pod carries
-// for its life, as it is of an unkept one: one built without it under a store that names it, one
-// built with it under a store that names none, and one built with another have moved, and one
-// built under the very store a daemon reads has not.
 func TestAKeptVolumeMicroVMIssuePodCarriesTheWriterTokenUnderRolesDir(t *testing.T) {
 	t.Parallel()
 	kept := SandboxConfig{Type: SandboxMicroVM, MicroVM: keptMicroVM()}
@@ -247,14 +214,6 @@ func TestAKeptVolumeMicroVMIssuePodCarriesTheWriterTokenUnderRolesDir(t *testing
 	})
 }
 
-// Under a writer audience the controller's pod runs the launcher's roles-dir form for its one role,
-// laid out as an issue pod lays out each of its roles: the command names the roles directory and
-// the controller, and neither --token-file nor --private-dir; the controller's own volumes are
-// mounted under its directory of RolesDir, the launcher token and gh files read-only; the role
-// homes volume, an emptyDir on the node's disk, at RoleHomesDir; the writer token read-only at
-// SessionWriterDir alone; the broker's and the exchange's tokens at their shared paths; and what
-// belongs under the home under HomeMountsDir. Nothing is mounted at the fixed paths the single-role
-// form mounts the controller's own volumes at, which role-init binds the controller's own back at.
 func TestTheControllersPodRunsTheRolesDirFormUnderAWriterAudience(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -333,14 +292,6 @@ func TestTheControllersPodRunsTheRolesDirFormUnderAWriterAudience(t *testing.T) 
 	}
 }
 
-// Under a writer audience the controller's pod runs the roles-dir form in the project's sandbox, as
-// the single-role form does (INFRA-4567). In a microVM whose block names the metadata endpoint,
-// its launcher is told --microvm and the endpoint's pool and identity provider, and the endpoint's
-// token is mounted read-only once, in the controller's container, at WorkloadIdentityDir: the
-// workload-identity directory under the --roles-dir it is told, where the roles-dir form's launcher
-// reads the token (the launcher's servedMetadata), and under RolesDir, which no role's namespace
-// shows. A gVisor controller pod in that form carries none of them, whether the project names no
-// sandbox or names gVisor beside a microvm block that names the endpoint.
 func TestTheControllersRolesDirPodIsToldItsMicroVMAndMountsTheMetadataTokenUnderRolesDir(t *testing.T) {
 	t.Parallel()
 	writer := func(o *Options) { o.SessionStore = cloudSQLWriterStore }
@@ -388,10 +339,6 @@ func TestTheControllersRolesDirPodIsToldItsMicroVMAndMountsTheMetadataTokenUnder
 	}
 }
 
-// The goldens pin every byte of the two Sandboxes a writer audience changes: an issue pod, which
-// gains the writer token and its launcher the audience, and the controller's pod, which runs the
-// roles-dir form. Each is sent in fields the CRD declares. The controller goldens without the
-// writer audience are TestManifestGoldens', unchanged by it.
 func TestTheSessionWriterGoldens(t *testing.T) {
 	t.Parallel()
 	r := storeRuntime(t, cloudSQLWriterStore)
@@ -407,12 +354,6 @@ func TestTheSessionWriterGoldens(t *testing.T) {
 	}
 }
 
-// The writer audience is part of the session store a pod carries for its life: its launcher was
-// told it once, at the pod's creation, and impersonates the service account with that audience's
-// token for the pod's life. So a pod built without one under a store that names one, one built with
-// one under a store that names none, and one built with another have each moved, an issue pod and
-// the controller's pod alike, whatever the layout the controller's was built in; and a pod built
-// under the very store a daemon reads has not.
 func TestAWriterAudienceAddedDroppedOrChangedMovesThePodsSessionStore(t *testing.T) {
 	t.Parallel()
 	impersonating := storeRuntime(t, cloudSQLImpersonatingStore)
@@ -450,13 +391,6 @@ func TestAWriterAudienceAddedDroppedOrChangedMovesThePodsSessionStore(t *testing
 	}
 }
 
-// A daemon restarted on the configuration that built the controller's pod keeps that pod, in
-// either of its layouts: the single-role form without a writer audience and the roles-dir form
-// with one. Nothing the restarted daemon reads of the stored pod reads as moved — its session
-// store, its shape, the secrets broker's enrollment, or the controller's own overlay, whose
-// operator mount sits under the home, which the roles-dir form mounts under HomeMountsDir — so its
-// launch starts the controller in the pod it finds, enrolled and told its overlay, rather than
-// replacing a pod its own configuration built and no round covers.
 func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuiltInEitherLayout(t *testing.T) {
 	t.Parallel()
 	const overlay = podHome + "/operator-roles/controller.yml"
@@ -513,9 +447,6 @@ func TestADaemonKeepsTheControllersPodItsOwnConfigurationBuiltInEitherLayout(t *
 	}
 }
 
-// An operator's volume may not take the session writer token's name, whether or not the session
-// database names a writer audience: a pod of the deployment would carry two volumes of that name
-// the day it does.
 func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 	t.Parallel()
 	pod := Pod{Volumes: []corev1.Volume{{Name: "session-writer-token", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}}
@@ -529,13 +460,6 @@ func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 	}
 }
 
-// A start names apart from its argv (AgentExecutable) the executable of the one process the
-// launcher admits to its session socket: for Oh My Pi the first word of the agent's own argv, the
-// executable the shim's child runs once any start wrapper has exec'd it — the image's Oh My Pi by
-// default, the operator's own where Options.Agent names one — whether the start runs the agent
-// itself or wraps it in the setup command's `/bin/sh -c … legion-start`, whose first word is no
-// agent's. A Claude Code start, always wrapped, names its bridge's `legion`, wrapped by a setup
-// command or not.
 func TestAStartNamesTheExecutableOfItsSessionProcess(t *testing.T) {
 	t.Parallel()
 	setup := []string{"make", "setup"}
@@ -583,9 +507,6 @@ func TestAStartNamesTheExecutableOfItsSessionProcess(t *testing.T) {
 	}
 }
 
-// The image probe proxies no session, so its pod carries no session writer token under a store
-// that names a writer audience: it is the very probe of the same store without one, whose golden
-// pins it (TestProbeManifestGoldenAndSchema).
 func TestTheImageProbeCarriesNoSessionWriterToken(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC)
@@ -598,9 +519,6 @@ func TestTheImageProbeCarriesNoSessionWriterToken(t *testing.T) {
 	}
 }
 
-// The boot census passes the controller's pod in its roles-dir layout as it passes the single-role
-// one: it holds a Sandbox to the one container its labels name and the claim templates its kind
-// owns, which the two layouts share.
 func TestTheBootCensusPassesTheControllersRolesDirPod(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) { o.SessionStore = cloudSQLWriterStore }))

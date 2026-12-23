@@ -214,6 +214,133 @@ test.each([
   }
 });
 
+const commentCases = (
+  [
+    ["issue page", "", "main"],
+    ["artifact margin", "/artifacts/notes-md", "desktop"],
+    ["Spec margin", "/spec", "desktop"],
+    ["phone Review sheet", "/artifacts/notes-md", "review"],
+    ["phone Thread dialog", "/artifacts/notes-md", "thread"],
+  ] as const
+).flatMap(
+  ([surface, suffix, place]) =>
+    [
+      [surface, "response-first", suffix, place],
+      [surface, "live-first", suffix, place],
+    ] as const
+);
+
+test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suffix, place) => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOnTimingMarks();
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  const originalURL = location.href;
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const margin = document.createElement("aside");
+  margin.dataset.marginSheet = "";
+  margin.style.position = "fixed";
+  margin.style.overflowY = "auto";
+  const phone = place === "review" || place === "thread";
+  margin.getBoundingClientRect = () => new DOMRect(0, phone ? 200 : 0, 100, 100);
+  document.body.append(main, margin);
+  const dialog = document.createElement("section");
+  dialog.setAttribute("role", "dialog");
+  dialog.style.position = "fixed";
+  const scroller = document.createElement("div");
+  scroller.style.overflowY = "auto";
+  scroller.getBoundingClientRect = () => new DOMRect(0, 50, 100, 100);
+  if (place === "thread") {
+    dialog.append(scroller);
+    margin.append(dialog);
+  }
+  const surface = place === "thread" ? scroller : place === "main" ? main : margin;
+  const top = place === "review" ? 225 : 75;
+  const button = document.createElement("button");
+  surface.append(button);
+  const draw = (id: string, at = top) => {
+    const row = document.createElement("p");
+    row.dataset.issueCommentResult = id;
+    row.getBoundingClientRect = () => new DOMRect(0, at, 20, 20);
+    surface.append(row);
+    return row;
+  };
+  const frames = async () => {
+    for (let frame = 0; frame < 4; frame++) await nextFrame();
+  };
+  const issueKey = "EXAMPLE-1";
+  const path = `/issues/${issueKey}${suffix}`;
+  const id = "00000000-0000-4000-8000-000000000021";
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey);
+    registerNamedWrite(
+      "comment",
+      beginNamedPress(
+        "dispatch.issue.comment",
+        { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+        issueKey
+      )
+    );
+    const answer = Promise.withResolvers<Response>();
+    const pending = createApiClient(() => answer.promise).createComment(
+      issueKey,
+      { body: "Fixture" },
+      { key: "comment" }
+    );
+    const response = Response.json(
+      { id },
+      { headers: { [DISPATCH_TIMING_ID_HEADER]: timingId }, status: 201 }
+    );
+    const liveFirst = order === "live-first";
+    if (!liveFirst) {
+      answer.resolve(response);
+      await pending;
+    }
+    draw("00000000-0000-4000-8000-000000000022");
+    await frames();
+    expect(mark).not.toHaveBeenCalled();
+    if (phone) {
+      const clipped = draw(id, 175);
+      await frames();
+      expect(mark).not.toHaveBeenCalled();
+      clipped.remove();
+    }
+    draw(id);
+    await frames();
+    if (liveFirst) {
+      expect(mark).not.toHaveBeenCalled();
+      answer.resolve(response);
+      await pending;
+      await frames();
+    }
+    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).toHaveBeenCalledWith(
+      "dispatch.issue.comment",
+      expect.objectContaining({
+        render_source: "frame_bound",
+        request_id: timingId,
+        request_route: "/api/v1/issues/{key}/comments",
+      })
+    );
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
+    margin.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
 test.each([
   ["left", "shared:reply", "shared:reply"],
   ["right", "shared:reply", "shared:reply"],

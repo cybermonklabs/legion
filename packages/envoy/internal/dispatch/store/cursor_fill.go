@@ -109,6 +109,11 @@ func (f *CursorFill) Done(ctx context.Context, s *Store) (bool, error) {
 // strictly after the trigger migrations committed, so every transaction that could have written a
 // source row without firing the triggers has ended and its rows are visible to the fill.
 func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
+	if size := s.CursorFillBatchSize; size > 0 && size < f.batchSize {
+		tuned := *f
+		tuned.batchSize = size
+		f = &tuned
+	}
 	return f.runWithPoll(ctx, s, clock.Real())
 }
 

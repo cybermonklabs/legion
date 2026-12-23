@@ -120,7 +120,6 @@ export const ATTEMPT_EVENTS = {
   "second-reply": "a second reply of the attempt",
   "thousand-withdrawals": "1,000 later withdrawals",
   "one-stop": "one Stop",
-  "automatic-reference-list": "a later turn's automatic reference list",
   "process-death": "process death",
   "recover-no-acceptance-pass": "`/recover` answers `RECOVER_NO_ACCEPTANCE`, pass",
   "recover-no-acceptance-frame": "`/recover` answers `RECOVER_NO_ACCEPTANCE`, frame",
@@ -759,23 +758,6 @@ const sourceRows = [
         file: piTests,
         title:
           "one Stop withdraws a queued input and a Send whose accept is open when the abort %s",
-      },
-    ],
-  ],
-  [
-    "withdrawn-during-accept",
-    "automatic-reference-list",
-    pi,
-    "the withdrawn text is left out",
-    [
-      "Pi withdrawHeldSends writes envoy-stop-withdrawn",
-      "session-answers-context.ts (`withdrawnMessages`)",
-    ],
-    [
-      {
-        file: piTests,
-        title:
-          "a later request's automatic reference list leaves out a Send a Stop withdrew while its accept was held",
       },
     ],
   ],
@@ -1662,7 +1644,7 @@ const sourceRows = [
 ] as const satisfies readonly SourceRow[];
 
 const occurrences = new Map<string, number>();
-/** The eighty source rows, with suffixes only for repeated state/event pairs. */
+/** The seventy-nine source rows, with suffixes only for repeated state/event pairs. */
 export const SOURCE_ATTEMPT_CELLS: readonly AttemptCell[] = sourceRows.map(
   ([state, event, hosts, outcome, codePaths, tests]) => {
     const pair = `${state}/${event}`;

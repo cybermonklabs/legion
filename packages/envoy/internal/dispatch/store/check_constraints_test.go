@@ -228,6 +228,8 @@ var checkKinds = map[string]checkClass{
 	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
 	// Database invariants are grouped by the reason they have no Go mirror.
+	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
+	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
@@ -770,6 +772,24 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 	for _, kind := range []checkKind{enumeration, predicate, unmirrored} {
 		t.Logf("%s: %d", kind, counts[kind])
 	}
+}
+
+func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	storetest.HoldCheckRows(t, db, "session_moves_check", []storetest.CheckRow{
+		{Name: "pending reservation", Values: map[string]any{"generation": nil, "consumed_at": nil}, Go: true},
+		{Name: "consumed reservation", Values: map[string]any{"generation": stamp, "consumed_at": stamp}, Go: true},
+		{Name: "generation without consume", Values: map[string]any{"generation": stamp, "consumed_at": nil}, Go: false},
+		{Name: "consume without generation", Values: map[string]any{"generation": nil, "consumed_at": stamp}, Go: false},
+	})
+	storetest.HoldCheckRows(t, db, "session_moves_generation_submicro_check", []storetest.CheckRow{
+		{Name: "below minimum", Values: map[string]any{"generation_submicro": int16(-1)}, Go: false},
+		{Name: "minimum", Values: map[string]any{"generation_submicro": int16(0)}, Go: true},
+		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
+		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
+	})
 }
 
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
