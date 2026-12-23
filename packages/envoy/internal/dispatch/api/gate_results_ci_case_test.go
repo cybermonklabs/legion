@@ -25,11 +25,8 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 	t.Parallel()
 	const actions, other = "15368", "5341240"
 	for _, row := range []struct {
-		name string
-		// runs are go-checks' runs at the head, the newest last, each of its own App.
-		runs []cistore.Check
-		// waits is whether c1 waits for the CI of the head alone; reduced is how the snapshot
-		// reduction carries go-checks to the gate.
+		name    string
+		runs    []cistore.Check
 		waits   bool
 		reduced string
 	}{

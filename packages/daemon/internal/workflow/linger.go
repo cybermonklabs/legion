@@ -25,6 +25,13 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 
 func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string) error {
 	e.logOnCommit(ctx, "workflow: issue left the workflow", "issue", issue.Key, "tree", issue.Tree, "status", status)
+	if claim.IsTreeRoot(issue.Key, issue.Tree) && status != "done" {
+		if err := e.store.EndTreeFlowRuns(ctx, tx, issue, e.now(), status); err != nil {
+			return err
+		}
+	} else if err := e.store.EndFlowRun(ctx, tx, issue, e.now(), status); err != nil {
+		return err
+	}
 	if err := e.endSlotBinding(ctx, tx, &issue); err != nil {
 		return err
 	}
@@ -499,7 +506,7 @@ func (e *Engine) snapshotRow(issue record.Issue, own *record.PullRequest, set []
 	return nil
 }
 
-func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest) (bool, error) {
+func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest, takingLinked bool) (bool, error) {
 	before := issue.Merge
 	if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, e.mergeOf(*issue, merge)); err != nil {
 		return false, err
@@ -509,6 +516,15 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return false, err
 	}
 	issue.Merge = fresh.Merge
+	if e.snapshotNames(*issue, merge.Repo, merge.Number) {
+		var takenLinked *record.PullRequest
+		if takingLinked && merge.Linked && merge.Task == "" {
+			takenLinked = &merge
+		}
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge, takenLinked); err != nil {
+			return false, err
+		}
+	}
 	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
 }
 
@@ -616,7 +632,7 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 			return judgedMerge{}, err
 		}
 		if merge != nil {
-			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge)
+			changed, err := e.keepMergeOfRun(ctx, tx, &issue, *merge, false)
 			if err != nil {
 				return judgedMerge{}, err
 			}
@@ -939,6 +955,9 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		return intake.Result{}, err
 	}
 	if err := e.closeLinger(ctx, issue.Tree); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {

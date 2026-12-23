@@ -24,11 +24,14 @@ const (
 	RenameTableOutbox              RenameTable = "outbox"
 	RenameTableReviewAssignments   RenameTable = "review_assignments"
 	RenameTableCloseComments       RenameTable = "close_comments"
+	RenameTableFlowRuns            RenameTable = "flow_runs"
+	RenameTableFlowObservations    RenameTable = "flow_merge_observations"
+	RenameTableFlowLegacyRepos     RenameTable = "flow_legacy_repos"
 )
 
 var RenameTables = []RenameTable{RenameTableIssues, RenameTablePullRequests, RenameTableClearedPullRequests, RenameTableProductionChecks,
 	RenameTableRepoNotes, RenameTableMergeSnapshot, RenameTablePullRequestLinks, RenameTableOutbox, RenameTableReviewAssignments,
-	RenameTableCloseComments}
+	RenameTableCloseComments, RenameTableFlowRuns, RenameTableFlowObservations, RenameTableFlowLegacyRepos}
 
 var renamedPayloadKinds = builtSQL("'" + strings.Join([]string{string(OutboxKindMergeQueueRead), string(OutboxKindMergeQueueRemoval),
 	string(OutboxKindConflictConfirm), string(OutboxKindMergeForward),
@@ -73,6 +76,13 @@ func RenameCandidates(ctx context.Context, tx pgx.Tx, project, from string, keys
 			where i.project = $1 and lower(a.repo) = lower($2) and ($3::text[] is null or a.issue = any($3))`},
 		{RenameTableCloseComments, `select c.issue, c.repo, ''::text from close_comments c join issues i on i.key = c.issue
 			where i.project = $1 and lower(c.repo) = lower($2) and ($3::text[] is null or c.issue = any($3))`},
+		{RenameTableFlowRuns, `select issue, ''::text, ''::text from flow_runs where project=$1
+			and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))
+			and ($3::text[] is null or issue=any($3))`},
+		{RenameTableFlowObservations, `select '', '', '' from flow_merge_observations
+			where project=$1 and repo=lower($2) and $3::text[] is null`},
+		{RenameTableFlowLegacyRepos, `select '', '', '' from flow_legacy_repos
+			where project=$1 and lower(repo)=lower($2) and $3::text[] is null`},
 	} {
 		rows, err := tx.Query(ctx, read.sql, project, from, keys)
 		if err != nil {
@@ -210,6 +220,10 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		{RenameTableOutbox, `update outbox set payload = jsonb_set(payload, '{repo}', to_jsonb($3::text))
 			where issue = $1 and kind in (` + string(renamedPayloadKinds) + `) and lower(payload->>'repo') = lower($2)`},
 		{RenameTableReviewAssignments, "update review_assignments set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
+		{RenameTableFlowRuns, `update flow_runs set
+			delivery_repo=case when lower(delivery_repo)=lower($2) then $3 else delivery_repo end,
+			delivery_pr_repo=case when lower(delivery_pr_repo)=lower($2) then $3 else delivery_pr_repo end
+			where issue=$1 and (lower(delivery_repo)=lower($2) or lower(delivery_pr_repo)=lower($2))`},
 	} {
 		tag, err := tx.Exec(ctx, write.sql, issue, from, to)
 		if err != nil {
@@ -222,5 +236,63 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 		return RenameWrite{}, err
 	}
 	written.Rows[RenameTableCloseComments] = moved
+	var project string
+	if err := tx.QueryRow(ctx, `select coalesce((select project from issues where key=$1),
+		(select project from flow_runs where issue=$1 limit 1), '')`, issue).Scan(&project); err != nil {
+		return RenameWrite{}, err
+	}
+	if err := renameFlowRepository(ctx, tx, project, from, to, written.Rows); err != nil {
+		return RenameWrite{}, err
+	}
 	return written, nil
+}
+
+// RenameFlowRepository moves project history that need not have a current issue.
+func RenameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string) (RenameWrite, error) {
+	written := RenameWrite{Rows: make(map[RenameTable]int)}
+	if _, err := tx.Exec(ctx, `insert into flow_repo_renames (project, old_repo, current_repo)
+		values ($1, lower($2), $3) on conflict (project, old_repo) do update
+		set current_repo = excluded.current_repo where flow_repo_renames.current_repo <> excluded.current_repo`, project, from, to); err != nil {
+		return RenameWrite{}, fmt.Errorf("record confirmed flow repository name for %s: %w", project, err)
+	}
+	err := renameFlowRepository(ctx, tx, project, from, to, written.Rows)
+	return written, err
+}
+
+func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to string, rows map[RenameTable]int) error {
+	tag, err := tx.Exec(ctx, `with moved as (
+			delete from flow_merge_observations o where o.project=$1 and o.repo=lower($2)
+			  and not exists (select 1 from issues i where i.project=o.project and i.key=o.issue
+			    and (lower(i.repo)=lower($2) or lower(i.github_repo)=lower($2)))
+			  and not exists (select 1 from pull_requests p where p.issue=o.issue and lower(p.repo)=lower($2))
+			returning project, number, issue, first_recorded_at)
+		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
+		select project, lower($3), number, issue, first_recorded_at from moved
+		on conflict (project, repo, number) do update set first_recorded_at =
+			least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at)`, project, from, to)
+	if err != nil {
+		return fmt.Errorf("rename flow merge observations of %s: %w", project, err)
+	}
+	rows[RenameTableFlowObservations] = int(tag.RowsAffected())
+	var legacy int
+	if err := tx.QueryRow(ctx, `with moved as (
+			delete from flow_legacy_repos where project=$1 and lower(repo)=lower($2)
+			  and not exists (select 1 from issues i where i.project=$1
+			    and (lower(i.repo)=lower($2) or lower(i.github_repo)=lower($2))) returning project),
+		kept as (
+			insert into flow_legacy_repos (project, repo) select distinct project, $3 from moved on conflict do nothing)
+		select count(*) from moved`, project, from, to).Scan(&legacy); err != nil {
+		return fmt.Errorf("rename legacy flow repositories of %s: %w", project, err)
+	}
+	rows[RenameTableFlowLegacyRepos] = legacy
+	if _, err := tx.Exec(ctx, `delete from flow_repo_renames a where a.project=$1 and a.old_repo=lower($2)
+		  and not exists (select 1 from issues i where i.project=a.project
+		    and (lower(i.repo)=a.old_repo or lower(i.github_repo)=a.old_repo))
+		  and not exists (select 1 from flow_runs r where r.project=a.project
+		    and (lower(r.delivery_repo)=a.old_repo or lower(r.delivery_pr_repo)=a.old_repo))
+		  and not exists (select 1 from flow_merge_observations o where o.project=a.project and o.repo=a.old_repo)
+		  and not exists (select 1 from flow_legacy_repos l where l.project=a.project and lower(l.repo)=a.old_repo)`, project, from); err != nil {
+		return fmt.Errorf("clear unused flow repository name for %s: %w", project, err)
+	}
+	return nil
 }
