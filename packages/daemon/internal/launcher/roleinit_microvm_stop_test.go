@@ -903,7 +903,15 @@ func (s *microVMStage) takeRoleA(roleInit int) heldRoleA {
 // startShim runs one generation of role over the stage's layout through role-init in microVM mode,
 // with argv its shim and env added to the stage's own environment.
 func (s *microVMStage) startShim(role string, generation uint64, argv, env []string) (*roleProcess, error) {
-	process, err := newRoleProcess(RoleInitConfig{RoleCover: s.cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
+	return s.startShimInPod(role, generation, argv, env, "")
+}
+
+// startShimInPod is startShim in a pod whose vwsd serves its admin socket in adminDir, "" in a
+// pod with no vwsd: the stage's cover with that directory (RoleCover.AdminDir).
+func (s *microVMStage) startShimInPod(role string, generation uint64, argv, env []string, adminDir string) (*roleProcess, error) {
+	cover := s.cover
+	cover.AdminDir = adminDir
+	process, err := newRoleProcess(RoleInitConfig{RoleCover: cover, Role: role, Generation: generation, MicroVM: true, Argv: argv},
 		append(os.Environ(), env...), os.Stdout, os.Stderr)
 	if err != nil {
 		return nil, err
