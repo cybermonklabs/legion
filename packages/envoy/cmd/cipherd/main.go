@@ -1474,7 +1474,8 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 	}
 	return &podperson.Persons{
 		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
-		Named: settingsNamed(cfg),
+		Named:                settingsNamed(cfg),
+		SandboxAttestedAfter: cfg.PersonPodAttestedAfter,
 		Cluster: &podperson.APIServer{
 			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
 			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
