@@ -113,6 +113,10 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	if err != nil {
 		t.Fatalf("get a distinct, valid write grant: %v", err)
 	}
+	writePlaceholder := writeGrant.airlock.Names[pilotWriteProfile].Value
+	if writePlaceholder == "" || writePlaceholder == writeGrant.airlock.ProxyPassword {
+		t.Fatal("the write grant must supply separate application and proxy credentials")
+	}
 	writeTransport := pilotFixtureTransport(t, writeGrant)
 	defer writeTransport.CloseIdleConnections()
 	directTransport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: upstream.Authority().Pool(), ServerName: "api.github.com"}}
@@ -122,7 +126,7 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		transport            http.RoundTripper
 	}{
 		{"explicit token", upstream.URL(), pilotDirectToken, directTransport},
-		{"separate Airlock grant", "https://api.github.com", writeGrant.airlock.ProxyPassword, writeTransport},
+		{"separate Airlock grant", "https://api.github.com", writePlaceholder, writeTransport},
 	} {
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, row.address+pilotWritePath, strings.NewReader(`{"state":"success","context":"pilot-control"}`))
 		if err != nil {
@@ -176,6 +180,10 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	readPlaceholder := readGrant.airlock.Names[pilotReadProfile].Value
+	if readPlaceholder == "" || readPlaceholder == readGrant.airlock.ProxyPassword {
+		t.Fatal("the read grant must supply separate application and proxy credentials")
+	}
 	readTransport := pilotFixtureTransport(t, readGrant)
 	defer readTransport.CloseIdleConnections()
 	for _, row := range []struct{ method, path string }{
@@ -186,7 +194,7 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r.Header.Set("Authorization", "Bearer "+readGrant.airlock.ProxyPassword)
+		r.Header.Set("Authorization", "Bearer "+readPlaceholder)
 		answer, err := (&http.Client{Transport: readTransport, Timeout: 5 * time.Second}).Do(r)
 		if err != nil {
 			t.Fatalf("broker refusal control did not reach the broker: %v", err)
@@ -213,12 +221,12 @@ func testGitHubSessionStockCLI(t *testing.T, gh string) {
 		resp.Body.Close()
 		return resp.StatusCode, resp.Header, runErr
 	}
-	for _, token := range []string{pilotDirectToken, writeGrant.airlock.ProxyPassword} {
+	for _, token := range []string{pilotDirectToken, writePlaceholder} {
 		if status, _, err := probe(token, http.MethodGet, pilotPath); status != http.StatusForbidden || err == nil {
 			t.Fatalf("wrong-token read: HTTP %d, want 403 and nonzero CLI exit (got %v)", status, err)
 		}
 	}
-	for _, token := range []string{"", pilotDirectToken, writeGrant.airlock.ProxyPassword} {
+	for _, token := range []string{"", pilotDirectToken, writePlaceholder} {
 		status, headers, err := probe(token, http.MethodPost, pilotWritePath)
 		if status != http.StatusMethodNotAllowed || headers.Get("Allow") != "GET, HEAD" || err == nil {
 			t.Fatalf("pilot write: HTTP %d, want local 405 with Allow: GET, HEAD and nonzero CLI exit (got %v)", status, err)
