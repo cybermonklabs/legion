@@ -17,36 +17,24 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 )
 
-// ReadsContent reports whether resolution reads the content of the file at path, so that a
-// skeleton must hold it: a .json file, as package.json and tsconfig.json are. Resolution reads only
-// whether any other file exists, so a skeleton holds it empty.
 func ReadsContent(path string) bool { return strings.HasSuffix(path, ".json") }
 
-// TreeFile is a file of a skeleton: its tree-relative slash path, and its content, nil for an
-// empty file.
 type TreeFile struct {
 	Path    string
 	Content []byte
 }
 
-// Tree is a skeleton of a tree written under its bridge's temporary directory, at a root no
-// earlier tree of the bridge had: neither TypeScript nor Bun in the bridge has read anything at
-// that path, so no cache of theirs holds an answer about another tree.
 type Tree struct {
 	bridge *Bridge
 	root   string
 }
 
-// Root is the absolute path of the tree's root, which a Query and a Place name. It is "" for a
-// tree that was moved or removed.
 func (t *Tree) Root() string { return t.root }
 
 func (b *Bridge) newRoot() string {
 	return filepath.Join(b.dir, "tree-"+strconv.FormatUint(b.trees.Add(1), 10))
 }
 
-// WriteTree writes files under a fresh root, creating each directory once. Each path must be a
-// clean tree-relative slash path (manifest.CheckPath), which a skeleton can hold under its root.
 func (b *Bridge) WriteTree(files []TreeFile) (*Tree, error) {
 	dirs := map[string]bool{}
 	for _, f := range files {
@@ -74,18 +62,6 @@ func (b *Bridge) WriteTree(files []TreeFile) (*Tree, error) {
 	return t, nil
 }
 
-// Move returns the tree with each path of moved, a map of old tree-relative slash paths to new
-// ones, renamed to its new path, and with each content of contents, by the old tree-relative
-// slash path of its file, at that file's path in the moved tree: its new path, or its own for a
-// file that does not move. It first renames the root to a fresh path, so that no cache in the
-// bridge holds an answer about the tree before the move; the receiver is no longer valid,
-// whatever Move returns. Every moved path leaves its old place before any takes its new one, so a
-// path may move to where another moved path stood; each directory the moves left empty is
-// removed, and the new paths' parents are created. A moved path whose new place a file holds is
-// left out, its content of contents with it, and that file stays: the carry takes it for the move
-// already made where the bytes agree, and refuses the tree as occupied-destination where they do
-// not. A moved path whose new place a directory holds, or lies under a file, is an error: the
-// carry refuses such a tree before it writes a skeleton. On an error, the tree is removed.
 func (t *Tree) Move(moved map[string]string, contents map[string][]byte) (*Tree, error) {
 	if t.root == "" {
 		return nil, errors.New("tsbridge: Move of a tree that was moved or removed")
@@ -184,7 +160,6 @@ func (t *Tree) removeEmptied(olds []string) error {
 	return nil
 }
 
-// Remove removes the tree. A nil tree is none, whose Remove removes nothing.
 func (t *Tree) Remove() error {
 	if t == nil || t.root == "" {
 		return nil

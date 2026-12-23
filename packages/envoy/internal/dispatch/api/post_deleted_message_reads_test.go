@@ -8,13 +8,6 @@ import (
 	"testing"
 )
 
-// Every read of one issue message, made while it stands and again after its author deletes it.
-// The message is targeted at a session, so the session's conversations list it; its author edited
-// it, so its history holds the body the edit replaced and every copy of it carries the edit's time
-// (R2); bob quotes its first block in one reply and answers it plainly in another, so a thread
-// carries a reply's quote of it and the reference graph an edge ending at it. Before the delete
-// each read gives the message's words; after it each gives none of them, and says the message is
-// deleted wherever its answer carries the message.
 func TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)

@@ -23,12 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// Boot's Dispatch read is a snapshot with no actor on it, and a session's own status write looks
-// exactly like a human's in it. Dispatch says how far each issue's event log has run, so an issue
-// whose log is ahead of the record is left to the stream, which carries the actor and applies the
-// same change with it. An issue the stream has nothing newer for — a summary genuinely ahead of
-// the record's own sequence, with the consumer caught up to it — applies immediately, including
-// through the engine when its own status changed.
 func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -63,12 +57,6 @@ func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 	assertSlots(t, pool, nil)
 }
 
-// Reconcile's boot read defers a record behind Dispatch's own log to the stream, holding it back
-// from promote's waiting line until the Dispatch consumer's own ack floor reaches the stream
-// position Reconcile measured at boot — not until any one matching event arrives, since the event
-// that put the record behind may be a comment or another type intake never turns into a fact at
-// all, and not while an unrelated fact runs in between. Only a synthetic DispatchConsumerPosition
-// fact whose ack floor has actually reached target releases it.
 func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -94,11 +82,6 @@ func TestReconcileHoldsARootUntilTheDispatchConsumerReachesTheStreamPosition(t *
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-EDGE", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The deferred set holds every key Reconcile placed in it back across any number of unrelated
-// facts — a non-Dispatch one, or another recorded tree's Dispatch event — since ordinary fact
-// processing is not what clears the held set; only a DispatchConsumerPosition fact whose ack floor
-// reaches Reconcile's own target does. Once it does, the next promote-triggering call admits the
-// deferred candidate.
 func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCatchesUp(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -152,13 +135,6 @@ func TestPromotionHoldsADeferredRootAcrossUnrelatedFactsUntilTheStreamPositionCa
 	}
 }
 
-// A restart whose Dispatch consumer is idle releases every root the same boot read would
-// otherwise defer immediately, in that same Reconcile call, rather than wait for an ack floor that
-// can never reach a target past the consumer's own last matching message: a fresh consumer with
-// nothing pending or unacknowledged has already delivered everything it owes.
-// B's record is genuinely behind Dispatch's own log on the restart's boot read (the second
-// listing shows a newer sequence than what the first boot recorded for it); with the consumer
-// idle, that must not hold B back once A's slot frees.
 func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -183,12 +159,6 @@ func TestReconcileReleasesImmediatelyWhenTheDispatchConsumerIsIdle(t *testing.T)
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-B", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A root Reconcile finds behind the stream, whose own summary already shows its label removed, is
-// held like any other behind record — the listing already knows the truth a live event might
-// never arrive to confirm. release must apply that listing's own snapshot before promote decides
-// anything, not merely clear the hold and promote on the record's own stale HandedOver: true, or a
-// root whose label was removed while the daemon was down would still be admitted once the
-// consumer catches up.
 func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmitted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -210,13 +180,6 @@ func TestReleaseAppliesTheHeldSummaryBeforePromotingSoAnUnlabeledRootIsNeverAdmi
 	assertWaiting(t, pool, nil)
 }
 
-// An unrecorded key the listing shows behind the stream is held whatever its listed status, not
-// only when it shows todo: a root that moved from todo to backlog while the daemon was down has no
-// record yet, and a stale todo event still in flight — a nak's redelivery, the outbox's own
-// publish backoff — must not create and admit it before the backlog event that actually explains
-// its current state ever arrives, if it arrives at all. Reconcile holds it on the listing's own
-// backlog summary; the stale replay, reaching Apply while held, decides nothing — only release,
-// from that summary, does.
 func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -245,13 +208,6 @@ func TestReconcileHoldsAnUnrecordedKeyBehindTheStreamWhateverItsListedStatus(t *
 	assertSlots(t, pool, nil)
 }
 
-// While a key is held, Apply dropped every event for it, including ones newer than the summary it
-// is held on — so an owner labeling the root after boot could never reach the record, and the
-// stale unlabeled listing snapshot applied at release was the last word forever. Only a replay at
-// or behind the held summary's own sequence is stale; a newer event is recorded normally — promote
-// still holds the candidate back until release, and applySummary leaves a record already past its
-// summary alone (see the daemon package's own test of the exact commit/commit-hook race this
-// depends on).
 func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -279,11 +235,6 @@ func TestALabelAddedWhileAKeyIsHeldReachesTheRecordAndIsAdmittedAfterRelease(t *
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-8", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A release whose own promote fails after it decided the consumer had caught up must leave the
-// hold intact: clearing pending before this call's transaction actually commits would say the hold
-// is resolved when nothing of it is durable, so a later, unrelated call would trust a release that
-// never happened. A failing store on the first attempt, a working one on the second, proves the
-// hold survives the failure and a later attempt still admits.
 func TestReleaseLeavesTheHoldIntactWhenItsOwnTransactionFails(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -330,12 +281,6 @@ func (f *failingSlotsStore) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot
 	return f.Store.Slots(ctx, tx)
 }
 
-// The held check at Apply's unrecorded branch used to run before the triage wake, so a labeled
-// triage root created while the daemon was down — held because Reconcile's boot listing now covers
-// every status — never woke the controller: its replayed issue.created (seq at or behind the held
-// summary) returned before the wake branch ever ran. The held check now gates only the todo
-// record-and-admit path below it; the triage wake runs on every observation of an unrecorded root,
-// held or not.
 func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -357,10 +302,6 @@ func TestATriageRootIsWokenEvenWhileItsKeyIsHeld(t *testing.T) {
 	}
 }
 
-// A newer event that creates no record for a held unrecorded key was lost — an event moving the
-// key out of todo, or taking its label off, records nothing, so release then applied the stale
-// boot summary as if that event had never arrived. The held summary now updates to match a newer
-// event even when the event itself creates no record.
 func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -388,13 +329,6 @@ func TestANewerEventThatCreatesNoRecordRefreshesTheHeldSummary(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A todo event newer than a held, unrecorded key's summary that records nothing because its
-// repository is unread (a person's edit of the issue's repository, applied before GitHub has
-// answered for the new one) is newer information all the same: release finds the held summary
-// older than that event in the copy of Dispatch's issues, which the event wrote first, and records
-// nothing from it. The issue waits for its new repository's recovery. Before, release admitted the
-// issue on the repository the held summary named, and the edit reached no record. The release says
-// so at Info, naming the issue, so a change that ever leaves such an issue with no trace shows.
 func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -430,20 +364,6 @@ func TestAHeldSummaryOlderThanAnAppliedEventRecordsNothingAtItsRelease(t *testin
 	}
 }
 
-// A root held back from a boot's admission pass keeps the place the line's own order gives it —
-// within its band of Dispatch's delivery rank, among the issues whose work came back, oldest
-// first, or among new starts in Dispatch's order if it never ran, as this one never did —
-// and nothing ranked behind it takes the slot it is waiting for: a hold says the daemon does not
-// yet know enough to decide that root, not that the root has lost its turn. Letting the next root
-// through would hand the cap's only slot to the lower-ranked one and leave the held root waiting
-// behind it for a slot that is no longer free, inverting the order Dispatch's own ranking sets —
-// and nothing later puts it back, since the root that took the slot keeps it while it stands in a
-// phase that keeps one and its tree runs, unless it gives it back for a wait on another issue
-// (record.KeepsSlot, blockers.waitsOf); accepting, retro and merging keep none.
-// Each hold a boot can place is exercised on its own — the one Reconcile places for the Dispatch
-// consumer to reach the stream position it measured, and the one the boot's catch-up places before
-// the pass — and then the two together, where release's own promote bypasses the consumer hold but
-// not the catch-up hold, so the slot stays free until both are gone.
 func TestAHeldRootKeepsItsPlaceAndNothingBehindItTakesTheSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

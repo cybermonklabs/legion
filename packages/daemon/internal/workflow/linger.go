@@ -414,12 +414,6 @@ func (e *Engine) leaveUnderOperator(ctx context.Context, tx pgx.Tx, root record.
 	return e.releaseParkedClaim(ctx, tx, root, status)
 }
 
-// LeaveUnslotted takes out of the workflow a root admission found in it with neither a slot nor a
-// place in the waiting line (admit's releaseUnslotted), as a status leaving todo takes a waiting root
-// out (leave, at the status the root stands at): its phase is done and its tree lingers, so nothing
-// starts for it, and a todo with the label re-admits it as a lingering root's does. That status is
-// the move, so no status write the daemon queued before it lands over it, as for any move out of
-// the workflow (dispatchIssue).
 func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issue) error {
 	if err := e.store.DropStatusWrites(ctx, tx, root.Key); err != nil {
 		return err
@@ -857,16 +851,6 @@ func (s TaskScope) awaitsMerge() bool {
 	return s.standsAt() == phase.Merging
 }
 
-// InWorkflow says whether an issue is in the workflow: its status is one the workflow runs in and
-// its phase short of done. One still admitted counts, since it will run — a root reopened inside
-// its linger (admit's readmit) stands in `admitted` with no role's phase until its gate opens its
-// task's first step, and is running again from the reopen. It is the production check's "runs
-// again" predicate (check.go) and the outbox's (checkLookHolds): a look of an issue that runs
-// again would resume the implementer and relaunch its Sandbox under the run, so none starts.
-//
-// The rule itself is pods.Standing.InWorkflow, which the pod gate reads with the issue's linger
-// (pods.InWorkflowNotLingering) and this reads without it: one statement, so a terminal phase
-// added to it moves admission, the linger, the production check and the release gate together.
 func InWorkflow(issue record.Issue) bool {
 	return issue.Standing().InWorkflow(record.OutOfWorkflow)
 }

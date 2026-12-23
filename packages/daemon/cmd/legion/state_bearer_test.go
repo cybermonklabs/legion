@@ -55,10 +55,6 @@ func writePrivate(t *testing.T, dir, name, contents string) string {
 	return path
 }
 
-// `legion state` presents the operator's bearer, which every state read needs
-// (contract entry 20261130025255): the file --operator-token-file names, else the operator_token_file of
-// the legion.yaml it reads the daemon's address from. A command that reads no legion.yaml and is
-// given no file presents none, and the daemon's refusal is what it prints.
 func TestStatePresentsTheOperatorBearer(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	server := bearerCheckingDaemon(t, "LEGION", stateReaderBearer)
@@ -101,11 +97,6 @@ func TestStatePresentsTheOperatorBearer(t *testing.T) {
 	}
 }
 
-// The bearer `legion state` presents is the operator_token_file of the legion.yaml it read the
-// daemon's address from, and of no other: given --config, that file's, though ./legion.yaml, the
-// file it reads without --config, names another daemon and another bearer; given none,
-// ./legion.yaml's. Each stand-in admits its own file's bearer alone, so a bearer read from the
-// other file is refused whichever daemon the address names.
 func TestStateReadsItsBearerFromTheLegionYAMLItReadsTheAddressFrom(t *testing.T) {
 	// Not parallel: it unsets an environment variable of the whole process; it changes the whole process's working directory.
 	t.Setenv("LEGION_DAEMON_URL", "")
@@ -135,10 +126,6 @@ func TestStateReadsItsBearerFromTheLegionYAMLItReadsTheAddressFrom(t *testing.T)
 	}
 }
 
-// Given both --config and --operator-token-file, `legion state` presents the flag's bearer, not the
-// operator_token_file of the legion.yaml (runState). The stand-in daemon admits only the flag's
-// bearer, and the legion.yaml names it with an operator_token_file holding another, so a command
-// that let the legion.yaml's file win would be refused 403.
 func TestTheOperatorTokenFileFlagWinsOverTheLegionYAMLs(t *testing.T) {
 	// Not parallel: it unsets an environment variable of the whole process; it changes the whole process's working directory.
 	t.Setenv("LEGION_DAEMON_URL", "")
@@ -162,12 +149,6 @@ func refusingDaemon(t *testing.T) *recordingDaemon {
 	}))
 }
 
-// A state read of `legion state` fails closed (runState). A legion.yaml whose operator_token_file
-// cannot be read stops the command before any request, rather than reading with no bearer. A
-// daemon found through LEGION_DAEMON_URL or --port is read with no bearer, though ./legion.yaml
-// names one: that file did not name the daemon. A refused --operator-token-file (one its group can
-// read) stops the command before any request, rather than falling back to the legion.yaml's
-// bearer. No row prints a bearer.
 func TestAStateReadFailsClosed(t *testing.T) {
 	// Not parallel: it sets and unsets an environment variable of the whole process; it changes the whole process's working directory.
 	const configBearer, flagBearer = "bearer-of-the-legion-yaml-1c9e", "bearer-of-the-refused-flag-file-7d2a"

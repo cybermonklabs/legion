@@ -15,16 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A record of the architect's own tree parked at done takes the plan its architect gives before
-// the request that runs it again, and the first step of that run runs it. Such a record is what an
-// adoption leaves of each record it moves beneath a released member, and what a person's move to
-// the backlog leaves of a child. Its next todo, from release_children or rerun_child, runs it again
-// at a first step where a request for new work on it runs as today (record.RequestRunsToday), so
-// register_plan takes the plan at generation 0, where it waits for that step. Before, the plan was
-// refused PLAN_REFUSED, "started its work before Legion took plans", and the todo then started the
-// first step at once on an older plan or the default steps. The control is a record at done whose
-// pull request merged: its todo starts a next change, whose first step takes no earlier
-// generation's plan, so the plan keeps its refusal and nothing waits at generation 0.
 func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-802"

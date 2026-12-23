@@ -38,12 +38,6 @@ func gateRows(t *testing.T, pool *pgxpool.Pool, key string) int {
 	return rows
 }
 
-// close_root and register_gate are the tree root's architect's requests on its root: each route
-// judges the architect and reads the root before the fact lock (api's rootArchitectOf), and the
-// root can leave and be admitted again at its next generation before the fact applies. The fact
-// judges the generation its route read again (Engine.Apply): a close or a registration of the run
-// that is over is refused, unspent, and closes or registers nothing of the run that stands. Each
-// control is the same request with no re-admission between, and it acts.
 func TestARootArchitectsRequestIsJudgedOnTheRecordItsFactReads(t *testing.T) {
 	t.Parallel()
 	for _, request := range []struct {

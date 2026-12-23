@@ -33,20 +33,6 @@ var v2BrokerCalls = map[string][]brokerCall{
 	"DELETE /api/v2/me/signins/{id}":             {brokerRevokeSignInCall},
 }
 
-// TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers holds the calls the /api/v2 credential
-// handlers make of the secrets broker to the refusals the broker answers on its routes, as its
-// reference generator prints them from its source into brokerRefusalsFile (readBrokerReference):
-// each refusal the broker answers there is one the call declares, by the broker's code at the
-// broker's status - its 404 NOT_FOUND as the object the path names, and its refusals of
-// Dispatch's own call at the 502 (its token's) or 503 (its RATE_LIMITED, and its
-// ISSUER_UNAVAILABLE, the broker's own 503) of apicode's constants - and the call declares no
-// other. A code the broker adds, renames or moves to another status fails the generator's test
-// until brokerRefusalsFile is written again, and then fails this one until the call declares it
-// as the broker answers it. Each member a refusal's body carries there beside code and error is
-// one brokerRefusalV2 carries, so /api/v2 keeps it; answer_id, which the broker's answer
-// middleware adds to every 4xx refusal (internal/cipher/answer) rather than its route's writer,
-// is outside the reference and brokerRefusalV2 carries it too. Every /api/v2 route that relays to
-// the broker is listed in v2BrokerCalls.
 func TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	reference := readBrokerReference(t)
@@ -255,16 +241,6 @@ func brokerRouteOf(patterns []string, called string) bool {
 	})
 }
 
-// TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1 drives one refusal of the secrets broker
-// through an /api/v2 credential route, an arm of the state route's, and the /api/v1 route it
-// stands beside. /api/v2 answers it brokerRefusalV2: under the code the route's call declares for
-// the broker's status and code - the broker's own, for its 404 NOT_FOUND the object's - at that
-// code's status, which is the broker's but for its refusals of Dispatch's own token (502) and its
-// RATE_LIMITED (503, carrying the broker's Retry-After), a code the route's operation lists in
-// x-refusal-codes; with the broker's message, and the broker's answer_id and approve_url where its
-// refusal carries them, and no other member. A code, or a status, the call does not declare, and
-// an answer that names no code, are 502 AGENT_SECRETS_REFUSAL_UNDECLARED naming what the broker
-// answered. /api/v1 answers the broker's status and bytes, as it always did.
 func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 	t.Parallel()
 	broker := newRefusingBroker(t)
@@ -437,16 +413,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1(t *testing.T) {
 	}
 }
 
-// TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter: the broker answers 503
-// ISSUER_UNAVAILABLE, asking for a wait, when it could not check Dispatch's own account token
-// because the key set of that token's issuer could not be read, on every route a credential
-// handler calls. Each /api/v2 credential route, each arm of the
-// state route's among them, answers it as the broker did: 503 ISSUER_UNAVAILABLE with the broker's
-// message and its Retry-After, a wait past a minute included, so its caller asks again no sooner
-// than the broker asked, and lists the code at 503 in its x-refusal-codes. A call that did not
-// declare it would answer 502 AGENT_SECRETS_REFUSAL_UNDECLARED, which carries no Retry-After. The
-// stand-in replays the broker's own answer, captured from its server (unreadablekeysettest); a
-// 5xx carries no answer_id.
 func TestAV2CredentialRouteAnswersTheBrokersKeySetOutageWithItsRetryAfter(t *testing.T) {
 	t.Parallel()
 	outage := unreadablekeysettest.Read(t).JSONRoute.Asking("90")

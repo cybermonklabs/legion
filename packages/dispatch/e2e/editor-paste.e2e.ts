@@ -4,16 +4,8 @@ import { documentEditor, openIssue, openWithCaret, paste } from "./editor";
 import { engineTables, goReadBack } from "./read-back";
 import { type Browser, expect, type Page, test } from "./test";
 
-// What is left of the clipboard matrix: the rows no headless test can make. Every other row
-// asserted the markdown the server stored for the document the paste built, and runs in a
-// fraction of the time in packages/proof-editor/tests/paste-matrix.test.ts, which rebuilds that
-// document headless and compares its own serializer's spelling of it - each column's alignment
-// included - against that same stored markdown (INFRA-1415).
-
 const table = "| alpha one | beta two |\n| --- | --- |\n| gamma three | delta four |\n";
 
-/** Selects the cells from the one holding `from` to the one holding `to` by dragging across them,
- * as a person does. */
 async function selectCells(page: Page, from: string, to: string) {
   const editor = documentEditor(page);
   const first = editor.getByText(from);
@@ -31,7 +23,6 @@ async function selectCells(page: Page, from: string, to: string) {
   await page.mouse.up();
 }
 
-/** Opens the two-row table as alice and selects the cells from `from` to `to`. */
 async function openWithCellsSelected(browser: Browser, from: string, to: string) {
   const { alice, issue, page } = await openIssue(browser, "Cell selection paste", table);
   await expect(documentEditor(page)).toContainText(to);
@@ -39,7 +30,6 @@ async function openWithCellsSelected(browser: Browser, from: string, to: string)
   return { alice, issue, page };
 }
 
-/** The cells the editor draws, row by row, as the page shows them. */
 function drawnRows(page: Page) {
   return documentEditor(page)
     .locator("tr")
@@ -48,10 +38,6 @@ function drawnRows(page: Page) {
     );
 }
 
-// A copy of cells pasted onto a selection of every cell of the table reaches the server and is
-// there on the next visit: the clipboard event, the grid paste, the document socket, the stored
-// artifact and the reload, the one path that is not the editor's serializer alone. The same
-// clipboard's markdown is asserted headless; this row is the round trip.
 const copiedCells = "<table><tr><th>one</th><th>two</th></tr><tr><td>1</td><td>2</td></tr></table>";
 test("cells pasted onto a selection of cells are stored and read back after a reload", async ({
   browser,
@@ -79,8 +65,6 @@ test("cells pasted onto a selection of cells are stored and read back after a re
   }
 });
 
-/** A copied table whose first row has no cells (an empty `<tr>`), and one whose last row has
- *  none: the clipboards the rows below paste. */
 const emptyFirstRow = {
   html: "<table><tr></tr><tr><td>a</td><td>b</td></tr></table>",
   text: "a\tb",
@@ -90,11 +74,6 @@ const emptyLastRow = {
   text: "a\tb",
 };
 
-// A pasted table whose first or last row is empty keeps its table and its cells. With an empty first
-// row, prosemirror-tables' fixTables would fill the cell-less header row with body cells, which
-// Milkdown's header row can't hold, so ProseMirror would fit them as a new row and fixTables would
-// run again, forever, hanging the page. With an empty last row, preset-gfm's paste rule would count
-// the table's columns in that row, find none, and replace the table with an empty paragraph.
 const tableRows = (header: readonly string[], body: readonly string[], indent = "") =>
   [header, header.map(() => "---"), body]
     .map((cells) => `${indent}| ${cells.join(" | ")} |\n`)
@@ -104,10 +83,6 @@ for (const [row, clipboard, header, body] of [
   ["last", emptyLastRow, ["a", "b"], ["", ""]],
 ] as const) {
   const rows = tableRows(header, body);
-  // Both readers give back the stored bytes exactly, except in a tight list item: a paragraph after
-  // a table there is written after a blank line, so it does not read back as one more table row,
-  // and the blank line reads back as a spread item, the canonicalisation markdown has for it, in Go
-  // as in the engine (LEGION-290). There only the table's own rows are compared.
   for (const [context, spec, stored, indent, readsBackExactly] of [
     ["a paragraph", "Intro end.\n", `Intro\n\n${rows}\n&#32;end.\n`, "", true],
     [
@@ -154,11 +129,6 @@ for (const [row, clipboard, header, body] of [
   }
 }
 
-// A `|` after an even run of backslashes ends a table cell, and one after an odd run is the cell's
-// text, to Go as to the browser editor: `| a \\| b |` is the cells `a \` and `b`, and `| a \| b |`
-// the one cell `a | b`, which Go pads to the header's width with an empty cell, as the editor
-// shows it. Go stores a document written through the API as it reads it, so a Go that read the
-// even run as the cell's text would store, and the editor show, the one cell `a \| b` in its place.
 test("a pipe after two backslashes ends a table cell in Go as in the editor", async ({
   browser,
 }) => {

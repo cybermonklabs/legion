@@ -12,18 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A held task's late reports are refused whichever step they are of: in `implementer linter
-// checker` the linter and the checker both run as step, and the owner stops task a at step 3, the
-// checker's. The workflow core keeps no stopped state and reads a task the record holds stopped as
-// held (workflowcore's line.go), so the phase the issue stands in, held, is a phase no role works.
-//
-// (a) The checker's report of the run the stop ended is refused HANDOFF_NOT_CURRENT_PHASE, naming
-// the held phase, and moves nothing.
-//
-// (b) The linter's report of its step 2, a run that ended before the stop, is refused the same
-// way, though its run ended before the hold and its step runs as step too: the rule reads the
-// phase the issue stands in, not which step the stop ended. Each refusal moves nothing: the issue
-// stands held for its stopped task, with its task as it stood.
 func TestAHeldTasksLateReportsAreRefusedWhicheverStepTheyAreOf(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

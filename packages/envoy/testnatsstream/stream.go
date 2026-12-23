@@ -1,4 +1,3 @@
-// Package testnatsstream provisions Envoy's notification stream for tests.
 package testnatsstream
 
 import (
@@ -10,9 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Settings are the listener's stream settings and the environment its connection reads. Zero
-// fields leave the bus's defaults in place: one replica, no byte limit, the process environment
-// and the bus's own request wait.
 type Settings struct {
 	Replicas    int
 	MaxBytes    int64
@@ -24,14 +20,6 @@ type Settings struct {
 	RequestWait time.Duration
 }
 
-// Provision is the one body that makes the notification stream for a test. It stands in for the
-// provisioning step by making the same foreground owning connect a listener makes, reading back
-// the server's configuration and closing the client before returning. Close waits for the keeper
-// to end, so the fixture leaves no client to change the stream during the test.
-//
-// The fixture lives outside cmd/dispatch and internal/dispatch so neither tree writes a stream.
-// It is public so packages/daemon can call it through its module's replace: Go's
-// internal-package rule keeps that module from importing internal/bus/bustest.
 func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 	opts := make([]bus.ConnectOption, 0, 4)
 	if s.Replicas != 0 {

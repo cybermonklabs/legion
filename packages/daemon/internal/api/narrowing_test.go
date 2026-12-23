@@ -159,18 +159,6 @@ func wantNarrowings(t *testing.T, narrowings []narrowingLine, contract int, want
 }
 
 // If this test fails because it is brittle, delete it.
-// A narrowed answer is recorded as narrowed (dispatch://INFRA-3083, R12). The route serves a
-// caller below the contract that carries a field a body without it, which is how a plugin older
-// than the one that strips unknown keys goes on reading the state; the body itself may say
-// nothing of that, since a key added to a narrowed body is exactly what the narrowing exists to
-// prevent. So the daemon writes the narrowing to its own log — one line naming the caller, the
-// contract that caller's pod records, the contract the daemon declares and what was dropped —
-// and the body carries those same two numbers for a caller at or above the contract that added
-// the mark and for no caller below it.
-//
-// The rows read the answer and the log of that same call, which is what makes a narrowing with
-// no line fail here: a body with the keys gone and nothing anywhere saying so is the state this
-// requirement exists to end, where an absent fact and a withheld fact read alike.
 func TestANarrowedBodySaysSo(t *testing.T) {
 	t.Parallel()
 	t.Run("a caller below the contract is told nothing, and the log says what was taken", func(t *testing.T) {
@@ -551,18 +539,6 @@ func capabilityRowServed(t *testing.T, body []byte, name capabilities.Name) (map
 
 const cachesSource = string(capabilities.SourceCaches)
 
-// A caller whose reader is below cachesSourceContract reads a capability row's `source` with the
-// two words contract 25 gave it and refuses the whole state body for a third, so it is served the
-// repository-cache-room row with every other field of it — its status, its detail naming the
-// full cache, its config line — and without its `source`, and the daemon's log names what it
-// took; every row of another source keeps its own. The word is a value and no key, so the strip
-// follows the contract the caller states, else its pod's lowest (fieldArrivals.heldBack): a
-// plugin of shapedAnswersContract or later states its contract, and an older one is placed by its
-// pod. A caller at the contract is served `source: "caches"`, and so is every caller nothing
-// narrows: a pod whose claims all state their own contract, one the daemon places in no pod, the
-// operator's `legion state`, and every pane of a daemon that places no caller in a pod, which is
-// the tmux runtime. The row is never taken out, and the state the source answered keeps the word
-// for the next caller.
 func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 	t.Parallel()
 	const dropped = "the source of every capability row of a source this caller does not admit"

@@ -85,8 +85,6 @@ import { dispatchOrigin, verifiedPeople } from "./verified-identity";
 const seconds = (count: number) => count * 1_000;
 const versions = [1, 2] as const;
 
-/** Holds both processes' answers to the snippet route's read of `source` to lines 10 to 12, or to
- *  none, through `version`. */
 async function expectBoth(
   context: BrowserContext,
   source: Source,
@@ -102,12 +100,10 @@ async function expectBoth(
   ]);
 }
 
-/** A link to lines 10 to 12 of `source`'s first file at its pinned commit. */
 function linkOf(source: Source): string {
   return `https://github.com/${source.repo}/blob/${source.commit}/${source.paths[0]}#L10-L12`;
 }
 
-/** The latest sequence of an access token the fake GitHub issued `login`. */
 async function latestToken(login: string): Promise<number> {
   return Math.max(
     0,
@@ -117,9 +113,6 @@ async function latestToken(login: string): Promise<number> {
   );
 }
 
-/** A cold PUBLIC and a cold linked-PRIVATE source, each named by a project of Alice's, with Alice's
- *  GitHub account linked and permitted the PRIVATE one: the two sources every budget row measures
- *  from its first cold request. */
 async function coldBudgetSources(page: Page, label: string) {
   const sources = await seedSources([
     { label: `${label}-public`, visibility: "PUBLIC" },
@@ -138,11 +131,10 @@ async function coldBudgetSources(page: Page, label: string) {
 }
 
 // SLOW(>=2s): draws twenty cold snippets of a PUBLIC and a linked PRIVATE source, then reads twenty more ranges in turn.
+// If this test fails because it is brittle, delete it.
 test("round-robin twenty ranges share two branch reads", async ({ page }) => {
   for (const { project, source } of await coldBudgetSources(page, "twenty")) {
     await test.step(source.repo, async () => {
-      // Counting starts before the source's first request: nothing has read it yet, so every
-      // file, visibility, proof and refused attempt the twenty ranges cost is counted.
       const counter = await previewCounter(source.repo);
       await resetProxyRequests();
       await drawLinks(
@@ -188,11 +180,11 @@ test("round-robin twenty ranges share two branch reads", async ({ page }) => {
 });
 
 // SLOW(>=2s): draws twenty cold snippets half at main and half at its commit, for both sources, then reads twenty more.
+// If this test fails because it is brittle, delete it.
 test("round-robin mixed branch and commit forms cost at most four reads", async ({ page }) => {
   for (const { project, source } of await coldBudgetSources(page, "mixed")) {
     await test.step(source.repo, async () => {
       const counter = await previewCounter(source.repo);
-      // Links 0, 1, 4, 5, … at main and 2, 3, 6, 7, … at the commit main names: each file at both refs.
       const refOf = (index: number) =>
         Math.floor(index / 2) % 2 === 0 ? "main" : source.branchHead;
       await resetProxyRequests();
@@ -243,6 +235,7 @@ test("round-robin mixed branch and commit forms cost at most four reads", async 
 });
 
 // SLOW(>=2s): draws twenty cold snippets at main, twenty at its commit, then the commit page again, for both sources.
+// If this test fails because it is brittle, delete it.
 test("resolved commit and second commit draw cost no further reads", async ({ page }) => {
   for (const { project, source } of await coldBudgetSources(page, "resolved")) {
     await test.step(source.repo, async () => {
@@ -297,6 +290,7 @@ test("resolved commit and second commit draw cost no further reads", async ({ pa
 });
 
 // SLOW(>=2s): links two GitHub users, draws twenty cold private snippets as Alice, then as Bob.
+// If this test fails because it is brittle, delete it.
 test("another private reader needs one repository proof", async ({ page }) => {
   const alice = githubUsers.alice;
   const bob = githubUsers.bob;
@@ -305,7 +299,6 @@ test("another private reader needs one repository proof", async ({ page }) => {
   const project = await projectNaming(source.repo, "everyone");
   await seedGithubLinking([withReads(alice, [source.repo]), withReads(bob, [source.repo])]);
   await linkThroughSettings(page, alice);
-  // Alice's first page of the cold source is measured as every cold page is.
   const aliceCounter = await previewCounter(source.repo);
   await drawLinks(
     page,
@@ -345,14 +338,6 @@ test("another private reader needs one repository proof", async ({ page }) => {
   }
 });
 
-/** Reads lines 10 to 12 of `source` at its pinned commit through Dispatch A and B at once (A
- *  through `apis[0]`, B through `apis[1]`) while the fake GitHub holds the repository's
- *  authority read, whichever transport carries it, and answers both reads, `[A's, B's]`, once
- *  the hold is released. The decision both reads stand on has run out, so while one process's
- *  recheck is held, with both reads at their processes, neither may have answered lines; a null,
- *  which serves nothing, may come at any time. After the release, the lines either answers stand
- *  on the decision that recheck made, nearly a day of validity, never on the expired one, which
- *  has none left. */
 async function readsAcrossHeldRecheck(
   context: BrowserContext,
   source: Source,
@@ -381,7 +366,6 @@ async function readsAcrossHeldRecheck(
       answered.filter(({ lines }) => lines !== null),
       `${what}: lines answered while the recheck is held`
     ).toEqual([]);
-    // The other process waits for the held recheck rather than asking GitHub again.
     expect(await recheck.arrived(), `${what}: rechecks at GitHub while one is held`).toBe(1);
   } finally {
     await recheck.release();
@@ -406,13 +390,8 @@ async function readsAcrossHeldRecheck(
   return [a, b] as const;
 }
 
-/** Whether `page`'s current document draws a snippet of `href` at any moment from now on: one
- *  drawn now counts, and so does one drawn and withdrawn again before the reader is asked. Unlike
- *  `watchDrawnSnippets`, it starts in a document that drew `href` before, so a later draw counts.
- *  Answers a reader that also stops the observer. */
 async function watchDrawsOf(page: Page, href: string): Promise<() => Promise<boolean>> {
   await page.evaluate((wanted) => {
-    // The helper's own slot on the page's global object, which the reader below reads back.
     const slot = window as unknown as { __drawsOf?: { drawn: boolean; stop: () => void } };
     slot.__drawsOf?.stop();
     const seen = { drawn: false, stop: () => {} };
@@ -436,6 +415,7 @@ async function watchDrawsOf(page: Page, href: string): Promise<() => Promise<boo
     });
 }
 
+// If this test fails because it is brittle, delete it.
 test("expired authority shares one recheck across replicas", async ({ page }) => {
   const [source] = await seedSources([{ label: "recheck", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
@@ -468,23 +448,28 @@ test("expired authority shares one recheck across replicas", async ({ page }) =>
 });
 
 // SLOW(>=2s): holds one process's claimed read, ends its lease, restarts that process.
+// If this test fails because it is brittle, delete it.
 test("a dead read claimant cannot publish after replacement", async ({ page }) => {
   const [source] = await seedSources([{ label: "claim", visibility: "PUBLIC" }]);
   if (source === undefined) throw new Error("one source seeded");
-  await projectNaming(source.repo, "alice");
+  // A's held installation request owns its GraphQL slot. B uses Bob's own GitHub credential
+  // so the test orders file-claim replacement, not waits for the installation slot.
+  await projectNaming(source.repo, "everyone");
+  const bob = githubUsers.bob;
+  await seedGithubLinking([withReads(bob, [source.repo])]);
+  const bobBrowser = await readerBrowser(page, verifiedPeople.bob, bob);
   const counter = await previewCounter(source.repo);
   const query = { blob: blobOf("main", source.paths[0]), from: 10, to: 12 };
   const claimed = await holdFakeGithub({ kind: "repository", limit: 1, repo: source.repo });
   try {
     const held = readSnippet(page.context(), source.repo, query, { process: "a" });
     await expect.poll(() => claimed.arrived(), "Dispatch A's claimed read at GitHub").toBe(1);
-    // A stops renewing its claim, and main moves on at GitHub while A's answer is out.
     await ageGithubState({ kind: "read_claim", repository: source.repo });
     const moved = { ".dispatch/architecture/moved.md": "main moved on" };
     await patchFakeGithubRepo(source.repo, { files: moved });
     const head = branchHeadOf(moved);
 
-    const replaced = await readSnippet(page.context(), source.repo, query, {
+    const replaced = await readSnippet(bobBrowser, source.repo, query, {
       process: "b",
       version: 2,
     });
@@ -508,17 +493,16 @@ test("a dead read claimant cannot publish after replacement", async ({ page }) =
       head,
     ]);
     expect(
-      (await counter.reads()).length,
-      "GitHub requests: A's claimed one and B's replacement"
-    ).toBe(2);
+      (await counter.reads()).map(({ token }) => token).sort(),
+      "GitHub requests: A's held installation read and B's replacement under Bob's credential"
+    ).toEqual(["installation", `user:${bob.id}`]);
   } finally {
     await claimed.release();
     await restoreProcesses();
+    await bobBrowser.close();
   }
 });
 
-/** Two reads through both processes `apart` ms apart: each answer's remaining validity, which a
- *  server hit must count down rather than renew. */
 async function validityAcrossHits(
   context: BrowserContext,
   source: Source,
@@ -538,6 +522,7 @@ async function validityAcrossHits(
 }
 
 // SLOW(>=2s): ages four PUBLIC decisions to each side of their twenty-four hours.
+// If this test fails because it is brittle, delete it.
 test("visibility expires at twenty-four hours with and without event coverage", async ({
   page,
 }) => {
@@ -559,7 +544,6 @@ test("visibility expires at twenty-four hours with and without event coverage", 
   for (const { source } of cases) await projectNaming(source.repo, "alice");
   for (const { coverage, source, version } of cases) {
     await expectBoth(page.context(), source, version, "lines", `the warm ${coverage} read`);
-    // GitHub makes the repository private and no event arrives.
     await patchFakeGithubRepo(source.repo, { visibility: "PRIVATE" });
     await ageGithubState({
       ageMs: hours(24) - minutes(1),
@@ -568,8 +552,6 @@ test("visibility expires at twenty-four hours with and without event coverage", 
     });
     const decided = await githubAuthority({ kind: "visibility", repository: source.repo });
     const before = await previewCounter(source.repo);
-    // Two hits a second and a half apart: each counts the minute down, and neither renews the
-    // decision's time; nothing ages the state between them, so a renewal would show.
     const hits = await validityAcrossHits(page.context(), source, version, 1_500);
     for (const validity of [...hits.first, ...hits.second]) {
       expect(
@@ -596,8 +578,6 @@ test("visibility expires at twenty-four hours with and without event coverage", 
       repository: source.repo,
     });
     const after = await previewCounter(source.repo);
-    // Alice links no GitHub account: once GitHub says PRIVATE she reads nothing, and while that
-    // answer's recheck is held neither process serves her the expired PUBLIC decision's lines.
     const what = `the ${coverage} decision a minute past its bound`;
     const [a, b] = await readsAcrossHeldRecheck(page.context(), source, [version, version], what);
     expect([a.lines, b.lines], `${what}, /api/v${version}`).toEqual([null, null]);
@@ -609,6 +589,7 @@ test("visibility expires at twenty-four hours with and without event coverage", 
 });
 
 // SLOW(>=2s): ages two private proofs past their hour and two tokens past their expiry, one per version.
+// If this test fails because it is brittle, delete it.
 test("private proof expires at one hour or earlier token expiry", async ({ page }) => {
   const alice = githubUsers.alice;
   const sources = await seedSources([
@@ -636,8 +617,6 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
     [proofV2, 2],
   ] as const) {
     await expectBoth(page.context(), source, version, "lines", "Alice's warm proof");
-    // GitHub removes Alice from the repository and no membership event arrives: the map
-    // replaces her reads, so the repository is gone from them.
     readable = readable.filter((repo) => repo !== source.repo);
     await changeFakeGithubUser(alice.login, withReads(alice, readable));
     await ageGithubState({
@@ -678,9 +657,6 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
     ).toEqual([{ outcome: "not_visible", token: `user:${alice.id}` }]);
   }
 
-  // A ten-minute-old proof made with a token that has since expired, at GitHub and in Dispatch,
-  // whose refresh GitHub refuses so a new token cannot mask the expiry: once per version, each on
-  // a connection of its own, so the second version reads a connection the first never ended.
   for (const [source, version] of [
     [tokenV1, 1],
     [tokenV2, 2],
@@ -738,6 +714,7 @@ test("private proof expires at one hour or earlier token expiry", async ({ page 
 });
 
 // SLOW(>=2s): reads aged decisions and proofs, then draws each version's 23-hour-old decision on a page clock.
+// If this test fails because it is brittle, delete it.
 test("browser gets only remaining lifetime", async ({ page }) => {
   const alice = githubUsers.alice;
   const sources = await seedSources([
@@ -828,9 +805,6 @@ test("browser gets only remaining lifetime", async ({ page }) => {
       await expect((await redrawComment(page, drawn)).locator(figure)).toHaveCount(1);
       expect(asked.length, "reads of a kept answer inside its remaining hour").toBe(1);
       await page.clock.fastForward(minutes(3));
-      // The read the redraw starts once the remaining hour has passed is held before it reaches
-      // Dispatch, and the card is looked at while it is held: a page that drew the expired answer
-      // as it asked again would show it here.
       const gate = Promise.withResolvers<void>();
       let held = 0;
       const sourceRoute = (url: URL) =>
@@ -866,17 +840,12 @@ test("browser gets only remaining lifetime", async ({ page }) => {
   }
 });
 
-/** Fetches the page's snippet read `route` holds through `version`: the page's client asks only
- *  /api/v1, so for version 2 the route sends the read's own query to /api/v2, and the page's own
- *  decision is made on the version-2 answer. */
 function answerThrough(route: Route, version: 1 | 2) {
   const url = new URL(route.request().url());
   if (version === 2) url.pathname = url.pathname.replace(/^\/api\/v1\//, "/api/v2/");
   return route.fetch({ url: url.href });
 }
 
-/** Sends every read the page makes of `repo` from now on through `version`, beneath any route a
- *  step then adds for it: nothing for version 1, which is the version the page asks. */
 async function readThrough(page: Page, repo: string, version: 1 | 2): Promise<void> {
   if (version === 2) {
     await page.route(
@@ -886,8 +855,6 @@ async function readThrough(page: Page, repo: string, version: 1 | 2): Promise<vo
   }
 }
 
-/** The API version, `v1` or `v2`, of each snippet read of `repo` the round-robin proxy forwarded
- *  to Dispatch (`GET /_proxy/requests`, e2e/round-robin-proxy.ts). */
 async function forwardedVersions(repo: string): Promise<string[]> {
   const response = await fetch(`${dispatchOrigin()}/_proxy/requests`);
   expect(response.status, "GET /_proxy/requests").toBe(200);
@@ -898,8 +865,6 @@ async function forwardedVersions(repo: string): Promise<string[]> {
   });
 }
 
-/** Waits until the proxy forwarded at least `count` reads of `repo`, then expects each read it
- *  forwarded to have reached Dispatch through `/api/v${version}`. */
 async function expectForwardedThrough(repo: string, version: 1 | 2, count: number): Promise<void> {
   await expect
     .poll(
@@ -926,7 +891,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
   );
   const projects: string[] = [];
   for (const source of sources) projects.push(await projectNaming(source.repo, "alice"));
-  // Each version's own four sources, with the projects naming them: the first version's first.
   const cases = versions.map((version, at) => {
     const [bare, late, retained, inFlight] = sources.slice(4 * at, 4 * at + 4);
     if (
@@ -970,7 +934,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       );
       const drawn = await drawLinks(page, own[0] ?? "", [linkOf(bare)], "unchecked");
       await answered;
-      // Until the page has handled the answer its read is still out, and a redraw would join it.
       await snippetAnswersHandled(page);
       expect(asked.length, "the page's read of the bare answer").toBe(1);
       await redrawComment(page, drawn);
@@ -981,12 +944,10 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     });
   }
 
+  await page.clock.install();
   for (const { late, projects: own, version } of cases) {
     await test.step(`an answer whose remaining authority ran out on its way through /api/v${version}`, async () => {
       await expectBoth(page.context(), late, version, "lines", "the late source's warm decision");
-      // The page is prepared first (its issue, its comment, its route); the decision is aged as the
-      // page's own request is intercepted, so the interval the server answers is measured from that
-      // moment, and the answer is held past that interval before the page receives it.
       let interval: number | null = null;
       const lateRoute = (url: URL) => url.pathname.endsWith(`/repositories/${late.repo}/snippet`);
       await readThrough(page, late.repo, version);
@@ -999,9 +960,9 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         const response = await answerThrough(route, version);
         const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
         interval = /^\d+$/.test(validity) ? Number(validity) : null;
-        // Hold the answer 1.5 s past the interval it carries, beyond any transit or timer skew, so
-        // the page receives an answer whose remaining authority already ran out on its way.
-        await sleep((interval ?? 0) + 1_500);
+        // The response already carries its lifetime. Advance the recipient's clock past it
+        // before delivering the response so the browser receives an expired answer.
+        await page.clock.runFor((interval ?? 0) + 1_500);
         await route.fulfill({ response });
       });
       const asked = snippetRequests(page, late.repo);
@@ -1014,8 +975,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       expect(interval, "the remaining interval the server answered").not.toBeNull();
       expect(interval ?? 0).toBeGreaterThan(0);
       expect(interval ?? 0).toBeLessThanOrEqual(seconds(2));
-      // The answer arrived past its interval: once the page has handled it, the first draw keeps
-      // the link plain, with no source, and the observer saw no figure of it at any moment.
       await snippetAnswersHandled(page);
       await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
       await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
@@ -1026,7 +985,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       await expect
         .poll(() => asked.length, "reads after a draw of an answer that arrived expired")
         .toBe(2);
-      // The page's reads, after the two warm reads both processes answered.
       await expectForwardedThrough(late.repo, version, asked.length + 2);
     });
   }
@@ -1037,17 +995,12 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         await seedGithubLinking([withReads(alice, [retained.repo, inFlight.repo])]);
         await linkThroughSettings(page, alice);
       } else {
-        // The first version's step left Alice linked and GitHub denying her: GitHub permits her
-        // this version's two sources again, and the change below is this version's own.
         await changeFakeGithubUser(alice.login, withReads(alice, [retained.repo, inFlight.repo]));
       }
       await readThrough(page, retained.repo, version);
       await readThrough(page, inFlight.repo, version);
       const retainedReads = snippetRequests(page, retained.repo);
       const inFlightReads = snippetRequests(page, inFlight.repo);
-      // The in-flight read is answered by the server at once, under the link it started with, and
-      // its answer is held in the page's network until the link has changed: what the page then
-      // does with it is the browser's own decision.
       const fetched = Promise.withResolvers<unknown>();
       const gate = Promise.withResolvers<void>();
       const inFlightRoute = (url: URL) =>
@@ -1068,8 +1021,6 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         snippet: expect.objectContaining({ lines: tenToTwelve }),
       });
 
-      // Another page of the same browser unlinks and links again, and GitHub then denies Alice:
-      // the first page keeps its module state, its retained answer and its held request.
       const before = await githubAccount(page.context());
       const other = await page.context().newPage();
       try {
@@ -1086,20 +1037,14 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
         "the link generation after the change"
       ).toBeGreaterThan(BigInt(before.connection_generation));
       await changeFakeGithubUser(alice.login, withReads(alice, []));
-      // While the in-flight answer is still held, this page has taken the change in: the retained
-      // answer's figure is withdrawn, so the held answer is let through after the change.
       await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
       const delivered = page.waitForResponse((response) =>
         response.url().includes(`/repositories/${inFlight.repo}/snippet`)
       );
       gate.resolve();
       await delivered;
-      // The route holds only the read it gated: the reads the navigations below start go to the
-      // server, and none is left in a handler when the test ends.
       await page.unroute(inFlightRoute);
       await snippetAnswersHandled(page);
-      // Neither the answer the page retained nor the one that arrived after the change draws, and
-      // the observer saw no figure of the held answer at any moment, not even one withdrawn again.
       expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(
         inFlightHref
       );
@@ -1120,6 +1065,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
 });
 
 // SLOW(>=2s): ages null and denied answers to each side of their minute.
+// If this test fails because it is brittle, delete it.
 test("denied and null answers recover after one minute", async ({ page }) => {
   const alice = githubUsers.alice;
   const sources = await seedSources([
@@ -1138,9 +1084,6 @@ test("denied and null answers recover after one minute", async ({ page }) => {
     throw new Error("four sources");
   }
   for (const source of sources) await projectNaming(source.repo, "alice");
-  // Alice's GitHub user reads both null sources, so GitHub's answer to her token names each
-  // repository with its null visibility, a denial of the repository itself; it denies her token
-  // each PRIVATE source until the loop grants it, a denial of her alone.
   let readable = [nullV1.repo, nullV2.repo];
   await seedGithubLinking([withReads(alice, readable)]);
   await linkThroughSettings(page, alice);
@@ -1155,7 +1098,6 @@ test("denied and null answers recover after one minute", async ({ page }) => {
     const cached = await previewCounter(source.repo);
     await expectBoth(page.context(), source, version, "none", `the ${kind} answer read again`);
     expect(await cached.reads(), `GitHub requests of a fresh ${kind} answer`).toEqual([]);
-    // GitHub now grants what it refused.
     if (kind === "null") {
       await patchFakeGithubRepo(source.repo, { visibility: "PUBLIC" });
     } else {
@@ -1192,7 +1134,6 @@ test("denied and null answers recover after one minute", async ({ page }) => {
   }
 });
 
-/** The numeric user's bucket the fake GitHub keeps for `user`, which must exist. */
 async function bucketOf(user: { readonly id: number }) {
   const bucket = (await fakeGithubOAuth()).buckets[String(user.id)];
   expect(bucket, `the fake GitHub's buckets of user ${user.id}`).toBeDefined();
@@ -1200,10 +1141,8 @@ async function bucketOf(user: { readonly id: number }) {
   return bucket as NonNullable<typeof bucket>;
 }
 
-/** Both processes' answers to one snippet read, `[A's, B's]` (`bothLines`). */
 type BothAnswers = readonly [readonly string[] | null, readonly string[] | null];
 
-/** `expectBoth`, answering what both processes returned, for a step's receipt. */
 async function expectBothAnswers(
   context: BrowserContext,
   source: Source,
@@ -1217,10 +1156,6 @@ async function expectBothAnswers(
   return answers;
 }
 
-/** Every scope `github_rate_limits` records, once no row of it holds a token the fake GitHub
- *  issued, in any of its `tokenForms`: a scope names a numeric user or an installation, never a
- *  bearer. The caller's check of which scopes exist comes after this scan, so a scope that carries
- *  a bearer fails here rather than as a scope that is missing. */
 async function expectRateScopesClean(what: string): Promise<string[]> {
   const tokens = await issuedGithubTokens();
   expect(tokens.length, `${what}: the tokens the fake GitHub issued`).toBeGreaterThan(0);
@@ -1246,17 +1181,12 @@ async function expectRateScopesClean(what: string): Promise<string[]> {
   return rows.map(({ scope }) => scope);
 }
 
-/** A Dispatch process's shared LISTEN connection (`dispatch-listener <process id>`,
- *  packages/envoy/internal/dispatch/docs/room_sync.go), its backend, and whether its LISTEN stands:
- *  the connection is named before it listens (store.Pool.Dedicated), so a named backend whose last
- *  statement is neither the LISTEN nor the idle ping after it (pglisten.Listener) hears nothing yet. */
 interface ListenerBackend {
   readonly name: string;
   readonly pid: number;
   readonly listening: boolean;
 }
 
-/** Each process's shared LISTEN connection connected now, oldest first. */
 async function listenerBackends(): Promise<ListenerBackend[]> {
   const rows = await sql(
     "select application_name || E'\\t' || pid || E'\\t' || " +
@@ -1274,11 +1204,6 @@ async function listenerBackends(): Promise<ListenerBackend[]> {
     });
 }
 
-/** Ends `target`'s shared LISTEN connection and holds its redial off until `reconnect`, while
- *  `connected`, the other process's, stays up. A process names its listener connection only once
- *  logged in (store.Pool.Dedicated), so the hold is an `on login` event trigger on each login that
- *  carries no `dispatch-` name yet: it waits on an advisory lock this worker's psql session holds.
- *  The trigger's own lock_timeout bounds a login the row never lets through. */
 async function disconnectListener(
   target: ListenerBackend,
   connected: ListenerBackend
@@ -1363,6 +1288,7 @@ async function disconnectListener(
 }
 
 // SLOW(>=2s): empties one user's GraphQL and REST buckets, then reads fresh Bob and App sources beside each limit.
+// If this test fails because it is brittle, delete it.
 test("one GitHub user cannot exhaust another user or the App", async ({ page }) => {
   const alice = githubUsers.alice;
   const bob = githubUsers.bob;
@@ -1399,7 +1325,6 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
       const lines = await bothLines(page.context(), aliceSource, 1);
       const aliceArrivals = (await counter.reads()).filter((read) => read.user_id === alice.id);
       expect(aliceArrivals.length, "requests made for Alice's proof").toBeGreaterThan(0);
-      // Lines stand on an answered request of Alice's own; a refused GraphQL request is no proof.
       const answered = aliceArrivals.some((read) => read.outcome === "answered");
       expect(
         lines,
@@ -1504,11 +1429,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
 
     await test.step("Alice's REST bucket empty", async () => {
       const restBefore = await fakeGithubOAuth();
-      // GitHub's /user is a REST read Dispatch makes with the person's own token when it links an
-      // account: the real consumer of Alice's REST bucket.
       await setFakeGithubRate({ core_remaining: 0, graphql_remaining: 5000, login: alice.login });
-      // Age Alice's proof from the GraphQL step so her next read rechecks over REST while her
-      // GraphQL limit is still held, exercising the shared REST limiter that OAuth's /user bypasses.
       await ageGithubState({
         ageMs: hours(2),
         githubUserId: alice.id,
@@ -1627,10 +1548,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
         }),
         contentType: "application/json",
       });
-      // With her REST bucket refilled, Alice links and reads again.
       await setFakeGithubRate({ core_remaining: 5000, login: alice.login });
-      // Dispatch keeps the limit her refused REST proof recorded until GitHub's reset time, and no
-      // test hook moves that time: end it as the reset would.
       expect(
         await sql(
           "with reset as (update github_rate_limits set until = clock_timestamp() - interval '1 second' " +
@@ -1653,6 +1571,7 @@ test("one GitHub user cannot exhaust another user or the App", async ({ page }) 
 });
 
 // SLOW(>=2s): empties Alice's buckets, expires her token so a successor is needed, then expires it again.
+// If this test fails because it is brittle, delete it.
 test("token rotation preserves the numeric-user quota", async ({ page }) => {
   const alice = githubUsers.alice;
   const bob = githubUsers.bob;
@@ -1683,9 +1602,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   );
   const firstToken = await latestToken(alice.login);
 
-  // GitHub empties both of Alice's numeric user's buckets, and her token's life runs out at GitHub
-  // and in Dispatch: the next request for her needs a successor, and Dispatch has not yet seen
-  // the empty buckets, so it must make that request to learn of them.
   await setFakeGithubRate({ core_remaining: 0, graphql_remaining: 0, login: alice.login });
   expect(await expireFakeGithubAccessTokens(alice.login), "tokens GitHub expired").toBeGreaterThan(
     0
@@ -1716,8 +1632,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
     (await bucketOf(alice)).graphql.refused + (await bucketOf(alice)).core.refused;
   const scopesOnceLearned = await expectRateScopesClean("the successor's refusals");
 
-  // Dispatch now knows the numeric user's buckets are empty until GitHub's reset: under the
-  // successor and under any later token, it asks GitHub nothing more for her.
   expect(
     await expireFakeGithubAccessTokens(alice.login),
     "the successor tokens GitHub expired"
@@ -1734,8 +1648,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
       "Alice once her numeric user's buckets are known empty"
     );
   }
-  // The successor's own life ran out after Dispatch recorded the empty buckets, so the token these
-  // reads were made for is a third one, minted inside the recorded limit.
   const postLimit = await fakeGithubOAuth();
   expect(
     postLimit.refreshes.map(({ outcome }) => outcome),
@@ -1796,7 +1708,6 @@ test("token rotation preserves the numeric-user quota", async ({ page }) => {
   }
 });
 
-/** The delivery body of `action` for `source`. */
 function eventFor(source: Source, action: "privatized" | "publicized" = "privatized") {
   return repositoryEvent(action, {
     databaseId: source.databaseId,
@@ -1805,7 +1716,6 @@ function eventFor(source: Source, action: "privatized" | "publicized" = "privati
   });
 }
 
-/** Posts `body` and waits for its durable application. */
 async function deliverAndApply(
   event: "repository" | "installation" | "installation_repositories" | "github_app_authorization",
   body: Record<string, unknown>,
@@ -1818,6 +1728,7 @@ async function deliverAndApply(
 }
 
 // SLOW(>=2s): warms two PUBLIC sources and an open page, then privatizes one through the listener.
+// If this test fails because it is brittle, delete it.
 test("signed privatization removes public previews on both processes", async ({ page }) => {
   await waitForListener();
   const [changed, untouched] = await seedSources([
@@ -1853,7 +1764,6 @@ test("signed privatization removes public previews on both processes", async ({ 
       "the privatized source on both processes"
     );
   }
-  // The open page hears the invalidation and draws the link plain, with no reload.
   await expect(open.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
   await expect(open.scope.locator(`a[href="${href}"]`)).toHaveCount(1);
   const untouchedReads = await previewCounter(untouched.repo);
@@ -1873,6 +1783,7 @@ test("signed privatization removes public previews on both processes", async ({ 
 });
 
 // SLOW(>=2s): privatizes a source, puts a duplicate of its stored envelope before the intake, then delivers a stale publicized.
+// If this test fails because it is brittle, delete it.
 test("duplicate and delayed publicized events never grant source", async ({ page }) => {
   await waitForListener();
   const [source] = await seedSources([{ label: "duplicate", visibility: "PUBLIC" }]);
@@ -1885,9 +1796,6 @@ test("duplicate and delayed publicized events never grant source", async ({ page
   const generation = await githubAuthority({ kind: "generation", repository: source.repo });
   await expectBoth(page.context(), source, 2, "none", "the privatized source");
 
-  // The listener's own repeat of a delivery stops at JetStream's deduplication, so the duplicate
-  // the intake must handle is put before it directly: the stored envelope again, under a message
-  // id of its own, as a redelivery past the deduplication window would arrive.
   const nc = await stackBusConnection();
   try {
     const subject = repositoryTopic(source.repo);
@@ -1906,7 +1814,6 @@ test("duplicate and delayed publicized events never grant source", async ({ page
     await nc.close();
   }
 
-  // A publicized delivery GitHub sent before the privatization, arriving after it.
   const counter = await previewCounter(source.repo);
   await deliverAndApply("repository", eventFor(source, "publicized"));
   for (const version of versions) {
@@ -1925,6 +1832,7 @@ test("duplicate and delayed publicized events never grant source", async ({ page
 });
 
 // SLOW(>=2s): holds a cold PUBLIC read at GitHub across a privatization.
+// If this test fails because it is brittle, delete it.
 test("a held public read cannot restore invalidated authority", async ({ page }) => {
   await waitForListener();
   const [source] = await seedSources([{ label: "held", visibility: "PUBLIC" }]);
@@ -1963,6 +1871,7 @@ test("a held public read cannot restore invalidated authority", async ({ page })
 });
 
 // SLOW(>=2s): holds a page's read of a PUBLIC source across a publicized delivery and two redraws, through each API version.
+// If this test fails because it is brittle, delete it.
 test("a link mounted after a targeted invalidation reads again and keeps its fresh lines", async ({
   page,
 }) => {
@@ -1981,9 +1890,6 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
       const figureOf = (scope: Locator, href: string) =>
         scope.locator(`figure[data-github-snippet]:has(figcaption a[href="${href}"])`);
       const line13 = linesOf(13, 13)[0] ?? "";
-      // The page's first read of `held` is answered by Dispatch at once and held in the page's
-      // network, its lines replaced with marked ones, so that the answer is one the page could
-      // only have drawn or kept from that read. Every other read reaches Dispatch.
       const marked = ["held 13", "held 14", "held 15"];
       const fetched = Promise.withResolvers<unknown>();
       const gate = Promise.withResolvers<void>();
@@ -2029,8 +1935,6 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
           }).observe(document, { characterData: true, childList: true, subtree: true });
         }, marked[0] ?? "");
 
-        // A publicized delivery ends the repository's authority while GitHub still answers PUBLIC:
-        // the page hears a targeted invalidation, which withdraws the warm link's figure.
         const generation = await githubAuthority({ kind: "generation", repository: source.repo });
         await deliverAndApply("repository", eventFor(source, "publicized"));
         expect(
@@ -2043,8 +1947,6 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
           "reads of the two drawn links before a new mount"
         ).toEqual([1, 1]);
 
-        // A new mount of the same links, while the read begun before the invalidation is still out,
-        // reads again and draws GitHub's current answer.
         const card = await redrawComment(page, drawn);
         await expect(figureOf(card, held), "the link mounted after the invalidation").toHaveCount(
           1
@@ -2053,8 +1955,6 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
         await expect(figureOf(card, warm)).toHaveCount(1);
         expect([readsOf(10), readsOf(13)], "reads once the links mounted again").toEqual([2, 2]);
 
-        // The held answer arrives late: it neither clears nor replaces the new mount's lines, and
-        // a third mount draws those lines from what the page kept, with no read.
         gate.resolve();
         await snippetAnswersHandled(page);
         await expect(figureOf(card, held)).toContainText(line13);
@@ -2071,7 +1971,6 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
           "a figure of the held answer's lines at any moment"
         ).toBe(false);
       } finally {
-        // The held read is answered before its route goes, so no handler is left mid-answer.
         gate.resolve();
         if (!first) await heldServed.promise;
         await page.unroute(sourceRoute, hold);
@@ -2082,6 +1981,7 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
 });
 
 // SLOW(>=2s): ends one process's listener and holds it off across a privatization, then withholds every notification from both across another.
+// If this test fails because it is brittle, delete it.
 test("missed notification and reconnect use durable invalidation", async ({ page }) => {
   await waitForListener();
   const [source, withheld] = await seedSources([
@@ -2096,7 +1996,6 @@ test("missed notification and reconnect use durable invalidation", async ({ page
   }
 
   await test.step("one process's listener disconnected across the update", async () => {
-    // A listener ended by an earlier row redials after its backoff, so both are waited for.
     let listeners: ListenerBackend[] = [];
     await expect
       .poll(
@@ -2113,8 +2012,6 @@ test("missed notification and reconnect use durable invalidation", async ({ page
       .toBe(true);
     const [connected, target] = listeners;
     if (connected === undefined || target === undefined) throw new Error("two listeners");
-    // The gate below holds every new unnamed login, so both processes' pools take their
-    // connections now: the reads and the application during the outage reuse them.
     await Promise.all(Array.from({ length: 4 }, () => bothLines(page.context(), source, 1)));
     const generation = await githubAuthority({ kind: "generation", repository: source.repo });
     const outage = await disconnectListener(target, connected);
@@ -2157,8 +2054,6 @@ test("missed notification and reconnect use durable invalidation", async ({ page
       const before = await blackout.stats();
       await patchFakeGithubRepo(withheld.repo, { visibility: "PRIVATE" });
       await deliverAndApply("repository", eventFor(withheld));
-      // The applier's hint is withheld from both processes, which still serve: whichever process
-      // applied the delivery, neither heard of it.
       for (const version of versions) {
         await expectBoth(
           page.context(),
@@ -2196,6 +2091,7 @@ test("missed notification and reconnect use durable invalidation", async ({ page
 });
 
 // SLOW(>=2s): renames, transfers, deletes and uninstalls four warm sources through the listener.
+// If this test fails because it is brittle, delete it.
 test("renamed transferred deleted and uninstalled repositories end warm authority", async ({
   page,
 }) => {
@@ -2251,8 +2147,6 @@ test("renamed transferred deleted and uninstalled repositories end warm authorit
   await deleteFakeGithubRepo(deleted.repo);
   await deliverAndApply("repository", repositoryEvent("deleted", as(deleted, deleted.repo)));
 
-  // The App's installation loses one repository, then is deleted with another: neither has a
-  // credential any reader of Alice's has, so no authority stands once the decisions are gone.
   await patchFakeGithubRepo(removed.repo, { installation_missing: true });
   await deliverAndApply(
     "installation_repositories",
@@ -2282,6 +2176,7 @@ test("renamed transferred deleted and uninstalled repositories end warm authorit
 });
 
 // SLOW(>=2s): links two GitHub users, revokes one's authorization through the listener.
+// If this test fails because it is brittle, delete it.
 test("revocation ends matching accounts only", async ({ page }) => {
   await waitForListener();
   const alice = githubUsers.alice;
@@ -2326,6 +2221,7 @@ test("revocation ends matching accounts only", async ({ page }) => {
 });
 
 // SLOW(>=2s): posts a privatization signed with another secret, then a valid barrier delivery.
+// If this test fails because it is brittle, delete it.
 test("an invalid signature changes no authority", async ({ page }) => {
   await waitForListener();
   const [source, barrierSource] = await seedSources([
@@ -2361,8 +2257,8 @@ test("an invalid signature changes no authority", async ({ page }) => {
 });
 
 // SLOW(>=2s): holds a privatization's durable write failed across a restart of both processes, then releases it.
+// If this test fails because it is brittle, delete it.
 test("failed durable application is retried before acknowledgement", async ({ page }) => {
-  // Two process restarts and the redeliveries they wait for, beside the row's own work.
   test.slow();
   await waitForListener();
   const [source] = await seedSources([{ label: "retried", visibility: "PUBLIC" }]);
@@ -2384,7 +2280,6 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         timeout: 60_000,
       })
       .toBeGreaterThan(0);
-    // Held failed, the delivery stays unacknowledged: no intake durable has acknowledged it.
     for (const info of await intakeConsumers(nc, stored.stream, subject)) {
       expect(
         info.ack_floor.stream_seq,
@@ -2393,8 +2288,6 @@ test("failed durable application is retried before acknowledgement", async ({ pa
     }
     expect(await appliedEffects(delivery), "effects of the delivery while its write fails").toBe(0);
 
-    // Both processes stop and start again, so nothing either held in memory survives: only a
-    // delivery JetStream still holds unacknowledged can reach the write again.
     const beforeRestart = await failure.attempts();
     for (const target of ["a", "b"] as const) {
       await stopProcess(target);

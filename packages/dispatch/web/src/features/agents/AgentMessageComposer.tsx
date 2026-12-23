@@ -89,7 +89,6 @@ export function AgentMessageComposer({
     return held?.replyTo === null && held.owner.kind === "issue" ? held.owner.issueKey : "";
   });
   const issueKey = hostIssue?.key ?? ownIssueKey;
-  const sentJustNow = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   const form = useRef<HTMLDivElement>(null);
   const sentHere = useLeavingWatch();
@@ -170,15 +169,10 @@ export function AgentMessageComposer({
           listed={listed}
           mutationKey={sendKey}
           onCancelReply={onCancelReply}
-          onClose={() => {
-            if (sentJustNow.current) {
-              sentJustNow.current = false;
-              return;
-            }
-            onClose();
+          onClose={(byReader) => {
+            if (byReader) onClose();
           }}
           onSent={(answer) => {
-            sentJustNow.current = true;
             onCancelReply();
             if (!useDirectChannel) {
               void queryClient.invalidateQueries({
