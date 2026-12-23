@@ -217,12 +217,14 @@ const (
 	searchItemText       = 9
 )
 
-// storedSearchItems is every row of search_items, by its key.
+// storedSearchItems is every row of search_items, by its key, with the vector its row is read by
+// (SearchItemVector) in its search column: the empty search a chunked item's row holds is read as
+// the vector it stands for.
 func storedSearchItems(t *testing.T, store *Store) map[searchItemKey]searchItemRow {
 	t.Helper()
 	return searchItemRows(t, store, `
-		select kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, '', name, text, search::text
-		  from search_items`, func(kind, first, second string) string { return second })
+		select kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, '', name, text, `+SearchItemVector("s")+`::text
+		  from search_items s`, func(kind, first, second string) string { return second })
 }
 
 // expectedSearchItems is the row every searchable item should have, read from the live tables
@@ -857,7 +859,8 @@ func TestSearchTableQueuesOnlyMessagesOnAnIssue(t *testing.T) {
 }
 
 // The table reads each item's text as today's keyword vector of its kind reads it, and each
-// item's vector as the vector today's arm of its kind matches. For an issue, a comment, an ask
+// item's vector, as its row is read by (SearchItemVector), as the vector today's arm of its kind
+// matches. For an issue, a comment, an ask
 // with options and an answer, and a message, a row's vector is the item's own search column; a
 // document's is its document_search vector as it stands, and its text begins with its name and
 // slug, which are in its text and its name and not in its vector, as they are not in the vector
@@ -883,7 +886,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	drainSearchItems(t, store)
 
 	rows, err := store.Pool.Query(ctx, `
-		select s.kind, s.id, s.search = x.search
+		select s.kind, s.id, `+SearchItemVector("s")+` = x.search
 		  from search_items s
 		  join (select 'issue' as kind, key as id, coalesce(search, ''::tsvector) as search from issues
 		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
@@ -917,7 +920,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	for _, document := range []string{f.spec, f.projectDocument} {
 		var whole, named bool
 		if err := store.Pool.QueryRow(ctx, `
-			select s.search = d.search,
+			select `+SearchItemVector("s")+` = d.search,
 			       starts_with(s.text, search_text(a.name) || ' ' || search_text(a.slug) || E'\n')
 			  from search_items s
 			  join document_search d on d.artifact_id::text = s.id
@@ -954,7 +957,7 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 	var opening bool
 	if err := store.Pool.QueryRow(ctx,
-		`select search @@ to_tsquery('english', 'w000001') from search_items where kind = 'comment' and id = $1`, longComment).
+		`select `+SearchItemVector("s")+` @@ to_tsquery('english', 'w000001') from search_items s where kind = 'comment' and id = $1`, longComment).
 		Scan(&opening); err != nil || !opening {
 		t.Errorf("the long comment's vector holds w000001, the text's first word: %v, %v; want true", opening, err)
 	}

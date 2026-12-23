@@ -10,17 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// withoutCountLabel is count, a capped count of scope (the count statement, or the counted CTE of
-// a page statement that counts inside itself), with its test of its row's project label taken
-// out (searchBM25Label, searchBM25Counted), as the count was before it tested the label: the
-// control the count's label tests compare against. It fails t unless count tests the label once.
+// withoutCountLabel is count, a capped count of scope (the count statement, whose arms each test
+// it, or the counted CTE of a page statement that counts inside itself), with its test of its row's
+// project label taken out (searchBM25Label, searchBM25CountedBy), as the count was before it tested
+// the label: the control the count's label tests compare against. It fails t unless count tests
+// the label.
 func withoutCountLabel(t *testing.T, count string, scope searchProjectScope) string {
 	t.Helper()
 	label := searchBM25Label(scope) + " and "
-	if labels := strings.Count(count, label); labels != 1 {
-		t.Fatalf("the count tests the project label %d times, want once:\n%s", labels, count)
+	if labels := strings.Count(count, label); labels == 0 {
+		t.Fatalf("the count tests no project label:\n%s", count)
 	}
-	return strings.Replace(count, label, "", 1)
+	return strings.ReplaceAll(count, label, "")
 }
 
 // countLabelAnswer is the answer of the page statement a search of parameters runs, keyword or

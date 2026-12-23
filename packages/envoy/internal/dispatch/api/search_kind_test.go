@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // seedKindSearchCorpus seeds one issue of its own project whose five indexed kinds all match the
@@ -326,11 +327,13 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	}
 	// The set that leaves nothing out runs the statements with no kind filter at all: statements()
 	// builds every set the same way, and an empty exclusion writes none, so a search naming no kind
-	// runs text that filters no kind, in each of the three scopes and its bm25 read.
+	// runs text that filters no kind, in each of the three scopes and its bm25 read. The words
+	// function's arms, a literal of the narrow read (searchItemsWordsArms), name the item kinds whose
+	// states and owed rows they read by key (searchItemKinds), which filters no search's kinds.
 	fields := every.fields()
 	for _, text := range append(fields[:], searchStatementField{"bm25Read wide", every.bm25Read[searchBM25Wide]},
 		searchStatementField{"bm25Read narrow", every.bm25Read[searchBM25Narrow]}) {
-		if strings.Contains(text.text, "kind in (") {
+		if strings.Contains(strings.Replace(text.text, store.QuoteLiteral(searchItemsWordsArms), "", 1), "kind in (") {
 			t.Fatalf("every kind's %s carries a kind filter", text.name)
 		}
 	}

@@ -341,8 +341,9 @@ func (f documentSearchFixture) excludingStatements(t *testing.T) []documentSearc
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
 // read's answer to artifacts. So search's three statements are held to that instead
 // (requirePresentSearchReads): the bm25 read reaches search_items through an ordered scan of each
-// of its bm25 indexes, the capped count through search_items_search alone, and the statement reads
-// no search_items row but by key or word, and tests no tsquery against artifact_versions.
+// of its bm25 indexes, the capped count through the GINs of its row arms and its owners' keys alone,
+// and the statement reads no search_items row but by key or word, and tests no tsquery against
+// artifact_versions.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
 // production runs: the plain pair, and the pair whose kinds CTE filters the owners the check

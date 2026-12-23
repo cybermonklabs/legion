@@ -332,6 +332,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261223041226_search_items_chunk_owed": {
 			"search_items": {"ShareRowExclusiveLock"},
 		},
+		// The readers' functions write pg_proc alone.
+		"20261223061500_search_items_vector": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

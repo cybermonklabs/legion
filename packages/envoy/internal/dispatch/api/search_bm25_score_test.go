@@ -466,7 +466,7 @@ func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
 	return body, title
 }
 
-// Missing the GIN count index does not change how the wide read scores (searchBM25Wide): each
+// Missing the count's GIN indexes does not change how the wide read scores (searchBM25Wide): each
 // kind's body scan reads the index over every kind, its first searchBM25RescoreDepth candidates
 // take the score of the text that scan's own row holds and every other candidate the scan's score
 // (searchBM25BodyScan), so the read looks no body candidate's text up again by its ctid
@@ -478,7 +478,7 @@ func bm25ReadLists(read searchBM25Read, id string) (body, title bool) {
 func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXS")
-	dropSearchIndex(t, w.database, searchBM25CountIndex)
+	dropCountGINs(t, w.database)
 	ctx := context.Background()
 	missing, err := w.database.MissingSearchIndexes(ctx)
 	if err != nil {
@@ -498,7 +498,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 	}
 }
 
-// Missing the GIN count index does not change how the narrow read scores either
+// Missing the count's GIN indexes does not change how the narrow read scores either
 // (searchBM25Narrow): each kind's body scan reads its kind's own index, whose scores are on its
 // kind's statistics, so the read scores every candidate from its text on the index over every
 // kind, and every candidate once. Each of the fixture's candidates holds the word in its text, so
@@ -507,7 +507,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 func TestBM25NarrowReadScoresEveryTextWhileGINIndexIsMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXN")
-	dropSearchIndex(t, w.database, searchBM25CountIndex)
+	dropCountGINs(t, w.database)
 	ctx := context.Background()
 	missing, err := w.database.MissingSearchIndexes(ctx)
 	if err != nil {

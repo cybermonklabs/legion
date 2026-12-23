@@ -9,12 +9,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 )
 
-// A document's row holds every lexeme of its document_search vector (INFRA-7142's RT1, check
+// A document's row is read by every lexeme of its document_search vector (INFRA-7142's RT1, check
 // c-table-writes), also where that vector fits under Postgres's 1 MB limit only without the
 // document's name and slug beside it. Today's arm finds such a document by every word of its
 // latest version, since document_search holds the whole vector of that version's markdown; the
 // row must find it by the same words, so that search does not lose them when INFRA-5537 moves
-// the arm onto the table.
+// the arm onto the table. The row holds an empty search, and is read by its version's vector
+// (SearchItemVector).
 //
 // The markdown is the most distinct words whose vector fits under the limit on its own, so the
 // name's and the slug's lexemes take the vector of the two together past it. Both writers of the
@@ -76,8 +77,8 @@ func TestSearchTableKeepsADocumentsWholeVectorBesideItsName(t *testing.T) {
 		if err := store.Pool.QueryRow(ctx, `
 			select length(d.search),
 			       cardinality(array(select unnest(tsvector_to_array(d.search))
-			                         except select unnest(tsvector_to_array(s.search)))),
-			       length(s.search)
+			                         except select unnest(tsvector_to_array(`+SearchItemVector("s")+`)))),
+			       length(`+SearchItemVector("s")+`)
 			  from document_search d
 			  join search_items s on s.kind = 'document' and s.id = d.artifact_id::text
 			 where d.artifact_id = $1`, document).Scan(&whole, &missed, &row); err != nil {

@@ -118,7 +118,8 @@ type relatedStatements struct {
 }
 
 // newRelatedStatements is the four statements, whose comment, ask and message arms read
-// search_items through its post index where posts holds (relatedPostArms) and the live tables as
+// search_items through the small items' partial GIN and the posts' search chunks where posts holds
+// (searchItemPostHits) and the live tables as
 // search's arms read them otherwise, the keyword statement's tie step under bound.
 //
 // The keyword statement is the check's stage 1. Parameters: searchQueryBody's $1-$8, then $9 the
@@ -151,8 +152,8 @@ func newRelatedStatements(posts bool, bound relatedTieBound) relatedStatements {
 	return statements
 }
 
-// relatedOverPostIndex is the form a check runs once search_items is filled and its post index is
-// valid (relatedPostsIndexed), and relatedOverLiveTables the form it runs until then.
+// relatedOverPostIndex is the form a check runs once search_items is filled and the small items'
+// partial GIN serves (relatedPostsIndexed), and relatedOverLiveTables the form it runs until then.
 var (
 	relatedOverPostIndex  = newRelatedStatements(true, relatedTieLimit)
 	relatedOverLiveTables = newRelatedStatements(false, relatedTieLimit)
@@ -324,8 +325,9 @@ const (
 // effective vector issue_search_effective reads. An issue whose own vector is null ranks null, as
 // the head's does.
 //
-// Comments, asks and messages (where posts holds). Each lexeme is one probe of the post index
-// (store.SearchItemsPostSearchIndex) inside the project, shared by the three kinds. The matches'
+// Comments, asks and messages (where posts holds). Each lexeme is one probe of the small items'
+// partial GIN, one of the item chunk GIN, both inside the project, and the project's posts with an
+// owed row are tested on their vectors (searchItemPostHits). The matches'
 // live rows are read by one array of ids a kind (<kind>_live, relatedCommentsByID and its
 // siblings), and each match is joined to its live row and its owners, which decide its columns,
 // its project and the caller's access as search's arm does, before anything counts or bands it: a
@@ -335,7 +337,7 @@ const (
 // has read them already, and the rest by one array (post_artifacts). search_items holds what the
 // search items worker last wrote: a post written, edited or moved since its last drain is read as
 // it stood then until the worker drains it. The tied rows' vectors are read by one array of ids a
-// kind (<kind>_tied_rows).
+// kind (<kind>_tied_rows), each the vector its row is read by (store.SearchItemVector).
 //
 // q's status, author and date filters are no filter here: relatedQOpener binds all three empty.
 func relatedCoordination(depth, exclude string, posts bool, bound *relatedTieBound) string {
@@ -427,16 +429,14 @@ issue_coord as materialized (
      where `+searchOneProject.ofReadable("x.project_key"), exclude))
 	sql.WriteString(relatedBand("issue", depth, "", "issue_rows x", "x.updated_at"))
 	sql.WriteString(relatedTieStep("issue", `
-    join issues i on i.key = b.id left join issue_spec_search s on s.issue_key = b.id`,
-		"issue_search_effective(i.search, s.search)", "pg_column_size(i.search) + coalesce(pg_column_size(s.search), 0)", bound))
+    join issues i on i.key = b.id left join issue_spec_search sp on sp.issue_key = b.id`,
+		"issue_search_effective(i.search, sp.search)", "pg_column_size(i.search) + coalesce(pg_column_size(sp.search), 0)", bound))
 
 	if !posts {
 		return sql.String()
 	}
 	sql.WriteString(`post_hits as materialized (
-  select s.kind, s.id, w.ord, w.idf, (select q.tsq from q) @> w.tq as in_q
-    from term_weights w
-    join search_items s on s.search @@ w.tq and s.kind in ('comment', 'ask', 'message') and ` + searchOneProject.of("s.project_key") + `
+  ` + searchItemPostHits() + `
 ),
 post_coord as materialized (
   select h.kind, h.id, sum(h.idf order by h.ord) as coord
@@ -503,12 +503,12 @@ post_artifacts as materialized (
 			within = fmt.Sprintf(" order by b.band_pos limit %d", bound.rows)
 		}
 		sql.WriteString(fmt.Sprintf(`%[1]s_tied_rows as materialized (
-  select s.id, s.search from search_items s
+  select s.id, %[3]s as vector from search_items s
    where s.kind = '%[1]s' and s.id = any(array(select b.id from %[1]s_band b where b.tied%[2]s))
 ),
-`, kind, within))
+`, kind, within, store.SearchItemVector("s")))
 		sql.WriteString(relatedTieStep(kind, `
-    join `+kind+`_tied_rows s on s.id = b.id`, "s.search", "pg_column_size(s.search)", bound))
+    join `+kind+`_tied_rows s on s.id = b.id`, "s.vector", "pg_column_size(s.vector)", bound))
 	}
 	return sql.String()
 }

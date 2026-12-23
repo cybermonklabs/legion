@@ -137,7 +137,7 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
      and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
 	}
 	return filter + `
-     and ($` + strconv.Itoa(p.must) + ` = '' or s.search @@ $` + strconv.Itoa(p.must) + `::tsquery)
+     and ($` + strconv.Itoa(p.must) + ` = '' or ` + store.SearchItemVector("s") + ` @@ $` + strconv.Itoa(p.must) + `::tsquery)
      and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
 }
 
@@ -145,7 +145,9 @@ func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchB
 // projectless ask or comment. Missing and deleted items cannot consume a rank or count; a
 // document is deleted when its delete marked it (artifact_deletions), which keeps its rows.
 // Each correlated probe ends in OFFSET 0 to hold it to the item-key lookup instead
-// of letting the planner turn it into a whole-table hashed scan.
+// of letting the planner turn it into a whole-table hashed scan. A document the reading rule
+// reads (document_search_current) is one with a chunk state or a document_search row, each
+// probed by its key here: through the view's arms the planner may read every document's state.
 //
 // EXPLAIN (ANALYZE, BUFFERS) of the read and of the count, on a 701,617-row production-shaped copy
 // of which 301,928 rows match "spec", on PostgreSQL 18.6 with compression off and JIT off as the
@@ -170,8 +172,9 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
-	    join document_search_current d on d.artifact_id = a.id
 	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
+	      and (exists (select from search_chunk_state st where st.kind = 'document' and st.id = s.id)
+	        or exists (select from document_search d where d.artifact_id = a.id))
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)
 	  when 'comment' then exists (select from comments c
@@ -341,7 +344,7 @@ func searchBM25Reads(projects searchProjectScope, window searchWindow, kinds sea
 	filters, unkinded := searchBM25Filters(projects, kinds, p), searchBM25Filters(projects, 0, p)
 	label := searchBM25Label(projects)
 	numnode := `numnode(plainto_tsquery('english', $1)) > 0`
-	anyWord := label + ` and ` + numnode + ` and s.search @@ ` + searchBM25AnyWord("$1")
+	anyWord := label + ` and ` + numnode + ` and ` + store.SearchItemVector("s") + ` @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
 	slice := searchParam(p.viewer + 1)
 	if titles {
@@ -690,15 +693,15 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // as INFRA-6722 spec v17's R5 lets the keyword statistics do; they feed the gate and never the
 // answer (TestAnUnreadableMatchCountsTowardTheGateAndIsNeverAnswered).
 //
-// The words are read by searchConditionWordsFunction, whose own settings make the scan a bitmap scan
-// of the GIN index with an exact bitmap however many rows hold them
-// (TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem), and whose budget,
-// searchConditionWordsBudget, bounds the count's time.
+// The words are read by searchConditionWordsFunction over the arms of every row's form
+// (searchItemsWordsArms), whose own settings make each GIN read a bitmap scan with an exact bitmap
+// however many rows hold them (TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem),
+// and whose budget, searchConditionWordsBudget, bounds the count's time.
 func searchBM25ConditionCandidates(must string, limit int) string {
 	return fmt.Sprintf(`%[1]s as materialized (
-  select w.kind, w.item from public.%[2]s(%[4]s, %[5]d, %[6]s) w
+  select w.kind, w.item from public.%[2]s(%[7]s, %[4]s, %[5]d, %[6]s) w
    where %[3]s)`, searchBM25ConditionCandidatesName, searchConditionWordsFunction, searchBM25ConditionBounded(must),
-		searchBM25ConditionWordsQuery(must), limit+1, searchConditionWordsBudgetLiteral)
+		searchBM25ConditionWordsQuery(must), limit+1, searchConditionWordsBudgetLiteral, store.QuoteLiteral(searchItemsWordsArms))
 }
 
 // searchConditionWordsBudget is how long the words function counts a condition's words before it
@@ -722,22 +725,24 @@ func searchConditionWordsBudgetOf(budget time.Duration) string {
 }
 
 // searchConditionWordsFunction is the function that reads a condition's words: the kind and ctid
-// of the first rows of search_items that meet a tsquery, to a count (migration
-// 20261218151056_search_condition_words). PostgreSQL never inlines a function that sets a
-// setting, so it plans the function's statement on its own, under the function's settings, and
-// restores them when it returns (TestTheWordsFunctionsSettingsHoldForItsStatementAlone). Those
-// settings turn sequential scans off and bitmap scans on, against the read's, so the scan reads the
-// GIN index search_items_search; under the read's, a sequential scan and a bitmap scan each count
-// one disabled node, and the planner chose the sequential scan where many rows hold the words,
-// which tests each row's stored vector: 0.80 s to count 50,001 rows of a search on production on
-// 2026-12-18. And they hold work_mem at 16 MB, which keeps the bitmap exact: at the server's 4 MB
-// the bitmap of such a search went lossy, and its recheck tested the stored vectors anyway (0.72 s
-// for the same count), where at 16 MB the count took 86-109 ms. PostgreSQL 18 keeps a bitmap exact
-// while its estimate of 64 bytes a heap page fits work_mem, so 16 MB keeps about 262,000 pages
-// exact; search_items had 155,902 (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt).
-// The bitmap itself takes about 12 MiB at that size and about 36 MiB at most, and the function's
-// result about 4.7 MB at 100,001 rows (the Search page).
-const searchConditionWordsFunction = "search_condition_words"
+// of the first rows of search_items whose vector meets a tsquery, to a count, by the statement of
+// the arms it is given (migration 20261223061500_search_items_vector, which reads the arms of every
+// row's form, where 20261218151056_search_condition_words, which the release before calls, reads
+// search_items_search alone). PostgreSQL never inlines a function that sets a setting, so it plans
+// the function's statement on its own, under the function's settings, and restores them when it
+// returns (TestTheWordsFunctionsSettingsHoldForItsStatementAlone). Those settings turn sequential
+// scans off and bitmap scans on, against the read's, so each arm reads its GIN index; under the
+// read's, a sequential scan and a bitmap scan each count one disabled node, and the planner chose
+// the sequential scan where many rows hold the words, which tests each row's stored vector: 0.80 s
+// to count 50,001 rows of a search on production on 2026-12-18. And they hold work_mem at 16 MB,
+// which keeps the bitmap exact: at the server's 4 MB the bitmap of such a search went lossy, and
+// its recheck tested the stored vectors anyway (0.72 s for the same count), where at 16 MB the
+// count took 86-109 ms. PostgreSQL 18 keeps a bitmap exact while its estimate of 64 bytes a heap
+// page fits work_mem, so 16 MB keeps about 262,000 pages exact; search_items had 155,902
+// (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt). The bitmap itself takes about 12
+// MiB at that size and about 36 MiB at most, and the function's result about 4.7 MB at 100,001 rows
+// (the Search page).
+const searchConditionWordsFunction = "search_items_words"
 
 // searchBM25ConditionWordsQuery is the tsquery of the words of the query's condition, bound at
 // must, with each phrase's words joined by AND: `'a' <-> 'b'` and `'a' <2> 'b'` read as
@@ -1250,7 +1255,7 @@ func searchBM25CountOf(rows, filtered string) string {
 // with the matches rather than with the hits.
 func searchBM25Unmatched(p searchBM25Params) string {
 	must := searchParam(p.must)
-	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or ` + store.SearchItemVector("s") + ` @@ ` + must + `::tsquery)`
 	return `(select count(*) from (select f.kind, f.id from fused f
     where not exists (select from legs l where l.kind = f.kind and l.id = f.id and not l.own
                         and l.list in (` + store.QuoteLiteral(searchListKeyword) + `, ` + store.QuoteLiteral(searchListTitle) + `))
@@ -1310,41 +1315,60 @@ func searchBM25KeywordCount(projects searchProjectScope, kinds searchKinds, p se
 	return searchBM25CountOf("search_items s", keys+` and `+searchBM25Counted(projects, kinds, p))
 }
 
-// searchBM25Matches tests a search_items row s against the words a search of the present ranks by
-// (p.words), or, for a query whose words hold no lexeme, against the conditions it writes (p.must).
-func searchBM25Matches(p searchBM25Params) string {
+// searchBM25MatchQuery is the tsquery a search of the present counts its matches by: any of the
+// words it ranks by (p.words), or, for a query whose words hold no lexeme, the conditions it writes
+// (p.must); null, which matches nothing, for a query of neither. It reads no column, so an index of
+// a vector reads it as one value.
+func searchBM25MatchQuery(p searchBM25Params) string {
 	words, must := searchParam(p.words), searchParam(p.must)
-	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and s.search @@ ` + searchBM25AnyWord(words) + `
-          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '' and s.search @@ ` + must + `::tsquery)`
+	return `(case when numnode(plainto_tsquery('english', ` + words + `)) > 0 then ` + searchBM25AnyWord(words) + `
+          else nullif(` + must + `, '')::tsquery end)`
 }
 
-// searchBM25Counted keeps the search_items rows s every count of a statement of the present counts:
-// the row's own project label first (searchBM25Label), then the words (searchBM25Matches), then
-// searchBM25Filters. The GIN index answers the words, in every project, so a row of another project
-// that holds a word still reaches the count, and costs it one comparison rather than the owner
-// probes and the visibility test.
+// searchBM25Matches tests a search_items row s, read by its key, against searchBM25MatchQuery, on
+// the vector its row is read by (store.SearchItemVector).
+func searchBM25Matches(p searchBM25Params) string {
+	return store.SearchItemVector("s") + ` @@ ` + searchBM25MatchQuery(p)
+}
+
+// searchBM25Counted keeps the search_items rows s, read by their keys, that every count of a
+// statement of the present counts: searchBM25CountedBy with the match by key (searchBM25Matches).
+func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	return searchBM25CountedBy(projects, kinds, p, searchBM25Matches(p))
+}
+
+// searchBM25CountedBy keeps the search_items rows s that match by matched: the row's own project
+// label first (searchBM25Label), then matched, then searchBM25Filters. The count's GIN arms answer
+// the words in every project, so a row of another project that holds a word still reaches the
+// count, and costs it one comparison rather than the owner probes and the visibility test.
 //
 // The kinds are tested `(...) is true`, as the label is, so Postgres proves from them no partial
-// index's predicate: the post index (store.SearchItemsPostSearchIndex) holds the comments, asks and
-// messages alone, which no search of the present reads (Store.MissingSearchIndexes leaves it out),
-// and a count of only those kinds read it, beside the table's key for the kinds, rather than
-// search_items_search.
-func searchBM25Counted(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
-	counted := searchBM25Label(projects) + ` and ` + searchBM25Matches(p) + searchBM25Filters(projects, 0, p)
+// index's predicate: a count of some kinds reads the GIN arms the count of every kind reads
+// (searchItemArms), beside the table's key for the kinds.
+func searchBM25CountedBy(projects searchProjectScope, kinds searchKinds, p searchBM25Params, matched string) string {
+	return searchBM25Label(projects) + ` and ` + matched + searchBM25CountedAfter(projects, kinds, p)
+}
+
+// searchBM25CountedAfter is what searchBM25CountedBy tests of a row after its match: the filters,
+// then the kinds.
+func searchBM25CountedAfter(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	after := searchBM25Filters(projects, 0, p)
 	if test := searchBM25KindTest(kinds); test != "" {
-		counted += "\n     and (" + test + ") is true"
+		after += "\n     and (" + test + ") is true"
 	}
-	return counted
+	return after
 }
 
 // searchBM25CountSQL is the capped count of a search of the present, a statement of its own: the
-// search_items rows searchBM25Counted keeps, counted to one past searchTotalCap, so its answer says
-// whether the count stopped at the cap (searchBM25MatchCount). The statement texts number its
-// parameters as the read numbers its own (searchBM25ReadParams, searchStatements.build), and
-// countBM25 runs it, bound to the read's values (searchBM25CountArguments).
+// search_items rows whose vector matches searchBM25MatchQuery by the arms that read it through an
+// index (searchItemArms), each kept as searchBM25CountedBy keeps it with its arm's match, counted
+// to one past searchTotalCap across the arms, so its answer says whether the count stopped at the
+// cap (searchBM25MatchCount). The statement texts number its parameters as the read numbers its
+// own (searchBM25ReadParams, searchStatements.build), and countBM25 runs it, bound to the read's
+// values (searchBM25CountArguments).
 func searchBM25CountSQL(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
-	return `select count(*) from (select 1 from search_items s
-   where ` + searchBM25Counted(projects, kinds, p) + `
+	return `select count(*) from (` + searchItemArms("1", searchBM25MatchQuery(p), searchBM25Label(projects)+` and `,
+		searchBM25CountedAfter(projects, kinds, p)) + `
    limit ` + strconv.Itoa(searchTotalCap+1) + `) matched`
 }
 
@@ -1470,7 +1494,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from search_items s
                   where s.kind = k.kind and s.id = k.id
-                    and s.search @@ ` + must + `::tsquery)
+                    and ` + store.SearchItemVector("s") + ` @@ ` + must + `::tsquery)
 ),
 ` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
 }

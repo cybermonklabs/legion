@@ -958,9 +958,10 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 // weighed ts_rank_cd and the cosine onto one scale, so the order and the score of its rows are its
 // own and are not compared, and it counts at most searchTotalCap matches. What is held:
 //
-//   - every hit got answers is of a kind the search asks for, and matches the query: the item's
-//     search vector holds a lexeme of one of the words it ranks by, or, for a query of conditions
-//     alone, meets the conditions, and meets every condition the query writes (readSearchEngine);
+//   - every hit got answers is of a kind the search asks for, and matches the query: the vector the
+//     item's row is read by (store.SearchItemVector) holds a lexeme of one of the words it ranks by,
+//     or, for a query of conditions alone, meets the conditions, and meets every condition the query
+//     writes (readSearchEngine);
 //   - the total is main's, where main's is within the cap, and the cap where main's is past it: the
 //     same filters and kinds narrow the matches both count;
 //   - where both answers end on this page, the page holds main's hits, as a set.
@@ -984,9 +985,9 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 		 where not exists (
 		       select from search_items s
 		        where s.kind || '/' || s.id = x.item
-		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchBM25AnyWord("$2")+`
+		          and (numnode(plainto_tsquery('english', $2)) > 0 and `+store.SearchItemVector("s")+` @@ `+searchBM25AnyWord("$2")+`
 		               or numnode(plainto_tsquery('english', $2)) = 0 and $3 <> '')
-		          and ($3 = '' or s.search @@ $3::tsquery))`,
+		          and ($3 = '' or `+store.SearchItemVector("s")+` @@ $3::tsquery))`,
 		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
@@ -1150,15 +1151,17 @@ func searchItemsReads(tree searchPlanTree) []searchItemsRead {
 				}
 			}
 			read.Index = strings.Join(indexes, ", ")
-			// A bitmap that holds only rows search_items_search answered is a read through it,
-			// whatever other index it is ANDed with (the kinds' search_items_pkey). The heap
+			// A bitmap that holds only rows one GIN of search_items answered is a read through
+			// it, whatever other index it is ANDed with (the kinds' search_items_pkey). The heap
 			// scan's bitmap is its one child of a bitmap node; the others are the subplans of
 			// its filter.
 			for _, child := range tree.children[at] {
 				switch tree.nodes[child].Type {
 				case "Bitmap Index Scan", "BitmapAnd", "BitmapOr":
-					if throughSearchItemsSearch(tree, child) {
-						read.Index = searchItemsSearchIndex
+					for _, gin := range []string{searchItemsSearchIndex, store.SearchItemsSmallSearchIndex} {
+						if bitmapThrough(tree, child, gin) {
+							read.Index = gin
+						}
 					}
 				}
 			}
@@ -1168,15 +1171,15 @@ func searchItemsReads(tree searchPlanTree) []searchItemsRead {
 	return reads
 }
 
-// throughSearchItemsSearch says whether the bitmap at position at of tree holds only rows
-// searchItemsSearchIndex answered: a Bitmap Index Scan of it does, a BitmapAnd does where any of
-// its inputs does, and a BitmapOr where every one of its inputs does.
-func throughSearchItemsSearch(tree searchPlanTree, at int) bool {
+// bitmapThrough says whether the bitmap at position at of tree holds only rows index answered: a
+// Bitmap Index Scan of it does, a BitmapAnd does where any of its inputs does, and a BitmapOr where
+// every one of its inputs does.
+func bitmapThrough(tree searchPlanTree, at int, index string) bool {
 	inputs := tree.children[at]
-	through := func(input int) bool { return throughSearchItemsSearch(tree, input) }
+	through := func(input int) bool { return bitmapThrough(tree, input, index) }
 	switch tree.nodes[at].Type {
 	case "Bitmap Index Scan":
-		return tree.nodes[at].Index == searchItemsSearchIndex
+		return tree.nodes[at].Index == index
 	case "BitmapAnd":
 		return slices.ContainsFunc(inputs, through)
 	case "BitmapOr":
@@ -1334,8 +1337,8 @@ func countPlan(t testing.TB, ctx context.Context, database *store.Store, paramet
 // requirePresentSearchReads holds a search of the present for parameters to its reads of
 // search_items: its bm25 read, explained under settings on the path the search takes, to an ordered
 // scan of each bm25 index it ranks by on that path (requireBM25ReadThroughItsIndexes); its capped
-// count, explained under settings (countPlan), to reading the table through search_items_search
-// alone; and plan, its page statement's, to tests of the fused hits it holds
+// count, explained under settings (countPlan), to its arms' reads (requireCountReadsTheGINIndex);
+// and plan, its page statement's, to tests of the fused hits it holds
 // (requireSearchItemsReadByKeyOrWord). name says which search the plans are of, in a failure.
 func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchParameters,
 	plan json.RawMessage, settings ...string) {
@@ -1349,18 +1352,27 @@ func requirePresentSearchReads(t testing.TB, ctx context.Context, database *stor
 }
 
 // requireCountReadsTheGINIndex holds tree, the plan of a search's count statement (countPlan), to
-// reading search_items, and through search_items_search alone.
+// reading search_items through each GIN of a row's form, search_items_search and the small items'
+// partial GIN, both planned and each run only in its form (searchItemArms), and otherwise only by
+// a matched owner's kind and id through search_items_pkey (searchItemByKey): never whole.
 func requireCountReadsTheGINIndex(t testing.TB, name string, tree searchPlanTree) {
 	t.Helper()
-	reads := searchItemsReads(tree)
-	if len(reads) == 0 {
-		t.Errorf("%s's count reads search_items nowhere, so it counts no match:\n%s", name, explaintest.Outline(t, tree.plan))
-	}
-	for _, read := range reads {
-		if read.Index != searchItemsSearchIndex {
-			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s:\n%s",
-				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, explaintest.Outline(t, tree.plan))
+	through := map[string]int{}
+	for _, read := range searchItemsReads(tree) {
+		keyed := read.Index == "search_items_pkey" &&
+			(read.Type == "Index Scan" || read.Type == "Index Only Scan") &&
+			strings.Contains(read.IndexCond, "kind =") && strings.Contains(read.IndexCond, "id =")
+		switch {
+		case read.Index == searchItemsSearchIndex || read.Index == store.SearchItemsSmallSearchIndex:
+			through[read.Index]++
+		case !keyed:
+			t.Errorf("%s's count reads search_items by a %s of %q under %q, want it read through %s or %s, or by a matched owner's key:\n%s",
+				name, read.Type, read.Index, read.IndexCond, searchItemsSearchIndex, store.SearchItemsSmallSearchIndex, explaintest.Outline(t, tree.plan))
 		}
+	}
+	if through[searchItemsSearchIndex] == 0 || through[store.SearchItemsSmallSearchIndex] == 0 {
+		t.Errorf("%s's count reads search_items through %v, want each of %s and %s:\n%s",
+			name, through, searchItemsSearchIndex, store.SearchItemsSmallSearchIndex, explaintest.Outline(t, tree.plan))
 	}
 }
 

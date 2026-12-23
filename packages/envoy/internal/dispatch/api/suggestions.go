@@ -926,11 +926,11 @@ func (s *server) relatedStatementsNow(ctx context.Context) (relatedStatements, e
 
 // relatedPostsIndexed is whether the check reads its comment, ask and message arms from
 // search_items (relatedOverPostIndex): once the table's fill has finished (store.SearchItemsFillDone)
-// and its post index is valid (store.SearchItemsPostSearchIndex), which a background task builds
-// after a deploy that adds it. Until then the check reads those arms from the live tables
-// (relatedOverLiveTables), as it does where the fill has no record. A finished fill stays finished
-// and nothing drops the index at run time, so the server reads both only until it reads them so
-// (server.relatedPostsRead).
+// and the small items' partial GIN serves (store.Store.SearchItemsSmallFormHolds), which a
+// background task builds after a deploy that adds it and which waits for the item fill too. Until
+// then the check reads those arms from the live tables (relatedOverLiveTables), as it does where
+// the fill has no record. A finished fill stays finished and nothing drops the index at run time,
+// so the server reads both only until it reads them so (server.relatedPostsRead).
 func (s *server) relatedPostsIndexed(ctx context.Context) (bool, error) {
 	if s.relatedPostsRead.Load() {
 		return true, nil
@@ -942,8 +942,8 @@ func (s *server) relatedPostsIndexed(ctx context.Context) (bool, error) {
 	case err != nil || !filled:
 		return false, err
 	}
-	built, err := s.deps.Store.SearchIndexesBuilt(ctx, store.SearchItemsPostSearchIndex)
-	if err != nil || !built {
+	small, err := s.deps.Store.SearchItemsSmallFormHolds(ctx)
+	if err != nil || !small {
 		return false, err
 	}
 	s.relatedPostsRead.Store(true)

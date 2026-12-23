@@ -102,10 +102,11 @@ func documentNameExtension(name string) (stem, extension string) {
 // key the fill walks it by.
 //
 // The statement answers, in this order: id, project_key, issue_key, author as text, written_at,
-// node_kind, node_id, the two parts the name is made of (nameParts), text, and search as text;
-// the item's kind is the source's (readSearchItems). A vector's text form reads back as the same
-// vector (`::tsvector`), which is how it crosses Go to the upsert without a codec of its own, and
-// an author's jsonb does the same.
+// node_kind, node_id, the two parts the name is made of (nameParts), text, the item's vector as
+// text and the lexemes it holds; the item's kind is the source's (readSearchItems). A vector's text
+// form reads back as the same vector (`::tsvector`), which is how it crosses Go to the upsert
+// without a codec of its own, and an author's jsonb does the same. The vector is made once, in a
+// lateral its two columns read (`offset 0` keeps the planner from writing it into each).
 type searchItemSource struct {
 	kind string
 	// selected is the select list and the from clause, with no where.
@@ -141,14 +142,11 @@ type searchItemSource struct {
 // are its arm's (api/search.go buildSearchKeywordLegs, searchDocumentKeywordLegIn), each text
 // the functions that make the kind's search column today, and each vector the vector today's arm
 // of the kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is
-// the item's own search column, and a document's is the vector it is read at
-// (document_search_current: its complete chunk state's version, or its document_search row), the
-// whole vector of that version's markdown. A document's name and slug are in its text and its name, and
-// not in its vector, as they are not in the vector today's arm matches: a vector of the two
-// beside the markdown would pass Postgres's 1 MB limit where the markdown's alone does not, and
-// search_vector would then keep only the markdown's first half. A strict function is never handed
-// a null: a null spec is the empty spec, a null markdown the empty markdown, and a null vector
-// the empty vector.
+// the item's own search column. A document's row holds no vector (searchItem.rowVector), so its
+// source reads none: its lexemes are its version's, which the search chunks hold and its reader
+// reads (document_search_current). A document's name and slug are in its text and its name, as
+// they are not in the vector today's arm matches. A strict function is never handed a null: a null
+// spec is the empty spec, a null markdown the empty markdown, and a null vector the empty vector.
 var searchItemSources = withSearchItemStatements([]searchItemSource{
 	{
 		kind: "issue",
@@ -157,8 +155,9 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(issue_search_effective(i.search, s.search), ''::tsvector)::text
-		  from issues i left join issue_spec_search s on s.issue_key = i.key`,
+		       v.vector::text, length(v.vector)
+		  from issues i left join issue_spec_search s on s.issue_key = i.key
+		 cross join lateral (select coalesce(issue_search_effective(i.search, s.search), ''::tsvector) as vector offset 0) v`,
 		key: "i.key", keyType: "text",
 		nameParts: SearchNameOfIssue,
 		sized: `
@@ -173,7 +172,7 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(v.markdown, '')),
-		       coalesce(d.search, ''::tsvector)::text
+		       '', 0
 		  from artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search_current d on d.artifact_id = a.id
@@ -194,10 +193,11 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text
+		       v.vector::text, length(v.vector)
 		  from comments c
 		  left join issues i on i.key = c.issue_key
-		  left join artifacts a on a.id = c.artifact_id`,
+		  left join artifacts a on a.id = c.artifact_id
+		 cross join lateral (select coalesce(c.search, ''::tsvector) as vector offset 0) v`,
 		key: "c.id", keyType: "uuid",
 		sized: `select c.id::text, coalesce(octet_length(c.body), 0) from comments c`,
 	},
@@ -208,10 +208,11 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text
+		       v.vector::text, length(v.vector)
 		  from asks k
 		  left join issues i on i.key = k.issue_key
-		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
+		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+		 cross join lateral (select coalesce(k.search, ''::tsvector) as vector offset 0) v`,
 		key: "k.id", keyType: "uuid",
 		sized: `
 		select k.id::text, octet_length(k.question) + pg_column_size(k.options) + coalesce(pg_column_size(k.answer), 0)
@@ -224,9 +225,10 @@ var searchItemSources = withSearchItemStatements([]searchItemSource{
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text
+		       v.vector::text, length(v.vector)
 		  from messages m
-		  join issues i on i.key = m.issue_key`,
+		  join issues i on i.key = m.issue_key
+		 cross join lateral (select coalesce(m.search, ''::tsvector) as vector offset 0) v`,
 		key: "m.id", keyType: "uuid",
 		sized: `select m.id::text, coalesce(octet_length(m.body), 0) from messages m`,
 	},
@@ -279,13 +281,40 @@ func searchItemSourceOf(kind string) (searchItemSource, int, error) {
 	return searchItemSources[at], at, nil
 }
 
-// searchItem is one row of search_items as a source read it.
+// searchItem is one row of search_items as a source read it: vector is the item's vector as text,
+// which holds lexemes lexemes.
 type searchItem struct {
 	kind, id                     string
 	projectKey, issueKey, author *string
 	writtenAt                    time.Time
 	nodeKind, nodeID, name, text string
-	search                       string
+	vector                       string
+	lexemes                      int
+}
+
+// chunked is whether item's lexemes are matched from its search chunks rather than its row: a
+// document's, which its version's chunks hold, and an item's over SearchItemsRowLexemeBound, which
+// its own hold once owed (search_items_chunk_owed, writeSearchItems).
+func (item searchItem) chunked() bool {
+	return item.kind == "document" || item.lexemes > SearchItemsRowLexemeBound
+}
+
+// rowVector is the vector item's row holds: its own, or the empty vector where it is chunked, so
+// that no GIN of search_items takes its lexemes.
+func (item searchItem) rowVector() string {
+	if item.chunked() {
+		return ""
+	}
+	return item.vector
+}
+
+// SearchItemVector is the vector of the search_items row alias as the release before holds it in
+// that row: the row's own where it is not empty, else the one its chunks are built from
+// (search_items_vector, migration 20261223061500). Every statement that tests a row of
+// search_items it reads by key tests this, never the row's search column, which is empty for a
+// chunked item (searchItem.chunked); the code rule searchvector holds the Go code to that.
+func SearchItemVector(alias string) string {
+	return "search_items_vector(" + alias + ".kind, " + alias + ".id, " + alias + ".search)"
 }
 
 // readSearchItems runs one of source's statements and answers its rows, each of source's kind and
@@ -301,7 +330,7 @@ func readSearchItems(ctx context.Context, tx pgx.Tx, source searchItemSource, qu
 		item := searchItem{kind: source.kind}
 		var first, second string
 		if err := rows.Scan(&item.id, &item.projectKey, &item.issueKey, &item.author, &item.writtenAt,
-			&item.nodeKind, &item.nodeID, &first, &second, &item.text, &item.search); err != nil {
+			&item.nodeKind, &item.nodeID, &first, &second, &item.text, &item.vector, &item.lexemes); err != nil {
 			return nil, fmt.Errorf("read a %s item: %w", source.kind, err)
 		}
 		if source.nameParts != nil {
@@ -338,8 +367,23 @@ const upsertSearchItemsQuery = `
 	       (excluded.project_key, excluded.issue_key, excluded.author, excluded.written_at,
 	        excluded.node_kind, excluded.node_id, excluded.name, excluded.text, excluded.search)`
 
-// upsertSearchItems writes items and answers how many rows it inserted or changed.
-func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
+// oweSearchItemsQuery owes each item $1, $2 its build from its vector $3, as text, where the
+// vector its row is read by (SearchItemVector) is not that one: a chunked item the upsert wrote
+// with an empty search, whose vector no owed row or state holds yet, or whose vector changed while
+// its row did not. It runs after the upsert, so its owed row comes after the one
+// search_items_chunk_owed wrote for the same write, and a build reads the latest.
+var oweSearchItemsQuery = `
+	insert into search_chunk_owed (kind, id, vector, owed_at, next_attempt_at)
+	select u.kind, u.id, u.vector::tsvector, clock_timestamp(), clock_timestamp()
+	  from unnest($1::text[], $2::text[], $3::text[]) as u (kind, id, vector)
+	  join search_items s on s.kind = u.kind and s.id = u.id
+	 where ` + SearchItemVector("s") + ` is distinct from u.vector::tsvector`
+
+// writeSearchItems writes items and answers how many rows it inserted or changed. Each row holds
+// its item's rowVector; an item over SearchItemsRowLexemeBound is then owed its build from its
+// whole vector (oweSearchItemsQuery), in the same transaction, so a reader of its row by key reads
+// that vector from the commit on. A document is owed by its version's write (20261221070000).
+func writeSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
@@ -354,18 +398,82 @@ func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int6
 	names := make([]string, len(items))
 	texts := make([]string, len(items))
 	searches := make([]string, len(items))
+	var owedKinds, owedIDs, owedVectors []string
 	for i, item := range items {
 		kinds[i], ids[i] = item.kind, item.id
 		projectKeys[i], issueKeys[i], authors[i] = item.projectKey, item.issueKey, item.author
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
-		names[i], texts[i], searches[i] = item.name, item.text, item.search
+		names[i], texts[i], searches[i] = item.name, item.text, item.rowVector()
+		if item.chunked() && item.kind != "document" {
+			owedKinds, owedIDs, owedVectors = append(owedKinds, item.kind), append(owedIDs, item.id), append(owedVectors, item.vector)
+		}
 	}
 	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
 		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
 	if err != nil {
 		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
 	}
+	if len(owedIDs) > 0 {
+		if _, err := tx.Exec(ctx, oweSearchItemsQuery, owedKinds, owedIDs, owedVectors); err != nil {
+			return 0, fmt.Errorf("owe %d search items over the row bound their builds: %w", len(owedIDs), err)
+		}
+	}
 	return tag.RowsAffected(), nil
+}
+
+// searchItemGINs is which GINs of search_items take a written row's lexemes: those ready for
+// inserts (pg_index.indisready), a concurrent build's included from its first phase on.
+type searchItemGINs struct{ every, small, posts bool }
+
+// searchItemGINsQuery reads searchItemGINs: search_items_search holds every row,
+// SearchItemsSmallSearchIndex an item's row within SearchItemsRowLexemeBound, and the retired
+// SearchItemsPostSearchIndex a comment's, an ask's and a message's while it stands.
+const searchItemGINsQuery = `
+	select coalesce(bool_or(c.relname = '` + searchItemsSearchIndex + `'), false),
+	       coalesce(bool_or(c.relname = '` + SearchItemsSmallSearchIndex + `'), false),
+	       coalesce(bool_or(c.relname = '` + SearchItemsPostSearchIndex + `'), false)
+	  from pg_index i join pg_class c on c.oid = i.indexrelid
+	 where i.indrelid = to_regclass('search_items') and i.indisready`
+
+// readSearchItemGINs reads which GINs of search_items a write enters in tx (searchItemGINsQuery).
+func readSearchItemGINs(ctx context.Context, tx pgx.Tx) (searchItemGINs, error) {
+	var gins searchItemGINs
+	if err := tx.QueryRow(ctx, searchItemGINsQuery).Scan(&gins.every, &gins.small, &gins.posts); err != nil {
+		return searchItemGINs{}, fmt.Errorf("read which GINs of search_items a write enters: %w", err)
+	}
+	return gins, nil
+}
+
+// entries is the GIN entries a write of item's row enters: its row vector's lexemes once in each
+// GIN that holds the row, none for a chunked item's empty vector.
+func (gins searchItemGINs) entries(item searchItem) int {
+	if item.chunked() {
+		return 0
+	}
+	holding := 0
+	if gins.every {
+		holding++
+	}
+	if gins.small && item.kind != "document" {
+		holding++
+	}
+	if gins.posts && (item.kind == "comment" || item.kind == "ask" || item.kind == "message") {
+		holding++
+	}
+	return item.lexemes * holding
+}
+
+// withinGINEntryBudget is how many of items, from the first, one transaction writes: while their
+// GIN entries stay within SearchItemsGINEntryBudget, the first whatever its entries.
+func (gins searchItemGINs) withinGINEntryBudget(items []searchItem) int {
+	entered := 0
+	for at, item := range items {
+		entered += gins.entries(item)
+		if at > 0 && entered > SearchItemsGINEntryBudget {
+			return at
+		}
+	}
+	return len(items)
 }
 
 // lockSearchItemsQuery is the one lock every writer of search_items takes first, held to its
@@ -441,15 +549,17 @@ const SearchItemsQueueBatch = 500
 // 5.3 to 6.1 s.
 const SearchItemsBatchBytes = 250 << 10
 
-// SearchItemsGINEntryBudget (E) is the most GIN entries one item chunk pass enters, counted as
-// lexemes times the GINs each lexeme goes into, and SearchItemsRowLexemeBound (T) the most lexemes
-// an item's row holds in its vector: an item over it is owed its search chunks (migration
-// 20261223041226) and matched from them, and search_items_small_search holds the rows within it.
-// Charged at 0.687 ms a read, 1 s fixed plus E x b x 0.687 ms stays within 4.5 s with b, the reads a
-// lexeme, about 1.8 on the fixture's small batches and about 2.8 on a production GIN one level
-// deeper; at T one item fits E in both GINs of search_items. Either may be lowered, never raised
-// past that margin; a lower T needs the item fill to walk again, since rows written under the old
-// bound hold vectors between the two. SQL reads T as search_items_row_lexeme_bound().
+// SearchItemsGINEntryBudget (E) is the most GIN entries one transaction enters, counted as lexemes
+// times the GINs each lexeme goes into: a worker batch and a fill batch of search_items
+// (searchItemGINs.withinGINEntryBudget) and an item chunk pass. SearchItemsRowLexemeBound (T) is the
+// most lexemes an item's row holds in its vector: an item over it is written with an empty search,
+// owed its search chunks (migration 20261223041226, writeSearchItems) and matched from them, and
+// search_items_small_search holds the rows within it. Charged at 0.687 ms a read, 1 s fixed plus
+// E x b x 0.687 ms stays within 4.5 s with b, the reads a lexeme, about 1.8 on the fixture's small
+// batches and about 2.8 on a production GIN one level deeper; at T one item fits E in both GINs of
+// search_items. Either may be lowered, never raised past that margin. A lower T needs the item
+// fill (StepItemSearchChunks, which reads T) to walk again, since rows written under the old bound
+// hold vectors between the two. SQL reads T as search_items_row_lexeme_bound().
 const (
 	SearchItemsGINEntryBudget = 1500
 	SearchItemsRowLexemeBound = 750
@@ -491,25 +601,28 @@ type queuedSearchItem struct {
 // in chunks of searchItemsQueueChunk rows, each with the size of the items it names
 // (searchItemSizes), keeping the longest run of items from the oldest whose text stays within
 // SearchItemsBatchBytes, its first item whatever its size. It reads no chunk past the first item
-// that does not fit, and no more than SearchItemsQueueBatch rows in all. It takes the queue rows it
-// read of the items it kept, reads the current row of each from its kind's source, writes the items
-// a source read and deletes the rows of the ones none did, and commits. It answers how many queue
-// rows it took, and whether it left rows for a batch at once: a batch that stopped at an item past
-// its budget or read SearchItemsQueueBatch rows, so the loop that calls it drains again at once.
+// that does not fit, and no more than SearchItemsQueueBatch rows in all. It reads the current row
+// of each kept item from its kind's source, and writes them in queue order while their GIN entries
+// stay within SearchItemsGINEntryBudget, its first whatever its entries (writeSearchItems); it
+// deletes the rows of the kept items before the first it does not write that no source read, takes
+// the queue rows of the items it wrote or deleted, and commits. It answers how many queue rows it
+// took, and whether it left rows for a batch at once: a batch that stopped at an item past either
+// budget or read SearchItemsQueueBatch rows, so the loop that calls it drains again at once.
 //
 // The queue rows are read before the items are read, in the same transaction: a write that
 // commits after that read queues a row it did not see, which a later batch takes and reads again,
 // and a write whose row it took committed before the read, which sees it. A row of a kept item
 // that the batch read past the run's end is taken with it, since its write committed before the
-// item's read too. The rows go with the commit, so a batch that fails leaves them for the next one.
+// item's read too. An item it does not write keeps every queue row of its own. The rows go with
+// the commit, so a batch that fails leaves them for the next one.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, bool, error) {
 	batch, err := s.drainSearchItemsQueue(ctx, SearchItemsBatchBytes)
 	return batch.taken, batch.more, err
 }
 
 // searchItemsDrain is what one batch of the worker did (drainSearchItemsQueue): the queue rows it
-// took, the items it read and their size by searchItemSizes, and whether it left queue rows for a
-// batch at once.
+// took, the items it wrote or deleted and their size by searchItemSizes, and whether it left queue
+// rows for a batch at once.
 type searchItemsDrain struct {
 	taken, items int
 	bytes        int64
@@ -525,9 +638,12 @@ func (s *Store) drainSearchItemsQueue(ctx context.Context, budget int64) (search
 	}
 	defer tx.Rollback(ctx)
 	var batch searchItemsDrain
+	var keptBytes int64
 	kept := map[searchItemKey]bool{}
+	var order []searchItemKey
+	queued := map[searchItemKey][]int64{}
+	sizes := map[searchItemKey]int64{}
 	claimed := map[string][]string{}
-	var taken []int64
 	scanned, after := 0, int64(0)
 	for !batch.more && scanned < SearchItemsQueueBatch {
 		limit := min(searchItemsQueueChunk, SearchItemsQueueBatch-scanned)
@@ -535,22 +651,24 @@ func (s *Store) drainSearchItemsQueue(ctx context.Context, budget int64) (search
 		if err != nil {
 			return searchItemsDrain{}, err
 		}
-		sizes, err := searchItemSizes(ctx, tx, unkeptSearchItems(chunk, kept))
+		chunkSizes, err := searchItemSizes(ctx, tx, unkeptSearchItems(chunk, kept))
 		if err != nil {
 			return searchItemsDrain{}, err
 		}
 		for _, q := range chunk {
 			switch {
 			case kept[q.key]:
-			case batch.more || (len(kept) > 0 && batch.bytes+sizes[q.key] > budget):
+			case batch.more || (len(kept) > 0 && keptBytes+chunkSizes[q.key] > budget):
 				batch.more = true
 				continue
 			default:
 				kept[q.key] = true
+				order = append(order, q.key)
 				claimed[q.key.kind] = append(claimed[q.key.kind], q.key.id)
-				batch.bytes += sizes[q.key]
+				sizes[q.key] = chunkSizes[q.key]
+				keptBytes += chunkSizes[q.key]
 			}
-			taken = append(taken, q.id)
+			queued[q.key] = append(queued[q.key], q.id)
 		}
 		scanned += len(chunk)
 		if len(chunk) < limit {
@@ -558,37 +676,54 @@ func (s *Store) drainSearchItemsQueue(ctx context.Context, budget int64) (search
 		}
 		after = chunk[len(chunk)-1].id
 	}
-	if len(taken) == 0 {
+	if len(order) == 0 {
 		return searchItemsDrain{}, nil
 	}
 	batch.more = batch.more || scanned == SearchItemsQueueBatch
-	batch.items = len(kept)
-	if _, err := tx.Exec(ctx, takeSearchItemsQueueQuery, taken); err != nil {
-		return searchItemsDrain{}, fmt.Errorf("take the search items queue: %w", err)
-	}
-	batch.taken = len(taken)
-	var items []searchItem
+	read := map[searchItemKey]searchItem{}
 	for _, source := range searchItemSources {
 		ids := claimed[source.kind]
 		if len(ids) == 0 {
 			continue
 		}
-		read, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
+		items, err := readSearchItems(ctx, tx, source, source.byIDsQuery, ids)
 		if err != nil {
 			return searchItemsDrain{}, err
 		}
-		items = append(items, read...)
+		for _, item := range items {
+			read[searchItemKey{item.kind, item.id}] = item
+		}
 	}
-	for _, item := range items {
-		delete(kept, searchItemKey{item.kind, item.id})
+	var ordered []searchItem
+	for _, key := range order {
+		if item, ok := read[key]; ok {
+			ordered = append(ordered, item)
+		}
 	}
-	// What is left of kept is the claimed items no source read.
+	gins, err := readSearchItemGINs(ctx, tx)
+	if err != nil {
+		return searchItemsDrain{}, err
+	}
+	written := gins.withinGINEntryBudget(ordered)
+	stop := len(order)
+	if written < len(ordered) {
+		batch.more = true
+		stop = slices.Index(order, searchItemKey{ordered[written].kind, ordered[written].id})
+	}
 	var goneKinds, goneIDs []string
-	for key := range kept {
-		goneKinds = append(goneKinds, key.kind)
-		goneIDs = append(goneIDs, key.id)
+	var taken []int64
+	for _, key := range order[:stop] {
+		if _, ok := read[key]; !ok {
+			goneKinds, goneIDs = append(goneKinds, key.kind), append(goneIDs, key.id)
+		}
+		taken = append(taken, queued[key]...)
+		batch.bytes += sizes[key]
 	}
-	if _, err := upsertSearchItems(ctx, tx, items); err != nil {
+	batch.items, batch.taken = stop, len(taken)
+	if _, err := tx.Exec(ctx, takeSearchItemsQueueQuery, taken); err != nil {
+		return searchItemsDrain{}, fmt.Errorf("take the search items queue: %w", err)
+	}
+	if _, err := writeSearchItems(ctx, tx, ordered[:written]); err != nil {
 		return searchItemsDrain{}, err
 	}
 	if len(goneIDs) > 0 {
@@ -847,10 +982,11 @@ type searchItemsFillBatchResult struct {
 //
 // It holds the shared lock (lockSearchItemsQuery) before it begins and reads anything, then the cursor,
 // then up to limit items of the cursor's kind past the cursor's id, in key order, from the kind's
-// source: the very read the worker makes, by keyset rather than by id. It writes them and moves
-// the cursor to the last id it read. A batch that read fewer than limit has read the kind to its
-// end, and moves the cursor to the next kind, at its start; after the message kind, the last, it
-// records the pass done and when.
+// source: the very read the worker makes, by keyset rather than by id. It writes them, in key
+// order while their GIN entries stay within SearchItemsGINEntryBudget, its first whatever its
+// entries (writeSearchItems), and moves the cursor to the last id it wrote. A batch that read fewer
+// than limit and wrote each has read the kind to its end, and moves the cursor to the next kind, at
+// its start; after the message kind, the last, it records the pass done and when.
 func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.BeginHolding(ctx, pgx.TxOptions{}, HoldKeys(searchItemsKey))
@@ -880,16 +1016,21 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
 	}
-	written, err := upsertSearchItems(ctx, tx, items)
+	gins, err := readSearchItemGINs(ctx, tx)
+	if err != nil {
+		return searchItemsFillBatchResult{}, err
+	}
+	within := gins.withinGINEntryBudget(items)
+	written, err := writeSearchItems(ctx, tx, items[:within])
 	if err != nil {
 		return searchItemsFillBatchResult{}, err
 	}
 	nextKind, nextID := source.kind, id
-	if len(items) > 0 {
-		nextID = items[len(items)-1].id
+	if within > 0 {
+		nextID = items[within-1].id
 	}
 	finished, newKind := false, false
-	if len(items) < limit {
+	if len(items) < limit && within == len(items) {
 		if at+1 < len(searchItemSources) {
 			nextKind, nextID, newKind = searchItemSources[at+1].kind, "", true
 		} else {

@@ -581,10 +581,11 @@ func requireTheSameReadsOutsideConditions(tb testing.TB, name string, plan, othe
 // holds none), node for node, each ordered body scan directly under its Limit. The read's text holds
 // a condition-first CTE for every kind, so the check is not vacuous.
 //
-// Control: the read with bitmap scans on, which the GIN index needs and the read's settings turn
-// off, reads the few names (searchBM25FewTitlesScan) by a bitmap scan of search_items_search where
-// it reads them by ctid, and fails the check: so the read's settings stay as they are, and the
-// words alone read the GIN index, under the words function's own settings
+// Control: the read with plain and index-only scans off and bitmap scans on, which turns its reads
+// by an index's condition, the owner probes among them, into bitmap scans, fails the check: so a
+// setting that changed any other read would show. No other read tests a vector through a GIN:
+// each tests the vector its row is read by (store.SearchItemVector), so the words alone read a GIN
+// index, under the words function's own settings
 // (TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem).
 func TestTheReadOfAConditionPlansEveryOtherReadAsBefore(t *testing.T) {
 	t.Parallel()
@@ -600,10 +601,10 @@ func TestTheReadOfAConditionPlansEveryOtherReadAsBefore(t *testing.T) {
 	before := bm25ReadWithoutConditionFirst(t, parameters.kinds.candidateKinds(), searchBM25ProductionDepths)
 	beforePlan := explain(before)
 	requireTheSameReadsOutsideConditions(t, "the read of the phrase", explain(read), beforePlan)
-	bitmaps := explain(read, "set local enable_bitmapscan = on")
-	explaintest.RequireControlFails(t, "the read of the phrase with bitmap scans on", "the control",
-		"a read that plans its other reads as before from one whose other reads a setting changed", bitmaps,
-		func(tb testing.TB) { requireTheSameReadsOutsideConditions(tb, "the control", bitmaps, beforePlan) })
+	changed := explain(read, "set local enable_indexscan = off", "set local enable_indexonlyscan = off", "set local enable_bitmapscan = on")
+	explaintest.RequireControlFails(t, "the read of the phrase with index scans off and bitmap scans on", "the control",
+		"a read that plans its other reads as before from one whose other reads a setting changed", changed,
+		func(tb testing.TB) { requireTheSameReadsOutsideConditions(tb, "the control", changed, beforePlan) })
 }
 
 // requireTheConditionReadOnce holds an analyzed plan of a bm25 read of a query that writes a

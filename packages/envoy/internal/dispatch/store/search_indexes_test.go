@@ -124,16 +124,18 @@ func TestBuildSearchIndexesBuildsEachMissingIndexOnceAndThenNone(t *testing.T) {
 // none once BuildSearchIndexes has built them, and exactly the two of them the test drops after
 // that, each by its own bit, so the set says which indexes are missing and not just that one is.
 // No set holds the name of an index that is none of searchIndexes, such as search_items' primary
-// key, nor of one of searchIndexes that no search of the present reads around, on another table,
-// the related-item check's post index or the small items' partial GIN index: the first reading and
-// the last find such an index missing too.
+// key, nor of one of searchIndexes that no search of the present reads around, on another table
+// or the small items' partial GIN index: the first reading and the last find such an index missing
+// too. search_items_search is missing only while the partial GIN does not serve in its place
+// (SearchItemsSmallForm): once the item fill is done and the partial GIN is valid, its drop leaves
+// no index missing, and the fill undone leaves it missing again.
 func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 	t.Parallel()
 	store := withoutSearchIndexes(t)
 	ctx := context.Background()
 	var onSearchItems []string
 	for _, index := range searchIndexes {
-		if index.Table == "search_items" && index.Name != SearchItemsPostSearchIndex && index.Name != SearchItemsSmallSearchIndex {
+		if index.Table == "search_items" && index.Name != SearchItemsSmallSearchIndex {
 			onSearchItems = append(onSearchItems, index.Name)
 		}
 	}
@@ -156,19 +158,31 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
 		}
 	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 	requireMissing(onSearchItems, "with every search index dropped")
 	if _, err := store.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
 	requireMissing(nil, "once every search index is built")
 	dropped := []string{onSearchItems[1], onSearchItems[len(onSearchItems)-1]}
-	unread := []string{SearchDocumentsNewestIndex, SearchItemsPostSearchIndex, SearchItemsSmallSearchIndex}
+	unread := []string{SearchDocumentsNewestIndex, SearchItemsSmallSearchIndex}
 	for _, name := range append(slices.Clone(dropped), unread...) {
-		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
-			t.Fatalf("drop %s: %v", name, err)
-		}
+		exec("drop index " + name)
 	}
 	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped, and "+strings.Join(unread, ", "))
+	if _, err := store.BuildSearchIndexes(ctx); err != nil {
+		t.Fatalf("build the search indexes again: %v", err)
+	}
+	exec(`update search_chunk_cutover set filled_at = now() where family = 'item'`)
+	exec("drop index " + searchItemsSearchIndex)
+	requireMissing(nil, "with the item fill done, the partial GIN built and "+searchItemsSearchIndex+" dropped")
+	exec(`update search_chunk_cutover set filled_at = null where family = 'item'`)
+	requireMissing([]string{searchItemsSearchIndex}, "with the item fill not done and "+searchItemsSearchIndex+" dropped")
 }
 
 // A build cut short leaves an INVALID index of its name, which IF NOT EXISTS alone would skip over

@@ -1753,16 +1753,20 @@ var searchOperatorQueries = []string{`"zebra census"`, documentSearchWord + " -"
 
 // searchMeaningConditionTest is a meaning statement's test of a meaning candidate against the
 // query's conditions (searchBM25MeaningPage): the candidate's search_items row by its kind and id,
-// and the row's vector against the conditions, the parameter it captures.
-var searchMeaningConditionTest = regexp.MustCompile(`s\.kind = k\.kind and s\.id = k\.id(\s+)and s\.search @@ (\$[0-9]+)::tsquery`)
+// and the vector the row is read by (store.SearchItemVector) against the conditions, the parameter
+// it captures.
+var searchMeaningConditionTest = regexp.MustCompile(`s\.kind = k\.kind and s\.id = k\.id(\s+)and ` +
+	regexp.QuoteMeta(store.SearchItemVector("s")) + ` @@ (\$[0-9]+)::tsquery`)
 
 // growWithTheData adds to fixture two thousand issues of its project and two thousand each of
 // comments, asks and messages on them, none holding documentSearchWord, and five blocks of each of
-// its two thousand documents, and analyzes the database once search_items holds them
-// (drainThenAnalyze), so each of those tables holds as many rows as its documents do or more and
-// the planner's statistics say so. They are written as SQL, as newDocumentSearchFixture writes its
-// documents, and the tables' own triggers fill each row's search vector. A block written so names
-// no graph node, which the ask arms' test of a block (askBlockNodeSQL) does not read.
+// its two thousand documents, builds each document's search chunks (buildOwedDocumentSearch), as
+// D1's fill leaves every document of production, and analyzes the database once search_items holds
+// them (drainThenAnalyze), so each of those tables, search_chunk_state among them, holds as many
+// rows as its documents do or more and the planner's statistics say so. They are written as SQL, as
+// newDocumentSearchFixture writes its documents, and the tables' own triggers fill each row's search
+// vector. A block written so names no graph node, which the ask arms' test of a block
+// (askBlockNodeSQL) does not read.
 //
 // The drain leaves the rows it took from search_items_queue dead, and every later drain
 // (presentSearchArguments, explainBM25Read) reads them all, also where it takes no row, under the
@@ -1804,6 +1808,7 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			t.Fatalf("seed %s: %v", bulk.what, err)
 		}
 	}
+	buildOwedDocumentSearch(t, fixture.database)
 	drainThenAnalyze(t, ctx, fixture.database, "analyze")
 	if _, err := fixture.database.Pool.Exec(ctx, "vacuum search_items_queue"); err != nil {
 		t.Fatalf("vacuum search_items_queue: %v", err)

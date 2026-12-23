@@ -68,8 +68,9 @@ func (w searchIndexWorld) query(q, keywordsOnly string) string {
 // versions, with and without keywords_only, while the named indexes are built. Only keyword-only
 // answers are checked for the mark and hits: the meaning half can mark its answer differently.
 // Keyword-only answers carry the index-building mark until every index of search_items a search
-// reads is built: the search reads no other, and neither the related-item check's post index nor
-// the small items' partial GIN index (store.MissingSearchIndexes). They find the issue once its own
+// reads is built: the search reads no other, and not the small items' partial GIN index, which
+// serves in search_items_search's place once it is built, the item fill being done on the test's
+// template (store.MissingSearchIndexes). They find the issue once its own
 // bm25 index or the three name indexes are built, and the comment once its own index is built. A
 // kind-narrowed search excludes the other kind. A query of conditions alone finds the issue once
 // the btree index of each kind's newest items is built.
@@ -77,8 +78,8 @@ func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool
 	t.Helper()
 	complete := true
 	for _, index := range store.SearchIndexes() {
-		complete = complete && (index.Table != "search_items" || index.Name == store.SearchItemsPostSearchIndex ||
-			index.Name == store.SearchItemsSmallSearchIndex || built[index.Name])
+		complete = complete && (index.Table != "search_items" || index.Name == store.SearchItemsSmallSearchIndex || built[index.Name] ||
+			index.Name == searchBM25CountIndex && built[store.SearchItemsSmallSearchIndex])
 	}
 	mark := contracts.SearchDegradedIndexesBuilding
 	if complete {
@@ -138,6 +139,15 @@ func dropSearchIndex(t *testing.T, database *store.Store, name string) {
 	}
 }
 
+// dropCountGINs drops both GIN indexes the capped count reads, search_items_search and the small
+// items' partial GIN, which serves in its place once the item fill is done (store.SearchItemsSmallForm),
+// so the count's index is missing (store.MissingSearchIndexes) and a search reads around it.
+func dropCountGINs(t *testing.T, database *store.Store) {
+	t.Helper()
+	dropSearchIndex(t, database, searchBM25CountIndex)
+	dropSearchIndex(t, database, store.SearchItemsSmallSearchIndex)
+}
+
 // buildSearchIndex builds index on its table with its own statement, its text configuration
 // marker replaced, as the store's builder replaces it, with the schema-qualified literal of the
 // configuration search_items_bm25_config() names.
@@ -185,13 +195,17 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 // With any one of the search indexes missing and every other built, as when one build failed and
 // left its index INVALID for the next try to build again, a search of the present answers from the
 // others (requireAnswersFrom): the issue through its title or its own bm25 index, whichever is
-// there, and the comment once its own index is. With the GIN index missing the total counts
-// reachable hits, not all matching rows.
+// there, and the comment once its own index is. With search_items_search missing the small items'
+// partial GIN serves the count in its place, and the total counts every match, here every hit.
+// A server reads the catalog only until it reads every index built (searchIndexesMissing), since
+// nothing drops an index at run time, and with search_items_search alone missing it does read every
+// one built; so each state is searched as a server that starts on it reads it.
 func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXO")
 	for _, missing := range store.SearchIndexes() {
 		dropSearchIndex(t, w.database, missing.Name)
+		w.served.searchIndexesBuilt.Store(false)
 		built := map[string]bool{}
 		for _, index := range store.SearchIndexes() {
 			if index != missing {
@@ -234,15 +248,15 @@ func TestAPISearchIndexNamesMatchStore(t *testing.T) {
 	}
 }
 
-// With the GIN index missing, total counts only candidates the search can reach. A kind with
-// one more match than its candidate depth makes a full-table count distinguishable.
+// With the count's GIN indexes missing, total counts only candidates the search can reach. A kind
+// with one more match than its candidate depth makes a full-table count distinguishable.
 func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXL")
 	for range contracts.SearchKindDepth {
 		w.searchAtCutWorld.comment(t, "Orrery calibration")
 	}
-	dropSearchIndex(t, w.database, searchBM25CountIndex)
+	dropCountGINs(t, w.database)
 	query := w.query("orrery", "true") + "&kind=comment&limit=1"
 	answer := searchResponseOn(t, w.handler, "/api/v1/search", query)
 	if answer.Total != contracts.SearchKindDepth || answer.Reachable != contracts.SearchKindDepth || answer.TotalCapped {
@@ -250,14 +264,14 @@ func TestMissingGINCountsOnlyReachableHits(t *testing.T) {
 	}
 }
 
-// With the GIN index missing, the total counts each fused hit once, including a named issue
-// whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
+// With the count's GIN indexes missing, the total counts each fused hit once, including a named
+// issue whose text fails an excluded-word condition. The unpaginated count must equal reachable hits.
 // The query, an issue key beside an excluded word, writes no phrase, though Postgres reads the key
 // as a phrase of its parts, so it takes the exact read, whose count is exact (searchEngine).
 func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXC")
-	dropSearchIndex(t, w.database, searchBM25CountIndex)
+	dropCountGINs(t, w.database)
 	ctx := context.Background()
 	if err := w.served.drainSearchItemsBeforeSearch(ctx); err != nil {
 		t.Fatal(err)
@@ -279,11 +293,11 @@ func TestMissingGINCountsFusedHitsOnce(t *testing.T) {
 	}
 }
 
-// The persisted search record identifies partial results while an index is missing.
+// The persisted search record identifies partial results while the count's GIN indexes are missing.
 func TestMissingIndexIsRecorded(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXR")
-	dropSearchIndex(t, w.database, searchBM25CountIndex)
+	dropCountGINs(t, w.database)
 	response := searchRequestOn(t, w.handler, "/api/v1/search", w.query("orrery", "true"))
 	id := searchIDOf(t, "search with missing index", response)
 	awaitBackgroundWrites(t, w.served)

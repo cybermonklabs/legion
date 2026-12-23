@@ -181,11 +181,13 @@ func expectedSearchItems(t *testing.T, database *store.Store, where string, args
 	return expected
 }
 
-// storedSearchItems is every row search_items holds, by its key, that where admits.
+// storedSearchItems is every row search_items holds, by its key, that where admits, with the
+// vector its row is read by (store.SearchItemVector) as its search: the empty search a chunked
+// item's row holds is read as the vector it stands for.
 func storedSearchItems(t *testing.T, database *store.Store, where string, args ...any) map[searchItemKey]searchItemState {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
-		`select kind, id, node_kind, node_id, name, text, search::text from search_items `+where, args...)
+		`select kind, id, node_kind, node_id, name, text, `+store.SearchItemVector("s")+`::text from search_items s `+where, args...)
 	if err != nil {
 		t.Fatalf("read search_items: %v", err)
 	}

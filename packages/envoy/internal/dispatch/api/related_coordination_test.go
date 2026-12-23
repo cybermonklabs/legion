@@ -1173,11 +1173,12 @@ func TestARelatedCheckFindsAJustPostedCommentOnlyOnceTheWorkerHasDrainedIt(t *te
 	}
 }
 
-// Until the post index is valid the check reads its comment, ask and message arms from the live
-// tables (relatedOverLiveTables), so a comment just posted is listed before any drain; once the
-// index is built it reads search_items, so the next comment is missing until the drain, and the
-// server reads the catalog no more (relatedPostsIndexed).
-func TestARelatedCheckReadsThePostsFromTheLiveTablesUntilThePostIndexIsValid(t *testing.T) {
+// Until the small items' partial GIN serves (store.SearchItemsSmallForm: the index valid and the
+// item fill done) the check reads its comment, ask and message arms from the live tables
+// (relatedOverLiveTables), so a comment just posted is listed before any drain; with the index built
+// and the fill not done it still does; once both hold it reads search_items, so the next comment is
+// missing until the drain, and the server reads the catalog no more (relatedPostsIndexed).
+func TestARelatedCheckReadsThePostsFromTheLiveTablesUntilTheSmallItemsIndexServes(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{searchItemsWorkerRuns: true})
 	srv := directServer(deps)
@@ -1185,27 +1186,38 @@ func TestARelatedCheckReadsThePostsFromTheLiveTablesUntilThePostIndexIsValid(t *
 	issue := createSearchIssue(t, handler, "RLAG", "Core samples", "")
 	ctx := context.Background()
 	drainSearchItems(t, ctx, database)
-	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == store.SearchItemsPostSearchIndex })
+	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == store.SearchItemsSmallSearchIndex })
 	if at < 0 {
-		t.Fatalf("store.SearchIndexes holds no %s", store.SearchItemsPostSearchIndex)
+		t.Fatalf("store.SearchIndexes holds no %s", store.SearchItemsSmallSearchIndex)
 	}
-	dropSearchIndex(t, database, store.SearchItemsPostSearchIndex)
+	dropSearchIndex(t, database, store.SearchItemsSmallSearchIndex)
+	fill := func(done string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `update search_chunk_cutover set filled_at = `+done+` where family = 'item'`); err != nil {
+			t.Fatalf("set the item fill's filled_at to %s: %v", done, err)
+		}
+	}
+	fill("null")
 
 	first := postRelatedLagComment(t, handler, issue)
 	if indexed, err := srv.relatedPostsIndexed(ctx); err != nil || indexed {
-		t.Fatalf("with the post index dropped relatedPostsIndexed answered %t (%v); want false", indexed, err)
+		t.Fatalf("with the partial GIN dropped relatedPostsIndexed answered %t (%v); want false", indexed, err)
 	}
 	if !relatedLagSearch(t, srv, first) {
-		t.Fatal("with the post index dropped the check does not list a comment just posted; want the live tables' arms")
+		t.Fatal("with the partial GIN dropped the check does not list a comment just posted; want the live tables' arms")
+	}
+	buildSearchIndex(t, database, store.SearchIndexes()[at])
+	if indexed, err := srv.relatedPostsIndexed(ctx); err != nil || indexed {
+		t.Fatalf("with the partial GIN built and the item fill not done relatedPostsIndexed answered %t (%v); want false", indexed, err)
 	}
 
-	buildSearchIndex(t, database, store.SearchIndexes()[at])
+	fill("now()")
 	second := postRelatedLagComment(t, handler, issue)
 	if relatedLagSearch(t, srv, second) {
-		t.Fatal("with the post index built the check lists a comment the worker has not drained; want search_items' arms")
+		t.Fatal("with the partial GIN built and the item fill done the check lists a comment the worker has not drained; want search_items' arms")
 	}
 	if !srv.relatedPostsRead.Load() {
-		t.Fatal("the server did not keep that the post index is valid")
+		t.Fatal("the server did not keep that the partial GIN serves")
 	}
 	drainSearchItems(t, ctx, database)
 	if !relatedLagSearch(t, srv, second) {

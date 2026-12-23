@@ -417,12 +417,24 @@ const searchChunkBuildTables = `
 	alter table if exists search_chunks set (autovacuum_enabled = false, toast.autovacuum_enabled = false);
 	alter table if exists search_chunk_state set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
+// itemSearchFillDone records the item fill done (store.Store.StepItemSearchChunks) on each template
+// migrateWith builds whose migrations made its cutover row, as the fill's one step does on a
+// search_items with no row in it, which a booted server runs; so a search of a clone reads the
+// small items' partial GIN once its index is built (store.SearchItemsSmallForm), as on a booted
+// server. A test of the forms before the fill sets filled_at back to null.
+const itemSearchFillDone = `do $$
+	begin
+		if to_regclass('search_chunk_cutover') is not null then
+			update search_chunk_cutover set filled_at = now() where family = 'item' and filled_at is null;
+		end if;
+	end $$`
+
 // templateSteps are the statements migrateWith runs, each in turn and in this order, on each
 // template it builds, after the migrations. It builds Open's template, OpenAtSendRequestKeyColumn's
 // (send_request_key_column.go) and the two question revision templates (question_map_revisions.go).
 // The list also names Open's template alone (templateForm, server_template.go), so a step added
 // here changes that template's name.
-var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, searchChunkBuildTables}
+var templateSteps = []string{embeddingsStatistics, searchItemsStatistics, searchChunkBuildTables, itemSearchFillDone}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
 // unset, and opens the admin pool, once: here, in the first test that asks, with that test's

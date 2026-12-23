@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The search items worker and fill write a document's row of search_items, and an item's whose
+  vector holds more than 750 lexemes, with an empty search vector, so no GIN index of the table takes
+  their lexemes, and owe such an item its search chunks in the same transaction; each batch enters
+  at most 1,500 GIN entries past its first item. Search's count and condition words and the related
+  item check read those owners from their chunks and owed rows, small items through a partial GIN
+  index once it is built and the item fill is done, and every by-key test of a row reads the vector
+  the release before holds in it. The related item check's post index is retired.
+time: 2026-12-23T06:30:00Z
+custom:
+    Issue: LINUX-2878

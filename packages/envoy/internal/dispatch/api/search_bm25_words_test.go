@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -27,24 +26,22 @@ func conditionWordsDefinition(tb testing.TB, ctx context.Context, database *stor
 	return source, settings
 }
 
-// conditionWordsStatement finds the statement of the words function's loop in its source, the one
-// statement it runs on search_items.
-var conditionWordsStatement = regexp.MustCompile(`(?s)for kind, item in (select .*? from public\.search_items s .*?) loop`)
+// conditionWordsCall is a call of the words function over the arms of every row's form
+// (searchItemsWordsArms) for the tsquery condition, to most rows within budget, as the read calls it.
+func conditionWordsCall(condition, most, budget string) string {
+	return `public.` + searchConditionWordsFunction + `(` + store.QuoteLiteral(searchItemsWordsArms) + `, ` + condition + `, ` + most + `, ` + budget + `)`
+}
 
 // conditionWordsPlan is the plan of the words function's own statement for conditionWordsQuery to
 // most rows, as the function runs it: PostgreSQL never inlines a function that sets a setting, so
 // it plans the function's statement on its own, under the read's settings (searchBM25ReadPlanSettings)
 // and then the function's own (pg_proc.proconfig). With own false it is planned under the read's
-// settings alone, as the statement would be planned in the read's text. The statement is the
-// function's loop from pg_proc with its two arguments written in, or, with generic, left as
-// parameters and planned as PL/pgSQL plans it once it keeps a generic plan.
+// settings alone, as the statement would be planned in the read's text. The statement is the arms
+// the read hands the function (searchItemsWordsArms) with its two arguments written in, or, with
+// generic, left as parameters, as the function's execute plans it.
 func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Store, most int, own, generic bool) json.RawMessage {
 	tb.Helper()
-	source, settings := conditionWordsDefinition(tb, ctx, database)
-	found := conditionWordsStatement.FindStringSubmatch(source)
-	if found == nil {
-		tb.Fatalf("the words function's source holds no loop over search_items:\n%s", source)
-	}
+	_, settings := conditionWordsDefinition(tb, ctx, database)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		tb.Fatalf("begin the words statement's plan transaction: %v", err)
@@ -61,13 +58,9 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 			}
 		}
 	}
-	explain, words, count := "explain (format json) ", store.QuoteLiteral(conditionWordsQuery)+"::pg_catalog.tsquery", fmt.Sprint(most)
+	explain, statement := "explain (format json) ", strings.NewReplacer("$1", store.QuoteLiteral(conditionWordsQuery)+"::pg_catalog.tsquery", "$2", fmt.Sprint(most)).Replace(searchItemsWordsArms)
 	if generic {
-		explain, words, count = "explain (generic_plan, format json) ", "$1::pg_catalog.tsquery", "$2::integer"
-	}
-	statement := strings.NewReplacer(" @@ condition", " @@ "+words, " limit most", " limit "+count).Replace(found[1])
-	if strings.Contains(statement, "condition") || strings.Contains(statement, "most") {
-		tb.Fatalf("the words function's statement still names condition or most: %s", statement)
+		explain, statement = "explain (generic_plan, format json) ", strings.NewReplacer("$1", "$1::pg_catalog.tsquery", "$2", "$2::integer").Replace(searchItemsWordsArms)
 	}
 	// The simple protocol sends the text as written, so pgx binds nothing to a generic plan's $1.
 	results, err := tx.Conn().PgConn().Exec(ctx, explain+statement).ReadAll()
@@ -77,25 +70,25 @@ func conditionWordsPlan(tb testing.TB, ctx context.Context, database *store.Stor
 	return explaintest.OnePlan(tb, results[0].Rows[0][0])
 }
 
-// requireWordsThroughGIN holds plan, a plan of the words statement, to reading search_items by one
-// bitmap heap scan whose bitmap index scans read searchItemsSearchIndex alone, and by no other read.
+// requireWordsThroughGIN holds plan, a plan of the words statement, to matching search_items by one
+// bitmap heap scan through each GIN of a row's form, searchItemsSearchIndex and the small items'
+// partial GIN (searchItemRowArm), and to no sequential scan of any table: each arm reads its rows
+// through an index however many rows hold the words.
 func requireWordsThroughGIN(tb testing.TB, name string, plan json.RawMessage) {
 	tb.Helper()
-	var heap int
+	through := map[string]int{}
 	var other []string
 	for _, node := range explaintest.Nodes(tb, plan) {
 		switch {
-		case node.Type == "Bitmap Index Scan" && node.Index != searchItemsSearchIndex:
-			other = append(other, node.String())
-		case node.Type == "Bitmap Heap Scan" && node.Relation == "search_items":
-			heap++
-		case node.Relation == "search_items":
+		case node.Type == "Bitmap Index Scan" && (node.Index == searchItemsSearchIndex || node.Index == store.SearchItemsSmallSearchIndex):
+			through[node.Index]++
+		case node.Type == "Seq Scan":
 			other = append(other, node.String())
 		}
 	}
-	if heap != 1 || len(other) > 0 {
-		tb.Errorf("%s reads search_items by %d bitmap heap scans through %s and by %v, want one such scan and no other read:\n%s",
-			name, heap, searchItemsSearchIndex, other, explaintest.Outline(tb, plan))
+	if through[searchItemsSearchIndex] != 1 || through[store.SearchItemsSmallSearchIndex] != 1 || len(other) > 0 {
+		tb.Errorf("%s reads search_items through %v and by %v, want one bitmap scan of each of %s and %s and no sequential scan:\n%s",
+			name, through, other, searchItemsSearchIndex, store.SearchItemsSmallSearchIndex, explaintest.Outline(tb, plan))
 	}
 }
 
@@ -198,7 +191,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 	ctx := context.Background()
 	drainSearchItems(t, ctx, w.database)
 	_, settings := conditionWordsDefinition(t, ctx, w.database)
-	want := []string{"enable_seqscan=off", "enable_bitmapscan=on", "work_mem=16MB", "search_path=pg_catalog"}
+	want := []string{"enable_seqscan=off", "enable_bitmapscan=on", "work_mem=16MB", "search_path=pg_catalog, public"}
 	if strings.Join(settings, ",") != strings.Join(want, ",") {
 		t.Errorf("the words function sets %v, want %v", settings, want)
 	}
@@ -218,7 +211,7 @@ func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 			}
 		}
 		var rows int
-		if err := tx.QueryRow(ctx, `select count(*) from public.`+searchConditionWordsFunction+`($1::pg_catalog.tsquery, 100, `+searchConditionWordsBudgetLiteral+`)`,
+		if err := tx.QueryRow(ctx, `select count(*) from `+conditionWordsCall("$1::pg_catalog.tsquery", "100", searchConditionWordsBudgetLiteral),
 			conditionWordsQuery).Scan(&rows); err != nil || rows == 0 {
 			tb.Fatalf("read the words of %s: %d rows, %v", conditionWordsQuery, rows, err)
 		}
@@ -274,8 +267,8 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	writeLanternComments(t, ctx, w, 5000)
 	count := func(budget string) (rows, kinds int) {
 		t.Helper()
-		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchConditionWordsFunction+
-			`($1::pg_catalog.tsquery, 100001, `+budget+`) w`, conditionWordsQuery).Scan(&rows, &kinds); err != nil {
+		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from `+
+			conditionWordsCall("$1::pg_catalog.tsquery", "100001", budget)+` w`, conditionWordsQuery).Scan(&rows, &kinds); err != nil {
 			t.Fatalf("count the words at a budget of %s: %v", budget, err)
 		}
 		return rows, kinds

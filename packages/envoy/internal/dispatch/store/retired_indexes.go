@@ -48,6 +48,13 @@ type retiredIndex struct {
 	build string
 }
 
+// SearchItemsPostSearchIndex is the GIN index of each comment's, ask's and message's project and
+// vector that store.BuildSearchIndexes built on this release's branch before it, for the related-item
+// check's post arms. No build of main ever read it, and the check now reads those posts through the
+// small items' partial GIN and their search chunks (api's relatedCoordination), so it is retired
+// wherever it was built.
+const SearchItemsPostSearchIndex = "search_items_post_search"
+
 // retiredIndexes is every index this release retires.
 var retiredIndexes = []retiredIndex{{
 	schema:     "public",
@@ -55,6 +62,12 @@ var retiredIndexes = []retiredIndex{{
 	name:       "embeddings_cosine",
 	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE (embedding IS NOT NULL)",
 	build:      "using hnsw (embedding vector_cosine_ops) where embedding is not null",
+}, {
+	schema:     "public",
+	table:      "search_items",
+	name:       SearchItemsPostSearchIndex,
+	definition: "CREATE INDEX %I ON public.search_items USING gin (project_key, search) WITH (fastupdate=off) WHERE (kind = ANY (ARRAY['comment'::text, 'ask'::text, 'message'::text]))",
+	build:      "using gin (project_key, search) with (fastupdate = off) where kind in ('comment', 'ask', 'message')",
 }}
 
 // qualified is the schema-qualified name of the index name of r's table, as IndexRetired reads one.

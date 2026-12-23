@@ -101,19 +101,80 @@ func documentSearchMatching(tsq string) string {
 // every word in some chunk is held to its state's digests afterwards, and its state and its
 // document_search row are read for those documents alone, one probe each.
 func documentSearchStatesHolding(words, gate string) string {
-	return `(select h.artifact_id, h.n, array_agg(h.i) as i, array_agg(h.buckets) as buckets, array_agg(h.bucket) as bucket, array_agg(h.digest) as digest
-       from (select c.id::uuid as artifact_id, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
+	return searchChunkStatesHolding(documentSearchChunks, words, gate)
+}
+
+// searchChunkFamily is what the chunk reader (searchChunkStatesHolding) reads of one family of
+// owners: chunk, the test of a chunk c of the family, which names the family's chunk GIN; owner,
+// the columns of c that key its owner, and key the same columns of a hit h; state, the columns of
+// the owner's state s that the reader answers; of, the test of s that it is the owner k's; and
+// current, any further test that s is the state its owner is read from.
+type searchChunkFamily struct {
+	chunk, owner, key, state, of, current string
+}
+
+// documentSearchChunks is the documents' family: a document is keyed by its artifact id, and read
+// from its state only while no document_search row is newer.
+var documentSearchChunks = searchChunkFamily{
+	chunk: `c.kind = 'document'`,
+	owner: `c.id::uuid as artifact_id`,
+	key:   `h.artifact_id`,
+	state: `s.artifact_id, s.number, s.created_at`,
+	of:    `s.kind = 'document' and s.artifact_id = k.artifact_id`,
+	current: `
+         and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)`,
+}
+
+// itemSearchChunks is the family of the items of search_items over store.SearchItemsRowLexemeBound:
+// an item is keyed by its kind and id, and its state holds the vector it was built from.
+var itemSearchChunks = searchChunkFamily{
+	chunk: `c.kind <> 'document'`,
+	owner: `c.kind, c.id`,
+	key:   `h.kind, h.id`,
+	state: `s.kind, s.id, s.vector`,
+	of:    `s.kind = k.kind and s.id = k.id`,
+}
+
+// searchChunkStatesHolding is the FROM items, aliased s (family's state columns), of the owners of
+// family whose states name chunks holding every word of words, a search_chunk_words call aliased
+// w, read where gate, a condition on w, holds. Each word is read once in the family's chunk GIN; a
+// chunk a build in flight wrote may hold a word too, so an owner holding every word in some chunk
+// is held to its state's digests afterwards, one probe of its state each.
+func searchChunkStatesHolding(family searchChunkFamily, words, gate string) string {
+	return `(select ` + family.key + `, h.n, array_agg(h.i) as i, array_agg(h.buckets) as buckets, array_agg(h.bucket) as bucket, array_agg(h.digest) as digest
+       from (select ` + family.owner + `, c.buckets, c.bucket, c.digest, x.i, cardinality(w.words) as n
                from ` + words + `
                cross join lateral unnest(w.words) with ordinality x(word, i)
-               join search_chunks c on c.kind = 'document' and c.lexemes @@ x.word
+               join search_chunks c on ` + family.chunk + ` and c.lexemes @@ x.word
               where ` + gate + `) h
-      group by h.artifact_id, h.n
+      group by ` + family.key + `, h.n
      having count(distinct h.i) = h.n) k
     cross join lateral (
-      select s.artifact_id, s.number, s.created_at from search_chunk_state s
-       where s.kind = 'document' and s.artifact_id = k.artifact_id
+      select ` + family.state + ` from search_chunk_state s
+       where ` + family.of + `
          and (select count(distinct y.i) from unnest(k.i, k.buckets, k.bucket, k.digest) y(i, buckets, bucket, digest)
-               where y.buckets = s.buckets and y.digest = s.digests[y.bucket + 1]) = k.n
-         and not exists (select 1 from document_search d where d.artifact_id = s.artifact_id and d.number > s.number)
+               where y.buckets = s.buckets and y.digest = s.digests[y.bucket + 1]) = k.n` + family.current + `
       offset 0) s`
+}
+
+// itemSearchMatching is the relation (kind, id) of each item over store.SearchItemsRowLexemeBound
+// whose complete state's vector the tsquery tsq, an expression of no column of the statement's FROM
+// list, matches: documentSearchMatching's reading of a document's state, over the item chunk GIN,
+// testing the vector the state holds where the words do not decide the match. It reads no owed
+// row: a reader takes an item with one from its owed arm instead (searchItemsChunkedMatching). A
+// query whose querytree is T tests every item's state, read through the states' key
+// (searchItemKinds).
+func itemSearchMatching(tsq string) string {
+	words := `search_chunk_words(` + tsq + `) w`
+	return `(select s.kind, s.id
+    from ` + searchChunkStatesHolding(itemSearchChunks, words, "w.exact") + `
+  union all
+  select s.kind, s.id
+    from ` + searchChunkStatesHolding(itemSearchChunks, words, "not w.exact") + `
+   where s.vector @@ ` + tsq + `
+  union all
+  select s.kind, s.id
+    from search_chunk_state s
+   where s.kind in ` + searchItemKinds + ` and (select w.words is null from ` + words + `)
+     and s.vector @@ ` + tsq + `)`
 }

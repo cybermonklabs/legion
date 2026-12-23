@@ -170,8 +170,8 @@ func requireTheWordsCountGivesUp(t *testing.T, database *store.Store, phrase str
 		t.Fatalf("the planted read holds no budget %s in place of %s", planted, searchConditionWordsBudgetLiteral)
 	}
 	var rows, kinds int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*), count(w.kind) from public.`+searchConditionWordsFunction+
-		`(plainto_tsquery('english', $1), 100001, `+planted+`) w`, phrase).Scan(&rows, &kinds); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select count(*), count(w.kind) from `+
+		conditionWordsCall("plainto_tsquery('english', $1)", "100001", planted)+` w`, phrase).Scan(&rows, &kinds); err != nil {
 		t.Fatalf("count the phrase's words at the planted budget: %v", err)
 	}
 	if rows != 257 || kinds != 256 {

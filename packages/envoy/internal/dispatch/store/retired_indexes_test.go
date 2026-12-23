@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// retiredGraph is the one index this release retires, as IndexRetired reads it.
+// retiredGraph is the HNSW graph this release retires, as IndexRetired reads it.
 const retiredGraph = "public.embeddings_cosine"
 
 // perKindGraphs are the HNSW indexes of embeddings that the meaning arms read, which no retirement
@@ -127,30 +127,75 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-// IndexRetired answers true for embeddings_cosine, schema-qualified as the catalog spells it, and
-// for no other name: not for a per-kind graph, not for a leftover of a rebuild of the graph, and
-// not for the graph's name without its schema. RetiredIndexes lists it alone, and a caller that
-// changes the list it gets back changes no later answer.
-func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
+// IndexRetired answers true for embeddings_cosine and search_items_post_search, schema-qualified as
+// the catalog spells them, and for no other name: not for a per-kind graph, not for a leftover of a
+// rebuild of the graph, not for the small items' partial GIN, and not for the graph's name without
+// its schema. RetiredIndexes lists the two alone, and a caller that changes the list it gets back
+// changes no later answer.
+func TestIndexRetiredAnswersForTheAllKindGraphAndThePostIndexAlone(t *testing.T) {
 	t.Parallel()
-	if !IndexRetired(retiredGraph) {
-		t.Fatalf("IndexRetired(%q) = false; want true", retiredGraph)
+	for _, name := range []string{retiredGraph, retiredPostIndex} {
+		if !IndexRetired(name) {
+			t.Fatalf("IndexRetired(%q) = false; want true", name)
+		}
 	}
 	for _, name := range []string{
 		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
+		"public." + SearchItemsSmallSearchIndex, SearchItemsPostSearchIndex,
 	} {
 		if IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
+	want := []string{retiredGraph, retiredPostIndex}
 	listed := RetiredIndexes()
-	if !slices.Equal(listed, []string{retiredGraph}) {
-		t.Fatalf("RetiredIndexes() = %q; want [%s]", listed, retiredGraph)
+	if !slices.Equal(listed, want) {
+		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
 	}
 	listed[0] = "public.embeddings_cosine_issue"
-	if again := RetiredIndexes(); !slices.Equal(again, []string{retiredGraph}) || IndexRetired("public.embeddings_cosine_issue") {
-		t.Fatalf("after its caller changed the list it got, RetiredIndexes() = %q; want [%s] still", again, retiredGraph)
+	if again := RetiredIndexes(); !slices.Equal(again, want) || IndexRetired("public.embeddings_cosine_issue") {
+		t.Fatalf("after its caller changed the list it got, RetiredIndexes() = %q; want %q still", again, want)
+	}
+}
+
+// retiredPostIndex is search_items_post_search, schema-qualified as the catalog spells it.
+const retiredPostIndex = "public." + SearchItemsPostSearchIndex
+
+// The retired post index's definition, by which RetireIndexes knows a leftover of a rebuild of it,
+// is the index the branch's search index build made (the statement below, as it built it), as
+// pg_get_indexdef writes it; RetireIndexes drops that index and answers its name, and leaves the
+// small items' partial GIN standing.
+func TestRetireIndexesDropsThePostIndexTheBranchBuilt(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	for _, statement := range []string{
+		`create index search_items_post_search on search_items using gin (project_key, search) with (fastupdate = off)
+    where kind in ('comment', 'ask', 'message')`,
+		fmt.Sprintf(`create index if not exists %s on search_items using gin (project_key, search) with (fastupdate = off)
+    where kind <> 'document' and length(search) <= %d`, SearchItemsSmallSearchIndex, SearchItemsRowLexemeBound),
+	} {
+		if _, err := store.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	var built, want string
+	if err := store.Pool.QueryRow(ctx, `select pg_get_indexdef('public.search_items_post_search'::regclass), format($1, 'search_items_post_search')`,
+		retiredIndexes[1].definition).Scan(&built, &want); err != nil {
+		t.Fatalf("read the post index's definition: %v", err)
+	}
+	if built != want {
+		t.Fatalf("pg_get_indexdef reads the post index as %q; want the retired definition %q", built, want)
+	}
+	dropped, err := store.RetireIndexes(ctx)
+	if err != nil || !slices.Contains(dropped, retiredPostIndex) {
+		t.Fatalf("RetireIndexes answered %q, %v; want %s among them and no error", dropped, err, retiredPostIndex)
+	}
+	var post, small bool
+	if err := store.Pool.QueryRow(ctx, `select to_regclass('public.search_items_post_search') is not null, to_regclass($1) is not null`,
+		"public."+SearchItemsSmallSearchIndex).Scan(&post, &small); err != nil || post || !small {
+		t.Fatalf("after the retirement the post index stands %t and the partial GIN %t (%v); want false and true", post, small, err)
 	}
 }
 

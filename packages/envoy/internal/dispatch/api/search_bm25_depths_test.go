@@ -142,7 +142,7 @@ func requireTheReadsDepths(tb testing.TB, name, read string, path searchBM25Path
 		}
 		return got[1]
 	}
-	candidates := regexp.MustCompile(regexp.QuoteMeta(searchConditionWordsFunction) + `\(.*, (\d+), ` + regexp.QuoteMeta(searchConditionWordsBudgetLiteral) + `\) w\n`).FindStringSubmatch(read)
+	candidates := regexp.MustCompile(regexp.QuoteMeta(searchConditionWordsFunction) + `\((?s:.*), (\d+), ` + regexp.QuoteMeta(searchConditionWordsBudgetLiteral) + `\) w\n`).FindStringSubmatch(read)
 	if candidates == nil || candidates[1] != fmt.Sprint(depths.candidates+1) {
 		tb.Errorf("%s holds the condition's candidates to %v, want one past %d", name, candidates, depths.candidates)
 	}

@@ -48,7 +48,7 @@ type SearchIndex struct {
 	Statement string
 }
 
-// searchIndexes are the nineteen indexes, in the order BuildSearchIndexes builds them, which is the
+// searchIndexes are the eighteen indexes, in the order BuildSearchIndexes builds them, which is the
 // order a search of the present gets them back in while they build: each step makes the search it
 // answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
@@ -59,8 +59,7 @@ type SearchIndex struct {
 // list answering once its own is built; the GIN index the count reads (98.6 s), until which the
 // count is that of the hits found; and last of the ones search reads the bm25 index over every
 // kind's text (498.6 s), until which the read scores each candidate on its own kind's index rather
-// than on every kind's. The partial GIN index of the small items' vectors, then the related-item
-// check's index of each post's project and vector, come after them.
+// than on every kind's. The partial GIN index of the small items' vectors comes after them.
 // No two of them build at once: CREATE INDEX CONCURRENTLY takes SHARE UPDATE EXCLUSIVE, which
 // conflicts with itself, so a second build on search_items waits for the first.
 //
@@ -110,14 +109,14 @@ type SearchIndex struct {
 // pgmigrate.IndexBuildMaintenanceWorkMem of its work at level 0, merging none.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
-// reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
-// order and stop; they do not count them. The count reads the items whose vector holds a word or
-// meets a phrase of the query through this index, up to contracts.SearchTotalCap, rather than
-// through a scan of the whole table. A query of -word conditions alone gives the index nothing to
-// look up, so its count scans search_items and stops at contracts.SearchTotalCap matches.
-// fastupdate is off, as on search_text_versions_search (20261120021308): a search never scans a
-// pending list beside the index, and no write of the worker's (DrainSearchItemsQueue) pays to empty
-// one.
+// reads (api/search_bm25.go, searchBM25Totals) until the small items' partial GIN serves
+// (SearchItemsSmallForm). The bm25 indexes answer the best matches in score order and stop; they
+// do not count them. The count reads the items whose vector holds a word or meets a phrase of the
+// query through this index, up to contracts.SearchTotalCap, rather than through a scan of the whole
+// table. A query of -word conditions alone gives the index nothing to look up, so its count scans
+// search_items and stops at contracts.SearchTotalCap matches. fastupdate is off, as on
+// search_text_versions_search (20261120021308): a search never scans a pending list beside the
+// index, and no write of the worker's (DrainSearchItemsQueue) pays to empty one.
 //
 // search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
 // which the body list of a query of conditions alone reads (api/search_bm25.go,
@@ -128,22 +127,16 @@ type SearchIndex struct {
 // answer's own order, so the read tests the conditions and the reader's visibility on the items it
 // reads until the kind's depth is met and stops there.
 //
-// search_items_post_search, a GIN index of each comment's, ask's and message's project and vector
-// (btree_gin for the project key), which the related-item check's comment, ask and message arms
-// read, one probe of the check's project for each chosen lexeme (api's relatedPostArms): every
-// project's matches of a common lexeme are thousands of posts, and the arms of the live tables
-// read each of them from its heap before its project is known. No search of the present reads it,
-// so MissingSearchIndexes leaves it out of what such a search reads around, and it is built after
-// the indexes that search reads. Until it is valid the check reads those arms from the live tables
-// (api's relatedPostsIndexed). fastupdate is off, as on search_items_search.
-//
 // search_items_small_search, a GIN index of each issue's, comment's, ask's and message's project and
 // vector (btree_gin for the project key), partial on a vector of at most SearchItemsRowLexemeBound
-// lexemes, written into the predicate as a literal, since an index predicate takes no parameter: an
-// item over the bound is owed its search chunks (search_items_chunk_owed) and matched from them, so
-// its row's lexemes need be in no GIN of search_items, and a write of the row enters none here. No
-// search of the present reads it before it is valid, so MissingSearchIndexes leaves it out of what
-// such a search reads around. fastupdate is off, as on search_items_search.
+// lexemes, written into the predicate as a literal, since an index predicate takes no parameter: a
+// document and an item over the bound are written with an empty search and matched from their
+// search chunks, so a write of such a row enters no GIN of search_items. Once it is valid and the
+// item fill is done (SearchItemsSmallForm), search's count, its condition words and the
+// related-item check read the small items through it, inside the check's project for the check;
+// until then the count and the words read search_items_search, and the check its live tables. So
+// MissingSearchIndexes leaves it out of what a search reads around. fastupdate is off, as on
+// search_items_search.
 //
 // The three after those are the btrees the capped read of a search at a past time walks from the cut back,
 // newest first (api's searchAsOfCappedQuery): search_text_versions_kind_started, each kind's
@@ -212,7 +205,7 @@ var searchIndexes = []SearchIndex{
     on search_items using bm25 (text)
     with (text_config = __dispatch_bm25_config__, compaction = 'manual')
     where kind = 'document';`},
-	{"search_items_search", "search_items", `create index concurrently if not exists search_items_search
+	{searchItemsSearchIndex, "search_items", `create index concurrently if not exists search_items_search
     on search_items using gin (search) with (fastupdate = off);`},
 	{"search_items_bm25", "search_items", `create index concurrently if not exists search_items_bm25
     on search_items using bm25 ((text || ''))
@@ -220,9 +213,6 @@ var searchIndexes = []SearchIndex{
 	{SearchItemsSmallSearchIndex, "search_items", fmt.Sprintf(`create index concurrently if not exists search_items_small_search
     on search_items using gin (project_key, search) with (fastupdate = off)
     where kind <> 'document' and length(search) <= %d;`, SearchItemsRowLexemeBound)},
-	{SearchItemsPostSearchIndex, "search_items", `create index concurrently if not exists search_items_post_search
-    on search_items using gin (project_key, search) with (fastupdate = off)
-    where kind in ('comment', 'ask', 'message');`},
 	{SearchTextVersionsNewestIndex, "search_text_versions", `create index concurrently if not exists search_text_versions_kind_started
     on search_text_versions (kind, started_at);`},
 	{SearchTextVersionsProjectNewestIndex, "search_text_versions", `create index concurrently if not exists search_text_versions_project_kind_started
@@ -242,8 +232,7 @@ var searchIndexes = []SearchIndex{
 // searchAsOfCappedQuery): each kind's versions of every project by the time each started, each
 // kind's versions of one project so, and every document by the time its newest version was made;
 // the index of each workflow tuple's time the workflow day read reads; then the two seek indexes of
-// an owner repair's batches; the index of each post's project and vector the related-item check
-// reads; and the partial GIN index of the small items' vectors.
+// an owner repair's batches; and the partial GIN index of the small items' vectors.
 const (
 	SearchTextVersionsNewestIndex        = "search_text_versions_kind_started"
 	SearchTextVersionsProjectNewestIndex = "search_text_versions_project_kind_started"
@@ -251,9 +240,33 @@ const (
 	WorkflowTuplesAtIndex                = "workflow_tuples_at"
 	MeaningVectorsDefaultOwnerSeekIndex  = "meaning_vectors_default_owner_seek"
 	EmbeddingsWindowOwnerSeekIndex       = "embeddings_window_owner_seek"
-	SearchItemsPostSearchIndex           = "search_items_post_search"
 	SearchItemsSmallSearchIndex          = "search_items_small_search"
 )
+
+// searchItemsSearchIndex is the GIN index of every search_items row's vector, which the readers read
+// until SearchItemsSmallForm holds.
+const searchItemsSearchIndex = "search_items_search"
+
+// SearchItemsSmallForm is the test, read inside each statement that answers by it, of whether the
+// readers of search_items read a small item through SearchItemsSmallSearchIndex: that index valid,
+// ready and live, and the item fill done (StepItemSearchChunks), so every item over
+// SearchItemsRowLexemeBound has a state or an owed row and is read from its chunks, which the
+// partial index leaves out. Until it holds they read search_items_search for a row whose search is
+// not empty, as the release before does. The fill is never undone and nothing drops the index at
+// run time, so a statement that reads it true reads its own rows by one form.
+const SearchItemsSmallForm = `(select coalesce((select ` + searchIndexReadable + `
+     from pg_index i join pg_class c on c.oid = i.indexrelid
+    where i.indrelid = to_regclass('search_items') and c.relname = '` + SearchItemsSmallSearchIndex + `'), false)
+  and coalesce((select c.filled_at is not null from search_chunk_cutover c where c.family = 'item'), false))`
+
+// SearchItemsSmallFormHolds reads SearchItemsSmallForm.
+func (s *Store) SearchItemsSmallFormHolds(ctx context.Context) (bool, error) {
+	var holds bool
+	if err := s.Pool.QueryRow(ctx, `select `+SearchItemsSmallForm).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether the small items' partial GIN serves: %w", err)
+	}
+	return holds, nil
+}
 
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
 // harness that names them (storetest's template, which a change to one of them must move) and a
@@ -657,8 +670,7 @@ func searchIndexStateOn(ctx context.Context, conn *pgx.Conn, table, name string)
 // SearchIndexSet is a set of the searchIndexes a search of the present reads, one bit for each, at
 // its place in searchIndexes: the indexes MissingSearchIndexes reads missing or not valid, which a
 // search of the present reads around, and the zero set where every one is built. No set holds an
-// index of another table, SearchItemsPostSearchIndex or SearchItemsSmallSearchIndex: no search of
-// the present reads around one.
+// index of another table or SearchItemsSmallSearchIndex: no search of the present reads around one.
 type SearchIndexSet uint32
 
 // searchIndexBit is the bit of the index name in a SearchIndexSet, and 0 for a name that is none of
@@ -679,23 +691,29 @@ func (set SearchIndexSet) Has(name string) bool {
 // MissingSearchIndexes reads, in one statement of the catalog, which of the searchIndexes on
 // search_items that a search of the present reads are not valid, ready and live there, which is
 // when such a search can read them: none where every one is built (the zero set), and every one
-// where search_items is not there. A search of the present reads around the ones it answers (api's
+// where search_items is not there. search_items_search is missing only where the small items'
+// partial GIN does not serve either (SearchItemsSmallForm), since the count and the condition
+// words read that one in its place. A search of the present reads around the ones it answers (api's
 // searchIndexesMissing).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	var names []string
 	var missing SearchIndexSet
 	for at, index := range searchIndexes {
-		if index.Table == "search_items" && index.Name != SearchItemsPostSearchIndex && index.Name != SearchItemsSmallSearchIndex {
+		if index.Table == "search_items" && index.Name != SearchItemsSmallSearchIndex {
 			names = append(names, index.Name)
 			missing |= 1 << at
 		}
 	}
 	var valid []string
-	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text), '{}')
+	var small bool
+	if err := s.Pool.QueryRow(ctx, `select coalesce((select array_agg(c.relname::text)
 		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable,
-		names).Scan(&valid); err != nil {
+		where i.indrelid = to_regclass('search_items') and c.relname = any($1::text[]) and `+searchIndexReadable+`), '{}'),
+		`+SearchItemsSmallForm, names).Scan(&valid, &small); err != nil {
 		return 0, fmt.Errorf("read which search indexes are built: %w", err)
+	}
+	if small {
+		valid = append(valid, searchItemsSearchIndex)
 	}
 	for _, name := range valid {
 		missing &^= searchIndexBit(name)
