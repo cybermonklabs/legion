@@ -96,10 +96,10 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 84, 2},
-		{roles.Of(roles.Rooms), 74, 0},
+		{roles.Of(roles.API), 80, 2},
+		{roles.Of(roles.Rooms), 70, 0},
 		{roles.Of(roles.Worker), 127, 37},
-		{roles.Of(roles.API, roles.Rooms), 84, 2},
+		{roles.Of(roles.API, roles.Rooms), 80, 2},
 		{roles.Of(roles.API, roles.Worker), 131, 39},
 		{roles.Of(roles.Rooms, roles.Worker), 127, 37},
 		{roles.All, 131, 39},

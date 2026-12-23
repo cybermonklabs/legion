@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
@@ -202,6 +203,11 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			allowed[name] = true
 		}
 		required = append(required, tags[i], tags[i]+"/dispatch-health", tags[i]+"/dispatch-registry", docs.ListenerApplicationPrefix+id)
+		if setting.set&workerRole != 0 {
+			// This boot supplies no NATS: a worker runs the outbox as the delivery relay all the
+			// same (startOutbox), on the relay's pool it opens whole at boot (store.Pool.OpenRelay).
+			required = append(required, tags[i]+"/dispatch-relay")
+		}
 		delete(fields, "process")
 		switch setting.value {
 		case "all":
@@ -301,6 +307,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-leases"
 		case "outbox":
 			name = "dispatch-outbox"
+		case "delivery relay":
+			name = "dispatch-relay"
 		case "display tree fill":
 			name = "dispatch-text-trees"
 		case "HNSW freeze":
@@ -1213,7 +1221,9 @@ var workerTakeovers = []workerTakeover{
 	{name: legionfacts.Lease, wake: api.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
-	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from message_deliveries d join messages m on m.id = d.message_id where m.body = 'Owed at takeover' and d.state = 'sent')`},
+	// The delivery resume sends no delivery attempt (the outbox's relay does): its work is the
+	// settle of an owed attempt nothing can send, a mention its comment no longer holds.
+	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 }
 
@@ -1713,13 +1723,16 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	} {
 		r.exec(tx, statement)
 	}
-	r.exec(tx, `with message as (
-		insert into messages (issue_key, author, body, target)
-		values ('TAKE-1', '{"kind":"user","id":"alice"}', 'Owed at takeover', 'session:' || $1)
-		returning id, author
+	// A mention attempt owed with no delivery intent, as a build before the intents left it,
+	// whose comment no longer holds its mention: nothing can send it, so the delivery resume
+	// settles it.
+	r.exec(tx, `with comment as (
+		insert into comments (issue_key, author, body)
+		values ('TAKE-1', '{"kind":"user","id":"alice"}', 'Owed at takeover')
+		returning id
 	)
-	insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-	select id, 1, 'steer', $1, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message`, resumeSession.SessionID)
+	insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes' from comment`, resumeSession.SessionID)
 	appendUpdates := func(docQuery string, texts ...string) int64 {
 		r.t.Helper()
 		ctx := poolguard.WithTransactionTracking(testwait.Context(r.t))
@@ -2260,6 +2273,7 @@ type workerAloneRig struct {
 	subs                                                               []*natsgo.Subscription
 	redelivery                                                         int64
 	owed                                                               deliveryUnderTest
+	unsendable                                                         string
 	keptAsk                                                            string
 }
 
@@ -2701,14 +2715,51 @@ func (r *workerAloneRig) seedResume() {
 		[]any{resumeSession.SessionID}, &message)
 	backDatePendingAttempts(r.t, r.db)
 	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
+	// A mention attempt owed with no delivery intent, whose comment no longer holds its mention:
+	// nothing can send it, so the delivery resume settles it.
+	r.scan(`with comment as (
+		insert into comments (issue_key, author, body)
+		values ('ACME-1', `+workerAloneActor+`, 'A mention its comment no longer holds.')
+		returning id
+	)
+	insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+	select id, 'session:' || $1, 1, 'steer', $1, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
+	from comment returning comment_id::text`, []any{resumeSession.SessionID}, &r.unsendable)
 }
 
+// checkResume reads the relay's one send of the owed message attempt, which its intent pass
+// adopts (the delivery resume sends nothing), and the delivery resume's settle of the attempt
+// nothing can send, with its one receipt.
 func (r *workerAloneRig) checkResume() {
 	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
 		strings.TrimSuffix(r.owed.key, ":steer"))
 	// The wait above uses the row deadline; this shared check now reads the attempts,
 	// the listener's sends and the event receipts without waiting for a pending attempt.
 	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
+	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
+		and state = 'failed' and error = 'not sent: the comment no longer mentions this target')`, r.unsendable)
+	var receipts int
+	r.scan(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = $1`,
+		[]any{r.unsendable}, &receipts)
+	if receipts != 1 {
+		r.t.Errorf("the settled attempt of comment %s has %d receipts, want one", r.unsendable, receipts)
+	}
+}
+
+// backDatePendingAttempts moves every pending attempt's claim and creation two minutes back, past
+// the one-minute claim lease after which an attempt is owed (model.DeliveryClaimLapse), so a row
+// does not wait real minutes for its attempts to be owed.
+func backDatePendingAttempts(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
+		if _, err := database.Pool.Exec(context.Background(), `
+			update `+table+`
+			set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
+			where state = 'pending'
+		`); err != nil {
+			t.Fatalf("back-date the pending attempts of %s: %v", table, err)
+		}
+	}
 }
 
 func (r *workerAloneRig) seedCoverage() {
@@ -3529,6 +3580,14 @@ func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *tes
 	requireRows(1, 1, 1)
 }
 
+// The delivery resume on #10316's relay (spec R4, check c-maintenance): it sends no delivery
+// attempt, since the outbox's relay sends each owed one once, and each pass, under its own lease,
+// clears the side questions whose wait ended, hands the owed side questions to its four send
+// workers without waiting for one to free, and settles the mention attempts nothing can send
+// while those sends run, all until one interval has passed. The listener holds every send, so the
+// pass's side-question sends wait out the listener client's window (dispatchenvoy.CallWindow);
+// the pass ends within the interval, that window, each send's record and the statement in flight.
+// While a pass holds delivery-resume, the other worker runs the maintenance sweep's deletes.
 func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 3)
@@ -3537,12 +3596,12 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	held := listener.hold(listenerSend)
 	var arrivalsMu sync.Mutex
 	firstArrival := make(map[string]time.Time)
-	// Record first calls only: an in-flight send can retry under the same key
-	// after the cutoff. Lookups still go straight to the fake listener.
+	frames := make(map[string]int)
+	// Record each key's first call and every call: a send's retry can repeat a key, and the
+	// listener's hold answers every one once released. Lookups go straight to the fake listener.
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
 			at := time.Now()
-			// The fake also needs the body to answer the request.
 			body, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Errorf("read the listener send: %v", err)
@@ -3559,6 +3618,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 			if firstArrival[send.Key].IsZero() {
 				firstArrival[send.Key] = at
 			}
+			frames[send.Key]++
 			arrivalsMu.Unlock()
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		}
@@ -3568,15 +3628,104 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	t.Cleanup(held.Release)
 
 	const tagC, tagD = "resume-c", "resume-d"
-	const resumeLog = "dispatch: resume deliveries a process left owed"
+	const sendsLog = "dispatch: resume side questions a process left owed"
 	const interval = quickMaintenanceSweep
-	const passBound = interval + 17*time.Second
+	const sendWorkers, owedQuestions, attempts, backlog = 4, 9, 300, 3000
+	// One interval, then the side-question sends the pass started, which run at once on its four
+	// workers and each end within the listener client's window, and each one's record and the
+	// statement in flight, for which 2 s is ample on the test's database.
+	const passBound = interval + dispatchenvoy.CallWindow + 2*time.Second
+	ctx := testwait.Context(t)
 	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
 	a := startTaggedRole(t, pair.database, "resume-a", "api,rooms", options)
 	a.waitHealthy(t)
 	roleProcessID(t, a)
 	a.createProject(t, "RESUME", "Delivery resume")
-	issue, _ := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
+	issue, spec := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
+
+	// The owed attempts, each with its delivery intent, both claims lapsed: the relay's to send.
+	rows, err := pair.database.Pool.Query(ctx, `
+		with made as (
+			insert into messages (issue_key, author, body, target)
+			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
+			from generate_series(1, $3) as n
+			returning id, author
+		), attempts as (
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+			select id, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author from made
+			returning message_id
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
+		select $4, message_id, 'session:' || $2, 1, $2, $5, 'steer', message_id::text || ':steer',
+		       now() - interval '10 minutes', now() - interval '10 minutes'
+		from attempts returning post_id::text
+	`, issue, resumeSession.SessionID, attempts, model.IntentPostMessage, model.IntentReasonDirect)
+	if err != nil {
+		t.Fatalf("plant the owed attempts: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) != attempts {
+		t.Fatalf("planted %d owed attempts, want %d: %v", len(ids), attempts, err)
+	}
+	// The owed side questions, past the client's window and well inside their wait, and one whose
+	// wait has ended.
+	rows, err = pair.database.Pool.Query(ctx, `
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
+		select gen_random_uuid(), $1, $2::uuid, array['word ' || n], $3, 'What is word ' || n || '?', true, now() - interval '6 seconds'
+		from generate_series(1, $4) as n
+		returning id::text
+	`, dispatchTestLogin, spec, resumeSession.SessionID, owedQuestions)
+	if err != nil {
+		t.Fatalf("plant the owed side questions: %v", err)
+	}
+	questions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(questions) != owedQuestions {
+		t.Fatalf("planted %d owed side questions, want %d: %v", len(questions), owedQuestions, err)
+	}
+	var lapsed string
+	if err := pair.database.Pool.QueryRow(ctx, `
+		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
+		values (gen_random_uuid(), $1, $2::uuid, array['lapsed'], $3, 'What did lapsed mean?', true, now() - interval '61 seconds')
+		returning id::text
+	`, dispatchTestLogin, spec, resumeSession.SessionID).Scan(&lapsed); err != nil {
+		t.Fatalf("plant the lapsed side question: %v", err)
+	}
+	// The backlog: mention attempts with no intent, owed, whose comments no longer hold their
+	// mention, more than three intervals of settles.
+	if _, err := pair.database.Pool.Exec(ctx, `
+		with made as (
+			insert into comments (issue_key, author, body)
+			select $1, `+workerAloneActor+`, 'A mention no longer held ' || n from generate_series(1, $3) as n
+			returning id
+		)
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at)
+		select id, 'session:' || $2, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes'
+		from made
+	`, issue, resumeSession.SessionID, backlog); err != nil {
+		t.Fatalf("plant the backlog: %v", err)
+	}
+	settledBacklog := func() int {
+		t.Helper()
+		var settled int
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
+			where c.issue_key = $1 and d.state = 'failed'
+		`, issue).Scan(&settled); err != nil {
+			t.Fatalf("read the settled backlog: %v", err)
+		}
+		return settled
+	}
+	lapsedCleared := func() bool {
+		t.Helper()
+		var cleared bool
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select not question_owed and writer is null and agent_question is null from definitions where id = $1::uuid
+		`, lapsed).Scan(&cleared); err != nil {
+			t.Fatalf("read the lapsed side question: %v", err)
+		}
+		return cleared
+	}
+
 	options.Env = listener.quickSweepEnv()
 	options.Env["ENVOY_URL"] = front.URL
 	options.OwnProcessGroup = true
@@ -3588,37 +3737,36 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	pair.a, pair.b = c, d
 
-	const total = 300
-	ctx := testwait.Context(t)
-	rows, err := pair.database.Pool.Query(ctx, `
-		with made as (
-			insert into messages (issue_key, author, body, target)
-			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
-			from generate_series(1, $3) as n
-			returning id, author
-		)
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-		select id, 1, 'steer', $2, 'pending', author from made returning message_id::text
-	`, issue, resumeSession.SessionID, total)
-	if err != nil {
-		t.Fatalf("plant the owed deliveries: %v", err)
+	// The first pass hands one side question to each of its four send workers, which the listener
+	// holds; by the fourth it has cleared the lapsed side question, which it clears first. The
+	// relay's sends arrive on the same hold, so every arrival is drained here, or a full arrival
+	// queue would keep the listener from answering anything once released.
+	isQuestion := func(key string) bool { return strings.HasPrefix(key, "definition:") }
+	var heldMu sync.Mutex
+	heldQuestions := map[string]bool{}
+	go func() {
+		for {
+			select {
+			case send := <-held.arrived:
+				if isQuestion(send.subject) {
+					heldMu.Lock()
+					heldQuestions[send.subject] = true
+					heldMu.Unlock()
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	waitUntil(t, time.Minute, "one held side-question send per send worker", func() bool {
+		heldMu.Lock()
+		defer heldMu.Unlock()
+		return len(heldQuestions) >= sendWorkers
+	})
+	if !lapsedCleared() {
+		t.Fatal("the first pass started its side-question sends before it cleared the side question whose wait had ended")
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil || len(ids) != total {
-		t.Fatalf("planted %d deliveries, want %d: %v", len(ids), total, err)
-	}
-	backDatePendingAttempts(t, pair.database)
-	first := held.next(t, "the first delivery-resume send from C or D")
-	// Wait for a distinct send from each delivery worker (api's broadcastDeliveryWorkers).
-	// A worker frozen after dequeue but before sending could otherwise send after SIGCONT.
-	const deliveryWorkers = 4
-	sendsAtCutoff := map[string]bool{first.subject: true}
-	for len(sendsAtCutoff) < deliveryWorkers {
-		send := held.next(t, "one stalled send per delivery worker")
-		sendsAtCutoff[send.subject] = true
-	}
-
-	tag, started := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
 	holder, other, otherTag := c, d, tagD
 	switch tag {
 	case tagC + "/dispatch-leases":
@@ -3627,31 +3775,68 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	default:
 		t.Fatalf("delivery-resume lease belongs to %q, want C or D", tag)
 	}
-	waitUntil(t, 2*time.Second, tag+" to log the start of its resume's sends", func() bool {
-		return holder.logged(resumeLog)
+	waitUntil(t, 2*time.Second, tag+" to log the start of its side-question sends", func() bool {
+		return holder.logged(sendsLog)
 	})
-	dispatching := workerLogTime(holder.logLines(resumeLog)[0])
-	arrivalsMu.Lock()
-	firstAt := firstArrival[first.subject]
-	arrivalsMu.Unlock()
-	if started.IsZero() || dispatching.IsZero() || firstAt.IsZero() || firstAt.After(started.Add(interval)) {
-		t.Fatalf("%s: lease period read at %v, logged sends at %v, first send at %v; want first send inside %v",
-			tag, started, dispatching, firstAt, interval)
+	dispatching := workerLogTime(holder.logLines(sendsLog)[0])
+	// The pass settles mention attempts while its four sends are held: it does not wait for a
+	// send worker to free before its mention rounds.
+	waitUntil(t, interval, tag+" to settle mention attempts while its side-question sends are held", func() bool {
+		return settledBacklog() > 0
+	})
+	var ended time.Time
+	testwait.WithinPolling(t, time.Until(periodRead.Add(passBound)), 20*time.Millisecond, tag+" to end its first delivery-resume pass within its bound", func() bool {
+		ended = roleResumePassEnd(holder, dispatching)
+		return !ended.IsZero()
+	})
+	if ended.Sub(periodRead) > passBound {
+		t.Errorf("%s: first pass ended at %v, want by %v", tag, ended, periodRead.Add(passBound))
 	}
-
-	// Suspend the delivery holder while its requests are stalled so its
-	// maintenance ticker cannot win the race against the other worker's.
-	// The delivery lease stays held in Postgres throughout both sweeps.
-	defer func() { _ = holder.Cmd.Process.Signal(syscall.SIGCONT) }()
-	testwait.WithinPolling(t, time.Second, 20*time.Millisecond, tag+" to stop without holding suggestion-outcomes", func() bool {
-		holder.signal(t, syscall.SIGSTOP)
-		waitFrozen(t, holder, time.Second)
-		if maintainer, _ := roleSweepLeaseHolder(t, ctx, pair.database, "suggestion-outcomes"); maintainer != tag {
-			return true
+	if settled := settledBacklog(); settled == 0 || settled >= backlog {
+		t.Errorf("%s's first pass settled %d of the %d attempts of the backlog, want part of it", tag, settled, backlog)
+	}
+	arrivalsMu.Lock()
+	for key, at := range firstArrival {
+		if isQuestion(key) && at.After(periodRead.Add(interval)) && at.Before(ended) {
+			t.Errorf("%s started side-question send %s %v into its first pass, want none after %v", tag, key, at.Sub(periodRead), interval)
 		}
-		holder.signal(t, syscall.SIGCONT)
+	}
+	arrivalsMu.Unlock()
+
+	// While a later pass holds delivery-resume and the backlog is still being settled, the other
+	// worker deletes an expired key and a spent proof within two intervals: freeze the holder
+	// between its maintenance passes, so its lease connection keeps delivery-resume and only the
+	// other worker can sweep.
+	var frozen *dispatchProcess
+	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
+		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+		for _, p := range []struct {
+			proc *dispatchProcess
+			tag  string
+		}{{c, tagC}, {d, tagD}} {
+			if resumer != p.tag+"/dispatch-leases" {
+				continue
+			}
+			p.proc.signal(t, syscall.SIGSTOP)
+			waitFrozen(t, p.proc, time.Second)
+			resumerNow, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+			if maintainer, _ := roleSweepLeaseHolder(t, ctx, pair.database, "suggestion-outcomes"); resumerNow == resumer && maintainer != resumer {
+				frozen = p.proc
+				if p.proc == c {
+					other, otherTag = d, tagD
+				} else {
+					other, otherTag = c, tagC
+				}
+				return true
+			}
+			p.proc.signal(t, syscall.SIGCONT)
+		}
 		return false
 	})
+	if settled := settledBacklog(); settled >= backlog {
+		t.Fatalf("the backlog was settled before a later pass could hold delivery-resume (%d of %d)", settled, backlog)
+	}
+	defer func() { _ = frozen.Cmd.Process.Signal(syscall.SIGCONT) }()
 	planted := time.Now()
 	prove := time.NewTimer(interval)
 	defer prove.Stop()
@@ -3668,47 +3853,45 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	} {
 		waitRoleSweepProbe(t, ctx, pair.database, other, otherTag, probe.key, probe.planted, probe.deadline)
 	}
-	if got, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease); got != tag {
-		t.Fatalf("while %s swept expired rows, the delivery-resume holder changed from %q to %q", otherTag, tag, got)
-	}
-	if ended := roleResumePassEnd(holder, dispatching); !ended.IsZero() {
-		t.Fatalf("%s logged a completed resume pass at %v before its stalled sends were released", tag, ended)
-	}
+	frozen.signal(t, syscall.SIGCONT)
 	held.Release()
-	holder.signal(t, syscall.SIGCONT)
 
-	var ended time.Time
-	testwait.WithinPolling(t, time.Until(started.Add(passBound)), 20*time.Millisecond, tag+" to complete delivery-resume within 19s", func() bool {
-		ended = roleResumePassEnd(holder, dispatching)
-		return !ended.IsZero()
-	})
-	if ended.Sub(started) > passBound {
-		t.Errorf("%s: pass completed at %v, want by %v", tag, ended, started.Add(passBound))
-	}
-	arrivalsMu.Lock()
-	for key, at := range firstArrival {
-		// The preceding period read is before the actual pass start.
-		// Use it as the stricter edge of the send cutoff and pass bound.
-		if at.Before(ended) && at.After(started.Add(interval)) {
-			t.Errorf("%s started send %s %v into the stalled pass, want no new send after %v", tag, key, at.Sub(started), interval)
-		}
-	}
-	arrivalsMu.Unlock()
-
-	waitUntil(t, time.Minute, "C and D to finish all 300 owed deliveries", func() bool {
+	waitUntil(t, time.Minute, "the relays of C and D to send all 300 owed attempts", func() bool {
 		var sent int
 		if err := pair.database.Pool.QueryRow(ctx, `
 			select count(*) from message_deliveries where message_id = any($1::uuid[]) and attempt = 1 and state = 'sent'
 		`, ids).Scan(&sent); err != nil {
 			t.Fatalf("read the sent attempts: %v", err)
 		}
-		return sent == total
+		return sent == attempts
 	})
-	deliveries := make([]deliveryUnderTest, 0, total)
+	deliveries := make([]deliveryUnderTest, 0, attempts)
 	for _, id := range ids {
 		deliveries = append(deliveries, messageDelivery("owed message "+id, id+":steer"))
 	}
 	requireDeliveredOnce(t, pair, listener, 0, deliveries...)
+	waitUntil(t, time.Minute, "C and D to settle the whole backlog", func() bool { return settledBacklog() == backlog })
+	var doubled int
+	if err := pair.database.Pool.QueryRow(ctx, `
+		select count(*) from comments c
+		where c.issue_key = $1 and c.body like 'A mention no longer held %'
+		  and (select count(*) from events e where e.type = 'comment.delivery' and e.payload->>'comment_id' = c.id::text) <> 1
+	`, issue).Scan(&doubled); err != nil {
+		t.Fatalf("read the backlog's receipts: %v", err)
+	}
+	if doubled != 0 {
+		t.Errorf("%d attempts of the backlog have other than one receipt, want each settled once", doubled)
+	}
+	arrivalsMu.Lock()
+	defer arrivalsMu.Unlock()
+	for _, id := range append(questions, lapsed) {
+		if n := frames["definition:"+id]; n > 1 {
+			t.Errorf("the listener took %d frames under side question %s's key, want at most one", n, id)
+		}
+	}
+	if frames["definition:"+lapsed] != 0 {
+		t.Errorf("the side question whose wait had ended was sent %d times, want none", frames["definition:"+lapsed])
+	}
 }
 
 func roleResumePassEnd(p *dispatchProcess, dispatched time.Time) time.Time {
