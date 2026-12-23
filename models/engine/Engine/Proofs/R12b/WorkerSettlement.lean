@@ -44,9 +44,11 @@ private noncomputable def retired (faulty : Bool) : RuleRunner.State :=
 
 noncomputable def settled (faulty : Bool) : RuleRunner.State :=
   let s := retired faulty
-  let w := { (world s) with daemon := { (world s).daemon with slots := [] } }
-  capture s release { s.fleet with fleet := { (fleet s) with
-    engine := { (fleet s).engine with world := w }, occupied := [] } }
+  let before := (fleet s).admission
+  let after : Admission.State := { before with
+    world := { before.world with daemon := { before.world.daemon with slots := before.world.daemon.slots.filter (· != grant.key.issue) } }
+    occupied := before.occupied.filter (fun res => res.key.issue != grant.key.issue) }
+  capture s release (s.fleet.afterBase (.admission (.release 3)) ((fleet s).applyAdmission after))
 
 private theorem lift (faulty : Bool) {s : RuleRunner.State} {p e f} (edge : TimedFleet.Step s.fleet p e f)
     (mode : s.modeIssue = none) (gap : s.gap = none)
@@ -483,7 +485,7 @@ attribute [local simp] RuleRunner.EligibilityVerdict.event grantRef terminalRef
 @[simp] private theorem launchSendLabel :
     RuleRunner.grantLaunchEvent 5 = .fleet (.send 3) := rfl
 
-attribute [local simp] rebootLabel
+attribute [local simp] rebootLabel workerPrefix labels owners submit answer release
 
 set_option maxHeartbeats 1000000 in
 theorem workerInputsFit {faulty : Bool} (tail : Runner (workerRules faulty)) (uniform atCut mail)
@@ -493,58 +495,57 @@ theorem workerInputsFit {faulty : Bool} (tail : Runner (workerRules faulty)) (un
   let r := p.join tail uniform atCut mail
   have states := (p.joinBefore tail uniform atCut mail).1
   have marks := runLabels tail uniform atCut mail tailLabels
-  have owns (n : Nat) := (marks n).1
-  have takes (n : Nat) := (marks n).2.1
-  have signals (n : Nat) := (marks n).2.2
+  have owns (n : Nat) : r.owner n = finalOwner faulty n := (marks n).1
+  have takes (n : Nat) : r.event n = finalEvent faulty n := (marks n).2.1
+  have signals (n : Nat) : r.senderEvent n = finalSignal n := (marks n).2.2
   change CausalInputs r (workerInput faulty)
   unfold CausalInputs FitsInputs NativeInputsFit
   refine ⟨⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩,
     ?_, ?_, ?_⟩
   · intro n entry
     rw [takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release]
+    cases faulty <;> worker_samples n <;> simp
   · intro n entry intake
     rw [takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release] <;>
-      (intro h; cases h <;> cases intake)
+    cases faulty <;> worker_samples n <;> simp <;> (intro h; cases h <;> cases intake)
   · intro n id; rw [takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    cases faulty <;> worker_samples n <;> simp
   · intro n receipt; rw [takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    cases faulty <;> worker_samples n <;> simp
   · intro n id; simp only [Seen, takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release] <;>
-      (intro equal; subst id; exact ⟨8, by decide, rfl⟩)
+    cases faulty <;> worker_samples n <;> simp
+    intro equal
+    subst id
+    exact ⟨8, by decide, rfl⟩
   · intro n ask; simp only [Seen, takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release]
+    cases faulty <;> worker_samples n <;> simp
   · intro n episode; simp only [Seen, takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, submit, answer, release]
-  · intro n episode; rw [takes]; cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
-  · intro n id; rw [takes]; cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
-  · intro n; rw [takes]; cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    cases faulty <;> worker_samples n <;> simp
+  · intro n episode; rw [takes]; cases faulty <;> worker_samples n <;> simp
+  · intro n id; rw [takes]; cases faulty <;> worker_samples n <;> simp
+  · intro n; rw [takes]; cases faulty <;> worker_samples n <;> simp
   · intro n e; rw [takes, owns, signals]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, owners] <;>
-      (intro equal; cases equal; rfl)
+    cases faulty <;> worker_samples n <;> simp <;> (intro equal; cases equal; rfl)
   · intro n req; rw [signals]; cases faulty <;> worker_samples n <;> simp
   · intro n req; rw [signals]; cases faulty <;> worker_samples n <;> simp
   · intro n req; rw [signals]; cases faulty <;> worker_samples n <;> simp
   · intro n e; rw [owns, takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, owners]
+    cases faulty <;> worker_samples n <;> simp
   · intro n e; simp only [Seen, takes, owns]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels, owners, submit, answer, release] <;>
-      first | (intro equal; cases equal; simp) | trivial
+    cases faulty <;> worker_samples n <;> simp <;> first | (intro equal; cases equal; simp) | trivial
   · exact sampleScriptDelivers (workerRequired faulty)
   · exact sampleScriptListed
   · exact sampleScriptOrdered
   · exact ((states 0 (by decide)).1 ▸ (by cases faulty <;> rfl))
   · intro n id; rw [takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    cases faulty <;> worker_samples n <;> simp
     intro same
     subst id
     refine ⟨7, by decide, key, (congrArg timedEvent (takes 7)).trans rfl, ?_, ?_⟩
     · rw [(states 8 (by decide)).1]; rfl
     · rw [(states 8 (by decide)).1]; rfl
   · intro n receipt; rw [takes]
-    cases faulty <;> worker_samples n <;> simp [workerPrefix, labels]
+    cases faulty <;> worker_samples n <;> simp
     all_goals
       intro same
       subst receipt

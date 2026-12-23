@@ -314,9 +314,9 @@ theorem stoppedInputFits {faulty : Bool} (tail : Runner (rules faulty)) (uniform
   let p := stoppedPrefix faulty
   let r := p.join tail uniform initial mail
   have obs := exactLabels tail uniform initial mail ticks
-  have owner (n : Nat) := (obs n).1
-  have native (n : Nat) := (obs n).2.1
-  have sender (n : Nat) := (obs n).2.2
+  have owner (n : Nat) : r.owner n = owners n := (obs n).1
+  have native (n : Nat) : r.event n = labels faulty n := (obs n).2.1
+  have sender (n : Nat) : r.senderEvent n = signal n := (obs n).2.2
   have states := (p.joinBefore tail uniform initial mail).1
   change CausalInputs r input
   unfold CausalInputs FitsInputs NativeInputsFit
