@@ -42,14 +42,6 @@ func fleetDepartureBound() time.Duration {
 // (two seconds), so an edit the server took would be in the text by then.
 const readOnlyEditSettle = 4 * time.Second
 
-// admissionRecheck is how long a writable socket is held open while the previous build is live
-// before the row asks whether it is still open: a live window, which is how often each process
-// checks its writable sockets against the fleet again and closes each one the fleet no longer
-// admits (docs.Service.RunSchemaAdmission), and the slack above.
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + fleetDepartureSlack
-}
-
 // transitionSeed is the document the row seeds, one paragraph a replacement is made over
 // (replaceText), and transitionRender what a build renders it as.
 const (
@@ -132,47 +124,35 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 }
 
 // requirePageAcrossTheDeparture drives the transition a rolling release makes, with a process of
-// each build started. While both are live, a document socket of this tree's own page on this
-// tree's server is admitted as whileLive: an edit through a read-only socket lands nowhere, and an
-// edit through a writable one lands, and that socket is still open after the fleet has been
-// checked against it again. Once the previous build's process has stopped and its row has left
-// the registry, the socket a reload opens - the same page, the same numbers - is admitted
-// writable, and an edit through it lands on this build's server.
+// each build started. While both are live, a document socket of page is admitted read-only by the
+// process of either build, and an edit through the one on this tree's process lands nowhere. Once
+// the previous build's process has stopped and its row has left the registry, the socket a reload
+// opens - the same page, the same numbers - is admitted writable by this tree's process, and an
+// edit through it lands.
 //
 // The wait for the row to leave is bounded by the registry's own numbers (fleetDepartureBound)
 // and polled: a process stopped as a deploy stops it deletes its row at the end of its HTTP
 // drain, so it leaves at once, and only a process killed without deregistering spends the window.
-func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
+func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters) {
 	t.Helper()
 	current := builds.current()
 	project := uniqueProjectKey(t, "XBT")
 	current.createProject(t, project, "Two builds, one leaving")
 	_, artifactID := createDocument(t, current, project, "The fleet changes under an open page", transitionRender)
 
+	for _, side := range []*dispatchProcess{builds.previous(), current} {
+		if socket := openDocumentSocket(t, side, artifactID, page); socket.scope != readOnlyScope {
+			t.Fatalf("with the %s live, the %s admits a socket of this build's page (%s) as %q, want %q",
+				builds.previousName(), builds.buildName(side), page, socket.scope, readOnlyScope)
+		}
+	}
 	socket := openDocumentSocket(t, current, artifactID, page)
-	if socket.scope != whileLive {
-		t.Fatalf("with the %s live, the current build admits a socket of its own page (%s) as %q, want %q",
-			builds.previousName(), page, socket.scope, whileLive)
-	}
-
 	editor := openPageEditor(t, current, artifactID, page, transitionRender)
-	text := transitionSeed
-	if whileLive == readOnlyScope {
-		const refused = "typed while the previous build was live"
-		replaceText(t, editor, transitionSeed, refused)
-		time.Sleep(readOnlyEditSettle)
-		requireDocumentUnchanged(t, builds, artifactID, transitionRender, "an edit sent through the read-only socket")
-	} else {
-		text = "typed while the previous build was live"
-		replaceText(t, editor, transitionSeed, text)
-		requireEditLands(t, current, artifactID, text+"\n", "while the previous build was live")
-		// A window that wrongly closes shows as this socket's close: each process checks its
-		// writable sockets against the fleet once a live window and closes each one it no longer
-		// admits.
-		time.Sleep(admissionRecheck())
-	}
+	replaceText(t, editor, transitionSeed, "typed while the previous build was live")
+	time.Sleep(readOnlyEditSettle)
+	requireDocumentUnchanged(t, builds, artifactID, transitionRender, "an edit sent through the read-only socket")
 	if socket.closed() {
-		t.Errorf("the current build closed the socket it admitted %s while the %s was live: %v", whileLive, builds.previousName(), socket.endErr)
+		t.Errorf("the current build closed the socket it admitted read-only while the %s was live: %v", builds.previousName(), socket.endErr)
 	}
 	editor.Close()
 
@@ -187,48 +167,36 @@ func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pagePar
 			builds.previousName(), page, reloaded.scope, writableScope)
 	}
 
-	writing := openPageEditor(t, current, artifactID, page, text+"\n")
+	writing := openPageEditor(t, current, artifactID, page, transitionRender)
 	const landed = "typed once the previous build had gone"
-	replaceText(t, writing, text, landed)
+	replaceText(t, writing, transitionSeed, landed)
 	requireEditLands(t, current, artifactID, landed+"\n", "once the previous build had gone")
 	if reloaded.closed() {
 		t.Errorf("the current build closed the socket it admitted writable: %v", reloaded.endErr)
 	}
-	if whileLive == writableScope && socket.closed() {
-		t.Errorf("the current build closed the socket it admitted writable while the %s was live, once that build had left: %v",
-			builds.previousName(), socket.endErr)
-	}
 }
 
-// The previous release, the build a roll replaces, is admitted by the numbers it registers. When
-// they are this tree's own - every roll that leaves the document schema manifest as it was - the
-// live fleet reads as this tree alone, so this tree's page is writable from its first socket, an
-// edit through it lands while both builds are live, and the socket stays open through a check of
-// the fleet and through the previous build's departure: a roll that changes no schema opens no
-// read-only window. A previous release with other numbers opens the window the admission rule
-// states (admittedScope, twobuild_documents_test.go) while it lives, and the page is writable once it has
-// left (requirePageAcrossTheDeparture). The row runs whichever the previous release is and skips
-// neither case, since a skip would hide a window that wrongly opens or wrongly stays shut.
-func TestThisBuildsPageIsAdmittedByThePreviousReleasesNumbersWhileItLives(t *testing.T) {
+// The roll is main's: while the previous release lives, a page that presents this build's numbers
+// (thisBuildsPage) creates what the previous release does not read, so the admission rule of the
+// live fleet (admittedScope) admits it read-only on a process of either build, and once the
+// previous release has stopped, this build's process admits it writable
+// (requirePageAcrossTheDeparture). The row skips beside a previous release that reads this build's
+// block schema version, beside which no read-only window opens.
+func TestThisBuildsPageIsAdmittedReadOnlyWhileThePreviousReleaseLives(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	skipBesideThisRelease(t, builds.build, "a read-only window while the previous release lives")
 	dispatchSlots.reserve(t, 2)
 	builds.startPrevious(t, nil)
 	builds.startCurrent(t, nil)
-	this := builds.documentSides(t)[1]
-
+	page := thisBuildsPage()
 	fleet := builds.fleet(t)
-	ownNumbers := fleet.minVersion == this.manifest.Version && fleet.maxCreatable == this.page.creatable
-	whileLive := admittedScope(this, this, fleet)
-	if ownNumbers {
-		whileLive = writableScope
-	}
-	t.Logf("with the %s live, the fleet reads version %d and creates up to %d, and this build reads %d and creates up to %d (the fleet reads as this build alone: %t), so its page is admitted %s",
-		builds.previousName(), fleet.minVersion, fleet.maxCreatable, this.manifest.Version, this.page.creatable, ownNumbers, whileLive)
-	requirePageAcrossTheDeparture(t, builds, this.page, whileLive)
+	t.Logf("with the %s live, the fleet reads version %d and creates up to %d, and this build's page presents %d and %d",
+		builds.previousName(), fleet.minVersion, fleet.maxCreatable, page.version, page.creatable)
+	requirePageAcrossTheDeparture(t, builds, page)
 
-	if alone := builds.fleet(t); alone.minVersion != this.manifest.Version || alone.maxCreatable != this.page.creatable {
-		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but its manifest reads %d and creates up to %d: the row compared the fleet with numbers this build does not register",
-			alone.minVersion, alone.maxCreatable, this.manifest.Version, this.page.creatable)
+	if alone := builds.fleet(t); alone.minVersion != page.version || alone.maxCreatable != page.creatable {
+		t.Errorf("with the current build alone, the fleet reads version %d and creates up to %d, but this build's page presents %d and %d: the row presented numbers this build does not register",
+			alone.minVersion, alone.maxCreatable, page.version, page.creatable)
 	}
 }

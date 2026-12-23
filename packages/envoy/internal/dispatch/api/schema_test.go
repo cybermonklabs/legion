@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -62,6 +64,13 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 	if served.Version != pmdoc.BuiltSchemaVersion() {
 		t.Fatalf("schema = version %d, want %d, this build's", served.Version, pmdoc.BuiltSchemaVersion())
 	}
+	requireStagedContentShapes(t, "GET /api/v1/schema/blocks", body)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/v2/block-schema", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/v2/block-schema status = %d, body=%s", response.Code, response.Body.String())
+	}
+	requireStagedContentShapes(t, "GET /api/v2/block-schema", response.Body.Bytes())
 	types := map[string][]storeAttributeRead{}
 	for _, typ := range read.StoreTypes {
 		types[typ.Name] = typ.Attributes
@@ -84,5 +93,54 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		if source := kind.Sources[0]; source.Ref != "dispatch://constraint/"+source.ID || source.Standard == "" || source.Reference == "" {
 			t.Errorf("lens kind %s's source %+v, want its address, a standard and a reference", kind.ID, source)
 		}
+	}
+}
+
+// stagedContentShape is the content_versions entry each widened type carries, compacted: block+,
+// read and created from this build's version.
+func stagedContentShape() string {
+	return fmt.Sprintf(`{"block+":{"since":%[1]d,"creatable_since":%[1]d}}`, pmdoc.BuiltSchemaVersion())
+}
+
+// requireStagedContentShapes holds body, the bytes route answered, to giving requirement, plan_task,
+// check and reading their own content rule, paragraph+, and the content_versions entry
+// stagedContentShape, its bytes compacted, so a creatable_since left out differs from a null one,
+// and no other type a content_versions member. The routes serve the installed manifest's own bytes,
+// with whatever spacing it holds.
+func requireStagedContentShapes(t *testing.T, route string, body []byte) {
+	t.Helper()
+	var schema struct {
+		Types []map[string]json.RawMessage `json:"types"`
+	}
+	if err := json.Unmarshal(body, &schema); err != nil {
+		t.Fatalf("decode %s's answer: %v", route, err)
+	}
+	widened := []string{"requirement", "plan_task", "check", "reading"}
+	var held []string
+	for _, typ := range schema.Types {
+		var name string
+		if err := json.Unmarshal(typ["name"], &name); err != nil {
+			t.Fatalf("read a type's name in %s's answer: %v", route, err)
+		}
+		entry, carries := typ["content_versions"]
+		var compact bytes.Buffer
+		if carries {
+			if err := json.Compact(&compact, entry); err != nil {
+				t.Fatalf("compact %s's content_versions in %s's answer: %v", name, route, err)
+			}
+		}
+		switch {
+		case !slices.Contains(widened, name):
+			if carries {
+				t.Errorf("%s gives %s the content_versions %s, which only %v carry", route, name, entry, widened)
+			}
+		case compact.String() != stagedContentShape() || string(typ["content"]) != `"paragraph+"`:
+			t.Errorf("%s gives %s the content %s and the content_versions %s, want \"paragraph+\" and %s", route, name, typ["content"], compact.String(), stagedContentShape())
+		default:
+			held = append(held, name)
+		}
+	}
+	if !slices.Equal(held, widened) {
+		t.Errorf("%s gives the staged content_versions entry to %v, want %v", route, held, widened)
 	}
 }

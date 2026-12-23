@@ -32,12 +32,14 @@ import (
 )
 
 const (
-	taskMetadataWriter       = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
-	checkBranchesWriter      = `{"kind": "system", "id": "block-schema-check-branches"}`
-	sizeCreatableWriter      = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
-	schemaVersion19Migration = 20261220103500
-	schemaVersion20Migration = 20261222135642
-	schemaVersion19Writer    = `{"kind": "system", "id": "block-schema-version-19"}`
+	taskMetadataWriter             = `{"kind": "system", "id": "block-schema-plan-task-size-skills-docs"}`
+	checkBranchesWriter            = `{"kind": "system", "id": "block-schema-check-branches"}`
+	sizeCreatableWriter            = `{"kind": "system", "id": "block-schema-plan-task-size-creatable-19"}`
+	schemaVersion19Migration       = 20261220103500
+	schemaVersion20Migration       = 20261222135642
+	schemaVersion19Writer          = `{"kind": "system", "id": "block-schema-version-19"}`
+	contentVersionsWriter          = `{"kind": "system", "id": "block-schema-content-versions"}`
+	contentVersionsCreatableWriter = `{"kind": "system", "id": "block-schema-content-versions-creatable"}`
 )
 
 // taskIssueWriter is the writer of the type migration after taskMetadataWriter's, which adds
@@ -74,7 +76,7 @@ func removeTaskPullRequestSchema(t *testing.T, ctx context.Context, database *st
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer)
+	removeSchemaWriters(t, ctx, tx, taskWorkspaceWriter, taskPullRequestWriter, schemaVersion19Writer, contentVersionsWriter, contentVersionsCreatableWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, schemaVersion19Migration)
 	if err := tx.Commit(ctx); err != nil {
@@ -204,13 +206,13 @@ func requireTreeSchemaVersions(t *testing.T, schema pmdoc.BlockSchema) {
 
 // schemaBeforeTaskMetadata restores the store's schema to 15 before either server starts.
 // It removes the needs migration's tuples and property, and the tuples and added nodes of the
-// task metadata, issue, check branches, size creatability, schema 19, pull-request and
-// workspace migrations. An element these migrations add has a since above 15, which a manifest
-// of version 15 refuses. It restores plan_task's attribute positions and replays
+// task metadata, issue, check branches, size creatability, schema 19, pull-request, workspace and
+// content versions migrations. An element these migrations add has a since above 15, which a
+// manifest of version 15 refuses. It restores plan_task's attribute positions and replays
 // versionFifteenTypeMigration and askWaitsOnPersonMigration, which write back the version 15
-// attributes of the nodes those migrations moved. That models processes that have not installed
-// a committed type migration yet. It leaves the migration ledger at this build's version so
-// neither server reapplies a recorded migration at boot.
+// attributes of the nodes those migrations moved. That models processes that have not installed a
+// committed type migration yet. It leaves the migration ledger at this build's version so neither
+// server reapplies a recorded migration at boot.
 func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -220,7 +222,8 @@ func schemaBeforeTaskMetadata(t *testing.T, database *store.Store) {
 	}
 	defer tx.Rollback(ctx)
 	removeTaskNeedsSchema(t, ctx, tx)
-	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter, taskWorkspaceWriter)
+	removeSchemaWriters(t, ctx, tx, schemaVersion19Writer, taskMetadataWriter, taskIssueWriter, checkBranchesWriter, sizeCreatableWriter, taskPullRequestWriter,
+		taskWorkspaceWriter, contentVersionsWriter, contentVersionsCreatableWriter)
 	restorePlanTaskPositions(t, ctx, tx)
 	restoreSchemaMigrations(t, ctx, tx, versionFifteenTypeMigration, askWaitsOnPersonMigration)
 	if err := tx.Commit(ctx); err != nil {
