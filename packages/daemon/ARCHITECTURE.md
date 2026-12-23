@@ -17,8 +17,6 @@ The daemon is one pipeline, and each stage has one home:
 
 - Clients carry the daemon's own writes out to Dispatch, the Envoy listener and GitHub.
 
-One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the shim and helpers each pane and pod runs.
-
 ## Invariants
 
 - Every fact applies through `intake.ApplyFact`, which commits the event's processed mark with the workflow's changes before the message is acknowledged: delivery is at-least-once and unordered across topics.

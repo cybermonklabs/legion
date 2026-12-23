@@ -125,6 +125,7 @@ pass
 
 begin config-check
 go -C "$root/packages/daemon" build -o "$work/legion" ./cmd/legion
+go -C "$root/packages/daemon" build -o "$work/legiond" ./cmd/legiond
 while read -r name _ config; do
   out=$("$work/legion" config check --config "$config") || fail "legion config check refused $name's file: $out"
   note "$name: $(tr '\n' '|' <<<"$out")"

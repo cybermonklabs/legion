@@ -186,7 +186,8 @@ host_legion() {
   fi
   command -v tmux >/dev/null || fail "tmux is required for a direct stage 1 run"
   go build -o "$work/legion" ./cmd/legion
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" | sed 's/^/   /'
+  go build -o "$work/legiond" ./cmd/legiond
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" | sed 's/^/   /'
 }
 
 if [ -n "${TEST_SRCDIR:-}" ]; then
@@ -197,13 +198,20 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   LEGION_E2E_PG_DSN=$LEGION_TEST_PG_DSN
   dsn_name=LEGION_TEST_PG_DSN
   binary="$TEST_SRCDIR/${LEGION_STAGE1_BIN:?the stage 1 target must declare the legion binary}"
+  daemon="$TEST_SRCDIR/${LEGION_STAGE1_DAEMON_BIN:?the stage 1 target must declare the legiond binary}"
   [ -x "$binary" ] || fail "the declared legion binary is not executable: $binary"
-  ln -s "$binary" "$work/legion"
+  [ -x "$daemon" ] || fail "the declared legiond binary is not executable: $daemon"
+  # Copy the pair: resolving a runfiles symlink would otherwise look for the sibling in the
+  # Bazel output directory of the binary that was invoked.
+  cp -L -- "$binary" "$work/legion"
+  cp -L -- "$daemon" "$work/legiond"
   [ -x "${LEGION_TEST_TMUX:?the stage 1 target must declare tmux}" ] ||
     fail "the declared tmux is not executable: $LEGION_TEST_TMUX"
   export LEGION_TMUX_PATH="$LEGION_TEST_TMUX"
   # The test's manifest stands in for the plugin; it must speak the selected daemon's contract.
   contracts=$("$work/legion" version --contracts)
+  [ "$("$work/legiond" version --contracts)" = "$contracts" ] ||
+    fail "the declared legion and legiond binaries report different contracts"
   read -r field contract <<<"$contracts"
   [[ $field == contract && $contract =~ ^[1-9][0-9]*$ ]] ||
     fail "legion version --contracts did not report a positive contract number"
@@ -588,6 +596,9 @@ grep -qF 'the daemon answered 400 Bad Request (INVALID_P0_BOUND): ' "$work/p0-bo
 }
 kill -TERM "$pid"
 stop_daemon SIGTERM
+jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/daemon.log" >/dev/null ||
+  fail "the signal control did not record the SIGTERM stop"
 
 start_kept daemon daemon_keeper LEGION_LISTEN_FD -- "${pane_home[@]}" "$work/legion" start --config "$work/legion.yaml"
 pid=$daemon_pid
@@ -680,6 +691,16 @@ jq -e --arg p "$project" '.daemon.project == $p and .daemon.boots == 3' "$work/s
 # legion stop finds the daemon in the legions registry of the XDG_STATE_HOME it runs under: B's.
 XDG_STATE_HOME="$work/second-xdg" "$work/legion" stop --config "$work/second.yaml"
 stop_daemon "legion stop"
+XDG_STATE_HOME="$work/second-xdg" "$work/legion" legions --json |
+  jq -e --arg p "$project" 'map(select(.team == $p)) | length == 0' >/dev/null ||
+  fail "the stopped daemon's registry entry remains"
+jq -Rne '[inputs | fromjson? | objects | select(.msg == "control stop requested")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null ||
+  fail "the daemon did not log its control stop"
+if jq -Rne '[inputs | fromjson? | objects | select(.cause == "terminated signal received")] | length > 0' \
+  "$work/logs/second_daemon.log" >/dev/null; then
+  fail "the daemon logged a SIGTERM during its control stop"
+fi
 # B's keeper is the step's own, as step 2's is, and exits 0 on SIGTERM.
 kill -TERM "$second_keeper_pid"
 wait "$second_keeper_pid"
