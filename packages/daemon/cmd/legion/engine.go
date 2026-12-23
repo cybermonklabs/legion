@@ -11,7 +11,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/claim"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -30,7 +30,7 @@ func newEngineEventsCommand(stdout io.Writer) *cobra.Command {
 	base := cmd.Flags().String("dispatch-url", "", "Dispatch service base URL (default from legion.yaml)")
 	tokenFile := cmd.Flags().String("dispatch-token-file", "", "file holding an explicit Dispatch daemon bearer token")
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
-		if !claim.IsProjectKey(*project) {
+		if !legionclaim.IsProjectKey(*project) {
 			return usageError{errors.New("--project must give a Dispatch project key")}
 		}
 		if *after < 0 {
