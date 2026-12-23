@@ -35,8 +35,6 @@ private theorem timedSent {s t : TimedFleet.State} {p event} (step : TimedFleet.
   case base =>
     apply sameSent
     unfold TimedFleet.State.afterBase
-    split <;> try rfl
-    split <;> try rfl
     split <;> rfl
   case send =>
     expose_names
@@ -196,6 +194,7 @@ private theorem sendEstablishesMode {s t : RuleRunner.State} {p event id}
     cases ‹NativeDuties.Duty› <;> cases seen
   case eligibility =>
     simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+  all_goals cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 /-- An actual runtime send establishes attached-mode agreement, and later
 composed edges preserve it without relying on another send. -/
