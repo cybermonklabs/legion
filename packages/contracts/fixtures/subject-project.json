@@ -43,6 +43,16 @@
       "want": "notifications.dispatch.record.INFRA.INFRA-12.step.recorded"
     },
     {
+      "fn": "dispatchEngineSubject",
+      "args": ["INFRA", "INFRA-12", "work.report_recorded"],
+      "want": "notifications.dispatch.engine.INFRA.INFRA-12.work.report_recorded"
+    },
+    {
+      "fn": "dispatchEngineProjectSubject",
+      "args": ["INFRA", "rank.committed"],
+      "want": "notifications.dispatch.engine.INFRA.project.rank.committed"
+    },
+    {
       "fn": "agentSubject",
       "args": ["PRIV", "ses_a"],
       "want": "notifications.agent.PRIV.ses_a"

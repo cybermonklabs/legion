@@ -1129,6 +1129,14 @@ func DispatchRecordSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
 }
 
+func DispatchEngineSubject(project, issueKey, typ string) string {
+	return "notifications.dispatch.engine." + project + "." + issueKey + "." + typ
+}
+
+func DispatchEngineProjectSubject(project, typ string) string {
+	return "notifications.dispatch.engine." + project + ".project." + typ
+}
+
 func RoleSubject(project, role string) string {
 	return "notifications.role." + project + "." + role
 }

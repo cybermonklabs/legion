@@ -1,0 +1,5 @@
+kind: Added
+body: One schema defines Dispatch's engine events and their full issue copies. Both Go modules generate their event types from it.
+time: 2026-12-23T03:23:07Z
+custom:
+    Issue: INFRA-3570

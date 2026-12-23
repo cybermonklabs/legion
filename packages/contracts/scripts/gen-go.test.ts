@@ -43,6 +43,8 @@ const generated = [
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
   historicalTreeShapesOutput,
+  resolve(import.meta.dir, "../../envoy/internal/contracts/engine_events_generated.go"),
+  resolve(import.meta.dir, "../../daemon/internal/engineevent/engine_events_generated.go"),
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
@@ -75,6 +77,19 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
       recursive: true,
       filter: (source) => omitted[basename(source)] !== true,
     });
+    await Bun.write(
+      join(packageDir, "schemas/engine-probe.schema.json"),
+      JSON.stringify({
+        $defs: {
+          EngineProbe: {
+            type: "object",
+            additionalProperties: false,
+            required: ["revision"],
+            properties: { revision: { type: "integer" } },
+          },
+        },
+      })
+    );
     const blocks = "packages/envoy/internal/dispatch/pmdoc/schema/blocks.json";
     mkdirSync(dirname(join(root, blocks)), { recursive: true });
     cpSync(join(repoRoot, blocks), join(root, blocks));
@@ -112,6 +127,13 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
       const fresh = Bun.file(join(root, relative(repoRoot, source)));
       expect(await fresh.exists()).toBe(true);
       expect(fresh.size).toBeGreaterThan(0);
+    }
+    for (const dir of ["envoy/internal/contracts", "daemon/internal/engineevent"]) {
+      const generatedProbe = await Bun.file(
+        join(root, "packages", dir, "engine_probe_generated.go")
+      ).text();
+      expect(generatedProbe).toContain("type EngineProbe struct");
+      expect(generatedProbe).toContain('Revision int64 `json:"revision"`');
     }
   } finally {
     rmSync(root, { recursive: true, force: true });

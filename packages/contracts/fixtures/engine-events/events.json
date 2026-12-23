@@ -1,0 +1,1933 @@
+{
+  "ask.answered.architect": [
+    {
+      "event_id": "dispatch-12",
+      "event_seq": 12,
+      "type": "ask.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 18,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "ask_id": "00000000-0000-4000-8000-000000000011",
+        "asker_session": "00000000-0000-4000-8000-000000000005",
+        "obligation_id": null,
+        "id": "00000000-0000-4000-8000-000000000011",
+        "issue_key": "DEMO-1",
+        "author": { "kind": "session", "id": "00000000-0000-4000-8000-000000000005" },
+        "kind": "question",
+        "question": "Which baseline?",
+        "options": [{ "id": "first", "label": "First" }],
+        "multiple": false,
+        "urgency": "med",
+        "anchor": null,
+        "state": "answered",
+        "answer": {
+          "user": "user",
+          "selected": ["First"],
+          "text": "Choose the first.",
+          "at": "2026-01-01T00:00:00Z"
+        },
+        "opened_event_id": 9,
+        "created_at": "2026-01-01T00:00:00Z",
+        "asked_of": null,
+        "asked_of_by": null,
+        "asked_of_at": null,
+        "edited_at": null,
+        "block_id": null,
+        "thread_logins": [],
+        "named_targets": ["session:00000000-0000-4000-8000-000000000005"]
+      }
+    }
+  ],
+  "ask.answered.engine": [
+    {
+      "event_id": "dispatch-12",
+      "event_seq": 12,
+      "type": "ask.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 18,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "ask_id": "00000000-0000-4000-8000-000000000011",
+        "asker_session": "00000000-0000-4000-8000-000000000005",
+        "obligation_id": null
+      }
+    }
+  ],
+  "check.state_changed.architect": [
+    {
+      "event_id": "dispatch-13",
+      "event_seq": 13,
+      "type": "check.state_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 19,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "issue": "ACME-1",
+        "check_artifact_id": "0a3f6c1e-5b2d-4e8a-9c7f-1d2e3f4a5b6c",
+        "repo": "acme/widgets",
+        "head": "1111111111111111111111111111111111111111",
+        "pull_requests": [70],
+        "checks": ["k1", "k2"],
+        "check": "k1",
+        "check_version": 1,
+        "state": "no",
+        "reason": "fail",
+        "roles": [],
+        "results": ["7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"],
+        "ci_case": "",
+        "serial": 1
+      }
+    },
+    {
+      "event_id": "dispatch-14",
+      "event_seq": 14,
+      "type": "check.state_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 20,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "issue": "ACME-2",
+        "check_artifact_id": null,
+        "repo": "acme/widgets",
+        "head": "2222222222222222222222222222222222222222",
+        "pull_requests": [71],
+        "checks": [],
+        "check": null,
+        "check_version": null,
+        "state": null,
+        "reason": "",
+        "roles": [],
+        "results": [],
+        "ci_case": "",
+        "serial": 1
+      }
+    }
+  ],
+  "check.state_changed.engine": [
+    {
+      "event_id": "dispatch-13",
+      "event_seq": 13,
+      "type": "check.state_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 19,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    },
+    {
+      "event_id": "dispatch-14",
+      "event_seq": 14,
+      "type": "check.state_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 20,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "defect.recorded.architect": [
+    {
+      "event_id": "dispatch-24",
+      "event_seq": 24,
+      "type": "defect.recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 30,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "defect_id": "00000000-0000-4000-8000-000000000017",
+        "task_id": "build",
+        "check_id": "check-build",
+        "reporter": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
+        "summary": "The test exits early.",
+        "evidence_link": "https://example.test/log",
+        "state": "open",
+        "reason": null
+      }
+    }
+  ],
+  "defect.recorded.engine": [
+    {
+      "event_id": "dispatch-24",
+      "event_seq": 24,
+      "type": "defect.recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 30,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "defect.withdrawn.architect": [
+    {
+      "event_id": "dispatch-25",
+      "event_seq": 25,
+      "type": "defect.withdrawn",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 31,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "defect_id": "00000000-0000-4000-8000-000000000017",
+        "task_id": "build",
+        "check_id": "check-build",
+        "reporter": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
+        "summary": "The test exits early.",
+        "evidence_link": "https://example.test/log",
+        "state": "withdrawn",
+        "reason": "fixed"
+      }
+    }
+  ],
+  "defect.withdrawn.engine": [
+    {
+      "event_id": "dispatch-25",
+      "event_seq": 25,
+      "type": "defect.withdrawn",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 31,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "evidence.standing_changed.architect": [
+    {
+      "event_id": "dispatch-21",
+      "event_seq": 21,
+      "type": "evidence.standing_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 27,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "evidence_id": "00000000-0000-4000-8000-000000000015",
+        "standing": "unread",
+        "evidence_kind": "check_result",
+        "task_id": "build",
+        "work_round": 2,
+        "subject": { "repo": "example/demo", "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+        "receipt_revision": 2,
+        "independent": null
+      }
+    }
+  ],
+  "evidence.standing_changed.engine": [
+    {
+      "event_id": "dispatch-21",
+      "event_seq": 21,
+      "type": "evidence.standing_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 27,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "evidence_id": "00000000-0000-4000-8000-000000000015", "standing": "unread" }
+    }
+  ],
+  "issue.approval_changed.architect": [
+    {
+      "event_id": "dispatch-8",
+      "event_seq": 8,
+      "type": "issue.approval_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 14,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "approved": true,
+        "approval_revision": 1,
+        "spec_version": 3,
+        "verification_version": 2,
+        "source": "root"
+      }
+    }
+  ],
+  "issue.approval_changed.engine": [
+    {
+      "event_id": "dispatch-8",
+      "event_seq": 8,
+      "type": "issue.approval_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 14,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "issue.close_basis.architect": [
+    {
+      "event_id": "dispatch-10",
+      "event_seq": 10,
+      "type": "issue.close_basis",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 16,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "holds": false,
+        "basis_revision": 3,
+        "unmet": [{ "condition": "check", "ref": "check-build" }],
+        "work_record_revision": 2,
+        "verification_version": 1
+      }
+    }
+  ],
+  "issue.close_basis.engine": [
+    {
+      "event_id": "dispatch-10",
+      "event_seq": 10,
+      "type": "issue.close_basis",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 16,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "holds": false, "basis_revision": 3 }
+    }
+  ],
+  "issue.eligibility_changed.architect": [
+    {
+      "event_id": "dispatch-7",
+      "event_seq": 7,
+      "type": "issue.eligibility_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 13,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "eligible": false,
+        "eligibility_revision": 5,
+        "unmet": [
+          {
+            "blocker_key": "DEMO-2",
+            "waiting_on": "delivery",
+            "pull_requests": [{ "repo": "example/demo", "number": 41 }]
+          }
+        ]
+      }
+    }
+  ],
+  "issue.eligibility_changed.engine": [
+    {
+      "event_id": "dispatch-7",
+      "event_seq": 7,
+      "type": "issue.eligibility_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 13,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "eligible": false, "eligibility_revision": 5 }
+    }
+  ],
+  "issue.goal_closed.architect": [
+    {
+      "event_id": "dispatch-17",
+      "event_seq": 17,
+      "type": "issue.goal_closed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 23,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "goal_id": "00000000-0000-4000-8000-000000000012",
+        "reason": "stopped",
+        "closed_at": "2026-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "issue.goal_closed.engine": [
+    {
+      "event_id": "dispatch-17",
+      "event_seq": 17,
+      "type": "issue.goal_closed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 23,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "goal_id": "00000000-0000-4000-8000-000000000012", "reason": "stopped" }
+    }
+  ],
+  "issue.goal_opened.architect": [
+    {
+      "event_id": "dispatch-16",
+      "event_seq": 16,
+      "type": "issue.goal_opened",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 22,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "goal_id": "00000000-0000-4000-8000-000000000012",
+        "opened_at": "2026-01-01T00:00:00Z",
+        "opened_by": "admission_grant",
+        "spec_version": null,
+        "verification_version": null
+      }
+    }
+  ],
+  "issue.goal_opened.engine": [
+    {
+      "event_id": "dispatch-16",
+      "event_seq": 16,
+      "type": "issue.goal_opened",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 22,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "goal_id": "00000000-0000-4000-8000-000000000012",
+        "opened_at": "2026-01-01T00:00:00Z"
+      }
+    }
+  ],
+  "issue.labels_changed.architect": [
+    {
+      "event_id": "dispatch-6",
+      "event_seq": 6,
+      "type": "issue.labels_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 12,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "legion": false, "labels": ["example", "needs-design"] }
+    }
+  ],
+  "issue.labels_changed.engine": [
+    {
+      "event_id": "dispatch-6",
+      "event_seq": 6,
+      "type": "issue.labels_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 12,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "legion": false }
+    }
+  ],
+  "issue.mode_changed.architect": [
+    {
+      "event_id": "dispatch-9",
+      "event_seq": 9,
+      "type": "issue.mode_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 15,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "mode_state": "draining",
+        "switch_id": "00000000-0000-4000-8000-000000000010",
+        "target_mode": "a1"
+      }
+    }
+  ],
+  "issue.mode_changed.engine": [
+    {
+      "event_id": "dispatch-9",
+      "event_seq": 9,
+      "type": "issue.mode_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 15,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "mode_state": "draining", "switch_id": "00000000-0000-4000-8000-000000000010" }
+    }
+  ],
+  "issue.parent_changed.architect": [
+    {
+      "event_id": "dispatch-5",
+      "event_seq": 5,
+      "type": "issue.parent_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 11,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "old_parent": null, "new_parent": "DEMO-2" }
+    }
+  ],
+  "issue.parent_changed.engine": [
+    {
+      "event_id": "dispatch-5",
+      "event_seq": 5,
+      "type": "issue.parent_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 11,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "issue.status_changed.architect": [
+    {
+      "event_id": "dispatch-4",
+      "event_seq": 4,
+      "type": "issue.status_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 10,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "old_status": "testing",
+        "new_status": "backlog",
+        "writer_kind": "dispatch",
+        "reason": "stop_by_parent",
+        "request_id": null,
+        "previous_run_epoch": 1,
+        "writer": "dispatch",
+        "stopped_by_issue": "DEMO-2"
+      }
+    }
+  ],
+  "issue.status_changed.engine": [
+    {
+      "event_id": "dispatch-4",
+      "event_seq": 4,
+      "type": "issue.status_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 10,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "old_status": "testing",
+        "new_status": "backlog",
+        "writer_kind": "dispatch",
+        "reason": "stop_by_parent",
+        "request_id": null,
+        "previous_run_epoch": 1
+      }
+    }
+  ],
+  "merge_queue.entry_changed.architect": [
+    {
+      "event_id": "dispatch-22",
+      "event_seq": 22,
+      "type": "merge_queue.entry_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 28,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "entry_id": "entry-21",
+        "state": "failed",
+        "repo": "example/demo",
+        "number": 41,
+        "candidate_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "refusals": [
+          {
+            "issue_key": "DEMO-1",
+            "task_id": "build",
+            "check_id": "check-build",
+            "reason": "A test failed.",
+            "request_id": null
+          }
+        ]
+      }
+    }
+  ],
+  "merge_queue.entry_changed.engine": [
+    {
+      "event_id": "dispatch-22",
+      "event_seq": 22,
+      "type": "merge_queue.entry_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 28,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "entry_id": "entry-21", "state": "failed" }
+    }
+  ],
+  "pull_request.finalized.architect": [
+    {
+      "event_id": "dispatch-23",
+      "event_seq": 23,
+      "type": "pull_request.finalized",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 29,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "repo": "example/demo",
+        "number": 41,
+        "task_id": "build",
+        "outcome": "merged",
+        "unread_reason": null,
+        "merged_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "base_ref": "main",
+        "protected_base": true,
+        "in_delivery_set": false,
+        "obligation_id": "00000000-0000-4000-8000-000000000016"
+      }
+    }
+  ],
+  "pull_request.finalized.engine": [
+    {
+      "event_id": "dispatch-23",
+      "event_seq": 23,
+      "type": "pull_request.finalized",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 29,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "pull_request.independent_pass_changed.architect": [
+    {
+      "event_id": "dispatch-19",
+      "event_seq": 19,
+      "type": "pull_request.independent_pass_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 25,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "repo": "example/demo",
+        "number": 41,
+        "task_id": null,
+        "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "state": "unknown",
+        "reason": "No test result on this head."
+      }
+    }
+  ],
+  "pull_request.independent_pass_changed.engine": [
+    {
+      "event_id": "dispatch-19",
+      "event_seq": 19,
+      "type": "pull_request.independent_pass_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 25,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "rank.committed.architect": [
+    {
+      "event_id": "dispatch-11",
+      "event_seq": 9007199254740993,
+      "type": "rank.committed",
+      "issue_key": null,
+      "project": "DEMO",
+      "revision": null,
+      "run_epoch": 0,
+      "mode": "a2",
+      "mode_epoch": 0,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "rank_revision": 13, "ordered_keys": ["DEMO-2", "DEMO-1"] }
+    }
+  ],
+  "rank.committed.engine": [
+    {
+      "event_id": "dispatch-11",
+      "event_seq": 9007199254740993,
+      "type": "rank.committed",
+      "issue_key": null,
+      "project": "DEMO",
+      "revision": null,
+      "run_epoch": 0,
+      "mode": "a2",
+      "mode_epoch": 0,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "rank_revision": 13, "ordered_keys": ["DEMO-2", "DEMO-1"] }
+    }
+  ],
+  "request.answered.architect": [
+    {
+      "event_id": "dispatch-32",
+      "event_seq": 32,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 38,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000032",
+        "request_kind": "architect_authority",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "authority_epoch": 2 }
+      }
+    },
+    {
+      "event_id": "dispatch-33",
+      "event_seq": 33,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 39,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000033",
+        "request_kind": "admission_grant",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "revision": 4 }
+      }
+    },
+    {
+      "event_id": "dispatch-34",
+      "event_seq": 34,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 40,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000034",
+        "request_kind": "obligation",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": {
+          "obligation_id": "00000000-0000-4000-8000-000000000001",
+          "addressed_issue": "DEMO-2"
+        }
+      }
+    },
+    {
+      "event_id": "dispatch-35",
+      "event_seq": 35,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 41,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000035",
+        "request_kind": "session_fact",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "fact_id": "00000000-0000-4000-8000-000000000004", "obligation_id": null }
+      }
+    },
+    {
+      "event_id": "dispatch-36",
+      "event_seq": 36,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 42,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000036",
+        "request_kind": "close_request",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "revision": 6 }
+      }
+    },
+    {
+      "event_id": "dispatch-37",
+      "event_seq": 37,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 43,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000037",
+        "request_kind": "work_decision",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "record_revision": 6 }
+      }
+    },
+    {
+      "event_id": "dispatch-38",
+      "event_seq": 38,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 44,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000038",
+        "request_kind": "delivery_set",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "record_revision": 7 }
+      }
+    },
+    {
+      "event_id": "dispatch-39",
+      "event_seq": 39,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 45,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000039",
+        "request_kind": "report",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": {
+          "report_id": "00000000-0000-4000-8000-000000000004",
+          "late": false,
+          "obligation_id": "00000000-0000-4000-8000-000000000001"
+        }
+      }
+    },
+    {
+      "event_id": "dispatch-40",
+      "event_seq": 40,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 46,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000040",
+        "request_kind": "acceptance",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "evidence_id": "00000000-0000-4000-8000-000000000015", "standing": "holds" }
+      }
+    },
+    {
+      "event_id": "dispatch-41",
+      "event_seq": 41,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 47,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000041",
+        "request_kind": "review_verdict",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "evidence_id": "00000000-0000-4000-8000-000000000015", "round_state": "ready" }
+      }
+    },
+    {
+      "event_id": "dispatch-42",
+      "event_seq": 42,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 48,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000042",
+        "request_kind": "defect",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": {
+          "defect_id": "00000000-0000-4000-8000-000000000017",
+          "obligation_id": "00000000-0000-4000-8000-000000000013"
+        }
+      }
+    },
+    {
+      "event_id": "dispatch-43",
+      "event_seq": 43,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 49,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000043",
+        "request_kind": "defect_withdraw",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "state": "withdrawn" }
+      }
+    },
+    {
+      "event_id": "dispatch-44",
+      "event_seq": 44,
+      "type": "request.answered",
+      "issue_key": null,
+      "project": "DEMO",
+      "revision": null,
+      "run_epoch": 0,
+      "mode": "a2",
+      "mode_epoch": 0,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000044",
+        "request_kind": "protected_bases",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "base_refs": ["main"] }
+      }
+    },
+    {
+      "event_id": "dispatch-45",
+      "event_seq": 45,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 51,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000045",
+        "request_kind": "mode_switch",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "switch_id": "00000000-0000-4000-8000-000000000010", "mode_epoch": 3 }
+      }
+    },
+    {
+      "event_id": "dispatch-46",
+      "event_seq": 46,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 52,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000046",
+        "request_kind": "mode_disposition",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "disposition_id": "00000000-0000-4000-8000-000000000022" }
+      }
+    },
+    {
+      "event_id": "dispatch-47",
+      "event_seq": 47,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 53,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000047",
+        "request_kind": "mode_drained",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "drained": true }
+      }
+    },
+    {
+      "event_id": "dispatch-48",
+      "event_seq": 48,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 54,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000048",
+        "request_kind": "mode_abort",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "mode": "a1", "mode_epoch": 3 }
+      }
+    },
+    {
+      "event_id": "dispatch-49",
+      "event_seq": 49,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 55,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000049",
+        "request_kind": "architect_authority",
+        "answer": "refused",
+        "reason": "mode_epoch_stale",
+        "current_revision": 5,
+        "result": null
+      }
+    },
+    {
+      "event_id": "dispatch-50",
+      "event_seq": 50,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 56,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000050",
+        "request_kind": "admission_grant",
+        "answer": "cancelled",
+        "reason": "premise_stale",
+        "current_revision": 5,
+        "result": null
+      }
+    },
+    {
+      "event_id": "dispatch-51",
+      "event_seq": 51,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 57,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000053",
+        "request_kind": "work_decision",
+        "answer": "refused",
+        "reason": "plan_cannot_run",
+        "current_revision": 5,
+        "result": { "detail": "cycle" }
+      }
+    }
+  ],
+  "request.answered.engine": [
+    {
+      "event_id": "dispatch-32",
+      "event_seq": 32,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 38,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000032",
+        "request_kind": "architect_authority",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "authority_epoch": 2 }
+      }
+    },
+    {
+      "event_id": "dispatch-33",
+      "event_seq": 33,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 39,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000033",
+        "request_kind": "admission_grant",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "revision": 4 }
+      }
+    },
+    {
+      "event_id": "dispatch-34",
+      "event_seq": 34,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 40,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000034",
+        "request_kind": "obligation",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": {
+          "obligation_id": "00000000-0000-4000-8000-000000000001",
+          "addressed_issue": "DEMO-2"
+        }
+      }
+    },
+    {
+      "event_id": "dispatch-35",
+      "event_seq": 35,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 41,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000035",
+        "request_kind": "session_fact",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "fact_id": "00000000-0000-4000-8000-000000000004", "obligation_id": null }
+      }
+    },
+    {
+      "event_id": "dispatch-36",
+      "event_seq": 36,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 42,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000036",
+        "request_kind": "close_request",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "revision": 6 }
+      }
+    },
+    {
+      "event_id": "dispatch-37",
+      "event_seq": 37,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 43,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000037",
+        "request_kind": "work_decision",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "record_revision": 6 }
+      }
+    },
+    {
+      "event_id": "dispatch-46",
+      "event_seq": 46,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 52,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000046",
+        "request_kind": "mode_disposition",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "disposition_id": "00000000-0000-4000-8000-000000000022" }
+      }
+    },
+    {
+      "event_id": "dispatch-47",
+      "event_seq": 47,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 53,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000047",
+        "request_kind": "mode_drained",
+        "answer": "committed",
+        "reason": null,
+        "current_revision": 5,
+        "result": { "drained": true }
+      }
+    },
+    {
+      "event_id": "dispatch-49",
+      "event_seq": 49,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 55,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000049",
+        "request_kind": "architect_authority",
+        "answer": "refused",
+        "reason": "mode_epoch_stale",
+        "current_revision": 5,
+        "result": null
+      }
+    },
+    {
+      "event_id": "dispatch-50",
+      "event_seq": 50,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 56,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000050",
+        "request_kind": "admission_grant",
+        "answer": "cancelled",
+        "reason": "premise_stale",
+        "current_revision": 5,
+        "result": null
+      }
+    },
+    {
+      "event_id": "dispatch-51",
+      "event_seq": 51,
+      "type": "request.answered",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 57,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000053",
+        "request_kind": "work_decision",
+        "answer": "refused",
+        "reason": "plan_cannot_run",
+        "current_revision": 5,
+        "result": { "detail": "cycle" }
+      }
+    }
+  ],
+  "review.ready_changed.architect": [
+    {
+      "event_id": "dispatch-20",
+      "event_seq": 20,
+      "type": "review.ready_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 26,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "round_id": "00000000-0000-4000-8000-000000000014",
+        "state": "pending",
+        "pull_request": { "repo": "example/demo", "number": 41 },
+        "checked_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "task_id": "build"
+      }
+    }
+  ],
+  "review.ready_changed.engine": [
+    {
+      "event_id": "dispatch-20",
+      "event_seq": 20,
+      "type": "review.ready_changed",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 26,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "round_id": "00000000-0000-4000-8000-000000000014", "state": "pending" }
+    }
+  ],
+  "session.fact_recorded.architect": [
+    {
+      "event_id": "dispatch-27",
+      "event_seq": 27,
+      "type": "session.fact_recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 33,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "session_attempt": "00000000-0000-4000-8000-000000000019",
+        "request_id": null,
+        "role": "architect",
+        "state": "failed",
+        "cause": "process_lost"
+      }
+    }
+  ],
+  "session.fact_recorded.engine": [
+    {
+      "event_id": "dispatch-27",
+      "event_seq": 27,
+      "type": "session.fact_recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 33,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ],
+  "work.ci_failure.architect": [
+    {
+      "event_id": "dispatch-18",
+      "event_seq": 18,
+      "type": "work.ci_failure",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 24,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "work_round": 1,
+        "task_id": "build",
+        "obligation_id": "00000000-0000-4000-8000-000000000013"
+      }
+    }
+  ],
+  "work.ci_failure.engine": [
+    {
+      "event_id": "dispatch-18",
+      "event_seq": 18,
+      "type": "work.ci_failure",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 24,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "work_round": 1,
+        "task_id": "build",
+        "obligation_id": "00000000-0000-4000-8000-000000000013"
+      }
+    }
+  ],
+  "work.obligation_cancelled.architect": [
+    {
+      "event_id": "dispatch-31",
+      "event_seq": 31,
+      "type": "work.obligation_cancelled",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 37,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000013",
+        "reason": "run_ended",
+        "detail": "The issue has stopped."
+      }
+    }
+  ],
+  "work.obligation_cancelled.engine": [
+    {
+      "event_id": "dispatch-31",
+      "event_seq": 31,
+      "type": "work.obligation_cancelled",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 37,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "obligation_id": "00000000-0000-4000-8000-000000000013" }
+    }
+  ],
+  "work.obligation_decided.architect": [
+    {
+      "event_id": "dispatch-30",
+      "event_seq": 30,
+      "type": "work.obligation_decided",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 36,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000001",
+        "decision_id": "00000000-0000-4000-8000-000000000018",
+        "action_ids": ["00000000-0000-4000-8000-000000000008"]
+      }
+    }
+  ],
+  "work.obligation_decided.engine": [
+    {
+      "event_id": "dispatch-30",
+      "event_seq": 30,
+      "type": "work.obligation_decided",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 36,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000001",
+        "decision_id": "00000000-0000-4000-8000-000000000018"
+      }
+    }
+  ],
+  "work.obligation_opened.architect": [
+    {
+      "event_id": "dispatch-3",
+      "event_seq": 3,
+      "type": "work.obligation_opened",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 9,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000001",
+        "owed_since": "2026-01-01T00:00:00Z",
+        "deadline": "2026-01-02T00:00:00Z",
+        "kind": "report",
+        "source_kind": "work.report_recorded",
+        "source_id": "00000000-0000-4000-8000-000000000004",
+        "subject_issue": "DEMO-1"
+      }
+    }
+  ],
+  "work.obligation_opened.engine": [
+    {
+      "event_id": "dispatch-3",
+      "event_seq": 3,
+      "type": "work.obligation_opened",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 9,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000001",
+        "owed_since": "2026-01-01T00:00:00Z",
+        "deadline": "2026-01-02T00:00:00Z"
+      }
+    }
+  ],
+  "work.plan_selected.architect": [
+    {
+      "event_id": "dispatch-29",
+      "event_seq": 29,
+      "type": "work.plan_selected",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 35,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "plan_revision": 3,
+        "tasks": [
+          {
+            "task_id": "build",
+            "needs": [
+              { "issue_key": "DEMO-2", "task_id": "fixture" },
+              { "issue_key": null, "task_id": "review" }
+            ],
+            "merges": true,
+            "sub_owner": null,
+            "steps": [
+              {
+                "step_id": "implement",
+                "role": "implementer",
+                "agent_key": "builder",
+                "joined_with": ["test"],
+                "request_id": "00000000-0000-4000-8000-000000000002",
+                "runtime_handle": "00000000-0000-4000-8000-000000000007"
+              },
+              {
+                "step_id": "test",
+                "role": "tester",
+                "agent_key": null,
+                "joined_with": ["implement"],
+                "request_id": "00000000-0000-4000-8000-000000000051",
+                "runtime_handle": "00000000-0000-4000-8000-000000000052"
+              }
+            ]
+          },
+          {
+            "task_id": "review",
+            "needs": [],
+            "merges": false,
+            "sub_owner": {
+              "child_issue": "DEMO-2",
+              "request_id": "00000000-0000-4000-8000-000000000020"
+            },
+            "steps": []
+          }
+        ],
+        "decision_id": "00000000-0000-4000-8000-000000000018",
+        "source": "architect"
+      }
+    }
+  ],
+  "work.plan_selected.engine": [
+    {
+      "event_id": "dispatch-29",
+      "event_seq": 29,
+      "type": "work.plan_selected",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 35,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "plan_revision": 3,
+        "tasks": [
+          {
+            "task_id": "build",
+            "needs": [
+              { "issue_key": "DEMO-2", "task_id": "fixture" },
+              { "issue_key": null, "task_id": "review" }
+            ],
+            "merges": true,
+            "sub_owner": null,
+            "steps": [
+              {
+                "step_id": "implement",
+                "role": "implementer",
+                "agent_key": "builder",
+                "joined_with": ["test"],
+                "request_id": "00000000-0000-4000-8000-000000000002",
+                "runtime_handle": "00000000-0000-4000-8000-000000000007"
+              },
+              {
+                "step_id": "test",
+                "role": "tester",
+                "agent_key": null,
+                "joined_with": ["implement"],
+                "request_id": "00000000-0000-4000-8000-000000000051",
+                "runtime_handle": "00000000-0000-4000-8000-000000000052"
+              }
+            ]
+          },
+          {
+            "task_id": "review",
+            "needs": [],
+            "merges": false,
+            "sub_owner": {
+              "child_issue": "DEMO-2",
+              "request_id": "00000000-0000-4000-8000-000000000020"
+            },
+            "steps": []
+          }
+        ]
+      }
+    }
+  ],
+  "work.report_recorded.architect": [
+    {
+      "event_id": "dispatch-1",
+      "event_seq": 1,
+      "type": "work.report_recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 7,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000001",
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "session_attempt": "00000000-0000-4000-8000-000000000003",
+        "outcome": "fail",
+        "work_round": 2,
+        "late": false,
+        "report_id": "00000000-0000-4000-8000-000000000004",
+        "task_id": "build",
+        "author": { "session": "00000000-0000-4000-8000-000000000005", "agent_key": "builder" },
+        "summary": "A test failed.",
+        "evidence": {
+          "start_commit": "1111111111111111111111111111111111111111",
+          "end_commit": "2222222222222222222222222222222222222222",
+          "link": "https://example.test/report",
+          "pull_requests": [
+            {
+              "repo": "example/demo",
+              "number": 41,
+              "head": "2222222222222222222222222222222222222222"
+            }
+          ]
+        },
+        "attests": [],
+        "failed_tasks": ["build"],
+        "rating": { "score": 3, "reason": "Failure reproduced." }
+      }
+    }
+  ],
+  "work.report_recorded.engine": [
+    {
+      "event_id": "dispatch-1",
+      "event_seq": 1,
+      "type": "work.report_recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 7,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": "00000000-0000-4000-8000-000000000001",
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "session_attempt": "00000000-0000-4000-8000-000000000003",
+        "outcome": "fail",
+        "work_round": 2,
+        "late": false
+      }
+    }
+  ],
+  "work.round_outcome.architect": [
+    {
+      "event_id": "dispatch-15",
+      "event_seq": 15,
+      "type": "work.round_outcome",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 21,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "work_round": 2, "outcome": "unknown", "obligation_id": null }
+    }
+  ],
+  "work.round_outcome.engine": [
+    {
+      "event_id": "dispatch-15",
+      "event_seq": 15,
+      "type": "work.round_outcome",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 21,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "work_round": 2, "outcome": "unknown", "obligation_id": null }
+    }
+  ],
+  "work.session_cancelled.architect": [
+    {
+      "event_id": "dispatch-28",
+      "event_seq": 28,
+      "type": "work.session_cancelled",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 34,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "record_revision": 4,
+        "reason": "The worker is no longer needed.",
+        "decision_id": "00000000-0000-4000-8000-000000000018"
+      }
+    }
+  ],
+  "work.session_cancelled.engine": [
+    {
+      "event_id": "dispatch-28",
+      "event_seq": 28,
+      "type": "work.session_cancelled",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 34,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": { "request_id": "00000000-0000-4000-8000-000000000002", "record_revision": 4 }
+    }
+  ],
+  "work.session_requested.architect": [
+    {
+      "event_id": "dispatch-2",
+      "event_seq": 2,
+      "type": "work.session_requested",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 8,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "role": "tester",
+        "runtime_handle": "00000000-0000-4000-8000-000000000007",
+        "agent_key": null,
+        "record_revision": 2,
+        "authority_epoch": 1,
+        "decision_id": "00000000-0000-4000-8000-000000000006",
+        "action_id": "00000000-0000-4000-8000-000000000008",
+        "task_id": "build",
+        "work_label": "Reproduce the failure",
+        "model": "test-model"
+      }
+    }
+  ],
+  "work.session_requested.engine": [
+    {
+      "event_id": "dispatch-2",
+      "event_seq": 2,
+      "type": "work.session_requested",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 8,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "role": "tester",
+        "runtime_handle": "00000000-0000-4000-8000-000000000007",
+        "agent_key": null,
+        "record_revision": 2,
+        "authority_epoch": 1
+      }
+    }
+  ],
+  "work.task_terminal.architect": [
+    {
+      "event_id": "dispatch-26",
+      "event_seq": 26,
+      "type": "work.task_terminal",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 32,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "task_id": "build",
+        "outcome": "done",
+        "reason": "The change merged.",
+        "decision_id": "00000000-0000-4000-8000-000000000018",
+        "record_revision": 3
+      }
+    }
+  ],
+  "work.task_terminal.engine": [
+    {
+      "event_id": "dispatch-26",
+      "event_seq": 26,
+      "type": "work.task_terminal",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 32,
+      "run_epoch": 2,
+      "mode": "a2",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {}
+    }
+  ]
+}

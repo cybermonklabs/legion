@@ -226,6 +226,8 @@ import {
 import {
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
+  dispatchEngineProjectSubject,
+  dispatchEngineSubject,
   dispatchIssueSubject,
   dispatchRecordSubject,
   LEGION_STATE_SUFFIX,
@@ -252,6 +254,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { engineGoOutputs } from "./gen-go-engine";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
@@ -343,6 +346,23 @@ const dispatchRecordSubjectText = goConcat(
     typeSentinel
   ),
   ["project", "issueKey", "typ"]
+);
+const dispatchEngineSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchEngineSubject(projectSentinel, issueSentinel, typeSentinel),
+    projectSentinel,
+    issueSentinel,
+    typeSentinel
+  ),
+  ["project", "issueKey", "typ"]
+);
+const dispatchEngineProjectSubjectText = goConcat(
+  splitAtSentinels(
+    dispatchEngineProjectSubject(projectSentinel, typeSentinel),
+    projectSentinel,
+    typeSentinel
+  ),
+  ["project", "typ"]
 );
 const agentSubjectText = goConcat(
   splitAtSentinels(
@@ -1401,6 +1421,14 @@ func DispatchRecordSubject(project, issueKey, typ string) string {
 	return ${dispatchRecordSubjectText}
 }
 
+func DispatchEngineSubject(project, issueKey, typ string) string {
+	return ${dispatchEngineSubjectText}
+}
+
+func DispatchEngineProjectSubject(project, typ string) string {
+	return ${dispatchEngineProjectSubjectText}
+}
+
 func RoleSubject(project, role string) string {
 	return ${roleSubjectText}
 }
@@ -2216,6 +2244,7 @@ const outputs = [
     rendered: renderEnvoyNativeFramesGo(),
     language: "go",
   },
+  ...(await engineGoOutputs()),
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
 // Removed tools and the old aggregate must not survive a regeneration.

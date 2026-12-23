@@ -176,6 +176,33 @@ export function dispatchRecordSubject(project: string, issueKey: string, type: s
   return `${DISPATCH_RECORD_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
 }
 
+export const DISPATCH_ENGINE_TOPIC_PREFIX = "notifications.dispatch.engine." as const;
+
+export type DispatchEngineSubject<
+  Project extends string = string,
+  Owner extends string = string,
+  Type extends string = string,
+> = `${typeof DISPATCH_ENGINE_TOPIC_PREFIX}${Project}.${Owner}.${Type}`;
+
+export function dispatchEngineSubject<
+  Project extends string,
+  IssueKey extends string,
+  Type extends string,
+>(
+  project: Project,
+  issueKey: IssueKey,
+  type: Type
+): DispatchEngineSubject<Project, IssueKey, Type> {
+  return `${DISPATCH_ENGINE_TOPIC_PREFIX}${project}.${issueKey}.${type}`;
+}
+
+export function dispatchEngineProjectSubject<Project extends string, Type extends string>(
+  project: Project,
+  type: Type
+): DispatchEngineSubject<Project, "project", Type> {
+  return dispatchEngineSubject(project, "project", type);
+}
+
 /** One session's messages, named under the project they belong to, `NO_PROJECT` for none:
  * `notifications.agent.INFRA.<session>`. */
 export type AgentSubject<
@@ -650,6 +677,7 @@ export type Subject =
   | LegacyDispatchIssueSubject
   | DispatchDocumentSubject
   | DispatchRecordSubject
+  | DispatchEngineSubject
   | GithubSubject
   | GithubResourceSubject
   | GithubPushSubject

@@ -1,0 +1,148 @@
+import { expect, test } from "bun:test";
+import Ajv2020 from "ajv/dist/2020";
+import addFormats from "ajv-formats";
+import fixtures from "../fixtures/engine-events/events.json";
+
+const source = "engine-events.schema.json";
+const file = Bun.file(new URL(`../schemas/${source}`, import.meta.url));
+const schema = (await file.exists())
+  ? ((await file.json()) as { $defs: Record<string, object> })
+  : undefined;
+const ajv = new Ajv2020({ allErrors: true });
+addFormats(ajv);
+if (schema) ajv.addSchema(schema, source);
+
+function validatorFor(definition: string) {
+  expect(schema, "the shared engine event schema must exist").toBeDefined();
+  const validate = ajv.getSchema(`${source}#/$defs/${definition}`);
+  if (!validate) throw new Error(`missing definition ${definition}`);
+  return validate;
+}
+
+test("every schema form has a fixture", () => {
+  const forms = Object.keys(schema?.$defs ?? {}).filter((name) =>
+    /\.(engine|architect)$/.test(name)
+  );
+  expect(forms.length).toBeGreaterThan(0);
+  expect(forms.sort()).toEqual(Object.keys(fixtures).sort());
+});
+
+for (const [definition, events] of Object.entries(fixtures)) {
+  test(`${definition} validates every fixture`, () => {
+    const validate = validatorFor(definition);
+    expect(events.length).toBeGreaterThan(0);
+    for (const event of events) expect(validate(event), JSON.stringify(validate.errors)).toBe(true);
+    const [sample] = events;
+    expect(validate({ ...sample, extra_header: true })).toBe(false);
+    expect(validate({ ...sample, payload: { ...sample.payload, extra_field: true } })).toBe(false);
+  });
+}
+
+for (const [type, key] of [
+  ["work.report_recorded", "evidence"],
+  ["work.session_requested", "work_label"],
+  ["work.obligation_opened", "kind"],
+] as const) {
+  test(`${type} keeps ${key} off its engine form`, () => {
+    const engine = fixtures[`${type}.engine`][0];
+    const architect = fixtures[`${type}.architect`][0];
+    const validate = validatorFor(`${type}.engine`);
+    expect(validatorFor(`${type}.architect`)(architect)).toBe(true);
+    expect(validate(engine)).toBe(true);
+    const leaked: unknown = Reflect.get(architect.payload, key);
+    expect(leaked).toBeDefined();
+    expect(validate({ ...engine, payload: { ...engine.payload, [key]: leaked } })).toBe(false);
+    expect(validate.errors).toContainEqual(
+      expect.objectContaining({
+        keyword: "additionalProperties",
+        instancePath: "/payload",
+        params: { additionalProperty: key },
+      })
+    );
+  });
+}
+
+test("the replay header requires an issue epoch and a known mode", () => {
+  const [event] = fixtures["issue.status_changed.engine"];
+  const validate = validatorFor("issue.status_changed.engine");
+  expect(validate(event)).toBe(true);
+  const { run_epoch: _, ...withoutEpoch } = event;
+  expect(validate(withoutEpoch)).toBe(false);
+  expect(validate({ ...event, mode: "legacy" })).toBe(false);
+  expect(validate({ ...event, issue_key: "a title rather than a key" })).toBe(false);
+});
+
+test("the plan projection allows qualified needs but not nested prompt content", () => {
+  const [event] = fixtures["work.plan_selected.engine"];
+  const validate = validatorFor("work.plan_selected.engine");
+  expect(validate(event)).toBe(true);
+  const [task] = event.payload.tasks;
+  const [step] = task.steps;
+  const tasks = [{ ...task, steps: [{ ...step, prompt: "private task text" }] }];
+  expect(validate({ ...event, payload: { ...event.payload, tasks } })).toBe(false);
+  expect(validate({ ...event, mode: "a2" })).toBe(false);
+});
+
+test("a request answer uses its own result schema and only a named refusal reason", () => {
+  const answers = fixtures["request.answered.engine"];
+  const grant = answers.find(
+    (event) =>
+      event.payload.request_kind === "admission_grant" && event.payload.answer === "committed"
+  );
+  const refusal = answers.find((event) => event.payload.answer === "refused");
+  const validate = validatorFor("request.answered.engine");
+  if (!grant || !refusal) throw new Error("missing request-answer fixtures");
+  expect(validate(grant)).toBe(true);
+  expect(validate(refusal)).toBe(true);
+  expect(
+    validate({
+      ...grant,
+      payload: { ...grant.payload, result: { obligation_id: grant.payload.request_id } },
+    })
+  ).toBe(false);
+  expect(validate({ ...refusal, payload: { ...refusal.payload, reason: "plan_shape" } })).toBe(
+    false
+  );
+});
+
+test("a plan refusal carries one of the named details in its result", () => {
+  const decision = fixtures["request.answered.engine"].find(
+    (event) => event.payload.request_kind === "work_decision"
+  );
+  if (!decision) throw new Error("missing work decision fixture");
+  const validate = validatorFor("request.answered.engine");
+  const payload = {
+    ...decision.payload,
+    answer: "refused",
+    reason: "plan_cannot_run",
+    result: { detail: "cycle" },
+  };
+  expect(validate(decision)).toBe(true);
+  expect(validate({ ...decision, payload })).toBe(true);
+  expect(validate({ ...decision, payload: { ...payload, result: null } })).toBe(false);
+  expect(
+    validate({ ...decision, payload: { ...payload, result: { detail: "unknown_model" } } })
+  ).toBe(false);
+});
+
+test("a person's protected-bases answer stays off the engine subject", () => {
+  const event = fixtures["request.answered.architect"].find((event) => event.issue_key === null);
+  if (!event) throw new Error("missing project answer fixture");
+  const architect = validatorFor("request.answered.architect");
+  const engine = validatorFor("request.answered.engine");
+  expect(architect(event)).toBe(true);
+  expect(architect({ ...event, revision: 2 })).toBe(false);
+  expect(engine({ ...event, issue_key: "DEMO-1", revision: 2 })).toBe(false);
+});
+
+test("a session request carries an opaque handle, not prompt text in the handle", () => {
+  const [event] = fixtures["work.session_requested.engine"];
+  const validate = validatorFor("work.session_requested.engine");
+  expect(validate(event)).toBe(true);
+  expect(
+    validate({
+      ...event,
+      payload: { ...event.payload, runtime_handle: "start here, read the prompt" },
+    })
+  ).toBe(false);
+});

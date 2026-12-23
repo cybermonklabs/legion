@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "engineevent",
+    srcs = ["engine_events_generated.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/engineevent",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "engineevent_test",
+    srcs = ["engine_events_test.go"],
+    data = ["//packages/contracts:fixtures/engine-events/events.json"],  # keep
+    embed = [":engineevent"],
+)
+
+filegroup(
+    name = "reads_contracts",
+    srcs = ["engine_events_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)
