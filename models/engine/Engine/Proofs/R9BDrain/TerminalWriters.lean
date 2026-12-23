@@ -1,6 +1,7 @@
 import Engine.Proofs.R9BDrain.TerminalSettlement
 import Engine.Proofs.R9BSilent.TerminalOrdinaryReady
 import Engine.Proofs.R9BSilent.DrainFenceOrigin
+import Engine.Proofs.R9A.ReceiptProgress
 
 namespace Engine.V7.Contracts.Proofs.R9BDrain
 
@@ -91,7 +92,6 @@ theorem terminalDrainWritesAfterLoss (r : Runner Original) (input : InputTrace) 
     (phase : IssueDrainPhase (r.state m) key.issue old target)
     (generation : ((r.state m).native.drain.ledger (timed (r.state m)) key.issue).epoch = epoch)
     (terminal : TerminalStepAt (r.state m) (r.state (m+1)) (r.owner m) (r.event m) key)
-    (mode : ∀ k, (r.state k).keepsMode (timed (r.state k)))
     (addr : NativeDrain.Addr) (effect : OpaqueModeDrain.Effect)
     (queued : ((r.state m).native.drain.rows key.issue).effects addr = some effect)
     (empty : ((r.state m).native.drain.rows key.issue).dispositions addr = none) :
@@ -106,6 +106,11 @@ theorem terminalDrainWritesAfterLoss (r : Runner Original) (input : InputTrace) 
     R9BSilent.bootedDrainHasExactFenceOrigin r boot limits config m key.issue old target phase
   have begin := window (fence+1) (Nat.lt_succ_self _) (by omega)
   have exactEpoch := (window m before (Nat.le_refl _)).2.symm.trans generation
+  obtain ⟨firstRow, firstSeen, _⟩ := Outbox.drainingUsesDispatchEpoch r boot limits (config 0)
+    (fence+1) key.issue (retiring+1) ⟨⟨old, target, begin.1⟩, begin.2⟩
+  have mode (k : Nat) (after : fence+1 ≤ k) : (r.state k).keepsMode (timed (r.state k)) := by
+    obtain ⟨row, found, _⟩ := Outbox.issueRunEpochAdvances r (fence+1) key.issue firstRow firstSeen k after
+    exact R9A.existingIssueKeepsMode r boot k key.issue row found
   have noExit := terminalDoesNotConclude terminal
   have early : ∀ k, fence+1 ≤ k → k ≤ m → ¬ Outbox.DrainExitLabel (r.state k) (r.event k) key.issue := by
     intro k after before label
@@ -134,7 +139,7 @@ theorem terminalDrainWritesAfterLoss (r : Runner Original) (input : InputTrace) 
           ⟨old, target, phase⟩ generation queued noExit empty after)).elim
   exact R9BSilent.terminalOrdinaryDispositionIsSelected r input boot causal service limits config fence m epoch key
     old target addr effect fenced.2.2 (by omega) begin.1 (begin.2.trans exactEpoch) early admitted
-    beginQueue queued remainsOpen stale (fun k _ => mode k)
+    beginQueue queued remainsOpen stale mode
 
 #print axioms drainQueueStaysFrozenThrough
 #print axioms terminalDrainWritesAfterLoss

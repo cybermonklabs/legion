@@ -41,14 +41,14 @@ theorem terminalLossSettlesReservation (r : Runner Original) (boot : Boots r)
       · intro duplicate
         exact R9.currentRunIsNotReplaced r boot m key current
           ⟨old, found, Or.inr (Or.inl ⟨receipt, duplicate, rfl⟩)⟩
-      · rw [exactRun]
-        rfl
+      · change old.row.basis.epoch + 1 = key.epoch + 1
+        exact congrArg (· + 1) (congrArg EscalationKey.epoch exactRun).symm
     exact finish _ written exactEpoch newer (Or.inl ⟨rfl, receipt, rfl, rfl, rfl, newStop⟩) writes
   · obtain ⟨closed, oldRow, exactRun, exactMode, written⟩ := closed
     have same := Option.some.inj (oldRow.symm.trans found)
     subst closed
     have modeEq : mode = epoch := exactMode.symm.trans exactEpoch
-    subst mode
+    rw [modeEq] at request
     have newer : key.epoch < (old.row.edit .done true).basis.epoch := by
       rw [exactRun]
       exact Nat.lt_succ_self _
