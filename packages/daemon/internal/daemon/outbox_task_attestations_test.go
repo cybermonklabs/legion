@@ -134,6 +134,12 @@ func TestAnEarlyDependentWhoseHeadLacksItsInputsAttestationHeadReturnsToItsImple
 	// E starts once C finished and D passed, its review passes A and D at the head of its join,
 	// and E, which merges, is held at its merge.
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		// A takes the issue branch, so it has no join to start its implementation run.
+		// Keep that run before recording its pass, so D's join does not send A back as unreadable.
+		if _, err := recordtest.SeedEntry(ctx, tx, r.records, taskBranchIssue.Key, claim.RoleImplementer,
+			record.RunEntry{Entry: 1}, time.Now().UTC()); err != nil {
+			return err
+		}
 		return recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, a)})
 	}); err != nil {
 		t.Fatal(err)
@@ -479,8 +485,9 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// B keeps the issue in the workflow while A waits for its ancestry read.
-			r := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+			// B keeps the issue in the workflow and takes the issue branch, so A's join starts
+			// an implementation run on A's own branch.
+			r := newAttestingTaskBranchRig(t, plannedTask{id: "b"}, plannedTask{id: "a"})
 			r.run(t, "a")
 			branch := r.branch(t, "a")
 			head := r.github.Head(t, branch)
@@ -498,17 +505,7 @@ func TestTheAncestryReadReadsTheHeadOfThePassPastAMergeOfMain(t *testing.T) {
 			}
 			ctx := t.Context()
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				if err := r.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-					return err
-				}
-				if err := r.records.MoveTask(ctx, tx, storedTaskID(t, tx, r.records, taskBranchIssue.Key, 1, "a"),
-					record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
-					return err
-				}
-				if err := r.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, "a", head); err != nil {
-					return err
-				}
-				if err := r.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, "a", head, nil); err != nil {
+				if err := recordtest.PutTasks(ctx, tx, r.records, time.Now().UTC(), []record.PlanTask{stepPassedAt("a", record.TaskPassed, head)}); err != nil {
 					return err
 				}
 				pr := record.PullRequest{Issue: taskBranchIssue.Key, Repo: taskBranchIssue.Repo, Number: 42, Branch: branch,

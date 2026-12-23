@@ -212,10 +212,10 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 				}
 			}
 		}
-		return records.PutStanding(ctx, tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main",
+		_, err := seedIssueAt(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: child, Tree: done,
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: child},
-			record.PhaseCopy{Phase: phase.Implementing})
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: child}, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("seed the recorded gates: %v", err)
 	}

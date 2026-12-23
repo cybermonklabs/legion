@@ -24,21 +24,17 @@ import (
 func TestAMoveIntoTheMergeAfterTheMovingTasksOwnPullRequestMergedTakesThatMerge(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"x"},
 			state: record.TaskRunning, place: stepPlace(2)})
+	// M started on X's passed work. Reopen X before M waits at the gate.
+	f.returned("x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), f.engine.store
 		// X passed once at head-x before, so the read of M's head can stand for it; a read of X's
 		// own head stands too, so X is done at its pass where its own pull request is open.
-		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "x", "head-x"); err != nil {
-			return err
-		}
 		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "x", "head-x", map[string]string{
 			record.HeadReadKey("x"): "head-x", record.ReadInputsKey("x"): record.ReadInputsDigest(map[string]string{})}); err != nil {
-			return err
-		}
-		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "m", "head-m"); err != nil {
 			return err
 		}
 		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "m", "head-m", map[string]string{"x": "head-x",

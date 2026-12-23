@@ -24,13 +24,21 @@ func TestAgentWaitersCarryTheCoreWaitMarkerInFIFOOrder(t *testing.T) {
 		var steps []PlanStep
 		for _, id := range []string{"x", "y"} {
 			tasks = append(tasks, PlanTask{Issue: planIssue, Generation: 1, Task: id, PlanVersion: 1, BlockText: "Do " + id + ".",
-				State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+				State: TaskWaiting})
 			steps = append(steps, PlanStep{Issue: planIssue, Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation",
 				AgentKey: "k", Agent: claim.Agent("k")})
 		}
 		putPlan(t, tx, v, tasks, steps)
-		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitAgent, &t0))
-		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t1))
+		records := NewStore()
+		for _, task := range tasks {
+			attempt, err := records.StartTask(ctx, tx, task.ID, atFirstStep, planGivenAt)
+			must(t, err)
+			if attempt > 0 {
+				must(t, records.EndJoin(ctx, tx, planIssue, 1, task.Task, JoinEnd{}))
+			}
+		}
+		must(t, records.SetStepWait(ctx, tx, planIssue, 1, "x", StepWaitAgent, &t0))
+		must(t, records.SetStepWait(ctx, tx, planIssue, 1, "y", StepWaitAgent, &t1))
 		if _, err := tx.Exec(ctx, `update plan_tasks set agent_wait_effect = 9 where issue = $1 and generation = 1 and task = 'x'`, planIssue); err != nil {
 			t.Fatal(err)
 		}

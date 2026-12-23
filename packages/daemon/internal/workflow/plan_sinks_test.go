@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The words this file reads are written out, not taken from the record, so the same file runs
@@ -75,14 +76,23 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 	logged := &lockedLog{}
 	engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	root := stepRoot(t, pool, phase.Implementing)
+	needs := tc.bNeeds
+	if tc.attests {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true)
+		})
+		if len(needs) == 0 {
+			needs = []string{"a"}
+		}
+	}
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: tc.passed, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: tc.bNeeds,
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, needs: needs,
 			state: record.TaskRunning, place: stepPlace(1)})
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
-		if tc.attests {
-			if err := records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true); err != nil {
+		if tc.attests && len(tc.bNeeds) == 0 {
+			if err := forgetFixtureNeeds(t.Context(), tx, root, "b"); err != nil {
 				return err
 			}
 		}
@@ -104,6 +114,16 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 	implemented := completedBy(t, root.Key, claim.RoleImplementer, "implementer-2", "b", "")
 	implemented.Entry = 1
 	return engine, logged, root, implemented
+}
+
+// forgetFixtureNeeds reproduces a stored plan whose needs were lost after the tasks started.
+func forgetFixtureNeeds(ctx context.Context, tx pgx.Tx, root record.Issue, task string) error {
+	tag, err := tx.Exec(ctx, `update plan_tasks set needs = '{}' where issue = $1 and generation = $2 and task = $3
+		and cardinality(needs) > 0`, root.Key, root.Generation, task)
+	if err == nil && tag.RowsAffected() != 1 {
+		return fmt.Errorf("lost the needs of %d rows for task %s of %s, want 1", tag.RowsAffected(), task, root.Key)
+	}
+	return err
 }
 
 // sinksSeen is what the tests below read of key once a fact applied, for a failure's message: where
@@ -275,6 +295,31 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 	}
 }
 
+func TestBootKeepsTheMergeHeldWhenNoTaskOwnsIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine, _, root, _ := seedSinks(t, pool, sinksCase{passed: record.TaskDone})
+	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		b := storedTaskID(t, tx, engine.store, root.Key, root.Generation, "b")
+		if err := engine.store.MoveTask(ctx, tx, b, stepPlace(1), record.TaskDone); err != nil {
+			return err
+		}
+		return engine.WriteIssue(ctx, tx, root)
+	})
+	before := storedIssue(t, pool, root.Key)
+	if before.Phase != phase.Held || before.Hold == nil || before.Hold.From != phase.Merging {
+		t.Fatalf("premise: phase %s and hold %+v, want held from merging", before.Phase, before.Hold)
+	}
+
+	rebooted(t, pool)
+	applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+	after := storedIssue(t, pool, root.Key)
+	if after.Phase != phase.Held || after.Hold == nil || after.Hold.From != phase.Merging || after.Hold.Reason != sinksHoldReason {
+		t.Fatalf("after boot: phase %s and hold %+v, want the plan's merge still held", after.Phase, after.Hold)
+	}
+}
+
 // Whichever write first puts an issue in the hold of its plan's tasks that no task needs begins it:
 // a write of the issue that is no load, boot or first step (the aggregate write, WriteIssue, as
 // admission's re-admission of an orphan with a carried plan and the engine's moves of a task make
@@ -424,11 +469,16 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	}
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
+	if shape.attests {
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			return record.NewStore().MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true)
+		})
+	}
 	seedTasks(t, pool, root.Key, root.Generation, shape.tasks...)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		records := record.NewStore()
 		if shape.attests {
-			if err := records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Key, stepClock, true); err != nil {
+			if err := forgetFixtureNeeds(t.Context(), tx, root, "b"); err != nil {
 				return err
 			}
 		}
@@ -505,7 +555,7 @@ func TestTwoTasksThatNoTaskNeedsAtTheirMergesStartNoMerger(t *testing.T) {
 // Before, it stood at merging unheld.
 func TestOneTaskAtItsMergeWhileAnotherHasWorkStartsNoMerger(t *testing.T) {
 	t.Parallel()
-	pool, engine, root, _ := seedMergeShape(t, mergeShape{attests: true, tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}})
+	pool, engine, root, _ := seedMergeShape(t, mergeShape{attests: true, tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning, "a")}})
 	heldForSinks(t, pool, engine, root.Key, "after the boot", phase.Merging)
 }
 
@@ -526,7 +576,7 @@ func TestAPersonsMergeOfAHeldTasksPullRequestMovesThatTaskOn(t *testing.T) {
 	}{
 		{name: "two at their merges", shape: mergeShape{tasks: []planTask{atMerge("a", record.TaskRunning), atMerge("b", record.TaskRunning)}}},
 		{name: "one at its merge while another has passed its steps", shape: mergeShape{attests: true,
-			tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning)}}},
+			tasks: []planTask{atStep("a", record.TaskPassed), atMerge("b", record.TaskRunning, "a")}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -883,7 +933,7 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 			})
 			started := startsWritten(t, pool, root.Key)
 			for i, call := range calls {
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
+				result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, read), engine, admissionStub{})
 				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
 				switch {
 				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):

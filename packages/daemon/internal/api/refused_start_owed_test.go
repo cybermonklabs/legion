@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -57,7 +58,7 @@ func returnedToARefusedStart(t *testing.T, defined bool) (*harness, liveClaim) {
 			{Issue: key, Generation: 1, Task: "a", Position: 2, Role: "next", Type: plan.TypeTesting, Agent: "next"},
 			{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "next", Type: plan.TypeTesting, Agent: "next-m"},
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+		return recordtest.PutPlan(ctx, tx, record.NewStore(), version, tasks, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}

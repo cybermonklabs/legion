@@ -81,7 +81,8 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 			waitRoot, got.Generation, got.NextChange, got.NextChanges, changeGeneration)
 	}
 
-	// Use the branch the start of c gave it. The implementation and tester must pass on c's PR.
+	// Read c's assigned branch: b already owns the issue's branch. The implementation and
+	// tester pass on c's pull request before c reaches its merge.
 	branch := tasksOf(t, rig.pool, rig.engine, waitRoot)["c"].BranchOf(waitRoot)
 	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44, Branch: branch,
 		Base: "main", HeadSHA: headTwo, Failing: []string{}})

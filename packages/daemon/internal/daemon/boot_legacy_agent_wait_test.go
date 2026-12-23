@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -99,7 +100,7 @@ func legacyAgentWaitStartsAfterTheMigration(t *testing.T, kept bool) {
 		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "reviewer", Type: planmodel.TypeReview},
 	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -207,10 +208,10 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 	version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: architect, GivenAt: waited.Add(-time.Hour)}
 	tasks := []record.PlanTask{
+		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskDone,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}},
 		{Issue: key, Generation: 1, Task: "r", PlanVersion: 1, BlockText: "Do r.", Needs: []string{"x"}, Merges: true, State: record.TaskRunning,
 			Place: record.TaskPlace{Kind: record.PlaceRetro}},
-		{Issue: key, Generation: 1, Task: "x", PlanVersion: 1, BlockText: "Do x.", State: record.TaskRunning,
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 	}
 	steps := record.NameAgents(nil, []record.KeyName{{Name: "k", AgentKey: "k", Generation: 1}}, nil, []record.PlanStep{
 		{Issue: key, Generation: 1, Task: "r", Position: 1, Role: "implementer", AgentKey: "k", Type: planmodel.TypeImplementation},
@@ -218,7 +219,11 @@ func seedLegacyRetroWait(t *testing.T, pool *store.Pool, records *record.Postgre
 		{Issue: key, Generation: 1, Task: "x", Position: 2, Role: "tester", Type: planmodel.TypeTesting},
 	})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+		if err := recordtest.PutPlan(ctx, tx, records, version, tasks, steps); err != nil {
+			return err
+		}
+		// R reached its retro before X returned to implementation.
+		if err := records.MoveTask(ctx, tx, tasks[0].ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
 			return err
 		}
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

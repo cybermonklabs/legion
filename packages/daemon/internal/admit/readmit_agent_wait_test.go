@@ -40,9 +40,10 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 	parent := root
 	version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 		GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
+	first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	tasks := []record.PlanTask{
-		{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting},
-		{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"}, Merges: true, State: record.TaskWaiting},
+		{Issue: child, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskDone, Place: first},
+		{Issue: child, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Test the widget.", Needs: []string{"a"}, Merges: true, State: record.TaskRunning, Place: first},
 	}
 	steps := []record.PlanStep{
 		{Issue: child, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer"},
@@ -59,25 +60,16 @@ func TestAReadmittedOrphansTaskThatWaitedForItsAgentStartsOnceWithItsKeptReport(
 			recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
 			records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
-			records.PutPlan(ctx, tx, version, tasks, steps),
+			recordtest.PutPlan(ctx, tx, records, version, tasks, steps),
 			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if err != nil {
 				t.Fatal(err)
 			}
 		}
-		first := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		for i, pr := range pulls {
-			id := tasks[i].Task
-			if branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, child, 1, id)); err != nil || branch != pr.Branch {
-				t.Fatalf("give task %s branch %q: %v; want %q", id, branch, err, pr.Branch)
-			}
-			state := record.TaskRunning
-			if i == 0 {
-				state = record.TaskDone
-			}
-			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, child, 1, id), first, state); err != nil {
-				t.Fatal(err)
+			if task := tasks[i]; task.Branch != pr.Branch {
+				t.Fatalf("task %s started on branch %q, want %q", task.Task, task.Branch, pr.Branch)
 			}
 			pr.Run = &record.HeadRun{Anchor: record.Judgement{HeadSHA: pr.HeadSHA}}
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {

@@ -32,6 +32,7 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	rig := newTaskBranchRig(t, joinBranchPlan...)
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	rig.run(t, "d")
 	branch := rig.branch(t, "d")
 	folded := rig.github.Head(t, joinBranchOfD)
@@ -92,14 +93,20 @@ func TestAMergeIntoAJoinBranchAfterItsFoldStaysOnTheJoin(t *testing.T) {
 	if holdsCommit(t, rig, own, stacked) {
 		t.Errorf("task d's own work %s holds #70's merge commit %s, want it on the join alone", own, stacked)
 	}
+	rig.begin(t, "e")
 	rig.run(t, "e")
 	merging := rig.branch(t, "e")
 	if head := rig.github.Head(t, merging); !holdsCommit(t, rig, head, own) || holdsCommit(t, rig, head, stacked) {
 		t.Errorf("task e's branch %s at %s, want it to hold task d's work %s and not #70's merge commit %s", merging, head, own, stacked)
 	}
 
-	// The control: a start again of task d joins again, and the fold carries #70's change.
-	rig.joinsAgain(t, "d")
+	// The control: return d to its first step after e was allowed to start, and fold again.
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, 1, "d"), record.TaskPlace{}, record.TaskWaiting)
+	}); err != nil {
+		t.Fatalf("return task d to waiting: %v", err)
+	}
+	rig.start(t, "d")
 	rig.run(t, "d")
 	if head := rig.github.Head(t, branch); !holdsCommit(t, rig, head, stacked) {
 		t.Errorf("after a start again of task d its branch %s at %s lacks #70's merge commit %s, want the join folded once more", branch, head, stacked)

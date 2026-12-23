@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -471,7 +472,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				a.recordIssue(queuedRoot(adoptionChild, "B"))
 				seed(a, func(tx pgx.Tx) error {
-					_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, adoptionChild, treelifecycle.AuthorityWorkflow)
+					_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, adoptionChild, treelifecycle.AuthorityWorkflow)
 					return err
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
@@ -480,7 +481,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 			seed: func(a *adoptionHarness) {
 				a.recordIssue(queuedRoot(adoptionChild, "B"))
 				seed(a, func(tx pgx.Tx) error {
-					_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, adoptionChild, treelifecycle.AuthorityOperator)
+					_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, adoptionChild, treelifecycle.AuthorityOperator)
 					return err
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
@@ -577,7 +578,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		a.recordIssue(queuedRoot(adoptable, "B"))
 		a.recordIssue(queuedRoot(unadoptable, "C"))
 		seed(a, func(tx pgx.Tx) error {
-			_, err := a.records.OpenTreeLifecycle(context.Background(), tx, project, unadoptable, treelifecycle.AuthorityWorkflow)
+			_, err := a.records.OpenTreeLifecycle(testpg.Held(a.t, context.Background()), tx, project, unadoptable, treelifecycle.AuthorityWorkflow)
 			return err
 		})
 		a.shows(adoptable, "todo", adoptionTree, 2, true)
@@ -1096,8 +1097,12 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 		if err != nil {
 			return err
 		}
-		running, _ := stored.TaskOf("a")
-		return a.records.MoveTask(ctx, tx, running.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+		waiting, _ := stored.TaskOf("a")
+		attempt, err := a.records.StartTask(ctx, tx, waiting.ID, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, v.GivenAt)
+		if err != nil || attempt == 0 {
+			return err
+		}
+		return a.records.EndJoin(ctx, tx, member, 2, "a", record.JoinEnd{})
 	}); err != nil {
 		t.Fatalf("seed the plan the member's own architect gave in the parked tree: %v", err)
 	}

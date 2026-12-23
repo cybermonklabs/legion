@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // statementCounter counts every statement a pool's connections send, and the rows every query
@@ -147,7 +148,7 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			reads.live = 0
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), "dispatch", tc.name, tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(counted), "dispatch", tc.name, tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s with %d slots held: %v", tc.name, held, err)
 			}
 			// The fact owes its pass (Apply's pass rule), so the count is the fact's and the owed

@@ -501,9 +501,11 @@ func TestARejectionOnTheAttestationFixtureReturnsNoInputWhileATaskVerifies(t *te
 			t.Parallel()
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
 				planTask{id: "m", steps: []string{"implementer"}, agents: []claim.Agent{"impl-m"}, needs: []string{"c"}, state: record.TaskDone,
 					place: record.TaskPlace{Kind: record.PlaceMerge}})
+			// M started on C's passed work. Reopen C's review before recording its report.
+			f.returned("c")
 			pr := f.pulls["c"]
 			seeded := reviewerRowOf(t, f.pool, f.issue.Key, "c")
 			seeded.CompletedAt, seeded.Verdict = stepClock, "pass"

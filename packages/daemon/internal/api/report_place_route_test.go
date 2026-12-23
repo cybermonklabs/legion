@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -75,9 +76,10 @@ func routePhaseOf(role string) phase.Phase {
 	return phase.Step
 }
 
-// routeBuild seeds key's plan of tasks, the issue at stands, the deployment roles defined (each of
-// type testing), a's open pull request at headSHA, the runs given (in order, each but a quiet one
-// delivered to its agent's claim as its turn's task) and a live claim for each agent of the plan.
+// routeBuild gives the plan in tasks' order, starting each running task at its first step before
+// moving it to the requested place. It seeds the issue at stands, a's open pull request at headSHA,
+// the deployment roles (each of type testing), a live claim for each agent and the given runs,
+// delivering each non-quiet run to its claim in order.
 func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, tasks []routeTask, runs []routeRun) *routeFlow {
 	t.Helper()
 	roles := plan.BuiltinRoles()
@@ -106,7 +108,7 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 					Type: plan.TypeTesting, Agent: claim.Agent(step.agent)})
 			}
 		}
-		return record.NewStore().PutPlan(ctx, tx, version, planned, steps)
+		return recordtest.PutPlan(ctx, tx, record.NewStore(), version, planned, steps)
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
@@ -146,12 +148,8 @@ func routeBuild(t *testing.T, key string, stands phase.Phase, defined []string, 
 		if !ok {
 			return fmt.Errorf("the plan of %s holds no task a", key)
 		}
-		branch, err := records.AssignTaskBranch(ctx, tx, a.ID)
-		if err != nil {
-			return err
-		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 42,
-			Branch: branch, HeadSHA: headSHA, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			Branch: a.Branch, HeadSHA: headSHA, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		started := time.Date(2026, 12, 20, 7, 10, 0, 0, time.UTC)

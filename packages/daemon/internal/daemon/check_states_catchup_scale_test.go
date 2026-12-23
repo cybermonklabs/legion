@@ -124,6 +124,7 @@ func TestTheCheckStatesCatchUpAtTheLargestProjectsScale(t *testing.T) {
 			key := fmt.Sprintf("ACME-%d", index+1)
 			if index >= scaleNotDone {
 				done := acmeIssue(key, phase.Done, record.DoneStatus)
+				done.OwnState = record.IssueDone
 				if err := records.PutStanding(ctx, tx, done, record.PhaseCopy{Phase: phase.Done}); err != nil {
 					return err
 				}

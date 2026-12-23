@@ -35,11 +35,10 @@ func TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "d", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-d", "owner"}, needs: []string{"a", "x"}, state: record.TaskRunning, place: stepPlace(2)})
-	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		return f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "d", "head-d")
-	})
+	// D started on X's passed work. Reopen X before the sign-off brings D to the gate.
+	f.returned("x")
 	pr := f.pulls["d"]
 	pr.State = record.PullRequestMerged
 	seedPR(t, f.pool, pr)
@@ -51,7 +50,7 @@ func TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone(t *testing.T) {
 	}
 	// X passes at head-x and is done, as its own finish makes it: its passed head and its done standing.
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
-		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "x", "head-x"); err != nil {
+		if err := f.engine.store.PassStep(t.Context(), tx, f.issue.Key, 1, "x", "head-x", true); err != nil {
 			return err
 		}
 		stored, err := f.engine.store.Plan(t.Context(), tx, f.issue.Key, 1)

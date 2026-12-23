@@ -2,7 +2,6 @@ package workflowcore_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -117,10 +116,7 @@ func readAnswer(id string, read map[string]string) map[string]string {
 // readComparedBeside writes a read as the engine writes it (workflow's attestationJoined): the
 // answer, the digest (read:<id>) and the compared inputs themselves (read:<id>.compared).
 func readComparedBeside(id string, read map[string]string) map[string]string {
-	joined := readDigestOnly(id, read)
-	compared, _ := json.Marshal(read)
-	joined["read:"+id+".compared"] = string(compared)
-	return joined
+	return record.ReadAnswered(readAnswer(id, read), id, read)
 }
 
 // readDigestOnly writes a read as a daemon that reads only the digest writes it: the answer and the
@@ -142,11 +138,10 @@ func readDigestOfOthers(id string, read map[string]string) map[string]string {
 	return joined
 }
 
-// seedReads seeds the attesting plan of tasks, each running at its first step and waiting for its
-// attestation, its implementer's row completed at its own head h<id>, and no run of it; the joined
-// inputs of each are what write leaves for the read of its head for the inputs it needs while every
-// task stands passed. It fails the test unless the store loads those tasks so, the first one's read
-// standing.
+// seedReads records each implementation pass before starting its dependents. It then puts each
+// task back at its first step waiting for attestation, retaining the completed phase row and
+// the read that will stand when its needs pass again at the same heads. No run of the step is
+// present in this generation.
 func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 	t.Helper()
 	r := newRig(t, phase.Admitted, nil)
@@ -155,17 +150,28 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 			return err
 		}
 		records := record.NewStore()
-		for _, task := range tasks {
+		for i, task := range tasks {
 			head := "h" + task.id
-			if err := records.SetPassedHead(ctx, tx, issueKey, 7, task.id, head); err != nil {
+			// The final task merges and waits at its gate; it never stands passed.
+			merges := i == len(tasks)-1
+			standing := record.PlanTask{Task: task.id, Place: contractStep(1), State: record.TaskPassed, PassedHead: head}
+			if merges {
+				standing.State, standing.PassedHead, standing.JoinedHead = record.TaskRunning, "", head
+			}
+			if err := putContractTasks(ctx, tx, standing); err != nil {
 				return err
 			}
 			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, StepTask: task.id,
 				StepPlace: 1, HandoffCommit: head, CompletedAt: epoch.Add(-30 * time.Minute)}); err != nil {
 				return err
 			}
-			if err := standTask(ctx, tx, task.id, contractStep(1), record.TaskPassed); err != nil {
-				return err
+			if merges {
+				if err := records.PassStep(ctx, tx, issueKey, 7, task.id, head, true); err != nil {
+					return err
+				}
+				if err := waitForAttestation(ctx, tx, task.id); err != nil {
+					return err
+				}
 			}
 		}
 		stored, err := records.Plan(ctx, tx, issueKey, 7)
@@ -175,14 +181,16 @@ func seedReads(t *testing.T, write readWriter, tasks ...contractTask) *rig {
 		for _, task := range tasks {
 			read, ready := stored.ReadInputs(task.id, nil)
 			if !ready {
-				return fmt.Errorf("the read inputs of %s are not ready with every task passed", task.id)
+				return fmt.Errorf("the read inputs of %s are not ready after its needs passed", task.id)
 			}
+			// Seed the saved answer itself: a read arriving now would need a run
+			// in this generation, which the carried-state cases deliberately lack.
 			if err := records.SetJoinedHeads(ctx, tx, issueKey, 7, task.id, "h"+task.id, write(task.id, read)); err != nil {
 				return err
 			}
 		}
-		for _, task := range tasks {
-			if err := standTask(ctx, tx, task.id, contractStep(1), record.TaskRunning); err != nil {
+		for _, task := range tasks[:len(tasks)-1] {
+			if err := putContractTasks(ctx, tx, record.PlanTask{Task: task.id, Place: contractStep(1), State: record.TaskRunning}); err != nil {
 				return err
 			}
 			if err := waitForAttestation(ctx, tx, task.id); err != nil {

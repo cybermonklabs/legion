@@ -37,11 +37,9 @@ func settleOnce(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 // for its first join at attempt 1, with no run of its reviewer. X's own pull request stands open at
 // A's head.
 //
-// Two writes are seeded, as the copy's state has them, since no path makes them before X's first join:
-// X's joined head is set to joined (newAttestationFixture writes "head-x" for every task, and no path
-// writes one before a first join, so the case sets ""), and X's pull request is put at A's head (that
-// join makes X's branch and opens the pull request, daemon/outbox_task_branch.go's joinBranchAt and
-// openTaskPullRequest).
+// X takes its branch when it starts. The fixture then records the pull request the join would
+// open at A's head, before the join result arrives. Only the joined-head control seeds a joined
+// head; the first join has not written one.
 type firstJoin struct {
 	f      *attestationFixture
 	key    string
@@ -57,14 +55,16 @@ func newFirstJoin(t *testing.T, joined string) firstJoin {
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "x", steps: []string{"reviewer", "acceptance:owner"}, agents: []claim.Agent{"rev-x", "owner"}, needs: []string{"a"}, state: record.TaskWaiting})
 	j := firstJoin{f: f, key: f.issue.Key, apply: applyFactsRaw(t, f.pool, f.engine)}
-	if joined != "head-x" {
+	mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
+	j.a1 = tasksOf(t, f.pool, f.engine, j.key)["a"].PassedHead
+	if joined != "" {
 		seedRecord(t, f.pool, func(tx pgx.Tx) error {
 			return record.NewStore().SetJoinedHeads(t.Context(), tx, j.key, 1, "x", joined, nil)
 		})
 	}
-	mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
-	j.a1 = tasksOf(t, f.pool, f.engine, j.key)["a"].PassedHead
-	j.pullX = f.pulls["x"]
+	const pullNumber = 45
+	seedTaskPR(t, f.pool, j.key, "x", pullNumber)
+	j.pullX = pullRequestsOf(t, f.pool, j.key)[pullNumber]
 	j.pullX.HeadSHA = j.a1
 	seedPR(t, f.pool, j.pullX)
 	j.before = tasksOf(t, f.pool, f.engine, j.key)["x"]

@@ -68,10 +68,13 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	rows, steps := plannedRows(1, []plannedTask{{id: "a"}, {id: "b"}})
 	for i := range rows {
 		rows[i].Generation = next.Generation
+		if len(rows[i].Needs) != 0 {
+			continue
+		}
 		rows[i].State, rows[i].Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 	}
-	// Task a takes the issue's own branch again, as the first task of every generation to start
-	// does, so it joins nothing; b, on a branch of its own, waits for its join.
+	// Task a takes the issue's branch again, and b waits for its branch to be made at main.
+	// The final task waits at no step until a and b finish.
 	rows[1].StepWait, rows[1].WaitedStart = record.StepWaitJoin, firstStartKept
 	for i := range steps {
 		steps[i].Generation = next.Generation

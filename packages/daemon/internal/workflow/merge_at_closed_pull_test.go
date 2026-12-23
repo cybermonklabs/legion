@@ -397,19 +397,15 @@ func closedPullMergerReported(t *testing.T) (*attestationFixture, record.PullReq
 func closedPullMergeTask(t *testing.T) *attestationFixture {
 	t.Helper()
 	f := newAttestationFixture(t,
-		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "x", steps: []string{"implementer"}, agents: []claim.Agent{"impl-x"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "m", steps: []string{"implementer", "acceptance:owner"}, agents: []claim.Agent{"impl-m", "owner"}, needs: []string{"x"},
 			state: record.TaskRunning, place: stepPlace(2)})
+	// M started on X's passed work. Reopen X so its next report moves M into the merge.
+	f.returned("x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), f.engine.store
-		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "x", "head-x"); err != nil {
-			return err
-		}
 		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "x", "head-x", map[string]string{
 			record.HeadReadKey("x"): "head-x", record.ReadInputsKey("x"): record.ReadInputsDigest(map[string]string{})}); err != nil {
-			return err
-		}
-		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "m", "head-m"); err != nil {
 			return err
 		}
 		if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, "m", "head-m", map[string]string{"x": "head-x",

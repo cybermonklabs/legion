@@ -36,8 +36,7 @@ func TestTheBootQueuesTheAttestationsOfOpenRuns(t *testing.T) {
 	seedPlan := func(tx pgx.Tx, key string, generation uint64) {
 		v, tasks, steps := ownersPlan(key, generation, 1, planOwner, planGivenAt)
 		tasks[0].Needs = nil
-		tasks = append(tasks, PlanTask{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, Needs: []string{"a"},
-			State: TaskRunning, Place: TaskPlace{Kind: PlaceStep, Position: 1}})
+		tasks = append(tasks, PlanTask{Issue: key, Generation: generation, Task: "c", PlanVersion: 1, Needs: []string{"a"}, State: TaskWaiting})
 		steps = append(steps, PlanStep{Issue: key, Generation: generation, Task: "c", Position: 1, Role: "tester", Type: "testing"})
 		putPlan(t, tx, v, tasks, steps)
 	}

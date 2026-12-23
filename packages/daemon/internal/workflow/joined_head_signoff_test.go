@@ -34,8 +34,8 @@ import (
 //     approved head after the approval: the approval comes before the pull request's head.
 //   - The planner names no commit and B has no pull request: a person merged A's pull request into
 //     main before B's join, so B's branch holds nothing main lacks and the outbox opens none
-//     (daemon/outbox_task_branch.go's openTaskPullRequest), which the deleted row stands for. No
-//     step and no pull request names a head, and the sign-off passes B's joined head.
+//     (daemon/outbox_task_branch.go's openTaskPullRequest), so the fixture records none. No step
+//     and no pull request names a head, and the sign-off passes B's joined head.
 //
 // In every case B keeps no joined inputs beside an empty joined head (ProgressJoinedHead.lean's
 // InputsJ).
@@ -72,16 +72,16 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{string(tc.first), "acceptance:owner"}, agents: []claim.Agent{tc.agent, "owner"},
 					needs: []string{"a"}, state: record.TaskWaiting})
-			if tc.pull == "" {
-				seedRecord(t, f.pool, func(tx pgx.Tx) error {
-					return record.NewStore().DeletePullRequest(t.Context(), tx, f.pulls["b"].Repo, f.pulls["b"].Number)
-				})
-			}
+			const pullNumber = 45
+			// A's pass starts B and gives it a branch. Record B's pull request only where the
+			// join would open one, before delivering the join result.
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 			if tc.pull == "" {
 				pullA := f.pulls["a"]
 				mustTake(t, "a person's merge of A's pull request into main", applyFactsRaw(t, f.pool, f.engine)("merged-a", intake.PullRequestMerged{
 					Repo: pullA.Repo, Number: pullA.Number, HeadSHA: "head-a", MergeSHA: "merge-a", Base: "main", MergedAt: stepClock.Add(time.Hour)}))
+			} else {
+				seedTaskPR(t, f.pool, f.issue.Key, "b", pullNumber)
 			}
 			joinsEndAll(t, f.pool, f.engine)
 			joined := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
@@ -89,7 +89,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				t.Fatalf("B's join wrote joined head %q and inputs %v; want a head other than %q, and A at head-a", joined.JoinedHead, joined.JoinedInputs, forward)
 			}
 			if tc.pull == "forward" {
-				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
+				pull := pullRequestsOf(t, f.pool, f.issue.Key)[pullNumber]
 				pull.HeadSHA = forward
 				seedPR(t, f.pool, pull)
 			}
@@ -108,7 +108,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingFallsBackOnItsJoinedHead(t 
 				approvedAt(t, f, "b", "a", forward)
 			}
 			if tc.later {
-				pull := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
+				pull := pullRequestsOf(t, f.pool, f.issue.Key)[pullNumber]
 				pull.HeadSHA = "head-b-later"
 				seedPR(t, f.pool, pull)
 			}

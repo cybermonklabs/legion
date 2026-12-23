@@ -15,37 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-// attestNeeds records each of the rig's tasks ids as passed at heads[id] under task attestations,
-// the default of a new run, so a join merges each need at its recorded commit.
-func (rig *taskBranchRig) attestNeeds(t *testing.T, heads map[string]string, ids ...string) {
-	t.Helper()
-	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return rig.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true)
-	}); err != nil {
-		t.Fatalf("start the run of %s under task attestations: %v", taskBranchIssue.Key, err)
-	}
-	rig.passAt(t, heads, ids...)
-}
 
 // passAt records each of the rig's tasks ids as passed at heads[id], its passed and joined head.
 func (rig *taskBranchRig) passAt(t *testing.T, heads map[string]string, ids ...string) {
 	t.Helper()
+	tasks := make([]record.PlanTask, 0, len(ids))
+	for _, id := range ids {
+		tasks = append(tasks, stepPassedAt(id, record.TaskPassed, heads[id]))
+	}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, id := range ids {
-			if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
-				return err
-			}
-			if err := rig.records.SetPassedHead(ctx, tx, taskBranchIssue.Key, 1, id, heads[id]); err != nil {
-				return err
-			}
-			if err := rig.records.SetJoinedHeads(ctx, tx, taskBranchIssue.Key, 1, id, heads[id], nil); err != nil {
-				return err
-			}
-		}
-		return nil
+		return recordtest.PutTasks(ctx, tx, rig.records, time.Now(), tasks)
 	}); err != nil {
 		t.Fatalf("record tasks %v as passed: %v", ids, err)
 	}
@@ -100,15 +82,18 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newTaskBranchRig(t, twoNeeds...)
+			rig := newTaskBranchRigOfRun(t, tc.attested, twoNeeds...)
 			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			if tc.attested {
+				rig.passAt(t, map[string]string{"a": a, "c": c}, "a", "c")
+				rig.start(t, "d")
+			} else {
+				rig.begin(t, "d")
+			}
 			d := rig.branch(t, "d")
 			join := d + ".join"
 			own := rig.github.Commit(t, d, map[string]string{"d.txt": "d\n"}, "d's own work")
-			if tc.attested {
-				rig.attestNeeds(t, map[string]string{"a": a, "c": c}, "a", "c")
-			}
 			var mu sync.Mutex
 			var pushed string
 			rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -181,11 +166,12 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 // never ends.
 func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, twoNeeds...)
+	rig := newAttestingTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.passAt(t, map[string]string{"a": a, "c": c}, "a", "c")
+	rig.start(t, "d")
 	d := rig.branch(t, "d")
-	rig.attestNeeds(t, map[string]string{"a": a, "c": c}, "a", "c")
 	rig.loseFirstMergeInto(t, d)
 	row, err := rig.queue("d")
 	if err != nil {
@@ -227,11 +213,12 @@ func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 // again and joins.
 func TestANeedHeadThatIsNoCommitIDKeepsNoJoinHead(t *testing.T) {
 	t.Parallel()
-	rig := newTaskBranchRig(t, twoNeeds...)
+	rig := newAttestingTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.passAt(t, map[string]string{"a": a, "c": rig.branch(t, "c")}, "a", "c")
+	rig.start(t, "d")
 	d := rig.branch(t, "d")
-	rig.attestNeeds(t, map[string]string{"a": a, "c": rig.branch(t, "c")}, "a", "c")
 	rig.loseFirstMergeInto(t, d)
 	row, err := rig.queue("d")
 	if err != nil {
@@ -258,6 +245,7 @@ func TestASupersededRowKeepsNoJoinHead(t *testing.T) {
 	rig := newTaskBranchRig(t, twoNeeds...)
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	d := rig.branch(t, "d")
 	rig.loseFirstMergeInto(t, d)
 	r1, err := rig.queue("d")
@@ -289,6 +277,7 @@ func TestAJoinBranchGoneBeforeItsHeadIsReadIsMadeAgain(t *testing.T) {
 	rig := newTaskBranchRig(t, twoNeeds...)
 	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	rig.begin(t, "d")
 	d := rig.branch(t, "d")
 	join := d + ".join"
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -345,6 +334,7 @@ func TestAJoinHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 			rig := newTaskBranchRig(t, twoNeeds...)
 			a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 			c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+			rig.begin(t, "d")
 			d := rig.branch(t, "d")
 			join := d + ".join"
 			readJoin := "/repos/acme/widgets/git/ref/heads/" + join

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -78,7 +79,7 @@ func TestAnotherPlacesCompletionIsRefusedUnspent(t *testing.T) {
 					{Issue: key, Generation: 1, Task: "m", Position: 1, Role: "other", Type: plan.TypeTesting, Agent: "other"},
 					{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "next", Type: plan.TypeTesting, Agent: "next-2"},
 				}
-				return record.NewStore().PutPlan(ctx, tx, version, tasks, steps)
+				return recordtest.PutPlan(ctx, tx, record.NewStore(), version, tasks, steps)
 			}); err != nil {
 				t.Fatalf("seed the plan of %s: %v", key, err)
 			}

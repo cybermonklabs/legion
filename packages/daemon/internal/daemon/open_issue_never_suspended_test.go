@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -142,7 +143,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 		if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, ID: id, Task: "Continue.", Phase: p, Generation: 1}); err != nil {
 			t.Fatalf("deliver %s: %v", token, err)
 		}
-		machine.Wait()
+		testwait.Returns(t, string(token)+"'s machine's decisions in flight to end", machine.Wait)
 		pending := machine.Claim().Pending
 		if pending == nil {
 			t.Fatalf("%s has no pending task", token)
@@ -364,17 +365,33 @@ func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: time.Now()}); err != nil || !planned {
 					return err
 				}
-				// Task a needs the issue seed's default task, so a is the plan's one task that no task
-				// needs, as intake requires (record.HoldPlanSinks): a plan of two such tasks holds
-				// the issue, and its owner's stop of a task is refused for the hold.
+				// Task a is the only task nothing else needs. Finish its default prerequisite
+				// and end that step's run before starting a.
 				v := record.PlanVersion{Issue: root.Key, Generation: root.Generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()}
 				task := record.PlanTask{Issue: root.Key, Generation: root.Generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Needs: []string{stepplan.DefaultTask}}
+					State: record.TaskWaiting, Needs: []string{stepplan.DefaultTask}}
 				steps := []record.PlanStep{
 					{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 					{Issue: root.Key, Generation: root.Generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 				}
-				return recordtest.PutPlan(ctx, tx, records, v, []record.PlanTask{task}, steps)
+				if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+					return err
+				}
+				open, err := records.OpenRuns(ctx, tx, []string{root.Key})
+				if err != nil {
+					return err
+				}
+				for _, run := range open {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+				}
+				task.State, task.Place = record.TaskRunning, record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+				return recordtest.PutTasks(ctx, tx, records, v.GivenAt, []record.PlanTask{
+					{Issue: root.Key, Generation: root.Generation, Task: stepplan.DefaultTask, State: record.TaskDone,
+						Place: record.TaskPlace{Kind: record.PlaceStep, Position: len(record.TodaysSteps)}},
+					task,
+				})
 			}); err != nil {
 				t.Fatal(err)
 			}

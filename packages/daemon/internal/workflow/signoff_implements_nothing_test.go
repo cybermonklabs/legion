@@ -41,6 +41,9 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 			joinsEndAll(t, f.pool, f.engine)
+			// B's start gave it a branch. Record the open pull request that the join's outbox would open.
+			const pullB = 45
+			seedTaskPR(t, f.pool, f.issue.Key, "b", pullB)
 			implemented := ""
 			if tc.implements {
 				deliverStart(t, f.pool, f.issue.Key, "b", claim.RoleImplementer)
@@ -58,7 +61,7 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			}
 			at := stepPlace(len(tc.steps))
 			before := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]
-			_, held := pullRequestsOf(t, f.pool, f.issue.Key)[f.pulls["b"].Number]
+			_, held := pullRequestsOf(t, f.pool, f.issue.Key)[pullB]
 			t.Logf("before the sign-off: issue in %s; B = state %s, place %+v, wait %q, passed head %q, joined head %q; B's pull request held %t",
 				issueAt(t, f.pool, f.issue.Key), before.State, before.Place, before.StepWait, before.PassedHead, before.JoinedHead, held)
 			if before.State != record.TaskRunning || before.Place != at || before.StepWait != record.StepWaitNone {

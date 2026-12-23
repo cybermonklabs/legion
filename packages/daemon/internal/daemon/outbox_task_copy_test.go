@@ -41,11 +41,10 @@ type copyRig struct {
 	removed []workspace.Workspace
 }
 
-// newCopyRig stores issue and its plan at the issue's generation, one task for each of tasks in
-// that order, each started at its one step by the store's one write of a start
-// (record.Store.StartTask, through recordtest.PutPlan), which gives it its branch: the first takes
-// the issue's own branch, each other legion/<KEY>.<id>. The issue is then written where those tasks
-// put it; with no tasks it stands on the default plan its phase takes.
+// newCopyRig starts the named tasks at their first step, in order, so the first takes the issue's
+// own branch and each other takes legion/<KEY>.<id>. With multiple named tasks, a final task
+// waits for all of them so the plan has one task that no other task needs. Without named tasks
+// the issue stands on the default plan its phase takes.
 func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 	t.Helper()
 	ctx := context.Background()
@@ -59,6 +58,13 @@ func newCopyRig(t *testing.T, issue record.Issue, tasks ...string) *copyRig {
 				State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
 			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: task, Position: 1, Role: "implementer",
 				Type: stepplan.TypeImplementation})
+		}
+		if len(tasks) > 1 {
+			rows = append(rows, record.PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: "finish", PlanVersion: 1,
+				BlockText: "Finish the work.", State: record.TaskWaiting, Needs: tasks})
+			steps = append(steps, record.PlanStep{Issue: issue.Key, Generation: issue.Generation, Task: "finish", Position: 1,
+				Role: "implementer", Type: stepplan.TypeImplementation})
+			steps = record.NameAgents(nil, nil, nil, steps)
 		}
 		if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 			return recordtest.PutPlan(ctx, tx, rig.records, v, rows, steps)

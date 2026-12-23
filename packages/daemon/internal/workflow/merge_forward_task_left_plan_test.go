@@ -23,19 +23,15 @@ import (
 )
 
 // taskLeftPlan seeds the root at step at generation 1 whose plan held task a, `implementer
-// checker`, running at its checker's step, and task gone, `implementer`, waiting, which impl-gone
-// ran, and then removed task gone, as a later version of the plan does. It answers the engine the
-// test drives and impl-gone's claim.
+// checker`, running at its checker's step, and task gone, `implementer`, which impl-gone ran.
+// It ends and stops gone before removing it, as a later version of the plan does.
+// It returns the engine the test drives and impl-gone's claim.
 func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Step)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"impl-a", "check-a"}, state: record.TaskWaiting},
-		planTask{id: "gone", steps: []string{"implementer"}, agents: []claim.Agent{"impl-gone"}, state: record.TaskWaiting})
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		records := record.NewStore()
-		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
-	})
+		planTask{id: "a", steps: []string{"implementer", "checker"}, agents: []claim.Agent{"impl-a", "check-a"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "gone", steps: []string{"implementer"}, agents: []claim.Agent{"impl-gone"}, state: record.TaskRunning, place: stepPlace(1)})
 	gone := agentClaim(t, root.Key, "impl-gone")
 	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},
 		agentClaim(t, root.Key, "impl-a"), record.RunEntry{Entry: 1}, stepClock, false)
@@ -44,7 +40,12 @@ func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 	seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "gone", Kind: record.PlaceStep, Place: 1},
 		gone, record.RunEntry{Entry: 2}, stepClock.Add(1), false)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().DeleteTasks(t.Context(), tx, root.Key, root.Generation, []string{"gone"})
+		ctx, records := t.Context(), record.NewStore()
+		goneID := storedTaskID(t, tx, records, root.Key, root.Generation, "gone")
+		if err := records.StopTask(ctx, tx, goneID, "the owner stopped it"); err != nil {
+			return err
+		}
+		return records.DeleteTasks(ctx, tx, root.Key, root.Generation, []string{"gone"})
 	})
 	standAsRows(t, pool, root.Key)
 	return withDeployment(returnEngine()), gone

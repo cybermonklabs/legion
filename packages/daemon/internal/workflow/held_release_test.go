@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // INFRA-6532. This file is the same on cybermonklabs/legion#10082 (0d2156a2) and on main
@@ -73,6 +74,22 @@ func TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree(t *testin
 				planTask{id: "z", steps: []string{"implementer"}, agents: []claim.Agent{"impl-z"}, needs: []string{"u", "a", "h", "n"},
 					state: record.TaskWaiting})
 			key := f.issue.Key
+			if len(tc.uNeeds) == 0 {
+				// U took the issue branch before it went back to waiting, so its next
+				// start needs no join. The other case leaves its branch unassigned.
+				seedRecord(t, f.pool, func(tx pgx.Tx) error {
+					ctx, records := t.Context(), f.engine.store
+					id := storedTaskID(t, tx, records, key, f.issue.Generation, "u")
+					attempt, err := records.StartTask(ctx, tx, id, stepPlace(1), stepClock)
+					if err != nil {
+						return err
+					}
+					if attempt != 0 {
+						return fmt.Errorf("u's first start waits for join attempt %d, want the issue branch with no join", attempt)
+					}
+					return records.MoveTask(ctx, tx, id, record.TaskPlace{}, record.TaskWaiting)
+				})
+			}
 			logged := &bytes.Buffer{}
 			f.engine.log = slog.New(slog.NewTextHandler(logged, nil))
 			tick := stepClock
@@ -214,8 +231,17 @@ func heldReleaseStart(t *testing.T, f *attestationFixture, task string, role cla
 		if !ok {
 			return fmt.Errorf("the plan of %s holds no task %s", issue.Key, task)
 		}
-		if err := f.engine.store.MoveTask(ctx, tx, row.ID, stepPlace(1), record.TaskRunning); err != nil {
+		attempt, err := f.engine.store.StartTask(ctx, tx, row.ID, stepPlace(1), f.engine.now())
+		if err != nil {
 			return err
+		}
+		if attempt > 0 {
+			if err := recordtest.PutTasks(ctx, tx, f.engine.store, f.engine.now(), []record.PlanTask{{
+				Issue: issue.Key, Generation: issue.Generation, Task: task, State: record.TaskRunning,
+				Place: stepPlace(1), JoinedHead: "head-" + task,
+			}}); err != nil {
+				return err
+			}
 		}
 		s, err := f.engine.scopeOf(ctx, tx, *issue, task)
 		if err != nil {

@@ -30,11 +30,10 @@ func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		a, c    record.TaskState
-		cPlace  record.TaskPlace
 		refused bool
 	}{
-		{name: "a passed task", a: record.TaskPassed, c: record.TaskStopped, cPlace: stepPlace(1), refused: true},
-		{name: "a done task", a: record.TaskDone, c: record.TaskStopped, cPlace: stepPlace(1), refused: true},
+		{name: "a passed task", a: record.TaskPassed, c: record.TaskStopped, refused: true},
+		{name: "a done task", a: record.TaskDone, c: record.TaskStopped, refused: true},
 		{name: "a running task", a: record.TaskRunning, c: record.TaskWaiting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,7 +56,7 @@ func TestAVersionThatGivesTheMergeToAPassedTaskIsRefused(t *testing.T) {
 			}
 			seedTasks(t, pool, root.Key, root.Generation,
 				planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: tc.a, place: stepPlace(1)},
-				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: tc.c, place: tc.cPlace})
+				planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a"}, state: tc.c})
 			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
 				keyed(t, "a", "", []string{"implementer:a"})))
 			_, kept := tasksOf(t, pool, engine, root.Key)["c"]

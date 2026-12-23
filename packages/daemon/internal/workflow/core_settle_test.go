@@ -54,9 +54,9 @@ func obligationsOf(t *testing.T, pool *pgxpool.Pool, key, task string) []string 
 // reached its claim, as the daemon's owedTaskDelivered does, which closes the start's obligation.
 // A fixture that then moves the issue on by hand (standsIn, seedAt), past the report that would
 // close that obligation in production, leaves the core no owe of a start no claim is still owed.
-// The rows stay queued, so a later start of their task is written over them. The runner takes the
-// fact lock, so it runs on the counted hand-out of pool (countedFixturePool), as every fact of this
-// package's tests does.
+// The rows stay queued, so a later start of their task is written over them. The runner waits in
+// the pool's fact gate and takes the project barrier (store.TransactScoped), so it runs on the
+// daemon's hand-out of pool (corePool), as every fact of this package's tests does.
 func deliveredToCore(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 	t.Helper()
 	runner := workflowcore.Runner(corePool(pool), workflowcore.New(adapterStore(engine), engine)).WithClock(engine)
@@ -199,7 +199,7 @@ type busyAtWaitedStart struct {
 }
 
 func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, role claim.Role,
-	owed record.ObligationRef, obligationGeneration uint64,
+	owed record.ObligationRef, obligationGeneration uint64, fresh bool,
 ) error {
 	if busy := b.busy; busy != nil {
 		b.busy = nil
@@ -207,7 +207,7 @@ func (b *busyAtWaitedStart) StartWaitedStep(ctx context.Context, tx pgx.Tx, issu
 			return err
 		}
 	}
-	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration)
+	return b.Engine.StartWaitedStep(ctx, tx, issue, id, role, owed, obligationGeneration, fresh)
 }
 
 // startsOfTaskStep is the starts of role in key's outbox of task's step.
@@ -270,9 +270,20 @@ func TestAStartHandedBeforeTheCoresOwedStartWaitsBehindItAndStartsOnce(t *testin
 		if err != nil {
 			return err
 		}
-		row, _ := stored.TaskOf("w")
-		if err := engine.store.MoveTask(ctx, tx, row.ID, stepPlace(1), record.TaskRunning); err != nil {
+		// V finishes just as the engine hands on the agent that W's step will need.
+		input, _ := stored.TaskOf("v")
+		if err := engine.store.MoveTask(ctx, tx, input.ID, stepPlace(1), record.TaskDone); err != nil {
 			return err
+		}
+		row, _ := stored.TaskOf("w")
+		attempt, err := engine.store.StartTask(ctx, tx, row.ID, stepPlace(1), engine.now())
+		if err != nil {
+			return err
+		}
+		if attempt > 0 {
+			if err := engine.store.EndJoin(ctx, tx, root.Key, root.Generation, "w", record.JoinEnd{}); err != nil {
+				return err
+			}
 		}
 		s, err := engine.scopeOf(ctx, tx, *issue, "w")
 		if err != nil {
