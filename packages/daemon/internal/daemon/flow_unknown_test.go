@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -78,14 +77,8 @@ func TestFlowReadingIsUnknownForEachExistingRule(t *testing.T) {
 				return nil
 			})
 			tc.mark(r, w)
-			reader, ok := any(w).(interface {
-				flowReadingReasons(context.Context, pgx.Tx, time.Time) (map[string][]string, error)
-			})
-			if !ok {
-				t.Fatalf("flow reading of %s: got no reader, want reason %q", baseRepo, tc.reason)
-			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
-				got, err := reader.flowReadingReasons(ctx, tx, r.now)
+				got, err := w.flowReadingReasons(ctx, tx, r.now)
 				if err != nil {
 					return err
 				}

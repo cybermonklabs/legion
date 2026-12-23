@@ -17,3 +17,27 @@ func (a *Admission) openPromotedFlowRun(ctx context.Context, tx pgx.Tx, entry re
 		return nil
 	}
 }
+
+func (a *Admission) UseFlowReadingReasons(read func(context.Context, pgx.Tx, time.Time) (map[string][]string, error)) {
+	a.flowReadingReasons = read
+}
+
+func (a *Admission) FlowReadingReasons(ctx context.Context, tx pgx.Tx, at time.Time) (map[string][]string, error) {
+	if a.flowReadingReasons == nil {
+		return nil, nil
+	}
+	return a.flowReadingReasons(ctx, tx, at)
+}
+
+func (a *Admission) FlowPendingIssues() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.pending) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(a.pending))
+	for key := range a.pending {
+		keys = append(keys, key)
+	}
+	return keys
+}

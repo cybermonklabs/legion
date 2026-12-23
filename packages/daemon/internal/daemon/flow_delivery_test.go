@@ -32,12 +32,24 @@ func TestFlowDeliveryAtRecordedOutcome(t *testing.T) {
 		age  time.Duration
 		want int
 	}{{24*time.Hour - time.Second, 1}, {24 * time.Hour, 0}} {
-		var got int
-		if err := r.pool.QueryRow(t.Context(), `select count(*) from flow_runs where project=$1 and delivery_repo=$2
-			and delivered_at > $3 and delivered_at <= $4`, r.issue.Project, r.issue.Repo,
-			r.now.Add(row.age-24*time.Hour), r.now.Add(row.age)).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
+		got := 0
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			at := r.now.Add(row.age)
+			runs, err := r.records.FlowRunsTx(ctx, tx, r.issue.Project, at)
+			if err != nil {
+				return err
+			}
+			readings, err := r.records.FlowReadingsTx(ctx, tx, r.issue.Project, at, runs, nil)
+			if err != nil {
+				return err
+			}
+			for _, reading := range readings {
+				if reading.Repo == r.issue.Repo {
+					got = reading.Delivered
+				}
+			}
+			return nil
+		})
 		if got != row.want {
 			t.Fatalf("delivered at age %v: got %d, want %d", row.age, got, row.want)
 		}

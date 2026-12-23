@@ -53,9 +53,13 @@ func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, a
 }
 
 type FlowRun struct {
-	ID          int64
-	BeganAt     time.Time
-	DeliveredAt *time.Time
+	ID           int64      `json:"id"`
+	Issue        string     `json:"issue"`
+	Repo         string     `json:"repo"`
+	BeganAt      time.Time  `json:"admittedAt"`
+	EndedAt      *time.Time `json:"endedAt"`
+	DeliveredAt  *time.Time `json:"deliveredAt"`
+	DeliveryRepo *string    `json:"deliveryRepo"`
 }
 
 func (s *Postgres) OpenFlowRunOf(ctx context.Context, tx pgx.Tx, issue Issue) (*FlowRun, error) {

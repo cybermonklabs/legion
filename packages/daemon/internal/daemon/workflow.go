@@ -356,6 +356,8 @@ type workflowRuntime struct {
 	followApplied        atomic.Uint64
 	followEvery          bool
 	followOwed           map[string]bool
+	followReadingEvery   bool
+	followReading        map[string]bool
 	recoveringMu         sync.Mutex
 	recovering           map[string]bool
 	silenced             map[string]map[string]bool
@@ -749,6 +751,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
+	w.admission.UseFlowReadingReasons(w.flowReadingReasons)
 	// The tick's slots reading counts a holder `stopped` for a claim nothing will wake, judged as
 	// `legion state` judges it (workflow.Stranded), and a released claim is judged by the wakes
 	// of its released pod, which only the store of this daemon holds (strandedReleaseWakes).

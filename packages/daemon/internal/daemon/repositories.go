@@ -3267,7 +3267,13 @@ func (w *workflowRuntime) followRecorded(ctx context.Context) {
 		return
 	}
 	w.followEvery, w.followOwed = false, nil
+	w.followReadingEvery, w.followReading = every, owed
 	w.followMu.Unlock()
+	defer func() {
+		w.followMu.Lock()
+		w.followReadingEvery, w.followReading = false, nil
+		w.followMu.Unlock()
+	}()
 	only := owed
 	if every {
 		only = nil
