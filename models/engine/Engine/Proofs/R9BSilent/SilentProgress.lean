@@ -5,6 +5,13 @@ import Engine.Proofs.FairContinuation.ClockFrame
 import Engine.Proofs.R9BSilent.DrainProgress
 import Engine.Proofs.R9BSilent.TypedConclusion
 import Engine.Proofs.R9BSilent.RetainedSilence
+import Engine.Proofs.R9BSilent.WorkWait
+import Engine.Proofs.R9BSilent.ReceiptHistory
+import Engine.Proofs.R9BSilent.NudgeRecords
+import Engine.Proofs.R9.TypedDrainSupport
+import Engine.Proofs.Outbox.GrantDrainCoverage
+import Engine.Proofs.Outbox.StartDrainProgress
+import Engine.Proofs.Outbox.DrainProgress
 
 namespace Engine.V7.Contracts.Proofs.R9BSilent
 
