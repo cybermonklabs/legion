@@ -251,21 +251,29 @@ theorem configuredReadyCloseFork (merge : OpaqueMerge.State) :
   refine ⟨isReady merge, rfl, rfl, answerReady merge false, ?_, answerReady merge true, rfl⟩
   exact ⟨{ verifiedRow with row := verifiedRow.row.edit .done true, closed := some root }, rfl, rfl, rfl⟩
 
-def closeTapeState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
-  if n ≤ 8 then architectTapeState merge n else
+def closeTapePick {α : Type} (launch : Nat → α) (a b c d e f answer : α) (n : Nat) : α :=
+  if n ≤ 8 then launch n else
     match n with
-    | 9 => tape merge authored
-    | 10 => tape merge candidate
-    | 11 => tape merge passed
-    | 12 => checked merge
-    | 13 => basisRecorded merge
-    | 14 => readyCloseRequested merge
-    | _ => answered merge bad
+    | 9 => a
+    | 10 => b
+    | 11 => c
+    | 12 => d
+    | 13 => e
+    | 14 => f
+    | _ => answer
+
+private theorem closeTapePickBeforeAnswer {α : Type} (launch : Nat → α) (a b c d e f good bad : α)
+    (n : Nat) (before : n ≤ 14) :
+    closeTapePick launch a b c d e f good n = closeTapePick launch a b c d e f bad n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> first | rfl | omega
+
+def closeTapeState (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) : RuleRunner.State :=
+  closeTapePick (architectTapeState merge) (tape merge authored) (tape merge candidate) (tape merge passed)
+    (checked merge) (basisRecorded merge) (readyCloseRequested merge) (answered merge bad) n
 
 theorem closeTapeStateBeforeAnswer (merge : OpaqueMerge.State) (n : Nat) (before : n ≤ 14) :
-    closeTapeState merge false n = closeTapeState merge true n := by
-  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | solve | omega | rfl
+    closeTapeState merge false n = closeTapeState merge true n :=
+  closeTapePickBeforeAnswer _ _ _ _ _ _ _ _ _ n before
 
 
 def closeTapeEvent (n : Nat) : RuleRunner.Event :=
@@ -300,7 +308,7 @@ theorem closeTapeStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (within
   by_cases launch : n < 8
   · have start : n ≤ 8 := by omega
     have finish : n + 1 ≤ 8 := by omega
-    simpa only [closeTapeState, closeTapeOwner, closeTapeEvent, start, finish, launch, ite_true, rules] using
+    simpa only [closeTapeState, closeTapePick, closeTapeOwner, closeTapeEvent, start, finish, launch, ite_true, rules] using
       architectTapeStep merge (if bad then LaunchProfile.forcedClose else LaunchProfile.original) n launch
   · have index : n = 8 ∨ n = 9 ∨ n = 10 ∨ n = 11 ∨ n = 12 ∨ n = 13 ∨ n = 14 := by omega
     have evidence := checkedPrefix merge bad
