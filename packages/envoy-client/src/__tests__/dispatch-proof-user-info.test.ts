@@ -1,7 +1,3 @@
-// A DISPATCH_URL that carries a user name and a password, beside the token files, with
-// DISPATCH_PUBLIC_URL on the same origin and with it unset. Each proof's htu must be the request's
-// target URI: its origin and path, with no query, no fragment and no user info (RFC 9449 Section
-// 4.2; an http(s) URI carries no userinfo, RFC 9110 Section 4.2.4).
 import { afterAll, describe, expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";

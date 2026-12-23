@@ -29,7 +29,9 @@ import (
 // started with it: the marker of a main helper the role's setup starts as one of its tools
 // (setupGitProbeEnv), which TestMain would otherwise run in role-init's place.
 // roleInitLeftoversEnv, where a row sets it, has role-init print the role's processes it finds
-// when RoleInit returns an error, before it exits (readRoleLeftovers).
+// when RoleInit returns an error, before it exits (readRoleLeftovers). roleInitVirtualEnv, where a
+// row sets it, is the virtual-mode pod's paths role-init reads (roleInitVirtualPaths), since a
+// machine running the tests has no /vws.
 const (
 	roleInitEnv               = "LEGION_ROLE_INIT_TEST_INIT"
 	roleProbeEnv              = "LEGION_ROLE_INIT_TEST_PROBE"
@@ -37,7 +39,17 @@ const (
 	roleInitOwnTemporariesEnv = "LEGION_ROLE_INIT_TEST_OWN_TEMPORARIES"
 	roleInitSetsEnv           = "LEGION_ROLE_INIT_TEST_SETS"
 	roleInitLeftoversEnv      = "LEGION_ROLE_INIT_TEST_LEFTOVERS"
+	roleInitVirtualEnv        = "LEGION_ROLE_INIT_TEST_VIRTUAL"
 )
+
+// roleInitVirtualPaths is roleInitVirtualEnv's value: where the virtual-mode pod's workspaces are
+// mounted (virtualRoot). vwsd's admin directory comes in the cover (RoleCover.AdminDir).
+type roleInitVirtualPaths struct {
+	Root string `json:"root"`
+	// Unmasked leaves the admin directory reachable, so a case can prove role-init refuses to
+	// start the role when the mask is absent (TestRoleInitHelper, coverAdminDir).
+	Unmasked bool `json:"unmasked"`
+}
 
 // coverRoleInitTemporaries is what role-init does first where roleInitOwnTemporariesEnv is set:
 // ownTemporaries, under Linux (roleinit_temporaries_linux_test.go), the one system a role-init
@@ -93,20 +105,19 @@ func skipOutsideCI(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
-// namespaceScratch is a directory for a test whose role mounts its own /tmp over the container's:
-// a layout kept under /tmp would be hidden from role-init the moment it binds the role's own
-// temporary directory there, so the scratch sits outside it. A non-empty socket is the path,
-// relative to the directory, of a socket a generation binds or a role connects to under it. The
-// directory then comes from testtmp.Dir, with room for that path, and one made under HOME instead
-// takes testtmp's two-byte prefix and is held to the length a unix socket path holds
-// (testtmp.MaxSocketPath).
+// namespaceScratch stays outside the temporary mounts a role replaces. Under Bazel it uses the
+// test's own scratch through the short mount set up by the Linux test stage. Outside Bazel, use
+// TMPDIR where it fits and is outside /tmp, or HOME. socket is the longest relative socket path.
 func namespaceScratch(t *testing.T, socket string) string {
 	t.Helper()
-	dir, prefix := "", "legion-launcher-"
+	if root := os.Getenv(launcherScratchRoot); root != "" {
+		return namespaceScratchUnder(t, root, socket)
+	}
+	var dir string
 	if socket == "" {
 		dir = t.TempDir()
 	} else {
-		dir, prefix = testtmp.Dir(t, socket), "lg"
+		dir = testtmp.Dir(t, socket)
 	}
 	if !strings.HasPrefix(dir, "/tmp/") {
 		return dir
@@ -115,7 +126,18 @@ func namespaceScratch(t *testing.T, socket string) string {
 	if home == "" {
 		skipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
 	}
-	dir, err := os.MkdirTemp(home, prefix)
+	return namespaceScratchUnder(t, home, socket)
+}
+
+const launcherScratchRoot = "LAUNCHER_TEST_SCRATCH_ROOT"
+
+func namespaceScratchUnder(t *testing.T, root, socket string) string {
+	t.Helper()
+	prefix := "legion-launcher-"
+	if socket != "" {
+		prefix = "lg"
+	}
+	dir, err := os.MkdirTemp(root, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +216,9 @@ func roleInitHelperLaunch(t *testing.T, self string, extra ...string) func(RoleI
 // TestRoleInitHelper is role-init itself, as `legion launcher role-init` runs it: the launcher or
 // the stage clones it into a role's new namespaces, and it reads the flags it would have been
 // given on the command line from its environment.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestRoleInitHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(roleInitEnv)
 	if encoded == "" {
 		return
@@ -213,6 +236,17 @@ func TestRoleInitHelper(t *testing.T) {
 			os.Exit(2)
 		}
 		roleDrainBound = bound
+	}
+	if spelled := os.Getenv(roleInitVirtualEnv); spelled != "" {
+		var paths roleInitVirtualPaths
+		if err := json.Unmarshal([]byte(spelled), &paths); err != nil {
+			fmt.Fprintf(os.Stderr, "role-init: the virtual pod's paths %q: %v\n", spelled, err)
+			os.Exit(2)
+		}
+		virtualRoot = paths.Root
+		if paths.Unmasked {
+			coverAdminDir = func(string) error { return nil }
+		}
 	}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()

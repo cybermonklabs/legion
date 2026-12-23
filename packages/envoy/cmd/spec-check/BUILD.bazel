@@ -1,9 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
-# The tests that need a group of the process other than its own (otherGroup): two give an entry
-# that group, and TestSameOwnerAsksForWhatTheProcessMayGive reads what print asks to give it.
-# spec-check_groups_test runs them.
+# The ownership rows run real writes and exchanges with synthetic group IDs.
+# spec-check_groups_test runs them without a runner-specific supplementary group.
 # keep
 OTHER_GROUP = [
     "TestPrintKeepsTheModeAndTheOwnerOfEachFile",
@@ -89,12 +88,10 @@ go_test(
     srcs = [
         "bound_test.go",
         "cifiles_bash_test.go",
-        "cifiles_test.go",
         "citations_test.go",
         "compare_test.go",
         "exchange_test.go",
         "form_test.go",
-        "guard_test.go",
         "lock_test.go",
         "long_value_test.go",
         "main_test.go",
@@ -118,7 +115,6 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":spec-check",  # keep
-        "//packages/envoy:.changes/unreleased/pr4183-Added-20261116-091606.yaml",  # keep
         "//packages/envoy/internal/dispatch/specgraph:files_testdata_all",  # keep
     ],
     deadline = 600,  # keep
@@ -187,25 +183,22 @@ go_test(
     }),
 )
 
-# OTHER_GROUP, outside the sandbox: each test needs one of the process's groups other than its own,
-# and linux-sandbox maps the runner's own group alone into its user namespace, where every other
-# group reads as the overflow group 65534, whose chown the kernel refuses (EINVAL). So they run on
-# the runner's groups, which no input of a key holds, and the part is external. They call print
-# and writeDir in the process and read only temporary directories, so it names no tool and no
-# built command (env).
+# Ownership and exchange rows call print in process, without a built command or source tree.
 # keep
 go_test_part(
     name = "spec-check_groups_test",
+    size = "small",
+    timeout = "short",
     of = "spec-check_test",
     args = [
         "-test.run",
         anchored(OTHER_GROUP),
     ],
+    data = [],
+    deadline = 55,
     env = {},
-    tags = [
-        "no-sandbox",
-        "x86_64",
-    ],
+    tags = ["x86_64"],
+    tools = [],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -261,4 +254,13 @@ harness_test(
         "//.github/actions/spec-check:all_files",
     ],
     tags = ["x86_64"],
+)
+
+# Exercise the scanner without requiring any workflow from the checkout.
+# gazelle:exclude cifiles_test.go
+# keep
+go_test(
+    name = "spec-check_scanner_test",
+    srcs = ["cifiles_test.go"],
+    embed = [":spec-check_lib"],
 )

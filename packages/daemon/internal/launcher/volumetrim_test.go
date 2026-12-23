@@ -185,6 +185,11 @@ func coverUnder(t *testing.T, root string) RoleCover {
 	t.Helper()
 	var cover RoleCover
 	for _, named := range roleCoverFlags {
+		// An optional directory, vwsd's admin directory, is a virtual-mode pod's alone: a case of
+		// one names it itself.
+		if named.optional {
+			continue
+		}
 		dir := filepath.Join(root, named.flag)
 		*named.at(&cover) = dir
 		mkdirFixture(t, dir)
@@ -1646,8 +1651,9 @@ func (f *trimFixture) assertProtected() {
 // newTrimmer built then (trimFixture.trimmer), held here to the written-out constant before the
 // sweep reads them: a constructor that read TMPDIR or GOCACHE would build a different list under
 // the empty environment, and the sweep below would run on it.
+//
+//nolint:paralleltest // it clears the whole process's environment (withEmptyEnvironment).
 func TestTheSweepDeletesOldestFirstAcrossEveryRootUntilTheLowMark(t *testing.T) {
-	// Not parallel: it clears the whole process's environment (withEmptyEnvironment).
 	const perRoot = 80
 	f := newTrimFixture(t, perRoot)
 	f.useVolume(f.modelled(90))
@@ -2954,8 +2960,9 @@ func linkProcEntry(t *testing.T, root string, pid int) {
 // TestVolumeTrimHandleHelper is the test binary re-executed as another process of the pod: it
 // opens the directory its case names, takes the `flock` a role's tool takes on it, says so and
 // waits to be killed, holding the handle and the lock until then.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestVolumeTrimHandleHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	plan := os.Getenv(volumeTrimHandleEnv)
 	if plan == "" {
 		return
@@ -3630,7 +3637,7 @@ func TestNoSweepStartsWhileOneRunsAndTheNextReadingIsAnIntervalAfterItEnds(t *te
 	if !f.ticks.offer(t, 0, waitBound(t)) {
 		f.t.Fatal("the trimmer took no tick on the clock it started with")
 	}
-	<-reached
+	testwait.Receive(t, "the sweep's second read", reached)
 
 	// A tick while the sweep runs is taken by nobody: the loop is inside the sweep.
 	if f.ticks.offer(t, 0, 300*time.Millisecond) {
@@ -6701,8 +6708,9 @@ func TestAPanicInTheIntervalThatChangedThePeriodLeavesTheClockAtTheNewOne(t *tes
 // sight, and reads at the panic that handles were open. At c3874f11 the listing's handles were
 // closed by the sweep only once the listing had returned them, and the handle on a target's child
 // only once its measurement had returned.
+//
+//nolint:paralleltest // it turns the whole process's garbage collector off.
 func TestAPanicInTheListingOrAWalkMeasurementLeavesNoHandleOpen(t *testing.T) {
-	// Not parallel: it turns the whole process's garbage collector off.
 	// realRoot is the volume root of f as a descriptor's link names it.
 	realRoot := func(t *testing.T, f *trimFixture) string {
 		t.Helper()

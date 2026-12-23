@@ -47,8 +47,7 @@
 # EVERY WAIT HAS A BOUND, AND EVERY BOUND AND CHECK FAILS BY NAME. The script asks the store
 # things in two helpers only, shell and master, each under a bound of its own, and it waits in
 # one only, within, which ends by its seconds; every check and every wait fails by a message of
-# its own, and TestOneCollectionFailsWhenTheRuleDoesNotHold (one_collection_test.go) has a case
-# that ends in each.
+# its own.
 #
 # The log lines this reads, and the source lines it cites (at SeaweedFS's tag 3.97), are SeaweedFS
 # 3.97's: the images .github/ci-images.yaml pins by digest, and the release archives MODULE.bazel
@@ -133,7 +132,11 @@ shell() {
 # as for a shell, and the file says so; the wait that sent it tries again until its own seconds
 # run out.
 master() {
-  timeout -s KILL 10 wget -q -O - "http://$master_http$1" > "$2" 2>&1 || {
+  if [ -n "${TESTS3_MASTER_GET:-}" ]; then
+    timeout -s KILL 10 "$TESTS3_MASTER_GET" "http://$master_http$1"
+  else
+    timeout -s KILL 10 wget -q -O - "http://$master_http$1"
+  fi > "$2" 2>&1 || {
     status=$?
     echo "(no answer: exit $status; 137 is the 10 s bound ending it)" >> "$2"
     return "$status"

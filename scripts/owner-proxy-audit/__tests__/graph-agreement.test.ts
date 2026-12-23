@@ -31,7 +31,6 @@ interface FixtureCommit {
   files: Record<string, string>;
 }
 
-/** A clone made with one `git fast-import`, so each commit has a fixed time. */
 function fixtureClone(dir: string, home: string, commits: FixtureCommit[]): void {
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", ...versionControlEnvironment(home) };
   const data = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
@@ -59,11 +58,9 @@ function fixtureClone(dir: string, home: string, commits: FixtureCommit[]): void
 
 interface Run {
   code: number;
-  /** The backtest's --work. */
   work: string;
 }
 
-/** The record every backtest starts from: questions/a.md, opened at T0 and closed at T2. */
 const BASE: FixtureCommit[] = [
   { at: T0, message: "open it", files: { "questions/a.md": OPEN_V1.text } },
   { at: T2, message: "close it", files: { "questions/a.md": CLOSED_V2.text } },
@@ -133,7 +130,6 @@ const NOW = "2026-12-01T00:00:00Z";
 const ENTRY_AT = "2026-11-10T12:00:00.000Z";
 const TEXT_A = recordText({ status: "open", sources: ["slack:C1/0"] });
 
-/** Versions newest last; `githubOf` answers them as GitHub does, newest first. */
 const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {
   "questions/b.md": [{ sha: "d1", at: T0, text: TEXT_A }],
 };

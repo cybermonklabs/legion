@@ -77,7 +77,7 @@ func TestAPlanWriteSignalsItsIssueAtCommit(t *testing.T) {
 		t.Fatalf("begin the write: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := PutPlan(ctx, tx, defaultPlan(id, "LEG-1", 1), daemon, minute(0)); err != nil {
+	if _, _, err := PutPlan(ctx, tx, defaultPlan(id, "LEG-1", 1), daemon, minute(0)); err != nil {
 		t.Fatalf("write the plan: %v", err)
 	}
 	requirePlansSignals(t, conn, pool, "a write that has not committed")
@@ -93,7 +93,7 @@ func TestAPlanWriteSignalsItsIssueAtCommit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the write rolled back: %v", err)
 	}
-	if _, err := PutPlan(ctx, rolledBack, defaultPlan(uuid.NewString(), "LEG-2", 1), daemon, minute(2)); err != nil {
+	if _, _, err := PutPlan(ctx, rolledBack, defaultPlan(uuid.NewString(), "LEG-2", 1), daemon, minute(2)); err != nil {
 		t.Fatalf("write the plan rolled back: %v", err)
 	}
 	if err := rolledBack.Rollback(ctx); err != nil {

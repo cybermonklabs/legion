@@ -1,22 +1,3 @@
-// Reads one run of the browser Job (the directory its cases-final.tar.gz unpacks to), prints each
-// reading and verdict of the two timings, and writes them to summary.json in that directory.
-//
-// Selection cost, with another reader typing 20 characters in the 1804-block document:
-//   audit   with Mod+A, the fixed build's in-view test reads no range wider than the focus's own
-//           node on any remote change (its row passes and its `beyond` count is 0);
-//   timing  over 12 alternating pairs, the fixed build's median busy time per remote character
-//           with Mod+A is at most the base build's median with a caret, in the same pairs, plus
-//           20 ms.
-// Block places, the margin's placement work per remote character:
-//   profile the fixed build's sampled placement work, from the 20 profiles of each mode, has a
-//           median of at most 5 ms with a caret and with Mod+A;
-//   timed   every placement callback timed on the fixed build's timed dashboard, both card-stack
-//           passes counted, has a median of at most 5 ms with a caret and with Mod+A.
-// The base build's audit and timed readings are printed beside them.
-//
-// Exit 3 when a verdict that has its readings fails, 1 when none fails but a reading is missing (so
-// no pass stands), and 0 when every verdict passes.
-//   node analyze.mjs <run directory>
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spread } from "./stats.mjs";
@@ -38,7 +19,6 @@ const read = (name) => {
   }
   return JSON.parse(readFileSync(path, "utf8"));
 };
-/** The JSON of a row's one `OBS <key> <json>` line whose key matches, or undefined. */
 function obs(row, pattern) {
   const found = (row?.obs ?? [])
     .map((line) => /^OBS (\S+) (.*)$/.exec(line))
@@ -51,7 +31,6 @@ const row = (rows, side, grep) => {
   return found[0];
 };
 
-// Selection cost.
 const first = read("first.json");
 const AUDIT = "in-view boxes of S select-all 1804";
 const auditKey = /^S\.select-all\.\d+\.audit$/;
@@ -99,7 +78,6 @@ if (
 selection.auditPasses =
   fixedAudit === undefined ? undefined : fixedAuditRow.exit === 0 && fixedAudit.beyond === 0;
 
-// Block places.
 const places = read("places.json");
 const blockPlaces = { profile: {}, timed: {} };
 for (const mode of ["caret", "select-all"]) {
@@ -118,7 +96,6 @@ for (const mode of ["caret", "select-all"]) {
       a.missingRegions.length > 0 && `misses the regions ${a.missingRegions.join(", ")}`,
       a.mappedFrames === 0 && "had no frame that a source map placed",
       a.unmappedScripts.length > 0 && `had scripts no map placed: ${a.unmappedScripts.join(", ")}`,
-      // Both readers list card-stack.ts whole, so its samples alone show no reader was found.
       !Object.keys(a.functions).some((key) => !key.startsWith("card-stack.ts:")) &&
         "had no sample in a placement region outside card-stack.ts",
     ].filter(Boolean);
@@ -162,7 +139,6 @@ const verdicts = {
   "block places: timed caret": blockPlaces.timed["fixed-timed caret"]?.passes,
   "block places: timed select-all": blockPlaces.timed["fixed-timed select-all"]?.passes,
 };
-// The failed attempts seq.sh and pairs.sh kept before the attempt each reading comes from.
 const listed = (dir, pattern) =>
   existsSync(dir)
     ? readdirSync(dir)

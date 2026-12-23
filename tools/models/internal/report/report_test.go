@@ -85,7 +85,7 @@ func TestReportFramesAndEnds(t *testing.T) {
 
 func TestFaultEventsFollowPropertiesInManifestOrder(t *testing.T) {
 	r := fixture()
-	r.Models[0].Properties = r.Models[0].Properties[2:4] // good, then bad
+	r.Models[0].Properties = r.Models[0].Properties[2:4]
 	good := result("good", "go-tests", verdict.Pass, nil)
 	bad := result("bad", "go-tests", verdict.Fail, nil)
 	badFault, goodFault := bad, good

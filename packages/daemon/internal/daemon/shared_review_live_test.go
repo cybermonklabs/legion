@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const sharedReviewLiveIssue = "REVIEW-1"
@@ -96,8 +97,9 @@ func sharedReviewAgent(opts *sandbox.Options) {
 // pod from sessions recorded elsewhere (resumeDirectoryInPod), and the unsupported route runs once
 // in a second issue pod (unsupportedResumeDirectory). The driver's final wait is essential: a
 // shim cannot start its agent without the still-live worker stream acknowledging its hello.
+//
+//nolint:paralleltest // fixtureenv.Live restores the operator's explicit live-proof inputs.
 func TestSharedReviewerInKindLive(t *testing.T) {
-	// Not parallel: fixtureenv.Live restores the operator's explicit live-proof inputs.
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
@@ -322,7 +324,7 @@ func (l *liveRoots) unsupportedResumeDirectory(cfg config.Config, log *slog.Logg
 	address := makerStream.Addr()
 	endMaker()
 	endListener()
-	<-makerStreamEnded
+	testwait.Receive(t, "the maker's stream to end", makerStreamEnded)
 	resuming, endResumer := context.WithCancel(l.ctx)
 	defer endResumer()
 	resumerStream, _ := l.listen(resuming, cfg, log, address)

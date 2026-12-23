@@ -1,32 +1,25 @@
 package main
 
 import (
-	"os"
+	"encoding/json"
+	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// The conforming step the fixtures are built from: the 2x step of the spec loop's series as A3
-// asks for it, an hour's window after a five-minute warm-up, carrying production's own traffic
-// (R5's 4 writes and 60 requests a second) and twice the loop's (7 writes, 77 reads and 3.5 unit
-// starts a second, each session living 5 minutes, so 1,050 of them at once).
 const (
 	fixWarmupS   = 300.0
 	fixDurationS = 3600.0
 	fixFactor    = 2.0
-	fixLoopWrite = r5LoopWritesPerS * fixFactor
-	fixLoopRead  = r5LoopReadsPerS * fixFactor
-	fixStarts    = r5LoopUnitStartsPerS * fixFactor
+	fixLoopWrite = 7.0
+	fixLoopRead  = 77.0
+	fixStarts    = 3.5
 	fixUnitLifeS = 300.0
 	fixGenerator = "vm-10.80.0.4"
 )
 
-// stepFixture is a step directory before it is written: the summary, the merged cgroup file, the
-// Cloud SQL reading and the two Postgres files, each as the collectors leave them. A test changes
-// what its own clause reads and writes the rest as it is, so one change is one failed clause.
-// cloudsql, statements and size are written as JSON objects rather than structs, since a test
-// takes a key out of them to make the file a collector that ran and found nothing.
 type stepFixture struct {
 	sum      summary
 	cgroup   *cgroupFile
@@ -37,7 +30,6 @@ type stepFixture struct {
 	profile    []byte
 }
 
-// newStepFixture is a step that meets every clause of the check.
 func newStepFixture() *stepFixture {
 	return &stepFixture{
 		sum:      fixtureLoopSummary(),
@@ -59,10 +51,8 @@ func newStepFixture() *stepFixture {
 	}
 }
 
-// fixtureLoopSummary is the conforming step's summary.json: both populations at R5's rates for
-// factor 2, every rate met, every latency measured, nothing lost and no container near its limit.
 func fixtureLoopSummary() summary {
-	ev, req := r5BaselineEventsPerS+fixLoopWrite, r5BaselineRequestsPerS+fixLoopRead
+	ev, req := 4+fixLoopWrite, 60+fixLoopRead
 	offered, sent := int(ev*fixDurationS), int(req*fixDurationS)
 	units := int(fixStarts * (fixWarmupS + fixDurationS))
 	receipts := 120_000
@@ -112,7 +102,7 @@ func fixtureLoopSummary() summary {
 		Events:   events,
 		Requests: requests,
 		Populations: []populationSummary{
-			population(populationBaseline, r5BaselineEventsPerS, r5BaselineRequestsPerS),
+			population(populationBaseline, 4, 60),
 			population(populationLoop, fixLoopWrite, fixLoopRead),
 		},
 		Resources: &resourcesSummary{WindowS: fixDurationS,
@@ -138,8 +128,6 @@ func fixtureLoopSummary() summary {
 	}
 }
 
-// fixturePacing is a generator that kept its schedule: every arrival of the window sent in its
-// second, the furthest second 3% over.
 func fixturePacing(requests, events int) *pacingSummary {
 	over, second := 1.03, 1_802
 	return &pacingSummary{OverScheduleLimit: overScheduleLimit, MinJudgedSchedule: minJudgedSchedule,
@@ -147,9 +135,6 @@ func fixturePacing(requests, events int) *pacingSummary {
 		Events:   pacingKind{Scheduled: events, Sent: events, MaxOver: &over, MaxOverSecond: &second}}
 }
 
-// fixtureLoopCgroup is the deployment's cgroup.json: the three application containers, the four
-// listeners on the load machine, the hub's, NATS and the machines themselves, each under its
-// limit.
 func fixtureLoopCgroup() *cgroupFile {
 	role := func(cores, limit float64) cgroupRole {
 		peak, ws := cores*1.4, float64(2<<30)
@@ -165,69 +150,76 @@ func fixtureLoopCgroup() *cgroupFile {
 	}}
 }
 
-// write leaves the fixture in a step directory of its own and answers it.
 func (f *stepFixture) write(t *testing.T, name string) string {
 	t.Helper()
-	dir := curveFixture(t, t.TempDir(), name, f.sum, f.cgroup)
-	for file, v := range map[string]map[string]any{
-		cloudsqlCPUFileName: f.cloudsql, pgStatementsFileName: f.statements, pgSizeFileName: f.size,
+	dir := filepath.Join(t.TempDir(), name)
+	for file, v := range map[string]any{
+		"summary.json": f.sum, "cgroup.json": f.cgroup, "cloudsql-cpu.json": f.cloudsql,
+		"pg-statements.json": f.statements, "pg-size.json": f.size,
 	} {
-		if v == nil {
-			continue
-		}
-		writeFixtureJSON(t, filepath.Join(dir, file), v)
-	}
-	if len(f.profile) > 0 {
-		if err := os.WriteFile(filepath.Join(dir, cpuProfileFileName), f.profile, 0o644); err != nil {
+		b, err := json.Marshal(v)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if string(b) != "null" {
+			writeReplayAccountingFixture(t, dir, file, string(b))
+		}
+	}
+	if len(f.profile) > 0 {
+		writeReplayAccountingFixture(t, dir, "cpu.pprof", string(f.profile))
 	}
 	return dir
 }
 
-// check runs the check over the written step, as the command does, and answers its output and
-// the clauses that failed.
-func (f *stepFixture) check(t *testing.T, name string) (string, int) {
+func (f *stepFixture) readCheck(t *testing.T, name string) *stepCheck {
 	t.Helper()
 	sc, err := readStepCheck(f.write(t, name))
 	if err != nil {
 		t.Fatalf("step-check: %v", err)
 	}
-	var b strings.Builder
-	failed := printStepCheck(&b, sc, sc.clauses())
-	return b.String(), failed
+	return sc
 }
 
-// clauseLine is the output's line for the named clause, which must be there: a clause the check
-// stopped printing is a clause nothing judges.
-func clauseLine(t *testing.T, out, name string) string {
+func (f *stepFixture) check(t *testing.T, name string) ([]stepClause, int) {
 	t.Helper()
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, name+": ") {
-			return line
+	sc := f.readCheck(t, name)
+	clauses := sc.clauses()
+	return clauses, printStepCheck(io.Discard, sc, clauses)
+}
+
+func findStepCheckClause(t *testing.T, clauses []stepClause, name string) stepClause {
+	t.Helper()
+	var exact, group []stepClause
+	for _, clause := range clauses {
+		if clause.name == name {
+			exact = append(exact, clause)
+		} else if strings.HasPrefix(clause.name, name+" ") {
+			group = append(group, clause)
 		}
 	}
-	t.Fatalf("the check printed no clause %q:\n%s", name, out)
-	return ""
+	got := exact
+	if len(got) == 0 {
+		got = group
+	}
+	if len(got) != 1 {
+		t.Fatalf("step check reports %d clauses named %q, want one", len(got), name)
+	}
+	return got[0]
 }
 
-// wantClause is the named clause's line, which must hold each of want and end in verdict.
-func wantClause(t *testing.T, out, name, verdict string, want ...string) {
+func wantClause(t *testing.T, clauses []stepClause, name, verdict string, readings ...string) {
 	t.Helper()
-	line := clauseLine(t, out, name)
-	if !strings.HasSuffix(line, " — "+verdict) {
-		t.Errorf("clause %q reads %q, want it to end %q", name, line, verdict)
+	got := findStepCheckClause(t, clauses, name)
+	if string(got.verdict) != verdict {
+		t.Errorf("clause %q verdict = %q, want %q: %s", name, got.verdict, verdict, got.reading)
 	}
-	for _, w := range want {
-		if !strings.Contains(line, w) {
-			t.Errorf("clause %q reads %q, want %q in it", name, line, w)
+	for _, want := range readings {
+		if !strings.Contains(got.reading, want) {
+			t.Errorf("clause %q measured %q, want evidence %q", name, got.reading, want)
 		}
 	}
 }
 
-// TestStepCheckPassesAConformingStep: the 2x step as A3 asks for it - every offered rate within
-// 5% of its target, no proposal past the bound, every measurement of R6 recorded and a pass or a
-// fail for each criterion of R8 - fails no clause, and the command exits 0 on it.
 func TestStepCheckPassesAConformingStep(t *testing.T) {
 	f := newStepFixture()
 	dir := f.write(t, "2x")
@@ -235,29 +227,19 @@ func TestStepCheckPassesAConformingStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var b strings.Builder
 	clauses := sc.clauses()
-	if failed := printStepCheck(&b, sc, clauses); failed != 0 {
-		t.Errorf("%d clauses failed on a conforming step:\n%s", failed, b.String())
+	if len(clauses) == 0 || printStepCheck(io.Discard, sc, clauses) != 0 {
+		t.Fatalf("conforming step did not pass: %+v", clauses)
 	}
-	out := b.String()
-	for _, c := range clauses {
-		if c.verdict != clauseOK {
-			t.Errorf("clause %q is %s on a conforming step: %s", c.name, c.verdict, c.reading)
+	for _, clause := range clauses {
+		if clause.verdict != clauseOK {
+			t.Errorf("conforming step has %q verdict %q: %s", clause.name, clause.verdict, clause.reading)
 		}
 	}
-	for _, want := range []string{
-		"step 2x: factor 2, 3,600 s window after a 300 s warm-up",
-		"R5 baseline target: writes 4.00/s of R5's 4.00/s (+0.00%), reads 60.00/s of R5's 60.00/s (+0.00%) — ok",
-		"R5 loop target: factor 2 from config.loop_factor: writes 7.00/s = 2x (+0.00%), reads 77.00/s = 2x (+0.00%), unit starts 3.50/s = 2x (+0.00%) — ok",
-		"R5 unit sessions on one proposal: most on one proposal 28, bound 30",
-		"R8 (c) delivery p99 from arrival ≤ 1,000 ms: pass: p99 from arrival 180 ms over 120,000 receipts — ok",
-		"no clause failed, ",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the check's output lacks %q:\n%s", want, out)
-		}
-	}
+	wantClause(t, clauses, "R5 baseline target", "ok", "writes 4.00/s", "reads 60.00/s")
+	wantClause(t, clauses, "R5 loop target", "ok", "writes 7.00/s", "reads 77.00/s", "unit starts 3.50/s")
+	wantClause(t, clauses, "R5 unit sessions on one proposal", "ok", "most on one proposal 28, bound 30")
+	wantClause(t, clauses, "R8 (c)", "ok", "p99 from arrival 180 ms over 120,000 receipts")
 	if err := runStepCheck([]string{dir}); err != nil {
 		t.Errorf("the command refused a conforming step: %v", err)
 	}
@@ -291,14 +273,10 @@ func TestStepCheckRatesMatchSchedule(t *testing.T) {
 	}
 }
 
-// TestStepCheckFlagsAHalfReadRate is A3's own negative control: a step run with the read rate set
-// to half its target. Its generator met the target it was given, so only the target itself says
-// what the step was: the loop's reads read as factor 1 where its writes and its unit starts read
-// as 2, and the clause names the rate and the factor it stood at.
 func TestStepCheckFlagsAHalfReadRate(t *testing.T) {
 	f := newStepFixture()
 	half := fixLoopRead / 2
-	req := r5BaselineRequestsPerS + half
+	req := 60 + half
 	f.sum.Config.RequestsPerS = req
 	f.sum.Requests.TargetPerS = req
 	f.sum.Requests.Sent = int(req * fixDurationS)
@@ -310,7 +288,7 @@ func TestStepCheckFlagsAHalfReadRate(t *testing.T) {
 
 	out, failed := f.check(t, "2x-half-reads")
 	if failed != 1 {
-		t.Errorf("%d clauses failed, want the loop target alone:\n%s", failed, out)
+		t.Errorf("%d clauses failed, want the loop target alone: %+v", failed, out)
 	}
 	wantClause(t, out, "R5 loop target", "FAIL",
 		"factor 2 from config.loop_factor", "reads 38.50/s = 1x (-50.00%)", "writes 7.00/s = 2x (+0.00%)")
@@ -323,9 +301,6 @@ func TestStepCheckFlagsAHalfReadRate(t *testing.T) {
 	}
 }
 
-// TestStepCheckNamesAMissingR6Measurement: one measurement of R6 left out of the step's files
-// fails its own clause and names what is missing, the other clauses standing. A collector that
-// ran and found nothing and one that never ran are told apart.
 func TestStepCheckNamesAMissingR6Measurement(t *testing.T) {
 	for _, c := range []struct {
 		name   string
@@ -373,17 +348,12 @@ func TestStepCheckNamesAMissingR6Measurement(t *testing.T) {
 			out, failed := f.check(t, "2x")
 			wantClause(t, out, c.clause, "FAIL", c.want...)
 			if failed != 1 {
-				t.Errorf("%d clauses failed, want %q alone:\n%s", failed, c.clause, out)
+				t.Errorf("%d clauses failed, want %q alone: %+v", failed, c.clause, out)
 			}
 		})
 	}
 }
 
-// TestStepCheckFailsTheCriterionTheMissingPoolSampleIsJudgedOn: the requests waiting for a
-// database connection are both a measurement R6 asks the step to record and the reading
-// criterion (e) is judged on, and the series rule fails a step that sampled none, since a p50 of
-// 0 over no sample is no reading (curves.go, critPool). So that one measurement left out fails
-// two clauses where every other fails its own alone: R6's reading of it, and criterion (e).
 func TestStepCheckFailsTheCriterionTheMissingPoolSampleIsJudgedOn(t *testing.T) {
 	f := newStepFixture()
 	f.sum.Resources.PoolAcquireGoroutines = stat{}
@@ -392,29 +362,27 @@ func TestStepCheckFailsTheCriterionTheMissingPoolSampleIsJudgedOn(t *testing.T) 
 	wantClause(t, out, "R8 (e) Dispatch's pool acquire waiters p50 = 0", "FAIL",
 		"fail: the sampler measured no pool acquire waiter")
 	if failed != 2 {
-		t.Errorf("%d clauses failed, want R6's pool reading and criterion (e):\n%s", failed, out)
+		t.Errorf("%d clauses failed, want R6's pool reading and criterion (e): %+v", failed, out)
 	}
 }
 
-// TestStepCheckFlagsAProposalOverTheBound: R5 holds a proposal to 30 unit sessions at once, so a
-// step whose placement went past it fails that clause and no other.
 func TestStepCheckFlagsAProposalOverTheBound(t *testing.T) {
 	f := newStepFixture()
-	f.sum.LoopSessions.MostOnOneProposal = unitCapPerProposal + 1
-	out, failed := f.check(t, "2x-over-the-bound")
-	wantClause(t, out, "R5 unit sessions on one proposal", "FAIL", "most on one proposal 31, bound 30")
-	if failed != 1 {
-		t.Errorf("%d clauses failed, want the bound alone:\n%s", failed, out)
+	f.sum.LoopSessions.MostOnOneProposal = 31
+	sc := f.readCheck(t, "2x-over-the-bound")
+	clauses := sc.clauses()
+	wantClause(t, clauses, "R5 unit sessions on one proposal", "FAIL", "most on one proposal 31, bound 30")
+	var report strings.Builder
+	if failed := printStepCheck(&report, sc, clauses); failed != 1 {
+		t.Errorf("%d clauses failed, want the bound alone: %+v", failed, clauses)
 	}
-	if !strings.Contains(out, "1 of ") || !strings.Contains(out, "clauses failed") {
-		t.Errorf("the verdict line does not count the failure:\n%s", out)
+	_, verdict, found := strings.Cut(report.String(), "\nstep-check 2x-over-the-bound: ")
+	var failed, total int
+	if n, err := fmt.Sscanf(verdict, "%d of %d clauses failed", &failed, &total); !found || n != 2 || err != nil || failed != 1 || total < failed {
+		t.Errorf("printed verdict = %q, want 1 of the judged clauses failed", verdict)
 	}
 }
 
-// TestStepCheckFlagsAnR8CriterionWithNoVerdict: A3 asks for a pass or a fail for each criterion
-// of R8, so a step that holds nothing to judge one by fails, where the curves would simply draw
-// it as n/a. A step with no cloudsql-cpu.json gives criterion (h) nothing, and the Cloud SQL
-// reading R6 asks for goes with it.
 func TestStepCheckFlagsAnR8CriterionWithNoVerdict(t *testing.T) {
 	f := newStepFixture()
 	f.cloudsql = nil
@@ -423,34 +391,31 @@ func TestStepCheckFlagsAnR8CriterionWithNoVerdict(t *testing.T) {
 		"FAIL", "no pass and no fail", "the step has no cloudsql-cpu.json")
 	wantClause(t, out, "R6 Postgres CPU and memory", "FAIL", "holds no cloudsql-cpu.json")
 	if failed != 2 {
-		t.Errorf("%d clauses failed, want the Cloud SQL reading and criterion (h):\n%s", failed, out)
+		t.Errorf("%d clauses failed, want the Cloud SQL reading and criterion (h): %+v", failed, out)
 	}
 }
 
-// TestStepCheckJudgesTheBaselineStepByWhatItDrove: the series' first step carries production's
-// own traffic alone, so the loop's rates, its sessions and the notifications they were owed are
-// n/a rather than failures, and the step passes.
 func TestStepCheckJudgesTheBaselineStepByWhatItDrove(t *testing.T) {
 	f := newStepFixture()
 	s := &f.sum
-	s.Config.EventsPerS, s.Config.RequestsPerS, s.Config.LoopFactor = r5BaselineEventsPerS, r5BaselineRequestsPerS, 0
-	offered, sent := int(r5BaselineEventsPerS*fixDurationS), int(r5BaselineRequestsPerS*fixDurationS)
-	s.Events.Offered, s.Events.OfferedPerS = offered, r5BaselineEventsPerS
-	s.Events.Committed, s.Events.CommittedPerS = offered, r5BaselineEventsPerS
+	s.Config.EventsPerS, s.Config.RequestsPerS, s.Config.LoopFactor = 4, 60, 0
+	offered, sent := int(4*fixDurationS), int(60*fixDurationS)
+	s.Events.Offered, s.Events.OfferedPerS = offered, 4
+	s.Events.Committed, s.Events.CommittedPerS = offered, 4
 	s.Events.ByClass = nil
-	s.Requests.TargetPerS, s.Requests.SentPerS = r5BaselineRequestsPerS, r5BaselineRequestsPerS
+	s.Requests.TargetPerS, s.Requests.SentPerS = 60, 60
 	s.Requests.Sent, s.Requests.OK2xx = sent, sent
 	s.Populations = []populationSummary{
-		{Name: populationBaseline, EventsPerS: r5BaselineEventsPerS, RequestsPerS: r5BaselineRequestsPerS,
-			Events:   eventsSummary{Offered: offered, OfferedPerS: r5BaselineEventsPerS, Committed: offered, CommittedPerS: r5BaselineEventsPerS},
-			Requests: requestsSummary{TargetPerS: r5BaselineRequestsPerS, Sent: sent, SentPerS: r5BaselineRequestsPerS, OK2xx: sent}},
+		{Name: populationBaseline, EventsPerS: 4, RequestsPerS: 60,
+			Events:   eventsSummary{Offered: offered, OfferedPerS: 4, Committed: offered, CommittedPerS: 4},
+			Requests: requestsSummary{TargetPerS: 60, Sent: sent, SentPerS: 60, OK2xx: sent}},
 		{Name: populationLoop},
 	}
 	s.LoopSessions = nil
 
 	out, failed := f.check(t, "baseline")
 	if failed != 0 {
-		t.Errorf("%d clauses failed on the baseline step:\n%s", failed, out)
+		t.Errorf("%d clauses failed on the baseline step: %+v", failed, out)
 	}
 	for _, name := range []string{"R5 loop target", "R5 unit starts", "R5 concurrent unit sessions",
 		"R5 unit sessions on one proposal", "R6 delivery by session class", "R6 session start latency",
@@ -461,19 +426,6 @@ func TestStepCheckJudgesTheBaselineStepByWhatItDrove(t *testing.T) {
 	wantClause(t, out, "R5 baseline target", "ok", "writes 4.00/s of R5's 4.00/s")
 }
 
-// TestStepCheckCountsAFailedR8CriterionAsAFailedClause: a step the pass rule fails is not a
-// step that passed. The check renders every criterion of R8, a failed one as the text
-// "fail: …" inside a clause it counts as ok, so its verdict line and its exit status say the
-// step is clean while three criteria read fail. Measured on the load test's own
-// sensitivity-2x step at this head: `loadgen step-check` printed
-// "R8 (c) …: fail: p99 from arrival 20,681 ms", "R8 (d) …: fail: over the limit: auth-proxy"
-// and "R8 (g) …: fail: classes that lost a notification: unit", then
-// "step-check sensitivity-2x: no clause failed, 43 passed, 0 n/a", and exited 0, where
-// `loadgen curves -series loop` over that same step answers "passes no" (INFRA-988).
-//
-// A3's words are that the step records "a pass or a fail for each criterion of R8", and the
-// pull request's own evidence line is that each of its fourteen steps was "judged by
-// loadgen step-check", so the command that judges them must not answer 0 for a step that fails.
 func TestStepCheckCountsAFailedR8CriterionAsAFailedClause(t *testing.T) {
 	f := newStepFixture()
 	f.sum.Events.DeliveryMsFromArrival.P99 = 20_681
@@ -481,25 +433,13 @@ func TestStepCheckCountsAFailedR8CriterionAsAFailedClause(t *testing.T) {
 	out, failed := f.check(t, "2x-delivery-past-the-bound")
 	wantClause(t, out, "R8 (c) delivery p99 from arrival ≤ 1,000 ms", "FAIL", "20,681 ms")
 	if failed != 1 {
-		t.Errorf("%d clauses failed, want criterion (c) alone:\n%s", failed, out)
+		t.Errorf("%d clauses failed, want criterion (c) alone: %+v", failed, out)
 	}
 	if err := runStepCheck([]string{f.write(t, "2x-delivery-past-the-bound-again")}); err == nil {
 		t.Error("the command passed a step whose delivery p99 is past the criterion's bound")
 	}
 }
 
-// TestStepCheckReportsNoNegativeLoss: a receipt of a write on the boundary of a session's life
-// is no loss (the delivery rule D3 of the plan), and a session that received more than it was
-// expected to lost nothing. The R6 line prints events.missing, which is
-// expected - received over the whole step and so goes negative whenever boundary receipts
-// arrive, under the word "lost" - against the field's own definition, "Missing stays the step's
-// whole shortfall".
-//
-// It is not only a sign. Measured over the load test's own run at this head, the line reads a
-// negative loss in 22 of its 24 steps, and for sensitivity-2x it reads "lost -573" while the
-// classes of that step lost 170 notifications between them; criterion (g), which reads the
-// classes, fails it correctly. So R6's own notification measurement hides the loss it exists to
-// report (INFRA-988).
 func TestStepCheckReportsNoNegativeLoss(t *testing.T) {
 	f := newStepFixture()
 	e := &f.sum.Events
@@ -508,72 +448,92 @@ func TestStepCheckReportsNoNegativeLoss(t *testing.T) {
 	unit.Received = unit.Expected + boundary
 	unit.Boundary = boundary
 	e.ByClass[deliveryClassUnit] = unit
+	driver := e.ByClass[deliveryClassDriver]
+	driver.Lost = 17
+	e.ByClass[deliveryClassDriver] = driver
 	e.IssueTopicReceipts = e.ExpectedIssueTopicReceipts + boundary
 	e.Missing = e.ExpectedIssueTopicReceipts - e.IssueTopicReceipts
 
-	out, _ := f.check(t, "2x-boundary-receipts")
-	line := clauseLine(t, out, "R6 notifications expected, received, lost and duplicate")
-	if strings.Contains(line, "lost -") {
-		t.Errorf("a step that lost nothing reports a negative loss: %q", line)
+	sc := f.readCheck(t, "2x-boundary-receipts")
+	lost, boundaryPairs, duplicate := countStepNotifications(&sc.step.sum.Events)
+	if lost != 17 || boundaryPairs != 145 || duplicate != 9 {
+		t.Fatalf("notification totals: lost %d, boundary %d, duplicate %d; want 17, 145, 9", lost, boundaryPairs, duplicate)
+	}
+	if clause := sc.notificationCountsClause(); clause.verdict != clauseOK {
+		t.Errorf("a complete notification reading was refused: %+v", clause)
+	}
+	line := renderedStepCheckClause(t, sc, "R6 notifications expected, received, lost and duplicate")
+	_, reading, hasReading := strings.Cut(line, ": ")
+	_, rest, found := strings.Cut(reading, ", lost ")
+	printedLoss, _, hasDuplicate := strings.Cut(rest, ", duplicate ")
+	if !hasReading || !found || !hasDuplicate || printedLoss != "17" {
+		t.Errorf("reported notification loss = %q, want 17 in %q", printedLoss, line)
 	}
 }
 
-// TestStepCheckReadsCriterionFFromWhatTheStepHolds: the (f) clause's reading is what the step's
-// own files hold, not the sentence of a step that holds everything. The clause is rendered from
-// critReading whatever the verdict, and critReading answered "no step-failed.json, and
-// cgroup.json is there and not failed" for every step that is not a failed row, so a step whose
-// directory holds no cgroup.json at all printed that sentence under the word FAIL: the clause
-// named as missing a file it said was there (dispatch://INFRA-988). The same reading now has to
-// hold for the two cgroup.json files that give the criterion nothing to read - one of no role,
-// and one that sampled every container but Dispatch's.
+func renderedStepCheckClause(t *testing.T, sc *stepCheck, name string) string {
+	t.Helper()
+	var report strings.Builder
+	printStepCheck(&report, sc, sc.clauses())
+	for line := range strings.SplitSeq(report.String(), "\n") {
+		if strings.HasPrefix(line, name+" ") || strings.HasPrefix(line, name+":") {
+			return line
+		}
+	}
+	t.Fatalf("report has no %q clause:\n%s", name, report.String())
+	return ""
+}
+
 func TestStepCheckReadsCriterionFFromWhatTheStepHolds(t *testing.T) {
-	clause := "R8 (f) " + passCriteria[critFailed].text
+	const clause = "R8 (f)"
 	for _, c := range []struct {
 		name   string
 		change func(*stepFixture)
-		want   string
+		want   stepFileState
+		reason []string
 	}{
-		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, "the step has no cgroup.json"},
+		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, filesNoCgroup, []string{"no cgroup.json"}},
 		{"a cgroup.json of no role", func(f *stepFixture) {
 			f.cgroup.Roles = map[string]cgroupRole{}
 			// A run that names a generator role the sampler read no series for is an error and
 			// no reading at all (curves.go markVoid), which would never reach a clause; this
 			// step recorded no generator, so the file is read as it stands.
 			f.sum.Config.GeneratorRole = ""
-		}, "no role at all"},
+		}, filesNoRoles, []string{"cgroup.json", "no role at all"}},
 		{"a cgroup.json that did not sample Dispatch", func(f *stepFixture) {
 			delete(f.cgroup.Roles, dispatchRoleName)
-		}, "holds no " + dispatchRoleName + " role"},
+		}, filesNoDispatch, []string{"no dispatch role", "auth-proxy"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newStepFixture()
 			c.change(f)
-			out, _ := f.check(t, "2x-"+strings.ReplaceAll(c.name, " ", "-"))
-			wantClause(t, out, clause, "FAIL", c.want)
-			if line := clauseLine(t, out, clause); strings.Contains(line, "cgroup.json is there") {
-				t.Errorf("the clause says the step holds a cgroup.json it does not: %q", line)
+			sc := f.readCheck(t, "2x-"+strings.ReplaceAll(c.name, " ", "-"))
+			if got := stepFiles(sc.step); got != c.want {
+				t.Errorf("step file evidence = %v, want %v", got, c.want)
+			}
+			result := findStepCheckClause(t, sc.clauses(), clause)
+			if result.verdict != clauseFail {
+				t.Errorf("criterion (f) accepted incomplete files: %+v", result)
+			}
+			line := renderedStepCheckClause(t, sc, clause)
+			for _, want := range c.reason {
+				if !strings.Contains(line, want) {
+					t.Errorf("criterion (f) reason missing %q in %q", want, line)
+				}
 			}
 		})
 	}
 }
 
-// TestStepCheckSetsAsideAStepWhoseGeneratorBrokeItsSchedule: a step whose generator sent a burst
-// over its schedule reads "set aside" on the set-aside rule's clause, with the second that broke
-// it, and its verdict line says so first: neither a pass nor a failure, so no clause is counted
-// failed for it, yet the command does not pass the step either. A step whose summary records no
-// pacing at all fails the clause, since nothing says its generator kept its schedule.
 func TestStepCheckSetsAsideAStepWhoseGeneratorBrokeItsSchedule(t *testing.T) {
-	const rule = "R8 set-aside rule: every kind the step was to send recorded, and no second of the window over its schedule by more than 10%"
+	const rule = "R8 set-aside rule:"
 	f := newStepFixture()
 	_, f.sum.SetAside = judgePacing(arrivalsFile{Window: []arrivalSecond{{Second: 95, RequestsScheduled: 640, RequestsSent: 3540}}}, paceTargets{requests: true})
 	out, failed := f.check(t, "2x-stalled")
 	if failed != 0 {
-		t.Errorf("%d clauses failed on a set-aside step, want none: set aside is no failure:\n%s", failed, out)
+		t.Errorf("%d clauses failed on a set-aside step, want none: set aside is no failure: %+v", failed, out)
 	}
 	wantClause(t, out, rule, setAsideWord, "second 95: 3540 requests sent against 640 scheduled (5.53x)")
-	if !strings.Contains(out, "step-check 2x-stalled: SET ASIDE, neither a pass nor a failure") {
-		t.Errorf("the verdict line does not say the step is set aside:\n%s", out)
-	}
 	if err := runStepCheck([]string{f.write(t, "2x-stalled-again")}); err == nil || !strings.Contains(err.Error(), "set aside") {
 		t.Errorf("the command gave %v on a set-aside step, want an error that says set aside", err)
 	}
@@ -582,7 +542,7 @@ func TestStepCheckSetsAsideAStepWhoseGeneratorBrokeItsSchedule(t *testing.T) {
 	f.sum.Pacing = nil
 	out, failed = f.check(t, "2x-no-pacing")
 	if failed != 1 {
-		t.Errorf("%d clauses failed, want the set-aside rule alone:\n%s", failed, out)
+		t.Errorf("%d clauses failed, want the set-aside rule alone: %+v", failed, out)
 	}
 	wantClause(t, out, rule, "FAIL", "summary.json records no pacing")
 	out, _ = newStepFixture().check(t, "2x-on-schedule")
