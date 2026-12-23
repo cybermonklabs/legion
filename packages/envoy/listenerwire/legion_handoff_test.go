@@ -2,10 +2,9 @@ package listenerwire
 
 import "testing"
 
-// LegionHandoffSubject is the subject legionAgentHandoffSubject in packages/contracts builds, which
-// that package's own test pins to the same string (src/legion-handoff.test.ts), and a project's
-// consumer filter would be the same subject with ">" for the session; no daemon builds that
-// consumer yet (LegionHandoff).
+// LegionHandoffSubject is the subject legionAgentHandoffSubject in packages/contracts builds, and a
+// project's consumer filter would be the same subject with ">" for the session; no daemon builds
+// that consumer yet (LegionHandoff).
 func TestLegionHandoffSubjectIsTheContractsSubject(t *testing.T) {
 	for _, tc := range []struct{ project, session, want string }{
 		{"legion", "ses_tester", "notifications.legion.legion.agents.ses_tester"},

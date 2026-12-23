@@ -26,11 +26,12 @@ class QueryFailed(Exception):
         self.stderr = stderr
 
 
-def query_lines(text, output="label", flags=()):
+def query_lines(text, output="label", flags=(), *, startup_flags=()):
     """Yield each non-empty stripped line `bazel query --output=<output>` prints for the query text,
     in Bazel's order, streaming stdout so large formats (`streamed_jsonproto`) are not buffered
     whole. The text is passed in a --query_file, so no command line limits how long it is (a query
-    of thousands of labels); flags go on the command line before it."""
+    of thousands of labels); flags go on the command line before it. Startup flags go before
+    `query`, for callers that need a batch invocation rather than a persistent Bazel server."""
     bazel = os.environ.get("BAZEL", "bazel")
     with tempfile.NamedTemporaryFile("w", suffix=".query", delete=False) as handle:
         handle.write(text + "\n")
@@ -38,7 +39,7 @@ def query_lines(text, output="label", flags=()):
         with tempfile.TemporaryFile("w+") as errors:
             try:
                 process = subprocess.Popen(
-                    [bazel, "query", f"--output={output}", *flags, f"--query_file={handle.name}"],
+                    [bazel, *startup_flags, "query", f"--output={output}", *flags, f"--query_file={handle.name}"],
                     stdout=subprocess.PIPE, stderr=errors, text=True,
                 )
             except OSError as error:
@@ -223,7 +224,7 @@ class RuleGraph:
                 self.dependents[name].append(output)
 
     @classmethod
-    def load(cls, saved=None, pattern=QUERY):
+    def load(cls, saved=None, pattern=QUERY, *, startup_flags=()):
         """The graph: from the file `saved` names where it exists, else from the query over
         pattern (each rule's inputs and outputs, each select() flattened, no locations), written
         to `saved`, where given, once the whole answer is read. QueryFailed where Bazel gives no
@@ -231,7 +232,7 @@ class RuleGraph:
         if saved and os.path.isfile(saved):
             with open(saved) as answer:
                 return cls(line for line in answer if line.strip())
-        lines = list(query_lines(pattern, "streamed_jsonproto", cls.FLAGS))
+        lines = list(query_lines(pattern, "streamed_jsonproto", cls.FLAGS, startup_flags=startup_flags))
         if saved:
             partial = f"{saved}.{os.getpid()}"
             with open(partial, "w") as answer:
