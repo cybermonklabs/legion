@@ -190,3 +190,34 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
 }
+
+// The daemon's grant publishes its GitHub API use by the github_rate subjects alone: each of the
+// three subject forms contracts.GithubRateSubject builds (an installation's account, an App's own
+// key, a program's none scope), and no other notification subject, GitHub's lane, which the
+// daemon reads, and the CI lane among them. Dispatch's grant publishes the same github_rate
+// subjects (its listener grant's notifications.> holds them, and no deny takes them away).
+func TestTheDaemonPublishesOnlyItsGithubRateSubjects(t *testing.T) {
+	githubRate := []string{
+		"notifications.envoy.github_rate.octo-org._",
+		"notifications.envoy.github_rate._app.5341305",
+		"notifications.envoy.github_rate._none.legion-daemon",
+	}
+	daemon := natsgrant.Daemon()
+	for _, subject := range githubRate {
+		require.True(t, publishes(daemon, subject), "Daemon() may not publish %s", subject)
+		require.True(t, publishes(natsgrant.Dispatch("example-dispatch"), subject), "Dispatch() may not publish %s", subject)
+	}
+	for _, subject := range []string{"notifications.github.octo-org.octo-repo.pull_request", "notifications.ci.octo-org.octo-repo.workflow_job",
+		"notifications.envoy.exceptions.notifications.agent.x", "notifications.team.x"} {
+		require.False(t, publishes(daemon, subject), "Daemon() may publish %s", subject)
+	}
+}
+
+// Each github_rate publisher's grant reads ClickHouse's durable's info, which each pass reads
+// before it publishes (githubrateevents.DurableReads): a publisher refused it would hold its
+// messages for good.
+func TestTheGithubRatePublishersReadClickHousesDurable(t *testing.T) {
+	info := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + bus.ClickHouseDurable
+	require.True(t, publishes(natsgrant.Daemon(), info), "Daemon() may not read %s", info)
+	require.True(t, publishes(natsgrant.Dispatch("example-dispatch"), info), "Dispatch() may not read %s", info)
+}
