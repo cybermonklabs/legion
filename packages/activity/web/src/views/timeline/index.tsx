@@ -336,6 +336,7 @@ function TimelineContent({
                               select({
                                 markers: row.markers,
                                 title: `${row.issue.key} · ${row.issue.title}`,
+                                issue: row.issue.key,
                                 issueLink: import.meta.env.VITE_DISPATCH_URL
                                   ? new URL(
                                       `/issues/${encodeURIComponent(row.issue.key)}`,

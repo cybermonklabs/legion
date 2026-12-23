@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { RoundsResponse } from "../../../../server/views/rounds";
 import type { RoundReceipt } from "../../../../server/views/rounds-model";
 import { useTimeWindow } from "../../lib/time-window";
+import { AskAbout, ExternalRecordLink, ViewHeading } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 import {
   ActivityTable,
@@ -15,7 +16,6 @@ import {
   Figures,
   pullHref,
   RecordTime,
-  SourcesRead,
   sourceLink,
   titleCase,
   useActivityView,
@@ -228,9 +228,11 @@ function RoundsDetail(props: ViewProps) {
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
       aria-labelledby="rounds-heading"
     >
-      <h1 id="rounds-heading" className="text-xl font-semibold sm:text-2xl">
-        What did reviews and checks find?
-      </h1>
+      <ViewHeading
+        id="rounds-heading"
+        question="What did reviews and checks find?"
+        readAt={data?.readAt}
+      />
       {data ? (
         <>
           <Figures
@@ -243,7 +245,6 @@ function RoundsDetail(props: ViewProps) {
               },
             ]}
           />
-          <SourcesRead at={data.readAt} />
           {selected ? (
             <>
               <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
@@ -264,9 +265,13 @@ function RoundsDetail(props: ViewProps) {
                   ))}
                 </select>
                 {!query.isPlaceholderData && (
-                  <a href={pullHref(selected.pull)} className={`${sourceLink} text-sm`}>
-                    Open in GitHub
-                  </a>
+                  <>
+                    <AskAbout
+                      pull={selected.pull}
+                      issue={selected.pull.current_issue || selected.pull.merged_issue || undefined}
+                    />
+                    <ExternalRecordLink href={pullHref(selected.pull)} />
+                  </>
                 )}
                 {data.allTime && (
                   <Button

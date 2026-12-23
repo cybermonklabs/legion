@@ -122,15 +122,11 @@ export function TimelineDetails({
               />
               {selection.session.link && <ExternalRecordLink href={selection.session.link} />}
             </div>
-          ) : selection.issueLink ? (
-            <a
-              href={selection.issueLink}
-              className="mt-1 inline-block text-xs font-medium text-accent hover:underline"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Open issue ↗
-            </a>
+          ) : selection.issue ? (
+            <div className="mt-1 flex items-center gap-2 text-xs">
+              <AskAbout issue={selection.issue} />
+              {selection.issueLink && <ExternalRecordLink href={selection.issueLink} />}
+            </div>
           ) : null}
         </div>
         {"session" in selection ? (
@@ -156,9 +152,9 @@ export function TimelineDetails({
                   </p>
                 )}
                 <div className="flex items-center gap-2">
-                  <RecordLink issue={marker.issueKey}>{marker.issueKey}</RecordLink>
-                  <AskAbout issue={marker.issueKey} />
-                  <ExternalRecordLink href={marker.link} />
+                  <RecordLink issue={marker.issueKey} pull={marker.pull} external={marker.link} ask>
+                    {marker.pull ? `#${marker.pull.number} · Rounds` : marker.issueKey}
+                  </RecordLink>
                 </div>
               </li>
             ))}

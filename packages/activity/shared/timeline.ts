@@ -12,6 +12,7 @@ export interface TimelineMarker {
   label: string;
   detail: string;
   link: string;
+  pull?: { repo: string; number: string };
 }
 
 export interface TimelineSession {

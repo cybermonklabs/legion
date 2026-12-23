@@ -22,6 +22,7 @@ import type {
   StatusRecord,
   StatusSinceResponse,
 } from "../../../../server/views/status-since";
+import { RecordLink, ViewHeading } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 import {
   ActivityTable,
@@ -30,7 +31,6 @@ import {
   Figures,
   pullHref,
   RecordTime,
-  SourcesRead,
   sourceLink,
   titleCase,
   useActivityView,
@@ -47,13 +47,14 @@ const changes: ColumnDef<ChangeRow>[] = [
     accessorFn: (r) => `${r.issue} ${r.title}`,
     header: "Issue",
     cell: ({ row: { original: r } }) => (
-      <a
-        href={r.link.startsWith("dispatch://") ? dispatchHref(r.issue) : r.link}
-        className={`${sourceLink} block max-w-md`}
+      <RecordLink
+        issue={r.issue}
+        external={r.link.startsWith("dispatch://") ? dispatchHref(r.issue) : r.link}
+        ask
       >
-        <span className="block line-clamp-2 font-medium">{r.title || r.issue}</span>
-        {r.title && <small className="text-xs text-text-muted">{r.issue}</small>}
-      </a>
+        <span className="block line-clamp-2">{r.title || r.issue}</span>
+        {r.title && <small className="block text-xs text-text-muted">{r.issue}</small>}
+      </RecordLink>
     ),
   },
   {
@@ -120,9 +121,9 @@ function quotedColumns(ask: boolean): ColumnDef<StatusRecord>[] {
       accessorKey: "issue_key",
       header: "Issue",
       cell: ({ row }) => (
-        <a href={dispatchHref(row.original.issue_key)} className={sourceLink}>
+        <RecordLink issue={row.original.issue_key} external={dispatchHref(row.original.issue_key)}>
           {row.original.issue_key}
-        </a>
+        </RecordLink>
       ),
     },
     {
@@ -149,10 +150,15 @@ function pullColumns(merged: boolean): ColumnDef<PullRecord>[] {
       accessorFn: (p) => `${p.title} ${p.repo} #${p.number}`,
       header: "Pull request",
       cell: ({ row: { original: p } }) => (
-        <a href={pullHref(p)} className={sourceLink}>
-          <span className="block line-clamp-2 font-medium">{p.title || "Open in GitHub"}</span>
-          <small className="text-xs text-text-muted">#{p.number}</small>
-        </a>
+        <RecordLink
+          issue={p.current_issue || p.merged_issue || undefined}
+          pull={p}
+          external={pullHref(p)}
+          ask
+        >
+          <span className="block line-clamp-2">{p.title || "Pull request"}</span>
+          <small className="block text-xs text-text-muted">#{p.number}</small>
+        </RecordLink>
       ),
     },
     {
@@ -160,10 +166,12 @@ function pullColumns(merged: boolean): ColumnDef<PullRecord>[] {
       header: "Credit",
       cell: ({ row: { original: p } }) => {
         const issue = merged ? p.merged_issue : p.current_issue;
-        return (
-          <a href={dispatchHref(issue)} className={sourceLink}>
+        return issue ? (
+          <RecordLink issue={issue} external={dispatchHref(issue)}>
             {issue}
-          </a>
+          </RecordLink>
+        ) : (
+          "—"
         );
       },
     },
@@ -264,12 +272,12 @@ export function StatusSinceView(props: ViewProps) {
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
       aria-labelledby="status-since-heading"
     >
-      <header className="flex flex-wrap items-start justify-between gap-2">
-        <h1 id="status-since-heading" className="text-xl font-semibold sm:text-2xl">
-          What changed since check‑in?
-        </h1>
-        <SincePicker since={data?.since ?? null} current={since} onChange={setSince} />
-      </header>
+      <ViewHeading
+        id="status-since-heading"
+        question="What changed since check-in?"
+        readAt={data?.readAt}
+      />
+      <SincePicker since={data?.since ?? null} current={since} onChange={setSince} />
       {data ? (
         <>
           <Figures
@@ -291,7 +299,6 @@ export function StatusSinceView(props: ViewProps) {
             </p>
           )}
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <SourcesRead at={data.readAt} />
             {!since && data.checkpoint && (
               <a
                 className={`${sourceLink} text-xs`}

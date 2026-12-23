@@ -11,6 +11,7 @@ import {
 import type { ColumnDef } from "@tanstack/react-table";
 import type { WhenDoneResponse } from "../../../../server/views/when-done";
 import type { OpenIssueDuration } from "../../../../server/views/when-done-model";
+import { Metric, RecordLink, ViewHeading } from "../../lib/view-ui";
 import type { ViewProps } from "../../routes";
 import {
   ActivityTable,
@@ -18,8 +19,6 @@ import {
   dispatchHref,
   displayDate,
   duration,
-  SourcesRead,
-  sourceLink,
   titleCase,
   useActivityView,
   ViewState,
@@ -56,9 +55,9 @@ function historyColumns(ceiling: number): ColumnDef<OpenIssueDuration>[] {
       header: "Open issue",
       cell: ({ row: { original: r } }) => (
         <>
-          <a href={dispatchHref(r.key)} className={`${sourceLink} block max-w-xl`}>
-            <span className="line-clamp-2 font-medium">{r.title || r.key}</span>
-          </a>
+          <RecordLink issue={r.key} external={dispatchHref(r.key)} ask>
+            <span className="line-clamp-2">{r.title || r.key}</span>
+          </RecordLink>
           <small className="text-xs text-text-muted">
             {r.key} · {titleCase(r.status)}
           </small>
@@ -96,9 +95,11 @@ export function WhenDoneView(props: ViewProps) {
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto sm:gap-4"
       aria-labelledby="when-done-heading"
     >
-      <h1 id="when-done-heading" className="text-xl font-semibold sm:text-2xl">
-        When will this tree be done?
-      </h1>
+      <ViewHeading
+        id="when-done-heading"
+        question="When will this tree be done?"
+        readAt={data?.readAt}
+      />
       {data ? (
         <>
           <div>
@@ -120,7 +121,10 @@ export function WhenDoneView(props: ViewProps) {
             </p>
             {data.issues.length > 0 && (
               <p className="mt-1 text-sm text-text-muted">
-                {data.issues.length} open {data.issues.length === 1 ? "issue" : "issues"}
+                <Metric
+                  value={data.issues.length}
+                  label={data.issues.length === 1 ? "open issue" : "open issues"}
+                />
                 {" · "}
                 {throughputRange
                   ? `${pace} from ${throughput?.completions} completions`
@@ -140,7 +144,6 @@ export function WhenDoneView(props: ViewProps) {
               </p>
             )}
           </div>
-          <SourcesRead at={data.readAt} />
           {throughput?.matchesScope && <BurnUp points={throughput.chart} />}
           {data.issues.length > 0 && (
             <Tabs

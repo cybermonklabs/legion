@@ -33,7 +33,7 @@ export type Selection =
         tie?: TimelineSession["tie"];
       };
     }
-  | { markers: TimelineMarker[]; title: string; issueLink?: string };
+  | { markers: TimelineMarker[]; title: string; issue?: string; issueLink?: string };
 
 type Value = [number, number, number, string, number?];
 interface Point {

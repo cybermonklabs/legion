@@ -57,7 +57,7 @@ interface ActivityRow {
   host: string;
   activity: [number, number, Span[2] | "compaction"][];
 }
-interface MarkerRow extends Omit<TimelineMarker, "label" | "link"> {
+interface MarkerRow extends Omit<TimelineMarker, "label" | "link" | "pull"> {
   kind: string;
   repository: string;
   number: string;
@@ -200,6 +200,9 @@ async function timeline(context: RouteContext): Promise<Response> {
       markerNames[rest.kind] ??
       (source === "legion" ? `${rest.kind.replaceAll("_", " ")} started` : rest.kind),
     link: eventLink({ id, at, issueKey, source, detail, ...rest }),
+    ...(source === "github" && rest.repository && /^[1-9]\d*$/.test(String(rest.number))
+      ? { pull: { repo: rest.repository, number: String(rest.number) } }
+      : {}),
   }));
   return wireJson("/api/timeline", {
     tree: selected,
