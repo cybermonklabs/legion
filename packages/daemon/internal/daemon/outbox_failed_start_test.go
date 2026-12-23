@@ -99,7 +99,7 @@ func TestAWorkflowRetryWithoutItsStartRowWritesAndLaunchesNothing(t *testing.T) 
 			}
 			m, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue,
 				Issue: issue, Role: claim.RoleImplementer, State: supervise.StateFailed, Generation: 1,
-				LastStartRow: 19, StoppedStartRow: 19, Failure: "previous launch failed"}, "")
+				LastStartRow: 19, Failure: "previous launch failed"}, "")
 			if err != nil {
 				t.Fatal(err)
 			}

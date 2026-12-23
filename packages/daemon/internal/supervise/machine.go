@@ -254,16 +254,6 @@ type Claim struct {
 	// no start has run for. A stop from an older row is one the newer start superseded: it was
 	// written to end a run that is over, and acting on it would stop the run that start began.
 	LastStartRow int64
-	// StoppedStartRow is the newest start row an end of the claim's work ended (endsItsStart): the
-	// claim's LastStartRow when a stop, a close or the daemon's end of its session that a pause did
-	// not ask ended it, the end of a claim that runs nothing among them (endRunsNothing), 0 where no
-	// end has. It only rises. A run of a start row at or below it — the outbox's retry of a start
-	// that waited, or an older row that never ran — launches nothing (StartedBy, ErrStartStopped),
-	// and neither does the launch of that start (admitTry), so an end ends a start the outbox holds
-	// as it ends one the machine holds. A newer start row runs as before, and a person's retry, a
-	// fresh session and an operator's spawn, which carry no start, are fenced by nothing. The store
-	// holds it (claims.stopped_start_row).
-	StoppedStartRow int64
 	// LaunchFrom does not follow LastStartRow: accepting another start can advance that row
 	// without replacing the launch the claim still owes.
 	LaunchFrom LaunchFrom `json:"-"`
@@ -2475,10 +2465,6 @@ type Machine struct {
 	// about it is the answer (stopPrevious); and a start that succeeds clears it as well: the
 	// launch that started was handed the process it replaces (start).
 	stopUnconfirmed bool
-	// endingStart is whether the decision is the daemon's end of the claim's session that a
-	// project pause did not ask (endSession), whose write ends the claim's newest start as a stop's
-	// and a close's do (ended, endsItsStart). It holds only for that decision.
-	endingStart bool
 	// relaunch is the relaunch relaunchLater left waiting, tried again when TimerRelaunch fires,
 	// with the kind of the launch it retries, and nil for none (waitingRelaunch). It lives as long
 	// as that timer: relaunchAgain takes it as the timer fires, and letGo disarms the timer and
@@ -3694,22 +3680,15 @@ var ErrStartBehindLaunch = wait.New("the claim's unfinished launch is another st
 // A start of no entry supersedes nothing. A held wake's task (workflow's wakeRow) names no phase
 // and no entry, so no entry's task supersedes it and it is sent at the start.
 //
-// Where an end of the claim's work has ended a start (Claim.StoppedStartRow, 0 where none has), a
-// start no newer than that one — the outbox's run again of a start that waited, or an older row
-// that never ran — is refused here early: it records nothing, releases nothing and answers
-// ErrStartStopped, so its row launches nothing. An end written after this acceptance is met where
-// the start's launch is made (admitTry).
-//
 // A start that reaches a claim whose unfinished launch is another start's, judged at other work
 // than its own (startWaitsBehindLaunch), waits here, before anything of it is recorded: it writes
 // no row, releases no held task, installs no task of its own, and answers ErrStartBehindLaunch, so
 // its row is kept and run again. The launch gate judges that launch at its own work alone
 // (admitTry), so this start's task could not keep it alive, and its refusal would end the claim's
 // session and retire the task this start had queued (startLeft, ended): the start's work would go
-// with a launch that was never its. Recording the row first would be no better: an end of that
-// launch's work would then fence this start's row with it (endsItsStart). Once that launch has
-// started its process or ended, the row's next run is recorded as any start's, and a start that
-// finds the claim queued brings it back under its own row and work (WorkflowLaunch, Claim.Start).
+// with a launch that was never its. Once that launch has started its process or ended, the row's
+// next run is recorded as any start's, and a start that finds the claim queued brings it back
+// under its own row and work (WorkflowLaunch, Claim.Start).
 // Nothing of the waiting launch is rewritten for this start: its origin and its work stay the
 // ones its own start stored.
 func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
@@ -3720,10 +3699,6 @@ func (m *Machine) StartedBy(ctx context.Context, start StartRow) error {
 		return err
 	}
 	row := start.ID
-	if m.claim.StoppedStartRow > 0 && row <= m.claim.StoppedStartRow {
-		return fmt.Errorf("start row %d of %s, at or below the start row %d its stop ended: %w",
-			row, m.claim.Token, m.claim.StoppedStartRow, ErrStartStopped)
-	}
 	if m.startWaitsBehindLaunch(start) {
 		from, waiting := m.claim.LaunchFrom, m.claim.Start
 		return fmt.Errorf("start row %d of %s, for task %q at entry %d of %s, waits behind the claim's unfinished %s launch of start row %d, for task %q at entry %d of %s: %w",

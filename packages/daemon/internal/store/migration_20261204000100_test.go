@@ -34,7 +34,7 @@ var taskHeldAddedFields = []string{"PlanTask"}
 // claims_over comes before end_kept_task, whose backfill reads the table claims_over makes.
 var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303, claimPodReplacementHoldVersion,
 	deliveryShimRecordVersion, claimStartObligationVersion, claimWakePlaceVersion, claimAnsweredModelVersion, quietReplacementsVersion,
-	claimsOverVersion, endKeptTaskVersion, backgroundSinceVersion, relaunchOwedVersion, stoppedStartRowVersion, launchFromVersion,
+	claimsOverVersion, endKeptTaskVersion, backgroundSinceVersion, relaunchOwedVersion, launchFromVersion,
 	startFenceVersion}
 
 // decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into

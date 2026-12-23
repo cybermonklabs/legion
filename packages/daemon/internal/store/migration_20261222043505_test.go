@@ -63,7 +63,6 @@ func TestTheUpgradeQueuesEveryRetiredClaimAndLaunchesEveryUncertainOne(t *testin
 	// Apply the later columns the current claim reader names.
 	applyVersion(t, st, endKeptTaskVersion)
 	applyVersion(t, st, relaunchOwedVersion)
-	applyVersion(t, st, stoppedStartRowVersion)
 	applyVersion(t, st, launchFromVersion)
 	applyVersion(t, st, startFenceVersion)
 	live, err := st.LiveClaims(ctx, "legion")

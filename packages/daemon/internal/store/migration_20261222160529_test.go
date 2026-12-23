@@ -14,7 +14,7 @@ const launchFromVersion = 20261222160529
 func TestTheUpgradeKeepsOldClaimWritesDistinguishableFromNewOnes(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, stoppedStartRowVersion)
+	migrateThrough(t, st, relaunchOwedVersion)
 	// The previous daemon names every column it writes. It neither sets the new columns on insert
 	// nor replaces their values when it updates a claim already on the upgraded database.
 	const oldWrite = `insert into claims (token, project, tree, issue, role, generation, session, session_file,

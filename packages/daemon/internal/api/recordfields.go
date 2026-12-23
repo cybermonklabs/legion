@@ -95,7 +95,6 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "ServingRetroRun", Column: ColumnWithheld,
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
-	{Field: "StoppedStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "LaunchFrom", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},

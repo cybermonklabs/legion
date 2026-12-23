@@ -196,13 +196,13 @@ func (r *refusedStartRig) newerStart(t *testing.T) (record.OutboxRow, core.Effec
 }
 
 // A start of a task the workflow core owed reaches its claim, and the claim refuses it before it is
-// given its task: the launch gate finds the task stopped, an operator's stop cuts the launch short
-// at its boundary, or StartedBy finds the start already ended by a stop. The outbox finishes the row
-// unrun, and so it must tell the core it is done with the start (owedRowDropped), as every other
-// unrun finish does: the core's owe leaves only by that report, and a task_stopped is no withdrawal.
-// It is reported once, and the task can then start again and launch.
+// given its task: the launch gate finds the task stopped, or an operator's stop cuts the launch
+// short at its boundary. The outbox finishes the row unrun, and so it must tell the core it is done
+// with the start (owedRowDropped), as every other unrun finish does: the core's owe leaves only by
+// that report, and a task_stopped is no withdrawal. It is reported once, and the task can then
+// start again and launch.
 //
-// The negative control is the three refused returns put back to `return nil`: the core keeps
+// The negative control is the two refused returns put back to `return nil`: the core keeps
 // owing the start and the reports stay at zero (the assertion after the row). The start made again
 // launches either way.
 // The positive control is the live start, which launches once and is reported once, as before.
@@ -210,8 +210,6 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// before prepares the claim before the row runs.
-		before func(t *testing.T, r *refusedStartRig)
 		// boundary runs where the start's spawn spec is built, after StartedBy and before the gate.
 		boundary func(t *testing.T, r *refusedStartRig) func(ctx context.Context) error
 		// restart puts the task back to work before its start is handed to the core again.
@@ -237,14 +235,6 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 					return nil
 				}
 			}},
-		{name: "a stop already ended the start when StartedBy records it", refused: true,
-			before: func(t *testing.T, r *refusedStartRig) {
-				if _, _, err := createPinnedForTest(t, r.sup, t.Context(), supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree,
-					Issue: r.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
-					LastStartRow: r.start.row.ID, StoppedStartRow: r.start.row.ID}, ""); err != nil {
-					t.Fatalf("create the claim a stop of this start ended: %v", err)
-				}
-			}},
 		{name: "the control: a live start launches and is reported once"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -253,9 +243,6 @@ func TestAStartRefusedAtItsLaunchBoundarySettlesTheCoresOwe(t *testing.T) {
 			if !r.stillOwed(t, r.owed) || r.told(t, r.owed) != 0 {
 				t.Fatalf("before the row runs the core owes effect %d: %t, with %d reports; want owed and unreported: the case's own premise",
 					r.owed, r.stillOwed(t, r.owed), r.told(t, r.owed))
-			}
-			if tc.before != nil {
-				tc.before(t, r)
 			}
 			if tc.boundary != nil {
 				r.boundary = tc.boundary(t, r)

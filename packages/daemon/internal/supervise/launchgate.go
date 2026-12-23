@@ -3,18 +3,16 @@ package supervise
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 )
 
 // TryFacts is what the launch gate reads of a claim's row right before a try of its launch starts
-// a process: the row's state, generation, launch provenance, stop fence and work, and the
-// issue's status (empty when the claim has no issue record). StartStands is the stored phase
-// start's authority, not the status of a different run this claim can also work.
+// a process: the row's state, generation, launch provenance and work, and the issue's status (empty
+// when the claim has no issue record). StartStands is the stored phase start's authority, not the
+// status of a different run this claim can also work.
 type TryFacts struct {
 	State              ClaimState
 	Generation         uint64
-	StoppedStartRow    int64
 	LaunchFrom         LaunchFrom
 	IssueStatus        string
 	Start              StartWork
@@ -25,7 +23,7 @@ type TryFacts struct {
 // TryFactsOf is what a row holding c answers, with no record of its issue: a store that keeps the
 // claim's own row and no issue records answers it (a store of claims alone, a test's).
 func TryFactsOf(c Claim) TryFacts {
-	return TryFacts{State: c.State, Generation: c.Generation, StoppedStartRow: c.StoppedStartRow,
+	return TryFacts{State: c.State, Generation: c.Generation,
 		LaunchFrom: c.LaunchFrom, Start: c.Start.kept(), StartStands: true}
 }
 
@@ -68,8 +66,6 @@ func AskedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
 //   - the row is still launching at the try's generation: an end the store holds since the try was
 //     written, a stop during a pod-grant wait among them, leaves the row queued. Every origin is
 //     held to this;
-//   - a workflow start's own row is above the stored stop fence. A legacy launch has no known
-//     row and cannot pass any nonzero fence. Asked and automatic launches are not fenced;
 //   - a workflow launch's own work still holds. A phase start is judged in the claim read at its
 //     own task, role and entry; a special launch uses the exact check, retro or wake read. A
 //     different pending task cannot keep that launch alive.
@@ -77,9 +73,8 @@ func AskedLaunch() LaunchFrom { return LaunchFrom{Origin: launchAsked} }
 //     (Deps.LeftWorkflow over the recorded status), or its pending task still holds
 //     (pendingWorkHolds). An asked launch skips the issue check.
 //
-// A try it refuses starts nothing and ends the claim's session (ended), queued: a fenced start
-// answers ErrStartStopped, which its outbox row finishes without acting on, and an issue that
-// left the workflow answers ErrStartLeft, as every start whose work its issue left does
+// A try it refuses starts nothing and ends the claim's session (ended), queued: an issue that left
+// the workflow answers ErrStartLeft, as every start whose work its issue left does
 // (startLeft). A read that fails starts nothing either and is tried again at the probe interval,
 // unless the try's own context ended (relaunchAtProbe, as tryUnwritten does), and answers the
 // store's failure as one it did not answer (storeUnanswered).
@@ -98,7 +93,7 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		return false, m.tryUnread(starting, l, "supervise: the read of the claim's row before its start failed; the try starts nothing", err)
 	}
 	from := facts.LaunchFrom
-	switch fence := max(facts.StoppedStartRow, m.claim.StoppedStartRow); {
+	switch {
 	case facts.State != StateLaunching || facts.Generation != m.claim.Generation:
 		m.log.Info("supervise: the store holds the claim moved since this try was written; the try starts nothing and the claim's session ends",
 			"generation", m.claim.Generation, "stored", facts.State, "storedGeneration", facts.Generation)
@@ -107,16 +102,6 @@ func (m *Machine) admitTry(starting context.Context, l launchTry) (bool, error) 
 		m.log.Info("supervise: the store holds a different launch at this generation; the try starts nothing",
 			"generation", m.claim.Generation, "origin", from.Origin, "startRow", from.StartRow)
 		return false, m.ended(starting, daemonEnd, stopOwed)
-	case from.Origin == launchLegacy && fence > 0:
-		stopped := fmt.Errorf("legacy launch of %s has no known start row above the stop fence %d: %w",
-			m.claim.Token, fence, ErrStartStopped)
-		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
-	case from.Origin == launchStarted && from.StartRow <= fence:
-		m.log.Info("supervise: a stop ended the start row this launch serves; the try starts nothing and the claim's session ends",
-			"generation", m.claim.Generation, "startRow", from.StartRow, "stoppedStartRow", fence)
-		stopped := fmt.Errorf("start row %d of %s, at or below the start row %d a stop ended: %w",
-			from.StartRow, m.claim.Token, fence, ErrStartStopped)
-		return false, errors.Join(stopped, m.ended(starting, daemonEnd, stopOwed))
 	case from.Origin == launchStarted && facts.Start.Fence.Special != "":
 		holds, err := m.specialStartHolds(starting, facts.Start)
 		if err != nil {

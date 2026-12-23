@@ -25,7 +25,6 @@ func TestTheUpgradeRecordsTheBootRelaunchOwedOfAClaim(t *testing.T) {
 	st := emptyStore(t)
 	migrateThrough(t, st, relaunchOwedVersion)
 	// Apply the later columns the current claim reader and writer name.
-	applyVersion(t, st, stoppedStartRowVersion)
 	applyVersion(t, st, launchFromVersion)
 	applyVersion(t, st, startFenceVersion)
 	block := wayBackOf(t, relaunchOwedVersion, "the boot relaunch owed")
@@ -98,7 +97,6 @@ func TestARollBackWithoutTheWayBackRelaunchesAStoppedClaimAtTheRollForward(t *te
 			t.Parallel()
 			st := emptyStore(t)
 			migrateThrough(t, st, relaunchOwedVersion)
-			applyVersion(t, st, stoppedStartRowVersion)
 			applyVersion(t, st, launchFromVersion)
 			applyVersion(t, st, startFenceVersion)
 			token := claim.Token("legion-LEGION-209-implementer")

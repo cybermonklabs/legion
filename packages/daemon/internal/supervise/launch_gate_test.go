@@ -11,19 +11,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-func TestLegacyBootRecoveryRequiresAnEligibleIssueAndNoStopFence(t *testing.T) {
+func TestLegacyBootRecoveryRequiresAnEligibleIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, origin, status string
-		fence                int64
 		starts               int
 		wantErr              error
 		// launched is the origin the launch's line names (launchOrigin.String), where it starts.
 		launched string
 	}{
-		{name: "active issue, no fence", origin: "legacy", status: "in_progress", starts: 1, launched: "legacy"},
+		{name: "active issue", origin: "legacy", status: "in_progress", starts: 1, launched: "legacy"},
 		{name: "issue left workflow", origin: "legacy", status: "backlog", wantErr: ErrStartLeft},
-		{name: "unknown row cannot clear a fence", origin: "legacy", status: "in_progress", fence: 7, wantErr: ErrStartStopped},
 		// A recovery whose row names no origin launches, as a launch did before the stored origin
 		// existed (base A2 9996fab0): the gate refuses no try for its missing origin.
 		{name: "an unset origin launches", status: "in_progress", starts: 1, launched: "unset"},
@@ -32,7 +30,7 @@ func TestLegacyBootRecoveryRequiresAnEligibleIssueAndNoStopFence(t *testing.T) {
 			holds := true
 			c := queuedClaim()
 			c.State, c.Generation, c.LastStartRow = StateLaunching, 1, 19
-			c.Start, c.StoppedStartRow = startOfPhase, tc.fence
+			c.Start = startOfPhase
 			c.LaunchFrom = LaunchFrom{Origin: launchOrigin(tc.origin)}
 			h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
 			h.store.setIssueStatus(c.Issue, tc.status)
@@ -100,14 +98,13 @@ func TestASpawnOrRetryThatNamesNoOriginLaunches(t *testing.T) {
 	}
 }
 
-// A stop written after the outbox's start row was recorded on the claim (StartedBy) ends that
-// start: the spawn the row then asks launches nothing, the claim stays queued with no process, and
-// the spawn answers ErrStartStopped, so the row finishes without acting. The stop's fence is
-// checked where the launch is made, not only where the row is accepted.
+// A start row the outbox runs again after a stop written once the row was recorded on the claim
+// (StartedBy) is accepted, and its spawn launches, as base A2 (9996fab0) launches it: no fence the
+// stop raises refuses the row's acceptance or its launch.
 //
-// The negative control is the launch gate taken out of launchTries (admitTry), under which the
-// spawn after the stop starts a process.
-func TestAStopAfterItsStartWasRecordedLeavesTheStartUnlaunched(t *testing.T) {
+// The negative control is a fence the stop raises at the claim's newest start row, under which the
+// row's acceptance answers an error and its spawn starts nothing.
+func TestAStartRunAgainAfterAStopWrittenOnceItWasRecordedLaunches(t *testing.T) {
 	t.Parallel()
 	holds := true
 	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
@@ -115,16 +112,11 @@ func TestAStopAfterItsStartWasRecordedLeavesTheStartUnlaunched(t *testing.T) {
 		t.Fatalf("record start row 7: %v", err)
 	}
 	h.must(operatorStop)
-
-	err := h.handle(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
-	h.wantStarts(testToken, 0)
-	if !errors.Is(err, ErrStartStopped) {
-		t.Fatalf("the spawn of start row 7 after the stop answered %v, want ErrStartStopped", err)
+	if err := h.m.StartedBy(h.ctx, StartRow{ID: 7}); err != nil {
+		t.Fatalf("the outbox's run again of start row 7 after the stop answered %v, want it accepted", err)
 	}
-	if got, stored := h.claim(), h.store.load(testToken); got.State != StateQueued || got.Locator != nil || stored.State != StateQueued {
-		t.Fatalf("after the stopped start's spawn the claim is %s with process %+v and stored %s, want it queued with none",
-			got.State, got.Locator, stored.State)
-	}
+	h.must(RequestSpawn{Claim: testToken, Start: startOfPhase, From: WorkflowLaunch(7)})
+	h.wantStarts(testToken, 1)
 }
 
 // A start's launch parked at its issue pod's gate, written launching with no process, is ended by
@@ -210,12 +202,7 @@ func TestAnIssueThatLeftTheWorkflowAfterTheLaunchCheckLaunchesNothing(t *testing
 	}
 }
 
-// A person's retry of a claim an operator stopped launches it (dispatch://INFRA-956 R3): the
-// stop's end raised the fence to the claim's newest start row (Claim.StoppedStartRow), and the
-// fence holds only a launch a workflow start raised (Claim.Start), which a person's retry is not.
-//
-// The negative control is the gate fencing every launch on the claim's newest start row, a
-// person's retry among them, under which the retry starts nothing.
+// A person's retry of a claim an operator stopped launches it (dispatch://INFRA-956 R3).
 func TestAPersonsRetryOfAClaimAnOperatorStoppedLaunchesIt(t *testing.T) {
 	t.Parallel()
 	h, _ := refusingHarness(t, queuedClaim())
@@ -224,8 +211,8 @@ func TestAPersonsRetryOfAClaimAnOperatorStoppedLaunchesIt(t *testing.T) {
 		t.Fatalf("record start row 7: %v", err)
 	}
 	h.must(operatorStop)
-	if stored := h.store.load(testToken); stored.State != StateQueued || stored.StoppedStartRow != 7 {
-		t.Fatalf("after the stop the store holds %s with the stop's fence at %d, want queued at 7", stored.State, stored.StoppedStartRow)
+	if stored := h.store.load(testToken); stored.State != StateQueued {
+		t.Fatalf("after the stop the store holds %s, want queued", stored.State)
 	}
 	started := h.starts(testToken)
 
@@ -240,10 +227,7 @@ func TestAPersonsRetryOfAClaimAnOperatorStoppedLaunchesIt(t *testing.T) {
 
 // A person's retry of a claim an operator stopped while its start's launch waited at its issue
 // pod's gate launches it (dispatch://INFRA-956 R3), though the claim still holds that start
-// (Claim.Start) and the stop's fence stands at its start row: the fence holds only a try a
-// workflow start raised, by that try's own start row, and a person's retry is no such try.
-//
-// The negative control is the fence weighed for every try, under which the retry starts nothing.
+// (Claim.Start).
 func TestAPersonsRetryOfAStoppedClaimThatHoldsAStartLaunchesIt(t *testing.T) {
 	t.Parallel()
 	holds := true
@@ -261,9 +245,9 @@ func TestAPersonsRetryOfAStoppedClaimThatHoldsAStartLaunchesIt(t *testing.T) {
 	}
 	h.loadEnds(first)
 	h.settle(second.m)
-	if got := h.claimOf(second.m); got.State != StateQueued || got.Start == (StartWork{}) || got.StoppedStartRow != 7 {
-		t.Fatalf("setup: after the stop the second is %s holding the start %+v with the stop's fence at %d, want it queued, holding its start, fenced at 7",
-			got.State, got.Start, got.StoppedStartRow)
+	if got := h.claimOf(second.m); got.State != StateQueued || got.Start == (StartWork{}) {
+		t.Fatalf("setup: after the stop the second is %s holding the start %+v, want it queued, holding its start",
+			got.State, got.Start)
 	}
 
 	if err := h.postPromptly(second, RequestAskedRetry{Claim: second.token, By: AskedByOperator}); err != nil {
@@ -326,16 +310,16 @@ type earlierStartInLaunchRow struct {
 
 func (s *earlierStartInLaunchRow) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
 	// Leave the in-flight try at row 19. Only the late read sees that the row now holds the
-	// older, fenced launch at the same generation.
+	// older launch at the same generation.
 	stored := s.store.load(c.Token)
-	stored.LaunchFrom, stored.StoppedStartRow = WorkflowLaunch(7), 7
+	stored.LaunchFrom = WorkflowLaunch(7)
 	if _, err := s.store.PutClaim(ctx, stored); err != nil {
 		return runtime.SpawnSpec{}, err
 	}
 	return s.testSpecs.SpawnSpec(ctx, c)
 }
 
-func TestTheLateGateDoesNotAdmitAnUnfencedMemoryCopyOfAStoredFencedLaunch(t *testing.T) {
+func TestTheLateGateDoesNotAdmitAMemoryCopyOfAnotherStoredLaunch(t *testing.T) {
 	t.Parallel()
 	holds := true
 	h := newBareHarness(t)
@@ -348,9 +332,8 @@ func TestTheLateGateDoesNotAdmitAnUnfencedMemoryCopyOfAStoredFencedLaunch(t *tes
 	h.startedBy(h.m, 19)
 	_ = h.handle(RequestSpawn{Claim: h.token, Start: startOfPhase, From: WorkflowLaunch(19)})
 	got, read := h.store.lastTry(h.token)
-	if !read || got.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 7}) || got.StoppedStartRow != 7 {
-		t.Fatalf("setup: the gate read %t with pair %+v and fence %d; want (started, 7) with fence 7",
-			read, got.LaunchFrom, got.StoppedStartRow)
+	if !read || got.LaunchFrom != (LaunchFrom{Origin: "started", StartRow: 7}) {
+		t.Fatalf("setup: the gate read %t with pair %+v; want (started, 7)", read, got.LaunchFrom)
 	}
 	h.wantStarts(h.token, 0)
 	h.wantState(StateQueued)
@@ -403,29 +386,6 @@ func writtenStart(t *testing.T) (*harness, *pauseFlag, *refusingStore) {
 			c.State, c.Generation, c.Locator, c.LastStartRow, h.armed(TimerPause))
 	}
 	return h, flag, writes
-}
-
-func TestBootRelaunchFencesTheOriginalStartAfterALaterStartIsRecorded(t *testing.T) {
-	t.Parallel()
-	before, _, _ := writtenStart(t)
-	before.startedBy(before.m, 19)
-	c := before.store.load(before.token)
-	if c.LastStartRow != 19 || c.Generation != 1 {
-		t.Fatalf("setup: the later start should only advance the last row: row %d, generation %d", c.LastStartRow, c.Generation)
-	}
-	// The late gate can see a fence before the old launch's end reaches its machine. Keep
-	// the stored unfinished launch in this fixture so the boot must judge it at that gate.
-	c.StoppedStartRow = 7
-	holds := true
-	h, _ := refusingHarness(t, c, func(h *harness) { stepStandsAnswering(&holds, nil)(&h.deps) })
-	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {
-		t.Fatalf("release = %t, %v; want released", released, err)
-	}
-	if err := h.handle(RequestSpawn{Claim: h.token, Unfinished: true}); !errors.Is(err, ErrStartStopped) {
-		t.Errorf("the boot's relaunch answered %v, want ErrStartStopped for row 7, not row 19", err)
-	}
-	h.wantStarts(h.token, 0)
-	h.wantState(StateQueued)
 }
 
 func TestRecoveryKeepsTheOriginalWorkflowStart(t *testing.T) {
@@ -923,7 +883,7 @@ func TestEveryLaunchSetterNamesItsOrigin(t *testing.T) {
 		}, "asked", 0},
 		{"the boot's relaunch of an asked launch", func(t *testing.T) (*harness, claim.Token) {
 			c := unfinished(LaunchFrom{Origin: "asked"})
-			c.Start, c.StoppedStartRow = startOfPhase, 19
+			c.Start = startOfPhase
 			h := queued(t, c)
 			h.store.setIssueStatus(c.Issue, "backlog")
 			if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); !released || err != nil {

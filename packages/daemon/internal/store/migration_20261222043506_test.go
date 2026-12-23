@@ -36,7 +36,6 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 	migrateThrough(t, st, endKeptTaskVersion)
 	// Apply the later columns the current claim reader names.
 	applyVersion(t, st, relaunchOwedVersion)
-	applyVersion(t, st, stoppedStartRowVersion)
 	applyVersion(t, st, launchFromVersion)
 	applyVersion(t, st, startFenceVersion)
 

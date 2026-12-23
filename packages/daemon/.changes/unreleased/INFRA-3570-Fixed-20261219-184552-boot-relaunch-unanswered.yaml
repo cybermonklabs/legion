@@ -15,15 +15,14 @@ body: |-
     workflow start, the daemon for the boot's relaunch, the person for a retry or a fresh session,
     which stops nothing in the window. Every end of a role's work — an operator's or the
     controller's stop, a close, or a move of its issue out of the workflow, such as to backlog —
-    now ends the start it serves and the boot's relaunch owed, also for a role that runs nothing:
-    a start the outbox makes again launches nothing, and neither does a relaunch the boot owed or a
-    restart. Every launch now reads the role's row and its issue once more right before the
-    runtime starts its process, so an end or an issue status written after the launch began also
-    launches nothing; a status written after that read is met by the move's own end, which stops
-    the process. A workflow start that a stop or that read refuses before its role gets its task
-    no longer leaves the workflow core owing that start. A person's retry
-    or fresh session, or an operator's spawn, still starts a role a
-    stop ended or whose issue left the workflow. A boot whose orphan reconciliation failed now
+    now ends the boot's relaunch owed, also for a role that runs nothing, so neither that relaunch
+    nor a restart launches the role. Every launch now reads the role's row and its issue once more
+    right before the runtime starts its process, so an end or an issue status written after the
+    launch began also launches nothing; a status written after that read is met by the move's own
+    end, which stops the process. A workflow start that a stop or that read refuses before its role
+    gets its task no longer leaves the workflow core owing that start. A person's retry or fresh
+    session, or an operator's spawn, still starts a role a stop ended or whose issue left the
+    workflow. A boot whose orphan reconciliation failed now
     tries it again at each orphan sweep until it succeeds, and then relaunches each launch of this
     run that the database left with no process recorded, instead of leaving it to the next restart.
     The claim keeps the unfinished launch's origin, exact workflow start row, and work across a
@@ -38,8 +37,8 @@ body: |-
     If an operator takes over a paused launch, the claim records the retry before continuing.
     A launch refused while preparing a new Claude Code profile keeps the old session.
     Launches recorded by an older daemon have no start row the new daemon can trust. On
-    upgrade, recovery still launches one of these claims if its issue permits the launch and
-    no stopped start is recorded; it never grants the exemption for an operator's retry.
+    upgrade, recovery still launches one of these claims if its issue permits the launch; it never
+    grants the exemption for an operator's retry.
     A refusal is still not retried, even when a later call of the same launch gets no answer, such
     as retiring the refused start's old task. A relaunch waiting with no process that the tree's
     lifecycle refuses — a stale epoch, a closed or an absent lifecycle — now ends the role's session
@@ -60,9 +59,9 @@ body: |-
     `supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
     holds a task of the open run; admitting it at the open epoch for that task`, and `supervise: the
     admission at the open epoch waits; trying the relaunch again at the probe interval`.
-    Four store migrations add the fields: `20261222160527_claims_relaunch_owed`,
-    `20261222160528_claims_stopped_start_row`, `20261222160529_claims_launch_from`,
-    and `20261222160530_claims_start_fence`. The daemon builds one index over the first of them,
+    Three store migrations add the fields: `20261222160527_claims_relaunch_owed`,
+    `20261222160529_claims_launch_from`, and `20261222160530_claims_start_fence`. The daemon builds
+    one index over the first of them,
     `claims_relaunch_owed`, while it serves, as it builds `claims_architect`: the boot reads
     through it the roles whose relaunch it owes, and until that first build
     ends the read scans the table once.
