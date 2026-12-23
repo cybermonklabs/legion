@@ -211,13 +211,13 @@ function page(
     </QueryClientProvider>
   );
   if (history === "window") window.history.replaceState(null, "", at);
-  const view = render(
+  const routed = () =>
     history === "window" ? (
       <BrowserRouter>{tree}</BrowserRouter>
     ) : (
       <MemoryRouter initialEntries={[at]}>{tree}</MemoryRouter>
-    )
-  );
+    );
+  let view = render(routed());
   restores.push(() => {
     view.unmount();
     client.clear();
@@ -246,6 +246,10 @@ function page(
     pages,
     patch,
     priorities,
+    redraw() {
+      view.unmount();
+      view = render(routed());
+    },
     writtenElsewhere,
   };
 }
