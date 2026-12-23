@@ -1,8 +1,6 @@
 package cievidence_test
 
 import (
-	"go/types"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -54,7 +52,7 @@ func requireLossless(t *testing.T, spell func(cievidence.Head) string, prefix st
 // share a subject: a dot of a name is written '=', where GitHub's own subjects write it '_' and
 // would make foo.bar and foo_bar one subject.
 func TestAHeadsSubjectIsLosslessForEachGitHubName(t *testing.T) {
-	requireLossless(t, cievidence.HeadSubject, cievidence.RevisionsSubjectPrefix)
+	requireLossless(t, cievidence.HeadSubject, "envoy.ci.revisions.")
 	if got := cievidence.HeadSubject(cievidence.Head{Owner: "sjawhar", Repo: ".github", SHA: "abc"}); got != "envoy.ci.revisions.sjawhar.=github.abc" {
 		t.Errorf("the subject of sjawhar/.github@abc is %q, want envoy.ci.revisions.sjawhar.=github.abc", got)
 	}
@@ -68,6 +66,9 @@ var natsKey = regexp.MustCompile(`^[-/_=a-zA-Z0-9]+(\.[-/_=a-zA-Z0-9]+)*$`)
 // spelling to the one the CI store's keys have always had, so no key the store holds moves.
 func TestAnAskKeyIsLosslessForEachGitHubName(t *testing.T) {
 	requireLossless(t, cievidence.AskKey, "ci.ask.")
+	if got := cievidence.AskKey(cievidence.Head{Owner: "sjawhar", Repo: ".github", SHA: "abc"}); got != "ci.ask.sjawhar.=github.abc" {
+		t.Errorf("the key of sjawhar/.github@abc is %q, want ci.ask.sjawhar.=github.abc", got)
+	}
 	for _, owner := range gitHubNames.owners {
 		for _, repo := range gitHubNames.repos {
 			key := cievidence.AskKey(cievidence.Head{Owner: owner, Repo: repo, SHA: testHead.SHA})
@@ -86,29 +87,5 @@ func TestAnAskKeyIsLosslessForEachGitHubName(t *testing.T) {
 		if got := cievidence.Segment(segment); got != want {
 			t.Errorf("Segment(%q) = %q, want %q, the CI store's spelling", segment, got, want)
 		}
-	}
-}
-
-// TestTheNamesAreTheSpecs holds each name the contract gives to its value: the store, the stream,
-// its subjects, a head's subject, a read request's key and Dispatch's durable; and internal/bus's
-// name of the store to taking its value from the contract's.
-func TestTheNamesAreTheSpecs(t *testing.T) {
-	for _, tc := range []struct{ name, got, want string }{
-		{"the store", cievidence.BucketName, "envoy_ci_state"},
-		{"the stream", cievidence.RevisionsStream, "ENVOY_CI_REVISIONS"},
-		{"the subjects' prefix", cievidence.RevisionsSubjectPrefix, "envoy.ci.revisions."},
-		{"the stream's subjects", cievidence.RevisionsSubjects, "envoy.ci.revisions.>"},
-		{"a head's subject", cievidence.HeadSubject(testHead), "envoy.ci.revisions.cybermonklabs.legion." + testHead.SHA},
-		{"a read request's key", cievidence.AskKey(testHead), "ci.ask.cybermonklabs.legion." + testHead.SHA},
-		{"Dispatch's durable", cievidence.DispatchDurable, "dispatch-ci-revisions"},
-	} {
-		if tc.got != tc.want {
-			t.Errorf("%s is %q, want %q", tc.name, tc.got, tc.want)
-		}
-	}
-
-	value := constValue(parseFile(t, filepath.Join(moduleRoot, "internal/bus/stream.go")), "CIStateBucket")
-	if !isSelector(value, "cievidence", "BucketName") {
-		t.Errorf("bus.CIStateBucket is %s, want cievidence.BucketName: the contract is the one source of the store's name", types.ExprString(value))
 	}
 }

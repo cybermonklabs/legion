@@ -15,8 +15,8 @@ const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // The notices of the composed core's obligations. An owner notice tells the owner its obligation is
 // open after its work point. A controller notice tells the project's controller that a step's
-// start was refused because the deployment no longer defines its role or model (workflow's
-// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
+// start was refused because the deployment no longer lists its model. An alert notice names an
+// obligation still open at its alert point
 // (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
 // route, keyed by its row so the alert sink posts it once, and never the controller
 // (ObligationAlert writes it beside the issue's message).
@@ -127,7 +127,7 @@ func (n ControllerNotice) validateObligation() error {
 // original reasons. Remove this compatibility path once no daemon can queue these notices and
 // none remain in the outbox.
 //
-// A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
+// A pod-wait-held notice names an issue whose pod was built before the issue's plan named a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
 // refused for the pod's update round — where something holds back what would end that wait: the
 // idle rule keeps the pod because a suspension the operator or the controller holds keeps a claim

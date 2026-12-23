@@ -19,127 +19,72 @@ import (
 
 // Config is one run of the rig: the cluster it measures and the size of each of its fills.
 type Config struct {
-	// NATSURL is the cluster's client URLs, comma-separated, as nats.Connect takes them.
-	NATSURL string
-	// Servers are the cluster's servers, each read before and after every step.
-	Servers []ServerConfig
-	// Prefix starts the name of every stream and bucket the rig makes, and the subjects of every
-	// stream but the subject-index fills', which write Envoy's own forms.
-	Prefix string
-	// Replicas is the copies of every stream, bucket and consumer the rig makes: 3, as the hub
-	// keeps them.
-	Replicas int
-	// PerID sizes the fills of the duplicate map.
-	PerID PerIDConfig
-	// Raft sizes the read of the stream groups under write.
-	Raft RaftConfig
-	// Consumers are the durable consumer counts, each made on a stream of its own: 1,000 and
-	// 10,000.
-	Consumers []int
-	// Buckets is how many idle key-value buckets the bucket step makes.
-	Buckets int
-	// SubjectIndex is each fill of the subject index.
-	SubjectIndex []SubjectIndexConfig
-	// SubjectPayloadBytes is the payload of each subject-index message: 128 B, since an entry is
-	// kept for its subject, not its payload.
+	NATSURL             string
+	Servers             []ServerConfig
+	Prefix              string
+	Replicas            int
+	PerID               PerIDConfig
+	Raft                RaftConfig
+	Consumers           []int
+	Buckets             int
+	SubjectIndex        []SubjectIndexConfig
 	SubjectPayloadBytes int
-	// Settle is the wait after each fill before its after-read, and before each read of a whole
-	// stream: past nats-server's block cache expiry (defaultCacheBufferExpiration, 10 s in
-	// 2.15.3's filestore.go), so that what a step wrote or read has left the cache, and past the
-	// slowest copy's catch-up.
-	Settle time.Duration
-	// SampleEvery is the interval of the reads of every server during a read of a whole stream
-	// and during the backup.
-	SampleEvery time.Duration
-	// Concurrency is how many consumer, bucket and delete calls run at once.
-	Concurrency int
-	// PublishWindow is how many publishes of one writer wait for their acknowledgement at once.
-	PublishWindow int
+	Settle              time.Duration
+	SampleEvery         time.Duration
+	Concurrency         int
+	PublishWindow       int
 }
 
 // ServerConfig is where one server of the cluster is read.
 type ServerConfig struct {
-	// MonitorURL is the server's monitoring endpoint (http_port), where /varz and /jsz are.
 	MonitorURL string
-	// ProfileURL is the server's profiling endpoint (prof_port), where /debug/pprof/heap is, or ""
-	// where none is open: then every reading is /varz mem alone. Every server has one, or none
-	// does.
 	ProfileURL string
 }
 
 // PerIDConfig sizes the two fills of the duplicate map.
 type PerIDConfig struct {
-	// Count is the first fill's messages: the notification stream's 7-day maximum, read on the
-	// day of the run (2,064,165 on 2026-12-01).
-	Count int
-	// Scale is the second fill's multiple of Count: 10, for ten times.
-	Scale int
-	// MessageBytes is each message's payload: the stream's mean message size, read on the day of
-	// the run (1,670 B on 2026-12-01). The Raft read's writes take it too.
+	Count        int
+	Scale        int
 	MessageBytes int
-	// IDBytes is each Nats-Msg-Id's length.
-	IDBytes int
-	// Window is the stream's age and its duplicate window: 72 hours.
-	Window time.Duration
+	IDBytes      int
+	Window       time.Duration
 }
 
 // RaftConfig sizes the read of the stream groups under write.
 type RaftConfig struct {
-	// Streams is how many stream groups are written at once.
 	Streams int
-	// Rate is each stream's publishes a second: ten times the busiest hour of
-	// ENVOY_NOTIFICATIONS, read on the day of the run.
-	Rate float64
-	// For is how long the writes run before the read under write.
-	For time.Duration
+	Rate    float64
+	For     time.Duration
 }
 
 // SubjectIndexConfig is one fill of the subject index: Count messages each under a subject of its
 // own, then Count under one subject.
 type SubjectIndexConfig struct {
-	// Name names the fill in the result.
-	Name string
-	// Shape is the form of its subjects.
-	Shape SubjectShape
-	// Count is the messages of each of its two streams.
-	Count int
-	// Length is every subject's length in bytes, the shape's padding grown to it; 0 for the
-	// shape's shortest.
-	Length int
-	// LengthFrom names the declared store whose longest subject set Length.
+	Name       string
+	Shape      SubjectShape
+	Count      int
+	Length     int
 	LengthFrom string
 }
 
-// The bounds of the rig's calls to the cluster.
 const (
-	// apiTimeout bounds each JetStream API call whose context has no deadline: the delete of a
-	// stream that holds the scaled fill takes longer than nats.go's 5-second default.
-	apiTimeout = time.Minute
-	// ackWait bounds each asynchronous publish's wait for its acknowledgement.
-	ackWait = time.Minute
-	// cleanupTimeout bounds the deletes of what a run made, which run after its context may have
-	// ended.
+	apiTimeout     = time.Minute
+	ackWait        = time.Minute
 	cleanupTimeout = 2 * time.Minute
-	// paceTick is how often a writer of the Raft read publishes what its rate has made due.
-	paceTick = 10 * time.Millisecond
+	paceTick       = 10 * time.Millisecond
 )
 
-// errCleanup marks a run whose measurement finished but whose stores were not all deleted.
 var errCleanup = errors.New("delete the rig's stores")
 
-// rig is one run of Run.
 type rig struct {
-	cfg Config
-	// names are the servers' names, in the order of cfg.Servers.
-	names []string
-	// heap is whether every server has a profiling endpoint.
+	cfg    Config
+	names  []string
 	heap   bool
 	client *http.Client
 	nc     *nats.Conn
 	js     jetstream.JetStream
 
-	mu sync.Mutex
-	// made holds each stream the rig made and has not deleted, a bucket's by its stream's name.
+	mu   sync.Mutex
 	made map[string]bool
 }
 
@@ -179,7 +124,6 @@ func Run(ctx context.Context, cfg Config) (result Result, err error) {
 	return r.run(ctx)
 }
 
-// validate names every setting of c the rig cannot run with.
 func (c Config) validate() error {
 	var problems []string
 	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
@@ -266,8 +210,6 @@ func (c Config) validate() error {
 	return nil
 }
 
-// storeName reports whether name is a non-empty run of letters, digits, - and _, which a stream's
-// name and a bucket's both admit.
 func storeName(name string) bool {
 	if name == "" {
 		return false
@@ -280,7 +222,6 @@ func storeName(name string) bool {
 	return true
 }
 
-// run identifies the servers and runs every step in turn.
 func (r *rig) run(ctx context.Context) (Result, error) {
 	version, err := r.identify(ctx)
 	if err != nil {
@@ -308,8 +249,6 @@ func (r *rig) run(ctx context.Context) (Result, error) {
 	return res, nil
 }
 
-// identify reads each server's name and version from its /varz, and refuses servers of different
-// versions.
 func (r *rig) identify(ctx context.Context) (string, error) {
 	r.names = make([]string, len(r.cfg.Servers))
 	var version string
@@ -330,9 +269,6 @@ func (r *rig) identify(ctx context.Context) (string, error) {
 	return version, nil
 }
 
-// idle reads each server before the rig makes any store: its memory (Result.Idle) and its heap
-// under the Raft frames, all the meta group's, the only group of a cluster with no stream
-// (Raft.Meta).
 func (r *rig) idle(ctx context.Context, res *Result) error {
 	c, err := r.readCensus(ctx)
 	if err != nil {
@@ -359,8 +295,6 @@ func (r *rig) idle(ctx context.Context, res *Result) error {
 	return nil
 }
 
-// buckets makes Config.Buckets idle buckets at once and reads what one costs (Result.Buckets) and
-// what its Raft group costs (Raft.IdleBucket), then deletes them.
 func (r *rig) buckets(ctx context.Context, res *Result) error {
 	groupsBefore, err := r.readCensus(ctx)
 	if err != nil {
@@ -405,8 +339,6 @@ func (r *rig) buckets(ctx context.Context, res *Result) error {
 	return r.deleteStreams(ctx, streams)
 }
 
-// raftUnderWrite makes Raft.Streams streams, writes each at Raft.Rate, and reads what one stream
-// group costs while the writes run (Raft.StreamUnderWrite), then deletes them.
 func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 	groupsBefore, err := r.readCensus(ctx)
 	if err != nil {
@@ -446,8 +378,6 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 		return err
 	}()
 	stop()
-	// A writer returns no error for the end of its context, so an error here is a publish the
-	// stream refused, which also ended the read.
 	if err := writers.Wait(); err != nil {
 		return err
 	}
@@ -464,8 +394,6 @@ func (r *rig) raftUnderWrite(ctx context.Context, res *Result) error {
 	return r.deleteStreams(ctx, streams)
 }
 
-// pace publishes payload on subject at Raft.Rate until ctx ends, and returns the first publish its
-// stream refused or did not acknowledge; the end of ctx is no error.
 func (r *rig) pace(ctx context.Context, subject string, payload []byte) (err error) {
 	p, err := r.newPublisher()
 	if err != nil {
@@ -495,7 +423,6 @@ func (r *rig) pace(ctx context.Context, subject string, payload []byte) (err err
 	}
 }
 
-// consumers reads the cost of one durable consumer at each of Config.Consumers' counts.
 func (r *rig) consumers(ctx context.Context, res *Result) error {
 	for _, count := range r.cfg.Consumers {
 		entry, err := r.consumerFill(ctx, count)
@@ -507,8 +434,6 @@ func (r *rig) consumers(ctx context.Context, res *Result) error {
 	return nil
 }
 
-// consumerFill makes count durable consumers on a stream of their own, reads what one costs, and
-// deletes the stream.
 func (r *rig) consumerFill(ctx context.Context, count int) (Consumers, error) {
 	stream := fmt.Sprintf("%s_CONSUMERS_%d", r.cfg.Prefix, count)
 	subject := fmt.Sprintf("%s.consumers.%d", r.cfg.Prefix, count)
@@ -548,8 +473,6 @@ func (r *rig) consumerFill(ctx context.Context, count int) (Consumers, error) {
 	return entry, nil
 }
 
-// perID fills the duplicate map at PerID.Count and at Scale times as many, then reads the block
-// cache's peak in a read of the larger stream and a backup's peak on its leader, and deletes it.
 func (r *rig) perID(ctx context.Context, res *Result) error {
 	sizes := []int{r.cfg.PerID.Count, r.cfg.PerID.Count * r.cfg.PerID.Scale}
 	for i, count := range sizes {
@@ -575,8 +498,6 @@ func (r *rig) perID(ctx context.Context, res *Result) error {
 	return r.deleteStreams(ctx, []string{scaled})
 }
 
-// perIDFill writes count messages, each with a Nats-Msg-Id of its own and all under one subject,
-// to a stream whose age and duplicate window are PerID.Window, and reads what one id costs.
 func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 	stream := fmt.Sprintf("%s_PER_ID_%d", r.cfg.Prefix, n)
 	subject := fmt.Sprintf("%s.per-id.%d", r.cfg.Prefix, n)
@@ -615,9 +536,6 @@ func (r *rig) perIDFill(ctx context.Context, n, count int) (PerID, error) {
 	}, nil
 }
 
-// wholeRead reads every message of stream through an ordered consumer, as the read of a whole
-// stream that once cost a hub's leader 3,535 MiB did (INFRA-5508), and reads each server's peak
-// during it.
 func (r *rig) wholeRead(ctx context.Context, stream string) (Peak, error) {
 	return r.peakDuring(ctx, stream, func(info *jetstream.StreamInfo) error {
 		consumer, err := r.js.OrderedConsumer(ctx, stream, jetstream.OrderedConsumerConfig{})
@@ -638,8 +556,6 @@ func (r *rig) wholeRead(ctx context.Context, stream string) (Peak, error) {
 	})
 }
 
-// backup reads stream's snapshot, as a backup of it does, and reads each server's peak during it,
-// the leader's among them.
 func (r *rig) backup(ctx context.Context, stream string) (Peak, error) {
 	return r.peakDuring(ctx, stream, func(*jetstream.StreamInfo) error {
 		_, err := snapshot(ctx, r.nc, stream)
@@ -647,8 +563,6 @@ func (r *rig) backup(ctx context.Context, stream string) (Peak, error) {
 	})
 }
 
-// peakDuring waits Settle, reads every server, then runs step on stream while sampling every
-// server, and returns each server's peak against its reading before.
 func (r *rig) peakDuring(ctx context.Context, stream string, step func(*jetstream.StreamInfo) error) (Peak, error) {
 	if err := r.settle(ctx); err != nil {
 		return Peak{}, err
@@ -689,7 +603,6 @@ func (r *rig) peakDuring(ctx context.Context, stream string, step func(*jetstrea
 	return p, nil
 }
 
-// subjectIndex reads the cost of one subject-index entry at each of Config.SubjectIndex's fills.
 func (r *rig) subjectIndex(ctx context.Context, res *Result) error {
 	payload := make([]byte, r.cfg.SubjectPayloadBytes)
 	for i, fill := range r.cfg.SubjectIndex {
@@ -702,9 +615,6 @@ func (r *rig) subjectIndex(ctx context.Context, res *Result) error {
 	return nil
 }
 
-// subjectFill writes fill.Count messages each under a subject of its own to one stream, then as
-// many under one subject to another, and reads the cost of one entry as the difference of the two
-// rises ÷ the count, on the server where it is largest.
 func (r *rig) subjectFill(ctx context.Context, n int, fill SubjectIndexConfig, payload []byte) (SubjectIndex, error) {
 	distinct, total, err := r.subjectStream(ctx, fmt.Sprintf("%s_SUBJECTS_%d_DISTINCT", r.cfg.Prefix, n), fill, payload, true)
 	if err != nil {
@@ -736,11 +646,6 @@ func (r *rig) subjectFill(ctx context.Context, n int, fill SubjectIndexConfig, p
 	return entry, nil
 }
 
-// subjectStream writes fill.Count messages of payload to a stream of limits retention, each under
-// a subject of fill's shape of its own where distinct, else all under its first, with no
-// Nats-Msg-Id, so the duplicate map holds none (nats-server gives a stream that sets no window a
-// 2-minute one, so the rig leaves out the ids rather than the window). It returns the fill's cost
-// and its subjects' total length, and deletes the stream.
 func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectIndexConfig, payload []byte, distinct bool) (Cost, int64, error) {
 	first := fill.Shape.subject(0, fill.Length)
 	subjects, held := []string{first}, 1
@@ -783,8 +688,6 @@ func (r *rig) subjectStream(ctx context.Context, stream string, fill SubjectInde
 	return cost, total, nil
 }
 
-// publishAll publishes count messages, the i'th of them msg(i), and waits for every
-// acknowledgement.
 func (r *rig) publishAll(ctx context.Context, count int, msg func(i int) (*nats.Msg, []jetstream.PublishOpt)) (err error) {
 	p, err := r.newPublisher()
 	if err != nil {
@@ -800,7 +703,6 @@ func (r *rig) publishAll(ctx context.Context, count int, msg func(i int) (*nats.
 	return nil
 }
 
-// createStream makes a file-backed stream of Replicas copies, tracked for deletion.
 func (r *rig) createStream(ctx context.Context, config jetstream.StreamConfig) error {
 	config.Replicas = r.cfg.Replicas
 	config.Storage = jetstream.FileStorage
@@ -811,7 +713,6 @@ func (r *rig) createStream(ctx context.Context, config jetstream.StreamConfig) e
 	return nil
 }
 
-// streamInfo reads stream's information.
 func (r *rig) streamInfo(ctx context.Context, stream string) (*jetstream.StreamInfo, error) {
 	s, err := r.js.Stream(ctx, stream)
 	if err != nil {
@@ -820,7 +721,6 @@ func (r *rig) streamInfo(ctx context.Context, stream string) (*jetstream.StreamI
 	return s.CachedInfo(), nil
 }
 
-// expectStored refuses a stream that does not hold msgs messages under subjects subjects.
 func (r *rig) expectStored(ctx context.Context, stream string, msgs, subjects int) error {
 	info, err := r.streamInfo(ctx, stream)
 	if err != nil {
@@ -832,15 +732,12 @@ func (r *rig) expectStored(ctx context.Context, stream string, msgs, subjects in
 	return nil
 }
 
-// track records stream as made by the rig.
 func (r *rig) track(stream string) {
 	r.mu.Lock()
 	r.made[stream] = true
 	r.mu.Unlock()
 }
 
-// deleteStreams deletes each of streams, Concurrency at once, and returns every delete that
-// failed. A stream that is already gone is no failure.
 func (r *rig) deleteStreams(ctx context.Context, streams []string) error {
 	var mu sync.Mutex
 	var failed []error
@@ -860,12 +757,10 @@ func (r *rig) deleteStreams(ctx context.Context, streams []string) error {
 			return nil
 		})
 	}
-	_ = g.Wait() // Every call returns nil: failed holds the failures.
+	_ = g.Wait()
 	return errors.Join(failed...)
 }
 
-// deleteMade deletes every stream the rig made and has not deleted, within cleanupTimeout of
-// ctx's end or of now.
 func (r *rig) deleteMade(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
 	defer cancel()
@@ -875,12 +770,10 @@ func (r *rig) deleteMade(ctx context.Context) error {
 	return r.deleteStreams(ctx, streams)
 }
 
-// settle waits Config.Settle, or until ctx ends.
 func (r *rig) settle(ctx context.Context) error {
 	return wait(ctx, r.cfg.Settle)
 }
 
-// wait waits d, or until ctx ends.
 func wait(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return ctx.Err()
@@ -895,8 +788,6 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// cost is what a step that added count units cost on the server where it cost most, read from
-// each server's readings before and after it, with the part under h's frames.
 func (r *rig) cost(count int, before, after []Reading, h holder) Cost {
 	c := Cost{Count: count, Frames: holderFrames[h], Servers: make([]ServerDelta, len(before))}
 	for i := range before {
@@ -909,8 +800,6 @@ func (r *rig) cost(count int, before, after []Reading, h holder) Cost {
 	return c
 }
 
-// rise is a server's rise from before to after: of its live heap in a run that reads heap
-// profiles, else of its /varz mem.
 func (r *rig) rise(before, after Reading) int64 {
 	if r.heap {
 		return after.Heap - before.Heap
@@ -918,7 +807,6 @@ func (r *rig) rise(before, after Reading) int64 {
 	return after.VarzMem - before.VarzMem
 }
 
-// largest is v for the first server (i 0), else the larger of current and v.
 func largest(i int, current, v int64) int64 {
 	if i == 0 {
 		return v
@@ -926,7 +814,6 @@ func largest(i int, current, v int64) int64 {
 	return max(current, v)
 }
 
-// perUnit is bytes ÷ count, 0 for no unit.
 func perUnit(bytes int64, count int) float64 {
 	if count == 0 {
 		return 0
