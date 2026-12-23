@@ -71,8 +71,8 @@ for command in "${commands[@]}"; do
 done
 gh --version | sed -n 1p
 
-echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7, tokens of 5m30s)..." >&2
-DEV_AIRLOCK_EPHEMERAL_PORTS=1 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s \
+echo "pod-airlock: starting dev-airlock.sh (two brokers, GitHub's names on 127.0.0.7, tokens of 5m04s)..." >&2
+DEV_AIRLOCK_EPHEMERAL_PORTS=1 DEV_AIRLOCK_PROXIED_GITHUB=1 DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m04s \
   setsid bash "$envoy_scripts/dev-airlock.sh" >"$stack_log" 2>&1 &
 stack_pid=$!
 for _ in $(seq 1 1500); do
@@ -232,7 +232,7 @@ c4_start=$(date -u +%s)
 c4_status=0
 # shellcheck disable=SC2016 # the child shell agent-secrets runs expands these, not this one
 agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c4" -- \
-  sh -c 'for _ in 1 2 3 4 5 6 7 8 9 10 11; do gh api "repos/$1" >/dev/null || exit 1; sleep 10; done' c4 "$OWNER/$REPOSITORY" \
+  sh -c 'for _ in 1 2 3 4 5 6; do gh api "repos/$1" >/dev/null || exit 1; sleep 3; done' c4 "$OWNER/$REPOSITORY" \
   2>"$work/c4.err" || c4_status=$?
 observe c4 "agent-secrets exited $c4_status; its stderr: $(tr '\n' ' ' <"$work/c4.err")"
 c4_mints=$(mint_lines | jq -sc '[.[] | select(.reason == "release-minted") | {broker, time, sha: .sha256[0:12]}]')
@@ -242,7 +242,7 @@ for n in 1 2; do
   gap=$(jq -r --argjson n "$n" '[.[] | select(.broker == $n)] | unique_by(.sha) | sort_by(.time)
     | if length < 2 then "none" else ((.[1].time | sub("\\.[0-9]+"; "") | fromdateiso8601) - (.[0].time | sub("\\.[0-9]+"; "") | fromdateiso8601)) end' <<<"$c4_mints")
   observe c4 "broker $n minted its second scope token $gap seconds after its first"
-  if [ "$gap" = none ] || [ "$gap" -gt 120 ]; then
+  if [ "$gap" = none ] || [ "$gap" -gt 60 ]; then
     c4_ok=no
   fi
 done
@@ -252,7 +252,7 @@ if [ "$c4_status" != 0 ]; then
 elif [ "$c4_ok" = yes ]; then
   ok c4
 else
-  fail c4 "a broker minted no second scope token, or minted it more than 120 seconds after its first"
+  fail c4 "a broker minted no second scope token, or minted it more than 60 seconds after its first"
 fi
 
 calls >"$evidence/github-calls.json" || true

@@ -2,7 +2,7 @@
 
 `pod-airlock.sh` drives the path a pod's gh calls take through the secrets broker, on the broker's local stack with the stand-in GitHub answering GitHub's own names.
 
-It starts `packages/envoy/scripts/dev-airlock.sh` with `DEV_AIRLOCK_PROXIED_GITHUB=1`, `DEV_AIRLOCK_EPHEMERAL_PORTS=1` and `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m30s`.
+It starts `packages/envoy/scripts/dev-airlock.sh` with `DEV_AIRLOCK_PROXIED_GITHUB=1`, `DEV_AIRLOCK_EPHEMERAL_PORTS=1` and `DEV_AIRLOCK_GITHUB_TOKEN_LIFETIME=5m04s`.
 Two brokers sit behind one API front and one proxy front.
 The `github-tls` stand answers `github.com`, `api.github.com` and `uploads.github.com` on an unprivileged port at 127.0.0.7.
 The brokers still check CONNECT and Host on port 443.
@@ -27,8 +27,9 @@ Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL 
 - `c3`, a control: the same placeholder sent straight to `api.github.com`, with no proxy, draws the stand's 401.
   The stand records it under the placeholder's SHA-256 as no token it minted.
 
-- `c4`: every gh call of a 100-second run exits 0, and each broker mints the scope's token again within about a minute of its first.
-  A token lasts 5m30s, and a broker serves a scope's token only while 5 minutes of it remain, so calls that span 100 seconds make each broker mint twice.
+- `c4`: every gh call of an 18-second run exits 0, and each broker mints the scope's token again within a minute of its first.
+  A token lasts 5m04s, and a broker serves a scope's token only while 5 minutes of it remain.
+  The proxy front hands each new connection to the next broker, so each broker's calls are 6 seconds apart, and each of its later calls needs a new token.
 
 ## How it fails
 
