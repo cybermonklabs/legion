@@ -276,18 +276,19 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
 // A deploy can stop Dispatch while a person's send to one session is with the listener. The
 // send's request commits its delivery intent and waits up to a second for the relay's outcome,
-// so it answers `sent` where the relay settled it in time and `pending` where it did not
-// (dispatch://INFRA-7343, spec R5). HTTP shutdown waits for that request, so Dispatch does not
-// exit while it runs: the request's 201 shows it was answered. A stopping holder, though, gives
-// the publisher hold up and makes no further send, so a send the listener answers after the
-// signal may be cut off before its outcome is recorded, and Dispatch can exit once the request's
-// wait ends, which began before the signal, while the listener still holds the send. What the
-// stop must not do is lose it: the attempt is left settled, or pending with its intent pending
-// under the claim the write wrote, which the next holder relays under the same dedupe id. The
-// page's retry is answered from the send's Idempotency-Key either way, holding the message the
-// request wrote.
+// so it answers `sent` where the relay settled it in time and `pending` where it did not. HTTP
+// shutdown waits for that request, so Dispatch does not exit while it runs: the request's 201
+// shows it was answered. A stopping holder, though, gives the publisher hold up and makes no
+// further send, so a send the listener answers after the signal may be cut off before its outcome
+// is recorded, and Dispatch can exit once the request's wait ends, which began before the signal,
+// while the listener still holds the send. What the stop must not do is lose it: the attempt is
+// left settled, or pending with its intent pending under the claim the write wrote, which the next
+// holder relays under the same dedupe id. The page's retry is answered from the send's
+// Idempotency-Key either way, holding the message the request wrote.
 func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const sessionID = "s1"
@@ -1281,9 +1282,8 @@ func relayedPool(t *testing.T) (processPools, *databaseRelay) {
 // its bound and nothing else, to be still waiting on the frozen connection a nanosecond before that
 // bound, and to fail with context.DeadlineExceeded once the fake reaches it. A probe that bounds only
 // the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the fake and
-// fails the row at testwait's deadline. Its verdict reads no clock
-// (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The probe waits on its
-// schema read over the open connection, as /healthz's probe every few seconds does when the database
+// fails the row at testwait's deadline. Its verdict reads no clock. The probe waits on its schema
+// read over the open connection, as /healthz's probe every few seconds does when the database
 // stops answering.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtItsOwnBound(t *testing.T) {
 	t.Parallel()

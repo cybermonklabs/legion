@@ -388,10 +388,13 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 // ask's edits, its answers, its opening event and its history through events_ask_state, and an
 // ask's own state, its hand-back reply and its followers through the typed histories' indexes:
 // asks_history_state and asks_history_created, ask_followers_history_item and
-// ask_followers_history_ask. Every scan of events or of a history in a plan is such a read; a
-// statement that reads several items' events (an ask's followers, which reads its thread's
-// comments) names the index of each. Other indexes of events can serve such a read, and each
-// reads far more of the log than the item's events:
+// ask_followers_history_ask. Through the payload derivations, which a read binds until the
+// entity's history fill is done, a comment's and a message's reads take their events' indexes, an
+// ask's own state events_ask_state, its hand-back reply events_ask_state and events_comment_state,
+// and its followers those two and events_ask_follower; each read is held through both. Every scan
+// of events or of a history in a plan is such a read; a statement that reads several items' events
+// (an ask's followers, which reads its thread's comments) names the index of each. Other indexes
+// of events can serve such a read, and each reads far more of the log than the item's events:
 //   - events_post_text_changes (20261121160853) holds the text changes of every post, keyed by
 //     event id alone. A read of a post's first edit after the cut, in id order and limited to one
 //     row, can take that index in id order and filter each event by the post's id, expecting the
@@ -437,90 +440,106 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 			for _, read := range []struct {
 				name, statement string
 				arguments       []any
-				indexes         []string
+				// indexes are the indexes the read searches through the history readers, and
+				// payloadIndexes the ones it searches through the payload derivations, for a read
+				// that names a table of a picked entity.
+				indexes, payloadIndexes []string
 			}{
 				{
-					name:      "the page's read of one comment hit",
-					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"comments_history_comment"},
+					name:           "the page's read of one comment hit",
+					statement:      `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"comments_history_comment"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a comment's body",
-					statement: `select c.body from comments c where c.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"comments_history_comment"},
+					name:           "a comment's body",
+					statement:      `select c.body from comments c where c.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"comments_history_comment"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a message's body",
-					statement: `select m.body from messages m where m.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"messages_history_message"},
+					name:           "a message's body",
+					statement:      `select m.body from messages m where m.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"messages_history_message"},
+					payloadIndexes: []string{"events_message_state"},
 				},
 				{
-					name:      "the comment bodies no record holds",
-					statement: asof.CommentBodiesNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					name:           "the comment bodies no record holds",
+					statement:      asof.CommentBodiesNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_comment_state"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "the comment anchors orphaned with no event",
-					statement: asof.CommentAnchorsOrphanedNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					name:           "the comment anchors orphaned with no event",
+					statement:      asof.CommentAnchorsOrphanedNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_comment_state"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "the comment anchor blocks pinned with no event",
-					statement: asof.CommentAnchorBlocksNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					name:           "the comment anchor blocks pinned with no event",
+					statement:      asof.CommentAnchorBlocksNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_comment_state"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
 					// The history rows of a post at the cut (api's postHistory): the count reads the
 					// post's events, and the post's row at the cut its typed history.
-					name:      "a comment's history rows",
-					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_comment_state", "comments_history_comment"},
+					name:           "a comment's history rows",
+					statement:      `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"events_comment_state", "comments_history_comment"},
+					payloadIndexes: []string{"events_comment_state"},
 				},
 				{
-					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state", "messages_history_message"},
+					name:           "a message's history rows",
+					statement:      `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"events_message_state", "messages_history_message"},
+					payloadIndexes: []string{"events_message_state"},
 				},
 				{
-					name:      "an ask",
-					statement: `select a.question, a.state from asks a where a.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"asks_history_state"},
+					name:           "an ask",
+					statement:      `select a.question, a.state from asks a where a.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"asks_history_state"},
+					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
-					name:      "an ask's hand-back reply",
-					statement: `select a.handed_back_reply_id from asks a where a.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"asks_history_state", "asks_history_created"},
+					name:           "an ask's hand-back reply",
+					statement:      `select a.handed_back_reply_id from asks a where a.id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"asks_history_state", "asks_history_created"},
+					payloadIndexes: []string{"events_ask_state", "events_comment_state"},
 				},
 				{
-					name:      "the asks whose wording no record gives",
-					statement: asof.AsksWordingUnknownStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					name:           "the asks whose wording no record gives",
+					statement:      asof.AsksWordingUnknownStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_ask_state"},
+					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
-					name:      "the ask anchor blocks pinned with no event",
-					statement: asof.AskAnchorBlocksNotGivenStatement,
-					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_ask_state"},
+					name:           "the ask anchor blocks pinned with no event",
+					statement:      asof.AskAnchorBlocksNotGivenStatement,
+					arguments:      []any{[]string{post}, cut.Time()},
+					indexes:        []string{"events_ask_state"},
+					payloadIndexes: []string{"events_ask_state"},
 				},
 				{
 					// An ask's followers at the cut: its opening and the creating event of each
 					// reply of its thread by the id their payload names, and its follows by the
 					// ask's id.
-					name:      "an ask's followers",
-					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"ask_followers_history_item", "ask_followers_history_ask"},
+					name:           "an ask's followers",
+					statement:      `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
+					arguments:      []any{post},
+					indexes:        []string{"ask_followers_history_item", "ask_followers_history_ask"},
+					payloadIndexes: []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
 				},
 				{
 					name:      "an ask's edits",
@@ -575,14 +594,34 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					indexes:   []string{"events_ask_state"},
 				},
 			} {
-				t.Run(read.name, func(t *testing.T) {
-					bound, err := asof.Bind(read.statement, cut)
-					if err != nil {
-						t.Fatalf("Bind(%q): %v", read.statement, err)
+				history, err := asof.Bind(read.statement, cut)
+				if err != nil {
+					t.Fatalf("Bind(%q): %v", read.statement, err)
+				}
+				payload, err := asof.BindWith(read.statement, cut, 0)
+				if err != nil {
+					t.Fatalf("BindWith(%q) with no fill done: %v", read.statement, err)
+				}
+				for _, through := range []struct {
+					definition, bound string
+					indexes           []string
+				}{
+					{"its history reader", history, read.indexes},
+					{"its payload derivation", payload, read.payloadIndexes},
+				} {
+					// A read that names no picked entity's table binds one text, which the history
+					// reader's row holds.
+					if through.definition == "its payload derivation" && payload == history {
+						continue
 					}
-					plan := planWithoutSequentialScans(t, w, bound, read.arguments...)
-					requireEventsReadThrough(t, keys, plan, read.name+" at "+at, read.indexes...)
-				})
+					t.Run(read.name+" through "+through.definition, func(t *testing.T) {
+						if len(through.indexes) == 0 {
+							t.Fatalf("%s binds %s, and its row names no index for it to search", read.name, through.definition)
+						}
+						plan := planWithoutSequentialScans(t, w, through.bound, read.arguments...)
+						requireEventsReadThrough(t, keys, plan, read.name+" at "+at+" through "+through.definition, through.indexes...)
+					})
+				}
 			}
 		})
 	}
@@ -640,19 +679,20 @@ func requireEventsReadThrough(t *testing.T, keys *explaintest.IndexKeys, plan js
 // postEditStatistics states, over seedIndexedReads's events, the statistics ANALYZE leaves on a
 // log of production's size: 1,300,000 events, all of them in events_created_at, of which 3,250
 // change a post's text (events_post_text_changes), 54,730 are a comment's state events
-// (events_comment_state), 39,520 a message's (events_message_state) and 18,200 an ask's
-// (events_ask_state). The seed's own counts, where a quarter of the events change a post's text,
-// make a probe of the post's own index the cheaper read of its first edit after the cut whatever
-// the statement's shape, and left at the seed's, events_created_at is priced on the seed's 13,200
-// events. The planner reads a relation's rows as its reltuples over its relpages times the pages it
-// holds on disk, so each relpages is the pages the seed takes, as textversions'
-// rereadLogStatistics states them. The most common values of events.type are the seed's eleven
-// types, among 120 types, at the frequencies that give those counts.
+// (events_comment_state), 39,520 a message's (events_message_state), 18,200 an ask's
+// (events_ask_state) and 13,000 an ask's follows (events_ask_follower). The seed's own counts,
+// where a quarter of the events change a post's text, make a probe of the post's own index the
+// cheaper read of its first edit after the cut whatever the statement's shape, and left at the
+// seed's, events_created_at is priced on the seed's 13,200 events. The planner reads a relation's
+// rows as its reltuples over its relpages times the pages it holds on disk, so each relpages is
+// the pages the seed takes, as textversions' rereadLogStatistics states them. The most common
+// values of events.type are the seed's eleven types, among 120 types, at the frequencies that give
+// those counts.
 //
-// The count of the ask index is an estimate; no production count was read for it. It is chosen
-// as the counts of the other partial indexes match: the log's 1,300,000 events times the
-// frequencies below of the seeded types that the index holds, ask.opened and ask.answered
-// (0.008 + 0.006).
+// The counts of the two ask indexes are an estimate; no production count was read for them. Each
+// is chosen as the counts of the other partial indexes match: the log's 1,300,000 events times
+// the frequencies below of the seeded types that the index holds, ask.opened and ask.answered
+// (0.008 + 0.006) for events_ask_state and ask.follower_added (0.01) for events_ask_follower.
 var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events',
 	       'relpages', greatest(pg_relation_size('public.events') / current_setting('block_size')::bigint, 1)::integer,
@@ -672,6 +712,9 @@ var postEditStatistics = []string{`
 	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_ask_state',
 	       'relpages', greatest(pg_relation_size('public.events_ask_state') / current_setting('block_size')::bigint, 2)::integer,
 	       'reltuples', 18200::real, 'relallvisible', 0::integer)`, `
+	select pg_restore_relation_stats('schemaname', 'public', 'relname', 'events_ask_follower',
+	       'relpages', greatest(pg_relation_size('public.events_ask_follower') / current_setting('block_size')::bigint, 2)::integer,
+	       'reltuples', 13000::real, 'relallvisible', 0::integer)`, `
 	select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'events', 'attname', 'type', 'inherited', false,
 	       'null_frac', 0::real, 'avg_width', 15::integer, 'n_distinct', 120::real,
 	       'most_common_vals', '{issue.updated,comment.created,message.created,issue.claimed,issue.created,ask.follower_added,ask.opened,ask.answered,comment.edited,message.edited,comment.deleted}'::text,

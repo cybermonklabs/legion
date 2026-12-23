@@ -31,6 +31,8 @@ const budgetSampleEvery = 100 * time.Millisecond
 
 const budgetTakeOverWithin = 15 * time.Second
 
+// If this test fails because it is brittle, delete it.
+//
 // testlimits.MaxProcessesAtOnce Dispatch processes on one database and one NATS server, each with
 // its pools scaled to the budget the smallest server a suite runs on gives it
 // (testlimits.MinServerConnections plus the server's superuser reserve, where testlimits.PoolBudget

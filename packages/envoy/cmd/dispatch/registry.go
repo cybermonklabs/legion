@@ -31,7 +31,7 @@ const deregisterTimeout = 5 * time.Second
 // whichever read comes first dials, and at boot that read is this one, under the thirty seconds
 // below. Without the probe the cold read is the first /healthz a prober makes instead, which pays
 // the dial inside those two seconds and answers 503 whenever the dial outlasts them, as a loaded
-// database's can (dispatch://INFRA-985).
+// database's can.
 // TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm dials three seconds late,
 // reads that first /healthz once, and requires 200 with db true.
 //

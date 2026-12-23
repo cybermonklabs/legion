@@ -130,7 +130,7 @@ func issueActivityAt(aggregate, cut string) string {
 //     close: a close's issue.closed carries the stamp that the row keeps, which the close takes
 //     after its asks' document writes (clock_timestamp(), api/issue_patch.go), and a later write
 //     of the issue, a reopen included, appends a payload of its own and changes no earlier one.
-//     A close written before INFRA-4620 holds the first stamp, the start of its transaction.
+//     A close written by an earlier release holds the first stamp, the start of its transaction.
 //     That is earlier than the row's stamp by at most the length of the close's own transaction.
 //     Every read at a cut has that error already, since an event's created_at is the start of its
 //     transaction (a write that commits after the cut can read as made before it), so closed_at

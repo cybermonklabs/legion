@@ -249,9 +249,9 @@ func waitForSent(t *testing.T, database *store.Store, process *dispatchProcess, 
 
 // A process killed with mention sends in flight - SIGKILL, an out-of-memory kill, a lost node -
 // leaves their attempts pending, each with its delivery intent pending under the claim its write
-// wrote, and the comment behind them the same (dispatch://INFRA-7343). A kill releases no
-// publisher hold, so the next process on the database waits for the killed one's hold to lapse,
-// which it reports within six seconds of that process's last renewal (publisherHoldOptions in
+// wrote, and the comment behind them the same. A kill releases no publisher hold, so the next
+// process on the database waits for the killed one's hold to lapse, which it reports within six
+// seconds of that process's last renewal (publisherHoldOptions in
 // internal/dispatch/outbox), and its relay then takes every pending intent: an attempt carrying
 // the claim its own intent carries is the relay's to take back (intentClaimHeldHere in
 // internal/dispatch/api), so nothing here waits a claim lease out or needs a delivery sweep.
