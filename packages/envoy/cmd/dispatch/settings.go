@@ -80,6 +80,10 @@ var settings = sync.OnceValue(func() []setting {
 	return orderedSettings(settingGroups)
 })
 
+func (s removedSetting) isSet(env settingValues) bool { return env.get(s.Name) != "" }
+
+type removedSetting struct{ Name, Replacement string }
+
 // orderedSettings is the groups' rows, the groups sorted by Order, which declareSettingGroup keeps
 // distinct, and each group's rows in their written order.
 func orderedSettings(groups []settingGroup) []setting {
@@ -101,7 +105,7 @@ func orderedSettings(groups []settingGroup) []setting {
 // a setting: a deployment that still sets one carries configuration the server would silently
 // ignore, so resolveBootConfig refuses to start naming it. readSettings reads them with the rows,
 // so that refusal too reads the environment through the table.
-var removedSettings = []struct{ Name, Replacement string }{
+var removedSettings = []removedSetting{
 	{"DISPATCH_ALLOWED_LOGINS", "people sign in; DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN names who may"},
 	{"DISPATCH_APP_CLIENT_SECRET", "nobody signs in through the GitHub App; its JWT needs only DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64"},
 	{"COHERE_API_KEY", "meaning search (LEGION-549) calls Cohere Embed v4 through AWS Bedrock (the AWS SDK's default credential chain) or Azure AI Foundry (the DISPATCH_AZURE_EMBED_* settings and the shared Azure sign-in), chosen by DISPATCH_EMBEDDER, never with a Cohere API key"},
@@ -110,7 +114,7 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_ASSET_STORE_BUCKET", "every server process now keeps its build's dashboard assets in Dispatch's database"},
 	{"DISPATCH_REPO_PROJECTS", "a project's default repository: `PUT /api/v1/projects/{key}/default-repository`, or Settings → Projects"},
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
-	{"DISPATCH_LEGION_STATUS_SCOPE", "Dispatch no longer refuses a status write of a Legion issue for its credential's scope; the scope legion-status still proves a daemon's own token for its step records, plans and role-holder publications"},
+	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
 
 // retiredSettings are no longer read, but an older deployment may still set them when a
@@ -118,7 +122,20 @@ var removedSettings = []struct{ Name, Replacement string }{
 // independently.
 var retiredSettings = []struct{ Name, Replacement string }{
 	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
+	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_DEPLOYMENT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_SCOPE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
 }
+
+// commandBarModelReplacesTheAnswerer is why the answerer's settings are retired.
+const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the
 // broker (BROKER_UI_TOKEN removed with it) now identifies Dispatch by Dispatch's own projected
@@ -129,7 +146,7 @@ const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected 
 // resolveBootConfig runs it before it reads anything else.
 func refuseRemovedSettings(env settingValues) error {
 	for _, removed := range removedSettings {
-		if env.get(removed.Name) != "" {
+		if removed.isSet(env) {
 			return fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)
 		}
 	}
@@ -181,8 +198,7 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	return values
 }
 
-// processSettings reads the table from the process environment. It is the one place Dispatch's own
-// code reads its environment.
+// processSettings reads the values of the rows in the settings table.
 func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
@@ -208,16 +224,17 @@ func (values settingValues) get(name string) string {
 // ahead of name's own trimmed value. A set but unreadable or blank file is an error naming both
 // variables and why (fileerr.Class), never the path, which can be a credential pasted where it
 // goes, and never a silent fallback to the bare variable.
-func fileSetting(env settingValues, name string) (string, error) {
+func fileSetting(env settingValues, name string) (string, *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
+			class := fileerr.Class(err)
+			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
 		value := strings.TrimSpace(string(data))
 		if value == "" {
-			return "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
+			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
 		return value, nil
 	}
@@ -298,6 +315,17 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 	return caps, nil
 }
 
+// mergeWindowQueueCapsWithoutRepos is DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot judges it while
+// DISPATCH_MERGE_WINDOW_REPOS is refused, so no list holds a repository to check an entry against
+// (mergewindow.CheckQueueCaps): an entry refused whatever the list refuses the start, naming the
+// setting.
+func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return nil
+}
+
 // mergeBotModes is DISPATCH_MERGE_BOT_MODES as the boot takes it, each repository one of repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergebot.ParseModes): unset, every
 // repository's bot is off, and a refused entry refuses the start, naming the setting.
@@ -309,6 +337,15 @@ func mergeBotModes(env settingValues, repos []string) (mergebot.Modes, error) {
 	return modes, nil
 }
 
+// mergeBotModesWithoutRepos checks the mode entries without membership while the repository
+// list is refused, as mergeWindowQueueCapsWithoutRepos does for caps.
+func mergeBotModesWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckModes(env.get("DISPATCH_MERGE_BOT_MODES")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_MODES: %w", err)
+	}
+	return nil
+}
+
 // mergeBotGroupSizes requires a fixed N for each repository whose bot records.
 func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes) (mergebot.GroupSizes, error) {
 	sizes, err := mergebot.ParseGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES"), repos, modes)
@@ -316,6 +353,15 @@ func mergeBotGroupSizes(env settingValues, repos []string, modes mergebot.Modes)
 		return nil, fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
 	}
 	return sizes, nil
+}
+
+// mergeBotGroupSizesWithoutRepos checks explicit sizes while the repository list is refused.
+// No accepted modes name print repositories whose missing sizes could be judged.
+func mergeBotGroupSizesWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckGroupSizes(env.get("DISPATCH_MERGE_BOT_GROUP_SIZES")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_GROUP_SIZES: %w", err)
+	}
+	return nil
 }
 
 // mergeBotStacks is DISPATCH_MERGE_BOT_STACKS as the boot takes it, each repository one of repos,
@@ -329,6 +375,15 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 	return stacks, nil
 }
 
+// mergeBotStacksWithoutRepos checks the stack entries without membership while the repository
+// list is refused, as mergeBotModesWithoutRepos does for modes.
+func mergeBotStacksWithoutRepos(env settingValues) error {
+	if err := mergebot.CheckStacks(env.get("DISPATCH_MERGE_BOT_STACKS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_BOT_STACKS: %w", err)
+	}
+	return nil
+}
+
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
@@ -340,6 +395,18 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return check, nil
+}
+
+// mergeWindowApprovalCheckWithoutRepos is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot judges them while DISPATCH_MERGE_WINDOW_REPOS
+// is refused, so no list says whether the window serves a repository
+// (mergewindow.CheckApprovalCheck): a pair refused whatever the list refuses the start, naming the
+// settings.
+func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return nil
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
@@ -404,12 +471,14 @@ func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entr
 var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
 
 // cancelApp is the merge-group cancel's own App as the boot takes it from the DISPATCH_CANCEL_APP_*
-// settings: nil where none is set, and a refusal naming the settings left unset where some are
-// set and others not, or where cancels names an entry and none is set. The key is read as
-// DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value, and
-// the ID must be a positive decimal number: it names the scope the shared rate limits hold the
-// App's own calls under (githubapp.AppIDScope).
-func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig, error) {
+// settings: nil where none is set, and nil beside each refusal it files in problems. A list that
+// names an entry beside none of them is refused under DISPATCH_MERGE_GROUP_CANCELS, and a partial
+// set under each setting left unset. The ID must be a positive decimal number: it names the scope
+// the shared rate limits hold the App's own calls under (githubapp.AppIDScope). The key is read as
+// DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value. The
+// ID and the key are each judged whenever set, in a partial set as well, so config check names
+// every one that is wrong; a partial set's refusal comes first, so the boot names it.
+func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
 	var unset []string
 	for _, name := range cancelAppSettings {
 		if strings.TrimSpace(env.get(name)) == "" {
@@ -418,22 +487,34 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig,
 	}
 	switch {
 	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
-		return nil, nil
+		return nil
 	case len(unset) == len(cancelAppSettings):
-		return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", "))
+		problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
+		return nil
 	case len(unset) > 0:
-		return nil, fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		for _, name := range unset {
+			problems.invalid(name, err)
+		}
 	}
-	raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+	var id int64
+	var idErr error
+	if raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID")); raw != "" {
+		if id, idErr = strconv.ParseInt(raw, 10, 64); idErr != nil || id <= 0 {
+			idErr = fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+		}
+		problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
 	}
-	pem, err := auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", env.get("DISPATCH_CANCEL_APP_PEM_B64"))
-	if err != nil {
-		return nil, err
+	var pem string
+	var pemErr error
+	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
+		problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
 	}
-	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}, nil
+	if len(unset) > 0 || idErr != nil || pemErr != nil {
+		return nil
+	}
+	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
 }
 
 // httpURLSetting checks the shape of an absolute HTTP(S) URL with no credential.
@@ -446,4 +527,19 @@ func httpURLSetting(setting, what, raw string) (string, error) {
 		return "", fmt.Errorf("%s=%q (expected an absolute http(s) URL)", setting, redact.URL(raw))
 	}
 	return strings.TrimSuffix(raw, "/"), nil
+}
+
+// processEnvironNames reads variable names only, so config check can report names outside the table.
+func processEnvironNames() []string {
+	names := os.Environ()
+	for i, entry := range names {
+		name, _, _ := strings.Cut(entry, "=")
+		names[i] = name
+	}
+	return names
+}
+
+type settingFileError struct {
+	name, class string
+	error
 }

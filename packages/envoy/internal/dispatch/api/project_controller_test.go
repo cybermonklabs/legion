@@ -62,9 +62,102 @@ func (rig *controllerAPIRig) publishRevision(t *testing.T, project string, sessi
 }
 
 type controllerAPIRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
+}
+
+func TestProjectControllerStatusBindingFollowsThePublicationRevision(t *testing.T) {
+	t.Parallel()
+	const project, session, other = brokerTestProject, brokerTestSession, "other-controller-session"
+	rig := newControllerAPIRig(t, testServerOptions{parentStatusRuleProjects: []string{project}})
+	rig.saySession("controller", project, session)
+	rig.saySession("other", project, other)
+	parent := rig.issue(t, project, "Maintain the compiler", nil)
+	child := rig.issue(t, project, "Update the parser", map[string]any{"parent": parent.Key})
+	childPath := "/api/v1/issues/" + child.Key
+	closeChild := func(t *testing.T) {
+		t.Helper()
+		requireTaken(t, "close child", rig.asPerson(t, http.MethodPatch, childPath, map[string]any{"status": "done"}), http.StatusOK)
+	}
+	closeChild(t)
+	publish := func(t *testing.T, token string, body map[string]any, status int, code string) {
+		t.Helper()
+		reply := rig.send(t, token, http.MethodPut, controllerAPIPath(project), body)
+		if status == http.StatusOK {
+			requireTaken(t, "publish controller", reply, status)
+		} else {
+			requireRefused(t, reply, status, code)
+		}
+	}
+	reopen := func(t *testing.T, token string, allowed bool) {
+		t.Helper()
+		reply := rig.send(t, token, http.MethodPatch, childPath, map[string]any{"status": "todo"})
+		if allowed {
+			requireTaken(t, "reopen child", reply, http.StatusOK)
+			closeChild(t)
+		} else {
+			requireRefused(t, reply, http.StatusForbidden, apicode.StatusWriteNotPermitted.V1Name())
+		}
+	}
+	p0 := func(t *testing.T, allowed bool) {
+		t.Helper()
+		path := "/api/v1/issues/" + parent.Key
+		reply := rig.send(t, "controller", http.MethodPatch, path, map[string]any{"priority": 0})
+		if allowed {
+			requireTaken(t, "set P0", reply, http.StatusOK)
+			requireTaken(t, "clear P0 for the next check", rig.asPerson(t, http.MethodPatch, path, map[string]any{"priority": nil}), http.StatusOK)
+		} else {
+			requireRefused(t, reply, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+		}
+	}
+	daemon := "daemon-" + project
+	statusOnly := map[string]any{"session": nil, "status_session": session, "revision": 1}
+	publish(t, "controller", statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+	publish(t, "daemon-"+otherControllerProject, statusOnly, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
+	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 0}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	publish(t, daemon, map[string]any{"session": session, "status_session": other, "revision": 1}, http.StatusBadRequest, apicode.InvalidProject.V1Name())
+	reopen(t, "controller", false)
+
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	if got := rig.readController(t, project); got.Session != nil || deref(got.StatusSession) != session || got.Revision == nil || *got.Revision != 1 {
+		t.Fatalf("status-only publication read back as %+v, want %s without P0 at revision 1", got, session)
+	}
+	reopen(t, "controller", true)
+	reopen(t, "other", false)
+	p0(t, false)
+	publish(t, daemon, map[string]any{"session": nil, "status_session": other, "revision": 1}, http.StatusOK, "")
+	reopen(t, "controller", true)
+	reopen(t, "other", false)
+
+	legacy := map[string]any{"session": session, "revision": 2}
+	publish(t, daemon, legacy, http.StatusOK, "")
+	reopen(t, "controller", true)
+	p0(t, true)
+	requireTaken(t, "clear both bindings", rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil}), http.StatusOK)
+	reopen(t, "controller", false)
+	p0(t, false)
+
+	publish(t, daemon, map[string]any{"session": nil, "status_session": session, "revision": 2}, http.StatusOK, "")
+	reopen(t, "controller", false)
+	p0(t, false)
+	publish(t, daemon, legacy, http.StatusOK, "")
+	reopen(t, "controller", true)
+	p0(t, true)
+
+	statusOnly["revision"] = 3
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	requireTaken(t, "clear the status-only binding", rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil}), http.StatusOK)
+	reopen(t, "controller", false)
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	reopen(t, "controller", true)
+	p0(t, false)
+
+	publish(t, daemon, map[string]any{"session": nil, "status_session": nil, "revision": 4}, http.StatusOK, "")
+	publish(t, daemon, statusOnly, http.StatusOK, "")
+	reopen(t, "controller", false)
+	p0(t, false)
 }
 
 type controllerAPIPayload struct {

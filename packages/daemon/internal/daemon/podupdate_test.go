@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -286,7 +287,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, claims...)
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1223,8 +1224,9 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the sweep wrote %d architect notices, want none: the controller alone is told of a held round", len(rows))
 	}
 	reason := notices[0].Reason
+	implementer, reviewer := holdName(t, claim.RoleImplementer), holdName(t, claim.RoleReviewer)
 	for _, want := range []string{
-		"The controller suspended implementer (suspended), reviewer (suspended). The controller can resume them.",
+		"The controller suspended " + implementer + " (suspended), " + reviewer + " (suspended). The controller can resume them.",
 		"The daemon does not replace the pod until a resume lifts each of these suspensions.",
 	} {
 		if !strings.Contains(reason, want) {
@@ -1242,7 +1244,7 @@ func TestPodUpdateNamesTheControllersHoldsInTheNotice(t *testing.T) {
 		t.Fatalf("the walk logged no line of the hold, want one naming each hold")
 	}
 	held, _ := lines[0]["held"].([]any)
-	if want := []any{"the controller's suspension holds implementer", "the controller's suspension holds reviewer"}; !slices.Equal(held, want) {
+	if want := []any{"the controller's suspension holds " + implementer, "the controller's suspension holds " + reviewer}; !slices.Equal(held, want) {
 		t.Errorf("the walk's line names the holds %v, want %v", held, want)
 	}
 }
@@ -1566,7 +1568,7 @@ func implementerLostWith(reasons, disk, pushed string) string {
 		"The reasons were: " + reasons + ". " +
 		"The pod went before the round was over.\n\n" +
 		"These roles did not answer the update round before the pod went: " +
-		"implementer (ready). " + disk +
+		"implementer legion-legion-legion-484-implementer (ready). " + disk +
 		"\n\nThe daemon starts each role again, in the same session, on a new pod. " + pushed
 }
 
@@ -1631,7 +1633,7 @@ func (r *podUpdateRig) settle(role claim.Role) {
 	if !ok {
 		r.t.Fatalf("%s is not supervised", role)
 	}
-	m.Wait()
+	testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 }
 
 // podGone scripts the runtime to answer that the pod the claims of the issue record is not there
@@ -2058,7 +2060,7 @@ func TestPodUpdateResumesAnOpenRoundAfterARestart(t *testing.T) {
 func (r *podUpdateRig) restart() *podUpdateRig {
 	r.t.Helper()
 	r.sup.stop()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store again: %v", err)
 	}
@@ -2352,11 +2354,7 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 
 	rig.s.refreshStalePlugins(context.Background(), claims, "sweep")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
-		m, ok := rig.sup.Machine(rig.tokens[role])
-		if !ok {
-			t.Fatalf("%s is not supervised", role)
-		}
-		m.Wait()
+		rig.settle(role)
 	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -2827,7 +2825,7 @@ func TestStalePluginLeavesAClaudeWorkerBelowTheContractToItsRound(t *testing.T) 
 	if !ok {
 		t.Fatal("the Claude Code worker is not supervised")
 	}
-	m.Wait()
+	testwait.Returns(t, "the implementer's machine's decisions in flight to end", m.Wait)
 
 	if c := rig.claimOf(claim.RoleImplementer); c.State != supervise.StateReady {
 		t.Fatalf("the Claude Code worker is %s outside every round, want it left running for the round over its pod", c.State)
@@ -3045,7 +3043,7 @@ func (r *podUpdateRig) settleAll() {
 		if !ok {
 			continue
 		}
-		m.Wait()
+		testwait.Returns(r.t, "the "+string(role)+"'s machine's decisions in flight to end", m.Wait)
 		testwait.Eventually(r.t, string(role)+" to be deciding nothing", func() bool { return m.Deciding() == nil })
 	}
 }
@@ -3088,12 +3086,19 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 		<-held
 	})
 	decided := make(chan error, 1)
-	release = sync.OnceFunc(func() {
+	// A flag on the test goroutine, not sync.OnceFunc: the wait below fails the test with
+	// t.FailNow where the decision never ends, which a OnceFunc turns into a panic of the binary.
+	released := false
+	release = func() {
+		if released {
+			return
+		}
+		released = true
 		close(held)
-		if err := <-decided; err != nil {
+		if err := testwait.Receive(t, who+"'s held decision to end", decided); err != nil {
 			t.Errorf("%s's held decision ended with %v, want nil: the probe found the process alive", who, err)
 		}
-	})
+	}
 	t.Cleanup(release)
 	// The decision runs beside the test, so it takes a hold mark of its own
 	// (pg.Worker): the mark is one flag per context, and a connection the decision

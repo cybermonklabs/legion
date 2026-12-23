@@ -87,7 +87,7 @@ func runRemovingTheStandins(m *testing.M) int {
 			}
 		}
 	}()
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // requireTmux is the tmux of this host, which a real-tmux test runs and a runtime of one is told
@@ -504,6 +504,10 @@ func (c *stubConn) Sequence() uint64 { return c.seq }
 
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
+}
+
+func (c *stubConn) ReadUnpushed(context.Context, runtime.UnpushedRead, time.Duration) (runtime.UnpushedWork, error) {
+	return runtime.UnpushedWork{}, errors.New("the stream stub reads no workspace")
 }
 
 func (c *stubConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {
