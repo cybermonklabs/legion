@@ -2175,6 +2175,167 @@ theorem releaseCanOpenBeforeActualBackoffIsDue (merge : OpaqueMerge.State) :
 
 #print axioms releaseCanOpenBeforeActualBackoffIsDue
 
+private def backoffOffline (merge : OpaqueMerge.State) : OfflineWindow where
+  state := disconnected (backoffReleased merge) (grantCursor merge)
+  cursor := { grantCursor merge with connected := false }
+  tracks := rfl
+  down := rfl
+  unattached := rfl
+  configured := rfl
+  quiet := rfl
+  live := by decide
+  active := rfl
+  epoch := rfl
+  others := fun _ _ => rfl
+
+private def backoffWindows (merge : OpaqueMerge.State) : Nat → OfflineWindow
+  | 0 => backoffOffline merge
+  | n+1 => nextOffline (backoffWindows merge n)
+
+private def backoffTail (merge : OpaqueMerge.State) : Runner Original where
+  state n := phaseState (backoffWindows merge (n / 5)) (n % 5)
+  owner n := phaseOwner (n % 5)
+  event n := phaseEvent (backoffWindows merge (n / 5)) (n % 5)
+  sender _ := grantRead
+  senderEvent _ := none
+  valid n := by
+    simp only [Nat.not_lt_zero, ite_false]
+    change ComposedStep Original (phaseState (backoffWindows merge (n / 5)) (n % 5)) grantRead
+      (phaseOwner (n % 5)) (phaseEvent (backoffWindows merge (n / 5)) (n % 5)) none
+      (phaseState (backoffWindows merge ((n+1) / 5)) ((n+1) % 5)) grantRead
+    have step := phaseValid (backoffWindows merge (n / 5)) (n % 5) (Nat.mod_lt _ (by decide))
+    dsimp only at step
+    by_cases boundary : n % 5 + 1 = 5
+    · have div : (n+1) / 5 = n / 5 + 1 := by omega
+      have rem : (n+1) % 5 = 0 := by omega
+      rw [div, rem]
+      exact ⟨by simpa [boundary, phaseState, backoffWindows] using step.1, rfl, step.2.2⟩
+    · have div : (n+1) / 5 = n / 5 := by omega
+      have rem : (n+1) % 5 = n % 5 + 1 := by omega
+      rw [div, rem]
+      exact ⟨by simpa [boundary] using step.1, rfl, step.2.2⟩
+
+private def backoffPrefixState (merge : OpaqueMerge.State) (n : Nat) : RuleRunner.State :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => prefixState merge n
+  | 8 => tracked (grantLaunchState merge 4) (grantCursor merge)
+  | 9 => pendingBeforePause merge
+  | 10 => backoffSent merge
+  | 11 => backoffPaused merge
+  | 12 => backoffTicked merge
+  | 13 => backoffFailed merge
+  | 14 => backoffEndInput merge
+  | 15 => backoffReleased merge
+  | _ => (backoffOffline merge).state
+
+private def backoffPrefixEvent (n : Nat) : RuleRunner.Event :=
+  match n with
+  | 0 | 1 | 2 | 3 | 4 | 5 | 6 => prefixEvent n
+  | 7 => .gap (.reconnect 3)
+  | 8 => .gap (.fleet (.start root 3))
+  | 9 => .gap (.fleet (.send 3))
+  | 10 => .gap (.fleet (.beginRelease 1))
+  | 11 => .gap (.fleet .tick)
+  | 12 => .gap (.fleet (.timeout 3))
+  | 13 => .releaseEndInput 1
+  | 14 => .gap (.fleet (.finishRelease 1))
+  | _ => .gap .disconnect
+
+private theorem backoffCatchUp (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (atGrant merge) .daemon (.gap (.reconnect 3))
+      (tracked (grantLaunchState merge 4) (grantCursor merge)) :=
+  .gap (atGrant merge) rfl (.reconnect _ (Or.inr (show 1 < 3 by decide)))
+    (RuleRunner.State.keepsModeAtOfKeepsMode (by intro _ impossible; cases impossible)) trivial trivial trivial
+
+private theorem backoffAuthor (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (tracked (grantLaunchState merge 4) (grantCursor merge)) .daemon
+      (.gap (.fleet (.start root 3))) (pendingBeforePause merge) := by
+  have readCurrent : ((grantCursor merge).withFleet (atGrant merge).fleet).actGuard (.start root 3) := by
+    refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+    rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+    have same : 0 = epoch :=
+      congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+    subst epoch
+    exact (Nat.not_lt_zero _) past
+  exact addTracking (grantLaunchStep merge 4 (by decide)) (grantCursor merge) rfl
+    readCurrent rfl (by intro _ observed; cases observed)
+
+private def backoffPrefix (merge : OpaqueMerge.State) : FairContinuation.Prefix Original 16 where
+  state := backoffPrefixState merge
+  sender := prefixSender
+  owner n := (alternatingPrefix merge).owner n
+  event := backoffPrefixEvent
+  senderEvent := prefixSenderEvent
+  valid n within := by
+    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+    · exact (alternatingPrefix merge).valid 0 (by decide)
+    · exact (alternatingPrefix merge).valid 1 (by decide)
+    · exact (alternatingPrefix merge).valid 2 (by decide)
+    · exact (alternatingPrefix merge).valid 3 (by decide)
+    · exact (alternatingPrefix merge).valid 4 (by decide)
+    · exact (alternatingPrefix merge).valid 5 (by decide)
+    · exact (alternatingPrefix merge).valid 6 (by decide)
+    · exact ⟨backoffCatchUp merge, rfl, quietAllows rfl⟩
+    · exact ⟨backoffAuthor merge, rfl, quietAllows rfl⟩
+    · exact ⟨backoffSendEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨backoffPauseEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨tickEdge rfl rfl rfl rfl rfl, rfl, quietAllows rfl⟩
+    · exact ⟨backoffTimeoutEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨.releaseEndInput _ _, rfl, quietAllows rfl⟩
+    · exact ⟨backoffFinishEdge merge, rfl, quietAllows rfl⟩
+    · exact ⟨disconnectEdge rfl rfl rfl, rfl, quietAllows rfl⟩
+    · omega
+
+def delayedBackoffAlternation (merge : OpaqueMerge.State) : Runner Original :=
+  (backoffPrefix merge).join (backoffTail merge) rfl rfl rfl
+
+private theorem backoffTailFleet (merge : OpaqueMerge.State) (n : Nat) :
+    fleet ((backoffTail merge).state n) = fleet (backoffReleased merge) := by
+  have window (k : Nat) : fleet (backoffWindows merge k).state = fleet (backoffReleased merge) := by
+    induction k with
+    | zero => rfl
+    | succ k ih => exact ih
+  exact (phaseKeepsFleet (backoffWindows merge (n/5)) (n%5)).trans (window _)
+
+/-- This real run is already in backoff when release reopens. Its suffix
+preserves the issue and release while reconnect and recovery never overlap.
+Service fairness is checked separately from these transition facts. -/
+theorem delayedBackoffAlternationCore (merge : OpaqueMerge.State) :
+    let r := delayedBackoffAlternation merge
+    Seen r 14 (.finishRelease 1) ∧
+    (fleet (r.state 15)).release = .ready 1 ∧ ArchitectOwed (r.state 15) root ∧
+    (timed (r.state 15)).now < ((fleet (r.state 15)).engine.retries root |>.getD {}).nextAt ∧
+    (∀ n ≥ 16, ¬ jointlyUp (r.state n) ∧
+      (fleet (r.state n)).release = .ready 1 ∧ (world (r.state n)) = world (r.state 15)) := by
+  let r := delayedBackoffAlternation merge
+  refine ⟨rfl, rfl, ?_, by change 1 < 2; decide, ?_⟩
+  · let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+    change ArchitectOwed (backoffReleased merge) root
+    refine ⟨?_, ?_, ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩
+    · refine ⟨row, ⟨3, root, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl,
+        ?_, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+      rintro ⟨_, _, missing, _⟩
+      cases missing
+    · rintro ⟨id, attempt, stored, _, _, phase⟩
+      change put (put (fun _ : SessionId => (none : Option Attempt)) 3 (some ⟨root, .architect, .pending⟩))
+        3 (some ⟨root, .architect, .ended⟩) id = some attempt at stored
+      by_cases same : id = 3
+      · subst id
+        have exactAttempt : (⟨root, .architect, .ended⟩ : Attempt) = attempt := Option.some.inj (by simpa [put] using stored)
+        subst attempt
+        rcases phase with running | pending <;> contradiction
+      · simp [put, same] at stored
+  · intro n later
+    obtain ⟨k, rfl⟩ : ∃ k, n = 16+k := ⟨n-16, by omega⟩
+    have cut : r.state (16+k) = (backoffTail merge).state k :=
+      (backoffPrefix merge).joinStateAtTail (backoffTail merge) rfl rfl rfl k
+    rw [cut]
+    have same := backoffTailFleet merge k
+    exact ⟨phaseNoOverlap _ _, (congrArg Fleet.State.release same).trans rfl,
+      (congrArg (fun f : Fleet.State => f.engine.world) same).trans rfl⟩
+
+#print axioms delayedBackoffAlternationCore
+
 #print axioms alternatingRecoveryService
 #print axioms alternatingRecoveryRefutesJointAvailability
 #print axioms alternatingCausalInputs
