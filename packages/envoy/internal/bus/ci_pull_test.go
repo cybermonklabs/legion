@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,10 +28,14 @@ const ciPullTestSubject = "notifications.github.octo-org.octo-repo.ci.check_run.
 // ciPullClient is a client on the test's own server that made the notification stream as the
 // listener makes it (ConnectOwningStream), at one copy, and, when withDurable, ciPullTestDurable on
 // it: explicit acknowledgement, an ack wait of a minute, so no row reads a redelivery it did not ask
-// for.
+// for. Its JetStream requests and its start's hang guard wait until the test's give-up (answered),
+// and so does each stored publish, whose acknowledgement clock moves only then (movedAtTheGiveUp):
+// the bus's ten-second request wait, its 36 s start guard and publishBound's five seconds on the
+// wall clock are margins a loaded runner can pass.
 func ciPullClient(t *testing.T, withDurable bool) *Client {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour),
+		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -65,6 +70,32 @@ func publishCIRuns(t *testing.T, client *Client, n int) []uint64 {
 	}
 	return seqs
 }
+
+// pullEnds is the status of each pull of client's that the server ends with one (a message with a
+// Status header and no body on an inbox of client's), read on a connection of its own to the test's
+// server (testnats.URL, client's), subscribed to every inbox of client's: FetchCI returns none for
+// such a status, and none at its own margin past the pull's expiry too. The subscription's interest
+// also keeps a pull at the server after FetchCI has left it, until the server ends it.
+func pullEnds(t *testing.T, client *Client) *testwait.Stream[string] {
+	t.Helper()
+	conn := testnats.Connect(t, testnats.URL(t))
+	ends := new(testwait.Stream[string])
+	inboxes := client.replyInboxPrefix() + ">"
+	if _, err := conn.Subscribe(inboxes, func(msg *nats.Msg) {
+		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
+			ends.Add(status)
+		}
+	}); err != nil {
+		t.Fatalf("subscribe %s: %v", inboxes, err)
+	}
+	if err := conn.FlushWithContext(rowWait(t)); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", inboxes, err)
+	}
+	return ends
+}
+
+// anyEnd matches every status pullEnds reads.
+func anyEnd(string) bool { return true }
 
 // A durable the server does not hold reads as absent, with no error, on a stream that is there; a
 // stream the server does not hold reads as absent too, and says so.
@@ -112,7 +143,9 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 		t.Fatalf("the durable's created time and configuration = %d, %+v; want %d (microseconds) and the filter %s with a minute's ack wait",
 			state.Created, state.Config, info.Created.UnixMicro(), ciPullTestFilter)
 	}
-	first, err := client.FetchCI(rowWait(t), ciPullTestDurable, 2, 5*time.Second)
+	// The durable holds the three, so the server fills the batch of two at once; the pull's expiry
+	// is the give-up, so no expiry of its own ends it with fewer.
+	first, err := client.FetchCI(rowWait(t), ciPullTestDurable, 2, testwait.UntilGiveUp(t))
 	if err != nil || len(first) != 2 {
 		t.Fatalf("a pull of 2 = %d messages, %v; want 2", len(first), err)
 	}
@@ -132,15 +165,15 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if err := first[1].Nak(); err != nil {
 		t.Fatalf("nak: %v", err)
 	}
-	// The server may deliver the third before the redelivery of the second, and in pulls of their own.
+	// The server may deliver the third before the redelivery of the second, and in pulls of their
+	// own. Each pull ends once the server has delivered what the durable holds, and waits for its
+	// first message until the give-up.
 	delivered := map[uint64]uint64{}
-	for range 5 {
-		if len(delivered) == 2 {
-			break
-		}
-		second, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, time.Second)
-		if err != nil {
-			t.Fatalf("the pull after a nak: %v", err)
+	for len(delivered) < 2 {
+		second, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, testwait.UntilGiveUp(t))
+		if err != nil || len(second) == 0 {
+			t.Fatalf("the pull after a nak = %d messages, %v, after %v (sequence to delivery count); want %d again or %d",
+				len(second), err, delivered, seqs[1], seqs[2])
 		}
 		for _, msg := range second {
 			delivered[msg.StreamSeq] = msg.NumDelivered
@@ -154,52 +187,53 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	}
 	// An acknowledgement is a publish the server takes in order with the next request on the same
 	// connection, so the info after a flush reads every one of them.
-	if err := client.Connection().Flush(); err != nil {
+	if err := client.Connection().FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
 	state, err = client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
 	if err != nil || state.NumPending != 0 || state.NumAckPending != 0 || state.AckFloorStreamSeq != seqs[2] || state.DeliveredStreamSeq != seqs[2] {
 		t.Fatalf("the durable after every ack = %+v, %v; want nothing pending, floor and delivered at %d", state, err, seqs[2])
 	}
-	began := time.Now()
+	ends := pullEnds(t, client)
 	empty, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, 200*time.Millisecond)
-	if err != nil || len(empty) != 0 || time.Since(began) > 200*time.Millisecond+ciPullMargin {
-		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v after %s; want none, no error, within its wait and margin",
-			len(empty), err, time.Since(began))
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v; want none and no error", len(empty), err)
 	}
+	testwait.Next(t, "the status with which the server ends the pull of a durable with nothing pending", ends, anyEnd)
 }
 
 // A pull returns as soon as a message is there, not at its expiry: one delivery, published beside a
-// pull of up to 100 that may wait 5 seconds, comes back within a second, so the intake applies a lone
-// CI delivery at once. A pull of a durable with nothing pending still waits out its expiry and
-// returns none, so an idle intake does not spin. Mutant: the pull without no_wait (the lone delivery
-// waits for the expiry; fails).
+// pull of up to 100 whose expiry is the test's give-up, comes back before it, so the intake applies a
+// lone CI delivery at once. A pull of a durable with nothing pending still waits out its expiry and
+// returns none, so an idle intake does not spin: the server ends it with 408, the status of a pull
+// whose expiry passed, and not with 404, its answer at once to a no_wait pull with no expiry.
+// Mutant: the pull without no_wait (the lone delivery waits for the expiry; fails).
 func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)
+	ends := pullEnds(t, client)
 	const quietWait = 300 * time.Millisecond
-	began := time.Now()
 	quiet, err := client.FetchCI(rowWait(t), ciPullTestDurable, 100, quietWait)
-	if took := time.Since(began); err != nil || len(quiet) != 0 || took < quietWait-50*time.Millisecond || took > quietWait+ciPullMargin {
-		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v after %s; want none, no error, after its %s wait",
-			len(quiet), err, took, quietWait)
+	if err != nil || len(quiet) != 0 {
+		t.Fatalf("a pull of a durable with nothing pending = %d messages, %v; want none and no error", len(quiet), err)
+	}
+	if status := testwait.Next(t, "the status with which the server ends the quiet pull", ends, anyEnd); status != "408" {
+		t.Fatalf("the server ended the quiet pull with status %s, want 408, at the end of its %s expiry", status, quietWait)
 	}
 	type fetched struct {
 		messages []CIMessage
 		err      error
-		took     time.Duration
 	}
 	done := make(chan fetched, 1)
-	ctx := rowWait(t)
+	ctx, expiry := rowWait(t), testwait.UntilGiveUp(t)
 	go func() {
-		began := time.Now()
-		messages, err := client.FetchCI(ctx, ciPullTestDurable, 100, 5*time.Second)
-		done <- fetched{messages, err, time.Since(began)}
+		messages, err := client.FetchCI(ctx, ciPullTestDurable, 100, expiry)
+		done <- fetched{messages, err}
 	}()
 	seqs := publishCIRuns(t, client, 1)
-	got := <-done
-	if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != seqs[0] || got.took > time.Second {
-		t.Fatalf("a pull of up to 100 beside one delivery = %d messages, %v after %s; want the one at %d within a second, not at the pull's 5-second expiry",
-			len(got.messages), got.err, got.took, seqs[0])
+	got := testwait.Receive(t, "the pull of up to 100 beside one delivery", done)
+	if got.err != nil || len(got.messages) != 1 || got.messages[0].StreamSeq != seqs[0] {
+		t.Fatalf("a pull of up to 100 beside one delivery = %d messages, %v; want the one at %d, before the pull's expiry at the give-up",
+			len(got.messages), got.err, seqs[0])
 	}
 }
