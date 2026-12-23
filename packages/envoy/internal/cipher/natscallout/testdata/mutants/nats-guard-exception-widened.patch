@@ -11,9 +11,7 @@
  	"time"
  
  	"github.com/nats-io/jwt/v2"
-@@ -459,7 +460,11 @@
- // empty allow list is every subject in that direction, not none, whatever deny list stands beside
- // it.
+@@ -299,5 +300,9 @@
  func guard(account string, d Decision) *Refusal {
 -	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
 +	census := !slices.ContainsFunc(append(slices.Clone(d.Grant.Publish), d.Grant.Subscribe...), func(entry string) bool {

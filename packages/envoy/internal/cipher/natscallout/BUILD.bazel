@@ -1,11 +1,25 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
-# The test that lists the grant packages' dependencies with go list, the declared go and module
-# proxy, in the tree of the files natscallout_go_list_test declares (source_tree, testcheckout),
-# which runs it alone, in the sandbox.
 # keep
 GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
+
+# keep
+POSTGRES = [
+    "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAMissingHoldRowFailsClosed",
+    "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+]
+
+# keep
+CLUSTER = [
+    "TestTheBarrierIsAStream",
+    "TestTheHeldOperatorGetsTheFullList",
+    "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
+    "TestThePrepareOperatorReadsEveryProtectedStream",
+    "TestTheReleasedOperatorReadsAndBacksUp",
+]
 
 go_library(
     name = "natscallout",
@@ -91,15 +105,14 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
     ],
-    # The go list test (GO_LIST) runs in natscallout_go_list_test.
     args = [
         "-test.skip",
-        anchored(GO_LIST),
+        anchored(GO_LIST + POSTGRES + CLUSTER),
+        "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":natscallout"],
     race = "on",  # keep
-    services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -605,9 +618,32 @@ go_test(
     }),
 )
 
-# The go list test (GO_LIST), in a plain build: go list of the grant packages' dependencies with the
-# declared go and module proxy, in the tree of the files declared here (source_tree, testcheckout),
-# in the sandbox, with no server.
+# keep
+go_test_part(
+    name = "natscallout_postgres_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    race = "on",
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_cluster_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(CLUSTER),
+        "-test.parallel=%d" % len(CLUSTER),
+    ],
+    race = "on",
+)
+
 # keep
 go_test_part(
     name = "natscallout_go_list_test",
@@ -620,7 +656,6 @@ go_test_part(
         ":go_list_go_srcs",
     ],
     race = "off",
-    services = [],
     tags = [],
     tools = [
         "go",
@@ -628,9 +663,6 @@ go_test_part(
     ],
 )
 
-# The sources natscallout_go_list_test's go list reads: natscallout's and those of the packages it
-# imports, config's, natsgrant's and natslayout's among them, and natslayout/reviewed's, which it
-# does not import and whose dependencies TestTheGrantPackagesLinkNoNatsServer lists.
 # keep
 go_srcs(
     name = "go_list_go_srcs",

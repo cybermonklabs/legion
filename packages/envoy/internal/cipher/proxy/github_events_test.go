@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
@@ -279,9 +280,6 @@ func TestAnUnknownSubscriptionWithTwoInstallationsIsRefusedByName(t *testing.T) 
 	}
 }
 
-// TestAnUnknownSubscriptionWithOneInstallationGoesToIt: a subscription made outside the broker's
-// record - here through a pod with no store - read by its id on a grant of one installation goes
-// under that installation, the one it can be, and names the source only-installation.
 // If this test fails because it is brittle, delete it.
 func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
@@ -290,11 +288,19 @@ func TestAnUnknownSubscriptionWithOneInstallationGoesToIt(t *testing.T) {
 		t.Fatalf("the create answered %d %s; want 201", answer.StatusCode, body)
 	}
 	id := subscriptionID(t, rr.standCalls(0)[len(rr.standCalls(0))-1])
-	answer, body := rr.call(http.MethodGet, "/event-subscriptions/"+id+"/events", "", held)
-	if answer.StatusCode != http.StatusOK || !strings.Contains(body, "github.stream.end") {
-		t.Fatalf("the stream of an unrecorded subscription answered %d %q; want 200 and the stream", answer.StatusCode, body)
+	reply, body := rr.call(http.MethodGet, "/event-subscriptions/"+id+"/events", "", held)
+	if reply.StatusCode != http.StatusOK || !strings.Contains(body, "github.stream.end") {
+		t.Fatalf("the stream of an unrecorded subscription answered %d %q; want 200 and the stream", reply.StatusCode, body)
 	}
-	checkAccountLine(t, "the unrecorded stream", rr.logs.callsAtLeast(t, 2)[1], routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
+	answerID := reply.Header.Get(answer.Header)
+	if answerID == "" {
+		t.Fatalf("the stream's answer carries no %s", answer.Header)
+	}
+	lines := linesNaming(rr.logs.callsAtLeast(t, 2), answerID)
+	if len(lines) != 1 {
+		t.Fatalf("the unrecorded stream wrote %d call lines naming its answer id %s; want one: %v", len(lines), answerID, rr.logs.calls())
+	}
+	checkAccountLine(t, "the unrecorded stream", lines[0], routedApp, requests.GitHubSlot("acme"), "acme", "only-installation", 7001)
 }
 
 // TestTheSubscriptionListNamesItsRepositoryOrHasOneInstallation: the list of subscriptions names

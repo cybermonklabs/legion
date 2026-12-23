@@ -158,11 +158,14 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 		defer close(done)
 		intake.Run(ctx)
 	}()
-	stop := sync.OnceFunc(func() {
-		cancel()
-		testwait.Receive(r.t, "the CI intake to stop", done)
-		client.Close()
-	})
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			defer client.Close()
+			cancel()
+			testwait.Receive(r.t, "the CI intake to stop", done)
+		})
+	}
 	r.t.Cleanup(stop)
 	return intake, stop
 }
@@ -182,14 +185,18 @@ func ciCopySubject(kind string) string {
 	return contracts.GithubCICopySubject("octo-org", "octo-repo", kind, "completed")
 }
 
-func (r *ciRig) publish(item contracts.Envelope) uint64 {
-	r.t.Helper()
+func ciMessage(t *testing.T, item contracts.Envelope) *natsgo.Msg {
+	t.Helper()
 	data, err := json.Marshal(item)
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
-	msg := &natsgo.Msg{Subject: item.Topic, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{item.SourceEventID}}}
-	ack, err := r.js.PublishMsg(msg)
+	return &natsgo.Msg{Subject: item.Topic, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{item.SourceEventID}}}
+}
+
+func (r *ciRig) publish(item contracts.Envelope) uint64 {
+	r.t.Helper()
+	ack, err := r.js.PublishMsg(ciMessage(r.t, item))
 	if err != nil {
 		r.t.Fatalf("publish %s: %v", item.Topic, err)
 	}
@@ -199,6 +206,33 @@ func (r *ciRig) publish(item contracts.Envelope) uint64 {
 func (r *ciRig) publishDelivery(kind, delivery, body string) uint64 {
 	r.t.Helper()
 	return r.publish(ciEnvelope(kind, delivery, body))
+}
+
+func (r *ciRig) publishDeliveries(kind string, count int) uint64 {
+	r.t.Helper()
+	futures := make([]natsgo.PubAckFuture, count)
+	for i := range futures {
+		id := fmt.Sprintf("delivery-%d", i+1)
+		future, err := r.js.PublishMsgAsync(ciMessage(r.t, ciEnvelope(kind, id, `{}`)))
+		if err != nil {
+			r.t.Fatalf("publish %s: %v", id, err)
+		}
+		futures[i] = future
+	}
+	ctx := testwait.Context(r.t)
+	for i, future := range futures {
+		select {
+		case ack := <-future.Ok():
+			if want := uint64(i + 1); ack.Sequence != want {
+				r.t.Fatalf("delivery-%d was stored at sequence %d, want %d", i+1, ack.Sequence, want)
+			}
+		case err := <-future.Err():
+			r.t.Fatalf("publish delivery-%d: %v", i+1, err)
+		case <-ctx.Done():
+			r.t.Fatalf("await publication of delivery-%d: %v", i+1, ctx.Err())
+		}
+	}
+	return uint64(count)
 }
 
 func (r *ciRig) consumer() *natsgo.ConsumerInfo {

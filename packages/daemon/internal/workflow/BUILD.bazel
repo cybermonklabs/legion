@@ -64,6 +64,10 @@ go_test(
     ],
     shards = 10,  # keep
     tags = ["cpu:4"],  # keep
+    tools = [
+        "git",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
@@ -121,6 +125,7 @@ go_tagged_inner(
     name = "rig_binary",
     of = "workflow_test",
     data = [],
+    standalone = True,
     tag = "e2e",
     visibility = ["//packages/daemon:__pkg__"],
 )

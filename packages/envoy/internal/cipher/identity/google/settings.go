@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// The broker's questions this configuration answers (identity.ProviderConfig and the optional
-// interfaces beside it).
 var (
 	_ identity.ProviderConfig     = Config{}
 	_ identity.SharingConfig      = Config{}
@@ -34,45 +32,20 @@ var (
 	_ identity.IssuerNamingConfig = Config{}
 )
 
-// AccountTag opens the account of a setting's entry whose caller presents a Google identity
-// token. A Kubernetes entry already names its own kind — every such subject begins
-// system:serviceaccount: — so tagging this one leaves every entry written today unchanged and
-// still lets a reader, and the parser, tell the two kinds apart by the entry's own text.
 const AccountTag = "google:"
 
-// AccountForm is how a Google account is written wherever the broker's settings name one.
 const AccountForm = AccountTag + "<service account email>"
 
-// DefaultIssuer is the issuer of every Google identity token, the one a machine's metadata server
-// has Google sign, and what BROKER_GOOGLE_OIDC_ISSUER is when the environment names none. The
-// variable exists because a dev stack has no Google: cmd/dev-oidc-issuer stands in for it on a
-// loopback port, so the broker and its machines can be driven end to end on one machine
-// (scripts/dev-stack.sh). A deployment leaves it unset and gets Google.
 const DefaultIssuer = "https://accounts.google.com"
 
-// googleIDPart is a Google project or account id: a lowercase letter, then 4 to 28 of lowercase
-// letters, digits and hyphens, then a lowercase letter or digit, so 6 to 30 characters that never
-// end in a hyphen.
 const googleIDPart = `[a-z][a-z0-9-]{4,28}[a-z0-9]`
 
-// projectIDPattern is a Google project ID.
 var projectIDPattern = regexp.MustCompile(`^` + googleIDPart + `$`)
 
-// serviceAccountPattern is a user-managed Google service account's email,
-// <account id>@<project id>.iam.gserviceaccount.com, the only form a VM service may name.
 var serviceAccountPattern = regexp.MustCompile(`^` + googleIDPart + `@` + googleIDPart + `\.iam\.gserviceaccount\.com$`)
 
-// defaultServiceAccountPattern is a project's Compute Engine default account
-// (<project number>-compute@developer.gserviceaccount.com) or its App Engine default account
-// (<project id>@appspot.gserviceaccount.com). A project's workloads run as them by default, so a
-// token from one proves nothing about which VMs are a service's.
 var defaultServiceAccountPattern = regexp.MustCompile(`^([0-9]+-compute@developer|` + googleIDPart + `@appspot)\.gserviceaccount\.com$`)
 
-// instancePatternChars are the characters an instance-name glob may hold: an instance name's own
-// (lowercase letters, digits and hyphens) and path.Match's *, ?, [, ] and ^ (validInstancePattern
-// takes ^ only where it negates a class). Any other character could never match an instance name,
-// and a ! would read as negation to someone who knows shell globs, where path.Match takes it
-// literally.
 var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 
 // BROKER_VM_PROJECTS: the Google Cloud project each pinned account's machines run in,
@@ -92,23 +65,10 @@ var instancePatternChars = regexp.MustCompile(`^[a-z0-9*?\[\]^-]+$`)
 // refused. Keyed by account. Needs BROKER_GOOGLE_OIDC_AUDIENCE. Unset, it is empty, so no
 // account is pinned.
 
-// LoadConfig reads this provider's own variables from getenv, in this order:
-// BROKER_GOOGLE_OIDC_ISSUER and BROKER_GOOGLE_OIDC_AUDIENCE, then, each refused without that
-// audience, BROKER_SIGNIN_DEVICE_AUDIENCE, BROKER_VM_SERVICES, BROKER_VM_PROJECTS,
-// BROKER_VM_INSTANCES, BROKER_VM_EXCHANGE_ACCOUNTS and BROKER_VM_EXCHANGE_JOB_ACCOUNTS, and last
-// BROKER_NATS_GOOGLE_AUDIENCE. BROKER_SIGNIN_DOMAIN is the broker's own setting, which config
-// fills in (Config.SignInDomain). It parses BROKER_VM_SERVICES itself (ParseServiceBindings).
-// config.Load parses BROKER_VM_SERVICES first, in its shared policy parse
-// (config.LoadPolicyInputs, through boot.LoadServiceBindings), so it refuses a malformed one
-// before any other setting here, and then loads the rest in this order through
-// LoadConfigWithServiceBindings, which takes that parse from the caller instead.
 func LoadConfig(getenv func(string) string) (Config, error) {
 	return loadConfig(getenv, func() (ServiceBindings, error) { return ParseServiceBindings(getenv) })
 }
 
-// loadConfig is LoadConfig with BROKER_VM_SERVICES' parse given as bindings, which it asks for
-// after the issuer and audience checks and before the settings that follow it in LoadConfig's
-// order, so each refusal comes in that order whichever caller parsed the setting.
 func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
 	c := Config{
 		Issuer:         orDefault(strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_ISSUER")), DefaultIssuer),
@@ -116,9 +76,6 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 		PersonAudience: strings.TrimSpace(getenv("BROKER_SIGNIN_DEVICE_AUDIENCE")),
 		NATSAudience:   strings.TrimSpace(getenv("BROKER_NATS_GOOGLE_AUDIENCE")),
 	}
-	// BROKER_GOOGLE_OIDC_ISSUER is Google's unless a dev stack names its own, and an issuer
-	// holding a credential is refused without quoting it (oidc.IssuerRefusal), as every issuer
-	// setting of the broker's is.
 	if err := oidc.IssuerRefusal("BROKER_GOOGLE_OIDC_ISSUER", c.Issuer); err != nil {
 		return Config{}, err
 	}
@@ -151,11 +108,6 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 	if err != nil {
 		return Config{}, err
 	}
-	// BROKER_VM_PROJECTS and BROKER_VM_INSTANCES are locals of LoadConfig: the entry each one
-	// pins (Machines' CloudProject and Instance, built below) is the only thing that reads them,
-	// and no field holds them. What each one means is documented in cmd/cipherd, because
-	// cipher-refgen takes a setting's description from a Config field's own comment or from a
-	// comment in cmd/cipherd, and these two have no field.
 	pinnedProjects, err := accountMap("BROKER_VM_PROJECTS", projects, c.ServicesByAccount)
 	if err != nil {
 		return Config{}, err
@@ -175,9 +127,6 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 		}
 		granted[grant.account] = grant
 	}
-	// BROKER_VM_EXCHANGE_JOB_ACCOUNTS gives job lists to the accounts BROKER_VM_SERVICES lists:
-	// an account it names that is not listed, or that BROKER_VM_EXCHANGE_ACCOUNTS names too, is
-	// refused here, and New is the second gate.
 	jobGrants, err := exchange.ParseJobEntries("BROKER_VM_EXCHANGE_JOB_ACCOUNTS", getenv("BROKER_VM_EXCHANGE_JOB_ACCOUNTS"), "<service account email>=<projects>[=<session>]", AccountRefusal)
 	if err != nil {
 		return Config{}, err
@@ -214,9 +163,6 @@ func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, er
 	return c, nil
 }
 
-// Serves is the sentence a Google account's site needs when this provider verifies no caller of
-// use: such a caller could never authenticate without the audience its token must carry, so the
-// start is refused where the broker's settings name one. It answers nil where that setting is set.
 func (c Config) Serves(use identity.Use, site identity.Site) error {
 	switch {
 	case use == identity.UseAPI && c.Audience == "" && site.Edge:
@@ -236,8 +182,6 @@ func (c Config) Check() error {
 	return nil
 }
 
-// Mentions is every place this provider's settings name account: its VM service and the person
-// its exchange entry gives it, or the job list its job entry gives it.
 func (c Config) Mentions(account identity.Account) []identity.Mention {
 	if account.Kind != Kind {
 		return nil
@@ -256,16 +200,10 @@ func (c Config) Mentions(account identity.Account) []identity.Mention {
 	return mentions
 }
 
-// Services is every service BROKER_VM_SERVICES names, each once, which the policy loader
-// registers as an owner a secret may name and the boot line lists. Two accounts may name one
-// service, so the sorted values are compacted: the line names a service once, as it always did.
 func (c Config) Services() []string {
 	return slices.Compact(slices.Sorted(maps.Values(c.ServicesByAccount)))
 }
 
-// ParseAccount reads account written AccountForm, answering false for text of another form, which
-// another provider may claim. It refuses, naming setting and the entry text it came from, every
-// address AccountRefusal refuses, the rule BROKER_VM_SERVICES holds every Google account to.
 func ParseAccount(setting, text, account string) (identity.Account, bool, error) {
 	address, tagged := strings.CutPrefix(account, AccountTag)
 	if !tagged {
@@ -277,11 +215,6 @@ func ParseAccount(setting, text, account string) (identity.Account, bool, error)
 	return identity.Account{Kind: Kind, Address: address}, true, nil
 }
 
-// AccountRefusal refuses, naming setting and the entry text, an account no VM service may name: a
-// user-managed account's address written with capital letters (a Google identity token carries it
-// in lowercase), a project's default account, a Google-managed service agent, and any address
-// that is not a user-managed service account's. It answers nil for an account a VM service may
-// name.
 func AccountRefusal(setting, text, account string) error {
 	switch {
 	case account != strings.ToLower(account) && serviceAccountPattern.MatchString(strings.ToLower(account)):
@@ -296,14 +229,8 @@ func AccountRefusal(setting, text, account string) error {
 	return nil
 }
 
-// serviceAccountEntry is one <service>=<service account email> entry of BROKER_VM_SERVICES, with
-// its text as the setting gave it.
 type serviceAccountEntry struct{ service, account, text string }
 
-// parseServiceAccounts reads setting's whitespace-separated <service>=<service account email>
-// entries, in order. It refuses, naming the entry: one not of that form or naming the service
-// policy.OwnerShared; an account AccountRefusal refuses; and an account given twice, since each
-// account proves one service. A service named for several accounts is allowed.
 func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) {
 	var entries []serviceAccountEntry
 	seen := map[string]string{}
@@ -327,14 +254,8 @@ func parseServiceAccounts(setting, value string) ([]serviceAccountEntry, error) 
 	return entries, nil
 }
 
-// accountValue is one <service account email>=<value> entry of BROKER_VM_PROJECTS or
-// BROKER_VM_INSTANCES, with its text as the setting gave it.
 type accountValue struct{ account, value, text string }
 
-// parseAccountValues reads setting's whitespace-separated <service account email>=<kind> entries,
-// in order. It refuses, naming the entry: one not of that form or whose value valid refuses; an
-// account AccountRefusal refuses; and an account given twice, since a VM identity must have one
-// value of each kind.
 func parseAccountValues(setting, value, kind string, valid func(string) bool) ([]accountValue, error) {
 	var entries []accountValue
 	seen := map[string]bool{}
@@ -355,17 +276,11 @@ func parseAccountValues(setting, value, kind string, valid func(string) bool) ([
 	return entries, nil
 }
 
-// validInstancePattern reports whether pattern is an instance-name glob: path.Match's syntax,
-// holding only instancePatternChars, with ^ only as a class's negation ("[^"), the one place
-// path.Match does not take it as a literal no instance name holds.
 func validInstancePattern(pattern string) bool {
 	_, err := path.Match(pattern, "")
 	return instancePatternChars.MatchString(pattern) && strings.Count(pattern, "^") == strings.Count(pattern, "[^") && err == nil
 }
 
-// accountMap keys entries by account, refusing, naming setting and the entry, one whose account
-// services does not bind: a project or an instance pattern for an account no VM service lists
-// would configure nothing. No entries answer nil, as an unset setting does.
 func accountMap(setting string, entries []accountValue, services map[string]string) (map[string]string, error) {
 	var values map[string]string
 	for _, entry := range entries {
@@ -380,18 +295,8 @@ func accountMap(setting string, entries []accountValue, services map[string]stri
 	return values, nil
 }
 
-// exchangeGrant is one BROKER_VM_EXCHANGE_ACCOUNTS entry: the account it names, the Dispatch
-// project its tokens write, the person they act for, the session name it fixes, if any, and its
-// text as the setting gave it.
 type exchangeGrant struct{ account, project, person, session, text string }
 
-// parseExchangeGrants reads setting's whitespace-separated
-// <service account email>=<project>=<person>[=<session>] entries, the grants
-// BROKER_VM_EXCHANGE_ACCOUNTS gives the accounts BROKER_VM_SERVICES lists, in order. It refuses,
-// naming the entry: one not of that form or with a blank field; an account AccountRefusal
-// refuses; and an account named twice, since one account writes as one identity. Whether the
-// account is listed at all is LoadConfig's to refuse, as it is for a project or an instance
-// pattern (accountMap), and New is the second gate.
 func parseExchangeGrants(setting, value string) ([]exchangeGrant, error) {
 	var grants []exchangeGrant
 	seen := map[string]bool{}
@@ -412,7 +317,6 @@ func parseExchangeGrants(setting, value string) ([]exchangeGrant, error) {
 	return grants, nil
 }
 
-// orDefault is v, or d when v is empty.
 func orDefault(v, d string) string {
 	if v == "" {
 		return d
@@ -420,11 +324,6 @@ func orDefault(v, d string) string {
 	return v
 }
 
-// Open builds the Google provider from this configuration: the issuer BROKER_GOOGLE_OIDC_ISSUER
-// names, its key set read through keys, which refuses the boot where it cannot be read, only where
-// BROKER_GOOGLE_OIDC_AUDIENCE or BROKER_NATS_GOOGLE_AUDIENCE gives it an audience, the machine and
-// person audiences, the sign-in domain the broker's own settings name, the exchange's Google
-// entries, and the API's and the NATS auth service's callers at their audiences.
 func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Audience != "" || c.NATSAudience != "" {
 		var err error
@@ -446,9 +345,6 @@ func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, er
 	return built, nil
 }
 
-// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
-// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
-// names before opening providers so a declared handover cannot name an entry's fixed session.
 func (c Config) ExchangeListings() ([]exchange.Listing, error) {
 	provider, err := New(c)
 	if err != nil {
@@ -457,9 +353,6 @@ func (c Config) ExchangeListings() ([]exchange.Listing, error) {
 	return provider.Listings(), nil
 }
 
-// EntryIssuers refuses an issuer name on an entry that names a Google account
-// (identity.IssuerNamingConfig): Google issues that account's token, and a name names an issuer of
-// another provider's. An entry that names none takes no issuer.
 func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
 	if names != "" {
 		return nil, fmt.Errorf("%s names an issuer on a Google account, got %q: Google issues that account's token, so name none", setting, text)
@@ -467,22 +360,14 @@ func (c Config) EntryIssuers(setting, text, names string) ([]string, error) {
 	return nil, nil
 }
 
-// WithShared is this configuration carrying what the broker's own settings know: the Workspace
-// domain a person signs in from, and whether any setting names a Google account as a caller,
-// which Check reads.
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.SignInDomain = shared.SignInDomain
 	c.NamedAsCaller = shared.Callers[Kind]
 	return c
 }
 
-// Exchanges reports whether a machine exchanges its identity token: BROKER_GOOGLE_OIDC_AUDIENCE
-// is the audience such a token carries, and no machine trades without it.
 func (c Config) Exchanges() bool { return c.Audience != "" }
 
-// ExchangeFields is what the boot's token-exchange line says of this provider. Every machine
-// counts under machines, a job's among them, and the job ones again under job_machines, so an
-// operator reads both the whole and the part.
 func (c Config) ExchangeFields() []any {
 	jobs := 0
 	for _, entry := range c.Machines {
@@ -493,13 +378,8 @@ func (c Config) ExchangeFields() []any {
 	return []any{"machines", len(c.Machines), "job_machines", jobs}
 }
 
-// NATSAudienceSet reports whether BROKER_NATS_GOOGLE_AUDIENCE carries a value, which the broker
-// asks where it decides whether a BROKER_NATS_* setting is set at all.
 func (c Config) NATSAudienceSet() bool { return c.NATSAudience != "" }
 
-// LogSettings says what this provider's settings turn on, as the boot said before the variables
-// moved: one line for the machine identity where an audience is set, and one for a person's
-// sign-in where the device audience is.
 func (c Config) LogSettings() {
 	if c.Audience != "" {
 		slog.Info("google machine identity", "issuer", redact.URL(c.Issuer), "audience", c.Audience,

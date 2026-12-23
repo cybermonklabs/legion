@@ -19,11 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
-// testProxyRoot is the one root approveSettings' proxy is trusted by.
 const testProxyRoot = "-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----\n"
 
-// approveSettings is a broker serving the approve capability: its proxy, the roots it is trusted
-// by, the one host its dpop block binds, and the digest every grant is made under.
 func approveSettings() *oauth.ApproveSettings {
 	return &oauth.ApproveSettings{
 		EntryDigest: strings.Repeat("ab", 32),
@@ -31,7 +28,6 @@ func approveSettings() *oauth.ApproveSettings {
 	}
 }
 
-// placeholderForm is the sign-in trade asking for the proxy placeholder.
 func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string][]string {
 	t.Helper()
 	form := signInForm(f.personToken(t, person, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), session)
@@ -39,15 +35,6 @@ func (f *signInFixture) placeholderForm(t *testing.T, session string) map[string
 	return form
 }
 
-// TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken: a person's sign-in that asks for the
-// proxy placeholder is answered the placeholder of a fresh approve grant - no access token, the
-// placeholder type, N_A, at most 900 seconds, the grant's id and the proxy release naming the
-// capability's one host, whose entry names no variables, since a capability's name keeps its own
-// variable alone - and the placeholder is no token introspection reads as live. The grant it
-// wrote is live by that placeholder, holds the scope approve alone, the person, the session and
-// the capability's entry digest, and the token the broker mints for it introspects as an
-// approve-only token: the project scope person and the scope approve, bound to the pod's key. Once
-// the sign-in's credential is revoked, the grant is no longer live.
 func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
@@ -110,10 +97,6 @@ func TestASignInIsTradedForAnApprovePlaceholderAndNeverAToken(t *testing.T) {
 	}
 }
 
-// TestAnApproveGrantNamesNoProject: a sign-in trade that names projects and asks for the
-// placeholder writes a grant holding the project scope person and no projects, so the token the
-// broker mints for it is the approve-only shape (a person, the scope approve, no project), which
-// is the one shape Dispatch serves on its approve routes alone.
 func TestAnApproveGrantNamesNoProject(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) {
@@ -141,11 +124,6 @@ func TestAnApproveGrantNamesNoProject(t *testing.T) {
 	}
 }
 
-// TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade: the proxy release beside the placeholder
-// carries the roots ProxyRoots answers at the trade, not at the broker's start: a pod on a pool
-// learns its root from its first intermediate, after the start, and a rollout adds a second root.
-// So a trade before the pod holds an intermediate carries no root, and each later trade the roots
-// as they are then.
 func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 	t.Parallel()
 	roots := ""
@@ -175,11 +153,6 @@ func TestAnApprovePlaceholderCarriesTheProxyRootsOfItsTrade(t *testing.T) {
 	}
 }
 
-// TestOnlyASignInIsTradedForTheApprovePlaceholder: the placeholder is refused invalid_request, with
-// nothing written, to a broker that serves no approve capability and to every trade that is no
-// person's sign-in: a dev box's machine token trade asking for it, and a machine whose fleet entry
-// names a person, whose trade acts for that person and holds a launcher credential but carries no
-// sign-in of theirs.
 func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	t.Parallel()
 	t.Run("a broker serving no approve capability", func(t *testing.T) {
@@ -228,13 +201,6 @@ func TestOnlyASignInIsTradedForTheApprovePlaceholder(t *testing.T) {
 	})
 }
 
-// TestADispatchSignInIsNeverTradedForTheApprovePlaceholder: a Dispatch sign-in's access token, whose
-// credential holds the scopes its person approved, is refused the placeholder invalid_request on a
-// broker that serves the approve capability, and no approve grant is written, since a sign-in its
-// person approved for Dispatch's scopes alone confers no approval. grantApprove refuses it on two
-// counts, its subject type and the sign-in credential its trade does not carry, so only a change
-// that drops both lets it through. The same token's ordinary trade mints the consented token
-// first, so the refusal is not the one a dead or unknown token gets.
 func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve, c.DispatchSignIn = approveSettings(), true })
@@ -255,12 +221,6 @@ func TestADispatchSignInIsNeverTradedForTheApprovePlaceholder(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderTradeThatAsksForReadIsRefused: a trade narrowed to reading approves nothing, so
-// a sign-in's placeholder trade that asks for the scope read - with the DPoP-Holder proof a
-// person's read trade sends, with a cut or without one - is refused invalid_request naming the
-// scope, and writes no approve grant and no access token of either table. The sign-in takes a
-// grant of its own first, so it holds the credential a read trade names and the refusal is not
-// the one a sign-in holding none gets.
 // If this test fails because it is brittle, delete it.
 func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 	t.Parallel()
@@ -296,11 +256,6 @@ func TestAPlaceholderTradeThatAsksForReadIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnApproveGrantEndsAtItsEndOrWithItsSignIn: the approve_grants table of migration 0046 as its
-// two reads answer it. A grant is live by its placeholder's hash and by its id while it lasts. Past
-// its end it is live by neither, and so is a grant whose sign-in's credential has passed its own
-// expiry; an id that is no uuid is no grant. The row holds the placeholder's SHA-256 and never the
-// placeholder, and the delete of the sign-in's credential removes the grant made from it.
 // If this test fails because it is brittle, delete it.
 func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	t.Parallel()
@@ -400,10 +355,6 @@ func TestAPlaceholderTradeThatTakesASessionNameLogsIt(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds: a placeholder trade claims its session
-// name as every exchange does (claimSession), for the person, until oauthstore.SessionRetention
-// past the grant's end, which is the expiry the grant sets on the trade's session. While the claim
-// lasts, an identity paired with no other is refused the name.
 func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })
@@ -431,9 +382,6 @@ func TestAPlaceholderTradeHoldsItsSessionNameUntilItsGrantEnds(t *testing.T) {
 	}
 }
 
-// TestTheSweepDeletesApproveGrantsThatHaveEnded: every review trades a grant of its own, so the
-// broker's sweep (oauthstore.Store.Sweep) deletes each grant past its end, through the table's
-// expires index, and keeps a live one, so the table does not grow with every review ever made.
 func TestTheSweepDeletesApproveGrantsThatHaveEnded(t *testing.T) {
 	t.Parallel()
 	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Approve = approveSettings() })

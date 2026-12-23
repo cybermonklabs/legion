@@ -60,6 +60,7 @@ type owedStep struct {
 	step standing
 	run  record.Run
 	task string
+	head string
 }
 
 func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (owedStep, bool, error) {
@@ -96,11 +97,11 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if open < 0 {
 		return owedStep{}, false, nil
 	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	task, head, err := e.resumeTaskNaming(ctx, tx, s, nil, taskPull{})
 	if err != nil {
 		return owedStep{}, false, err
 	}
-	return owedStep{step: step, run: runs[open], task: task}, true, nil
+	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
 }
 
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {
@@ -153,13 +154,6 @@ const (
 	ownerBackstopLine = "wake: the backstop of an owner's released pod tells it nothing yet; its silence is not past its bound, and the backstop is armed again at its end"
 )
 
-// OwnerSilentSince is the moment the owner of run's acceptance has been silent since: the latest
-// of lastStep, the owner's last step, the start of the run, and the end of the run's last
-// owner-step, told or not (record.Run.NoticeEndedAt). So the owner had the bound to answer
-// the run's own notice, and a notice that reached no turn opens a silence of its own. It is the
-// one rule of the three readers of an owner's silence: the daemon's sweep, which keys the
-// silence's fact on this moment (ownersSilent), the periodic pass's handler (ownerSilent) and the
-// owner's backstop (ownerBackstopFired), each of which judges it with OwnerSilentPast.
 func OwnerSilentSince(lastStep time.Time, run record.Run) time.Time {
 	since := lastStep
 	for _, at := range []time.Time{run.StartedAt, run.NoticeEndedAt} {
@@ -170,9 +164,6 @@ func OwnerSilentSince(lastStep time.Time, run record.Run) time.Time {
 	return since
 }
 
-// OwnerSilentPast says whether an owner silent since since is past bound at now: the one predicate
-// of the three readers of OwnerSilentSince. A moment that is zero, or a bound that is none, holds
-// no telling back, where PastBound answers false for both.
 func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 	return since.IsZero() || bound <= 0 || PastBound(since, bound, now)
 }
