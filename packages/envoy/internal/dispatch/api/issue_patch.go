@@ -1007,6 +1007,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if _, err := tx.Exec(ctx, `update issues set `+strings.Join(sets, ", ")+` where key = $1`, args...); err != nil {
 			return issueWriteResult{}, err
 		}
+		if _, err := tx.Exec(ctx, `with marked as (insert into public.issue_backlink_marks (relation, op, issues, nodes) values ('', $2, $1, '[]') returning id)
+			select count(*) from marked`, []string{key}, "relation-write control"); err != nil {
+			return issueWriteResult{}, err
+		}
 	}
 	if err := writeReopenedAbove(ctx, tx, above); err != nil {
 		return issueWriteResult{}, err
