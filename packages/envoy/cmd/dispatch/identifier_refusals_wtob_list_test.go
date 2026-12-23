@@ -277,7 +277,7 @@ type identifierWToBRequest struct {
 	IdempotencyKey                  string
 	Prefer                          bool
 	Credential                      identifierCredentialKind
-	Token                           identifierPresentedToken
+	Token                           identifierSentToken
 	ProvedSession                   string
 	BrokerTie                       identifierBrokerTie
 	Replay                          identifierWToBReplay
@@ -615,7 +615,7 @@ func identifierWToBFillRequest(request identifierWToBRequest, sent ...*identifie
 		if request.BrokerTie == (identifierBrokerTie{}) {
 			request.BrokerTie = s.BrokerTie
 		}
-		if request.Token == (identifierPresentedToken{}) {
+		if request.Token == (identifierSentToken{}) {
 			request.Token = s.Token
 		}
 		request.Prefer = request.Prefer || s.Prefer

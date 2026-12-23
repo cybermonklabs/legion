@@ -29,8 +29,8 @@ func wtobV3JSONHeader() http.Header {
 func wtobV3TestWB54(t *testing.T) {
 	person := time.Date(2098, 3, 17, 12, 0, 0, 123456000, time.UTC)
 	expires := person.Format(time.RFC3339Nano)
-	personal := identifierPresentedToken{Expires: expires}
-	build := func(token identifierPresentedToken, cred identifierCredentialKind, w, b []string) identifierWToBCase {
+	personal := identifierSentToken{Expires: expires}
+	build := func(token identifierSentToken, cred identifierCredentialKind, w, b []string) identifierWToBCase {
 		sent := &identifierSentRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred, Token: token}
 		header := func(values []string) http.Header {
 			h := wtobV3JSONHeader()
@@ -59,9 +59,9 @@ func wtobV3TestWB54(t *testing.T) {
 		"the header on W":      {build(personal, credPersonalPerson, []string{expires}, []string{expires}), "is on W"},
 		"two lines":            {build(personal, credPersonalPerson, nil, []string{expires, expires}), "must be one line on B"},
 		"another token's time": {build(personal, credPersonalPerson, nil, []string{person.Add(time.Second).Format(time.RFC3339Nano)}), "the expires_at of B's row"},
-		"a header on a request whose Authorization holds no personal token": {build(identifierPresentedToken{}, credPersonCookie, nil, []string{expires}),
+		"a header on a request whose Authorization holds no personal token": {build(identifierSentToken{}, credPersonCookie, nil, []string{expires}),
 			"header:" + wtobWB54Header + " presence mismatch"},
-		"a token whose row was not read": {build(identifierPresentedToken{Unread: "no database holds the presented token's row"}, credPersonalPerson, nil, []string{expires}),
+		"a token whose row was not read": {build(identifierSentToken{Unread: "no database holds the presented token's row"}, credPersonalPerson, nil, []string{expires}),
 			"was not read"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB54Answer))
@@ -80,7 +80,7 @@ func wtobV3TestWB54(t *testing.T) {
 			}
 			return h
 		}
-		keyed := func(token identifierPresentedToken, answered []string, wStored, bStored map[string]any) identifierWToBCase {
+		keyed := func(token identifierSentToken, answered []string, wStored, bStored map[string]any) identifierWToBCase {
 			sent := &identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues", Path: "/api/v1/issues", IdempotencyKey: "k1", Credential: credPersonalPerson, Token: token}
 			delta := func(win identifierTimeWindow, stored map[string]any) *identifierRequestEffectDelta {
 				return wtobFxDelta(win, map[string][]r4TableRow{"request_keys": {wtobFxRow(rowKey, "added", nil, map[string]any{"idempotency_key": "k1", "headers": stored})}}, nil, nil)
@@ -106,7 +106,7 @@ func wtobV3TestWB54(t *testing.T) {
 			"a kept expiry of another token": {keyed(personal, []string{expires}, headers(), headers(other)), "WB-54: B's stored " + wtobWB54Header},
 			"two kept lines":                 {keyed(personal, []string{expires}, headers(), headers(expires, expires)), "WB-54: B's stored " + wtobWB54Header},
 			"the kept copy on W":             {keyed(personal, []string{expires}, headers(expires), headers(expires)), "WB-54: W's stored headers must lack"},
-			"a kept copy on a request whose Authorization holds no personal token": {keyed(identifierPresentedToken{}, []string{expires}, headers(), headers(expires)),
+			"a kept copy on a request whose Authorization holds no personal token": {keyed(identifierSentToken{}, []string{expires}, headers(), headers(expires)),
 				wtobWB54Header + " unexpected member on right"},
 		} {
 			wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB54Answer))
@@ -117,7 +117,7 @@ func wtobV3TestWB54(t *testing.T) {
 		if err := wtobWB54Answer(&refused, &rules); err != nil || len(rules.Paths) != 0 {
 			t.Errorf("a refused write's kept row is WB-11b's and the kept-answer rule's to judge whole, so WB-54 adds no path rule: %v %v", rules.Paths, err)
 		}
-		renamed := func(stored string, token identifierPresentedToken) identifierWToBCase {
+		renamed := func(stored string, token identifierSentToken) identifierWToBCase {
 			kept := wtobFxStoredHeadersOf(true, []any{"Accept-Encoding", "Dispatch-Trees"}, map[string]any{"Content-Type": []any{"application/json"}, wtobWB54Header: []any{stored}})
 			c := wtobFxRenameCase().keyed(kept).build()
 			c.Request.Token = token
@@ -127,17 +127,17 @@ func wtobV3TestWB54(t *testing.T) {
 		wtobV3ExpectNamed(t, "a refused write's kept expiry of another token, under WB-11b", "WB-54: the kept row stores",
 			wtobFxEffects(compareWToB, renamed(other, personal), wtobWB11bAnswer))
 		wtobV3ExpectNamed(t, "a refused write's kept copy where no personal token was presented, under WB-11b", "WB-54: the kept row stores",
-			wtobFxEffects(compareWToB, renamed(expires, identifierPresentedToken{}), wtobWB11bAnswer))
+			wtobFxEffects(compareWToB, renamed(expires, identifierSentToken{}), wtobWB11bAnswer))
 		for _, c := range []struct {
 			name  string
 			value any
-			token identifierPresentedToken
+			token identifierSentToken
 			pass  bool
 		}{
 			{"a refused write's kept copy of the token's expiry", []any{expires}, personal, true},
 			{"a refused write's kept expiry of another token", []any{other}, personal, false},
 			{"a refused write's two kept lines", []any{expires, expires}, personal, false},
-			{"a refused write's kept copy where no personal token was presented", []any{expires}, identifierPresentedToken{}, false},
+			{"a refused write's kept copy where no personal token was presented", []any{expires}, identifierSentToken{}, false},
 		} {
 			if err := wtobWB54StoredLine(c.value, c.token); (err == nil) != c.pass {
 				t.Errorf("%s: pass=%v, want %v: %v", c.name, err == nil, c.pass, err)
@@ -155,7 +155,7 @@ func wtobV3TestWB54(t *testing.T) {
 			}
 			return r4TableRow{Key: "idempotency_key=k1", Columns: map[string]any{"path": "/api/v1/broadcasts", "status": json.Number("201"), "headers": h}}
 		}
-		observe := func(token identifierPresentedToken, sentKey, stored string) (identifierWToBRules, error) {
+		observe := func(token identifierSentToken, sentKey, stored string) (identifierWToBRules, error) {
 			sent := &identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/broadcasts", Path: "/api/v1/broadcasts", IdempotencyKey: sentKey, Token: token}
 			c := identifierWToBObservationCase{Mode: compareWToB,
 				W: r4Observation{Role: "W", Tables: map[string][]r4TableRow{table: {row()}}},
@@ -191,7 +191,7 @@ func wtobV3TestWB54(t *testing.T) {
 		if _, err := observe(personal, "k2", expires); err == nil || !strings.HasPrefix(err.Error(), "WB-54: ") {
 			t.Errorf("an R4 row whose key no answer of B's sent must fail naming WB-54: %v", err)
 		}
-		if rules, err := observe(identifierPresentedToken{}, "k1", expires); err != nil || len(rules.Paths) != 0 {
+		if rules, err := observe(identifierSentToken{}, "k1", expires); err != nil || len(rules.Paths) != 0 {
 			t.Errorf("an R4 row whose request presented no personal token keeps the header a difference: %v %v", rules.Paths, err)
 		}
 	})
