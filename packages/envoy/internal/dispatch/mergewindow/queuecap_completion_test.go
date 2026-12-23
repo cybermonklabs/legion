@@ -92,6 +92,7 @@ const (
 	capPass capOutcome = 1 << iota
 	capWait
 	capNeither
+	capUnread
 )
 
 func capEffect(v mergewindow.VerdictKind) capOutcome {
@@ -100,6 +101,8 @@ func capEffect(v mergewindow.VerdictKind) capOutcome {
 		return capPass
 	case mergewindow.WaitsForCap, mergewindow.WaitsForLayer:
 		return capWait
+	case mergewindow.NotJudged:
+		return capUnread
 	default:
 		return capNeither
 	}
@@ -116,11 +119,11 @@ func capOutcomes(s mergewindow.Snapshot, edges []edge) map[int]capOutcome {
 }
 
 type capOracle struct {
-	verdicts, depends, passes, waits, wrongPass, wrongWait int
+	verdicts, depends, passes, waits, wrongPass, wrongWait, needlessUnread int
 }
 
 // check compares a read with concrete snapshots, not with the cap's own model of possibilities.
-func (o *capOracle) check(t *testing.T, trial, n int, got, completions capOutcome) {
+func (o *capOracle) check(t *testing.T, trial, n int, got, completions capOutcome, requireJudged bool) {
 	t.Helper()
 	o.verdicts++
 	if completions&(completions-1) != 0 {
@@ -144,6 +147,12 @@ func (o *capOracle) check(t *testing.T, trial, n int, got, completions capOutcom
 			t.Errorf("trial %d: #%d waits, but a completion passed (outcomes %03b)", trial, n, completions)
 		}
 	}
+	if requireJudged && got == capUnread && (completions == capPass || completions == capWait) {
+		o.needlessUnread++
+		if o.needlessUnread <= 3 {
+			t.Errorf("trial %d: #%d is Not judged, but the completions agree (outcome %03b)", trial, n, completions)
+		}
+	}
 }
 
 func (o capOracle) report(t *testing.T, dependent bool) {
@@ -151,7 +160,7 @@ func (o capOracle) report(t *testing.T, dependent bool) {
 	if o.verdicts == 0 || o.passes == 0 || o.waits == 0 || dependent && o.depends == 0 {
 		t.Fatalf("UNKNOWN: the check did not exercise both outcomes and the required dependence: %+v", o)
 	}
-	t.Logf("%d verdicts, %d depend on an unread fact, %d wrong passes, %d wrong waits", o.verdicts, o.depends, o.wrongPass, o.wrongWait)
+	t.Logf("%d verdicts, %d depend on an unread fact, %d wrong passes, %d wrong waits, %d needless Not judged", o.verdicts, o.depends, o.wrongPass, o.wrongWait, o.needlessUnread)
 }
 
 func TestQueueCapCompletionInvariant(t *testing.T) {
@@ -217,22 +226,26 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				}
 			}
 			for n, got := range capOutcomes(s, c.edges) {
-				oracle.check(t, iter, n, got, possible[n])
+				oracle.check(t, iter, n, got, possible[n], false)
 			}
 		}
 		oracle.report(t, true)
 	})
-	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks"} {
+	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := randv2.New(randv2.NewPCG(19019, 92841))
 			var oracle capOracle
 			for iter := range 500 {
 				read, completions := capCompletionSnapshots(r, scenario)
 				const subject = 10
-				got := capOutcomes(read, nil)[subject]
+				var edges []edge
+				if scenario == "two unread ranks" {
+					edges = []edge{{"h11", "h90"}, {"h13", "h90"}}
+				}
+				got := capOutcomes(read, edges)[subject]
 				var want capOutcome
 				for _, completed := range completions {
-					outcome := capOutcomes(completed, nil)[subject]
+					outcome := capOutcomes(completed, edges)[subject]
 					if outcome == 0 {
 						t.Fatalf("UNKNOWN: %s trial %d omitted #%d from a completion", scenario, iter, subject)
 					}
@@ -241,9 +254,12 @@ func TestQueueCapCompletionInvariant(t *testing.T) {
 				if got == 0 || want == 0 {
 					t.Fatalf("UNKNOWN: %s trial %d did not compare #%d", scenario, iter, subject)
 				}
-				oracle.check(t, iter, subject, got, want)
+				// These families have no way to change the subject's allocation. The bounded
+				// stack sampler can still leave a verdict unread on other facts, such as a draft.
+				requireJudged := scenario == "recorded entries" || scenario == "impossible heads"
+				oracle.check(t, iter, subject, got, want, requireJudged)
 			}
-			oracle.report(t, scenario != "recorded entries")
+			oracle.report(t, scenario != "recorded entries" && scenario != "impossible heads")
 		})
 	}
 }
@@ -273,7 +289,7 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 		}), known(10))
 		return read, []mergewindow.Snapshot{
 			capped(limit, inQueue(5), pull(5, issueAt("ACME", 5), queued), known(10)),
-			capped(limit, nil, pull(5, issueAt("ACME", 5)), known(10)),
+			capped(limit, inQueue(5), pull(5, issueAt("ACME", 5), changesRequested), known(10)),
 		}
 	case "moving heads":
 		limit := 2 + r.IntN(2)
@@ -300,12 +316,53 @@ func capCompletionSnapshots(r *randv2.Rand, scenario string) (mergewindow.Snapsh
 		}
 		read := snapshot(mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2"}, owners)
 		var completions []mergewindow.Snapshot
-		for _, place := range []int{1, 100} {
+		for _, place := range []int{1, rank, 100} {
 			for _, readiness := range []capReadiness{capReady, capChangesRequested} {
 				completions = append(completions, snapshot(issueAt("ACME", place), readiness.apply))
 			}
 		}
 		return read, completions
+	case "two unread ranks":
+		// The queued #90 holds the upper layers but not their lowers. Either upper
+		// can lend a higher rank without taking a place of its own.
+		entries := inQueue(90)
+		limit := 3 + r.IntN(2)
+		snapshot := func(a, b mergewindow.DeliveryRank, edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+			return capped(limit, entries,
+				pull(90, issueAt("ACME", 1), queued),
+				pull(10, issueAt("ACME", rank), layerOf(5, "main")),
+				pull(11, a, layerOf(5, "b10")),
+				pull(12, issueAt("ACME", rank), layerOf(6, "main")),
+				pull(13, b, layerOf(6, "b12")),
+				pull(14, issueAt("ACME", rank-1), edit),
+			)
+		}
+		read := snapshot(mergewindow.DeliveryRank{Unread: "the Dispatch issue of #11"},
+			mergewindow.DeliveryRank{Unread: "the Dispatch issue of #13"}, owners)
+		var completions []mergewindow.Snapshot
+		for _, a := range []int{rank - 2, rank + 1} {
+			for _, b := range []int{rank - 2, rank + 1} {
+				for _, state := range []capReadiness{capReady, capChangesRequested} {
+					completions = append(completions, snapshot(issueAt("ACME", a), issueAt("ACME", b), state.apply))
+				}
+			}
+		}
+		return read, completions
+	case "impossible heads":
+		limit := 1 + r.IntN(2)
+		snapshot := func(edit func(*mergewindow.PullRequest)) mergewindow.Snapshot {
+			prs := []mergewindow.PullRequest{
+				pull(1, issueAt("ACME", 5), layerOf(9, "main"), capNoApproval.apply),
+				pull(9, issueAt("ACME", rank-1)),
+				known(10),
+			}
+			for n := 11; n <= 15; n++ {
+				prs = append(prs, pull(n, issueAt("ACME", n), layerOf(9, "b1"), edit))
+			}
+			return capped(limit, nil, prs...)
+		}
+		// The missing approval of #1 makes every upper impossible in any completion.
+		return snapshot(owners), []mergewindow.Snapshot{snapshot(capReady.apply), snapshot(changesRequested)}
 	}
 	panic("unknown queue cap fixture")
 }

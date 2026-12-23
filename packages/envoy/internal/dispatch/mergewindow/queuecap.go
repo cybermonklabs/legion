@@ -431,7 +431,30 @@ func (w *window) chooseCapWithPossible(known, possible []capCandidate, freed map
 		}
 	}
 	lenders := w.capLoanLenders(known, viable, free)
-	unreadCount := len(viable) + len(lenders)
+	rankShift := len(viable) + len(lenders)
+	if rankShift == 0 {
+		return without, consensus
+	}
+	unknownRank := func(s int) bool { return !w.prs[s].Rank.Known }
+	var ranks []int
+	addRank := func(s int) {
+		if unknownRank(s) && !slices.Contains(ranks, s) {
+			ranks = append(ranks, s)
+		}
+	}
+	for _, group := range [2][]capCandidate{known, viable} {
+		for _, c := range group {
+			if !c.firstSeat {
+				for _, s := range c.sources {
+					addRank(s)
+				}
+			}
+		}
+	}
+	for _, s := range lenders {
+		addRank(s)
+	}
+	unreadCount := rankShift + len(ranks)
 	if unreadCount > maxUnreadLayers {
 		var unread facts
 		for _, c := range viable {
@@ -440,14 +463,12 @@ func (w *window) chooseCapWithPossible(known, possible []capCandidate, freed map
 		for _, l := range lenders {
 			unread.add(w.lenderFact(l))
 		}
+		w.addUnreadRanks(&unread, ranks)
 		slices.SortFunc(unread.names, compareFacts)
 		for head, before := range without {
 			before.kind, before.unread = NotJudged, unread
 			consensus[head] = before
 		}
-		return without, consensus
-	}
-	if unreadCount == 0 {
 		return without, consensus
 	}
 	candidates := make([]capCandidate, 0, len(known)+len(viable))
@@ -459,7 +480,6 @@ func (w *window) chooseCapWithPossible(known, possible []capCandidate, freed map
 		}
 		consensus[head] = decision
 	}
-	unknownRank := func(s int) bool { return !w.prs[s].Rank.Known }
 	allocate := func(cs []capCandidate) {
 		var preceding facts
 		w.chooseCap(cs, maps.Clone(freed), free, limit, func(c capCandidate, result capChoice) {
@@ -471,28 +491,37 @@ func (w *window) chooseCapWithPossible(known, possible []capCandidate, freed map
 			}
 		})
 	}
-	allocateRanks := func(cs []capCandidate) {
-		if !slices.ContainsFunc(cs, func(c capCandidate) bool { return slices.ContainsFunc(c.sources, unknownRank) }) {
+	// A rank may reach several candidates through lending. All use the same choice for
+	// that rank, independently of the choices for other ranks.
+	allocateRanks := func(cs []capCandidate, highMask int) {
+		if len(ranks) == 0 {
 			allocate(cs)
 			return
 		}
-		high, low := slices.Clone(cs), slices.Clone(cs)
+		variant := slices.Clone(cs)
 		for k, c := range cs {
-			if !slices.ContainsFunc(c.sources, unknownRank) {
+			if c.firstSeat || !slices.ContainsFunc(c.sources, unknownRank) {
 				continue
 			}
 			var f facts
 			f.merge(c.unread)
 			w.addUnreadRanks(&f, c.sources)
-			high[k].unreadRank, high[k].unread = true, f
-			low[k].unread = f
-			low[k].sources = slices.DeleteFunc(slices.Clone(c.sources), unknownRank)
+			variant[k].unread = f
+			variant[k].unreadRank = slices.ContainsFunc(c.sources, func(s int) bool {
+				i := slices.Index(ranks, s)
+				return i >= 0 && highMask&(1<<i) != 0
+			})
+			if !variant[k].unreadRank {
+				variant[k].sources = slices.DeleteFunc(slices.Clone(c.sources), unknownRank)
+			}
 		}
-		allocate(high)
-		allocate(low)
+		allocate(variant)
 	}
 	var loanBuf [maxUnreadLayers]int
-	for mask := 1; mask < 1<<unreadCount; mask++ {
+	for mask := range 1 << unreadCount {
+		if mask == 0 && len(ranks) == 0 {
+			continue // The allocation without any unread facts already ran.
+		}
 		loans := loanBuf[:0]
 		for k, l := range lenders {
 			if mask&(1<<(len(viable)+k)) != 0 {
@@ -533,7 +562,7 @@ func (w *window) chooseCapWithPossible(known, possible []capCandidate, freed map
 			for k, i := range times {
 				candidates[i].firstSince = when&(1<<k) != 0
 			}
-			allocateRanks(candidates)
+			allocateRanks(candidates, mask>>rankShift)
 		}
 	}
 	for _, decision := range consensus {

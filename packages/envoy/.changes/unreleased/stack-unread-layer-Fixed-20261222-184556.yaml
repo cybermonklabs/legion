@@ -24,11 +24,11 @@ body: |-
   For a shared head, the window tests at most four unread lenders together.
   The queue cap considers both unread rank loans and Not judged heads without a place
   already counted. It keeps a pass or wait only if every allocation agrees. Beyond
-  four loans and possible heads in total, it names the unread facts instead of replaying
-  the allocations.
-  An unread rank or readiness time is tried at both ends of the order. A head may take
-  a place for an unread member even if another member is on its way into the queue, but
-  a member the recorded queue already names takes no additional place.
+  four loans, possible heads and distinct unread ranks in total, it names the facts
+  instead of replaying the allocations. It tries each unread rank independently at the
+  top or drops it, and tries an unread readiness time as earliest and as missing.
+  A head may take a place for an unread member even if another member is on its way
+  into the queue, but a member the recorded queue names takes no additional place.
   A known base conflict applies even to a request whose own run did not ask that question;
   it no longer takes a place under the queue cap.
 time: 2026-12-22T18:45:56Z

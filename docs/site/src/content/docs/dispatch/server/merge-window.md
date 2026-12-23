@@ -429,8 +429,9 @@ The cap counts each uncharged member of a head that is Not judged as a possible 
 In an allocation where such a moving head passes, its remaining members take their places before ranked candidates.
 A pull request that the recorded queue already names does not take a second place.
 With a place for every candidate, possible ones included, each known candidate is freed if its lower layers can enter; no rank is compared.
-Otherwise the cap tries every set of possible heads and unread rank loans that could affect the allocation, up to four in total.
-For each possible allocation, it tries an unread rank as the highest and as absent, and tries an unread readiness time as the earliest and as missing.
+Otherwise the cap tries combinations of possible heads, unread rank loans, and distinct unread ranks that could affect the allocation, up to four in total.
+In each combination, it puts each unread rank at the top or drops it independently of the other ranks. A candidate counts at its highest remaining rank.
+It also tries an unread readiness time as earliest and as missing.
 A head whose lower layer cannot enter in any allocation does not count toward the limit.
 It keeps a known candidate's pass or wait only if all the allocations agree that it passes or waits.
 If they disagree, or there are more than four to consider, the cap reports Not judged on the unread facts instead.

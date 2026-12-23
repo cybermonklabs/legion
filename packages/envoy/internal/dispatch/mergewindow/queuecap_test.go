@@ -375,6 +375,30 @@ func TestQueueCapAppliesAfterEveryOtherRule(t *testing.T) {
 	requireWait(t, v, 52, 2, 3, 0)
 }
 
+func TestQueueCapCountsUnreadRanksTowardTheCompletionLimit(t *testing.T) {
+	t.Parallel()
+	s := capped(3, inQueue(90),
+		pull(90, issueAt("ACME", 1), queued),
+		pull(10, issueAt("ACME", 30), layerOf(5, "main")),
+		pull(11, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #11"}, layerOf(5, "b10")),
+		pull(12, issueAt("ACME", 35), layerOf(6, "main")),
+		pull(13, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #13"}, layerOf(6, "b12")),
+	)
+	edges := []edge{{"h11", "h90"}, {"h13", "h90"}}
+	for n := 14; n <= 16; n++ {
+		s.PullRequests = append(s.PullRequests, pull(n, issueAt("ACME", 50+n), func(p *mergewindow.PullRequest) {
+			p.Unread = []string{mergewindow.UnreadCodeOwners}
+		}))
+	}
+	_, verdict := verdictOf(t, evaluate(s, edges...).Heads, 10)
+	want := []string{"the Dispatch issue of #11", "the Dispatch issue of #13", "the code owners of #14", "the code owners of #15", "the code owners of #16"}
+	if verdict.Kind != mergewindow.NotJudged || !slices.Equal(verdict.Unread, want) {
+		t.Errorf("two ranks plus three possible heads: #10 = kind %d on %q; want Not judged on %q", verdict.Kind, verdict.Unread, want)
+	}
+	s.PullRequests = s.PullRequests[:len(s.PullRequests)-1]
+	requireKind(t, evaluate(s, edges...).Heads, 10, mergewindow.Free, freeTitle(10))
+}
+
 func TestQueueCapCompletesUnreadFacts(t *testing.T) {
 	t.Parallel()
 	codeOwnersUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadCodeOwners} }
