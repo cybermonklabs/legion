@@ -132,4 +132,69 @@ theorem ordinaryServiceCutWithinOneEdge (r : Runner Original) (n : Nat) (limits 
 
 #print axioms ordinaryServiceCutWithinOneEdge
 
+/-- The dispatch handler is enabled for this unpublished ask while the exact
+source stamp is active and intact, even when the daemon's feed has a gap. -/
+theorem activeNativeAskCommitEnabled (s : RuleRunner.State) (limits : Limits) (id : Nat)
+    (ask : PersonAsk) (row : Issue) (stamp : OpaqueModeDrain.Effect)
+    (configured : s.native.limits = some limits) (unbuffered : s.native.pendingInput = none)
+    (coherent : s.keepsMode s.fleet) (authored : (world s).agents.personAskIntents id = some ask)
+    (fresh : (world s).dispatch.personAsks id = none)
+    (found : (world s).dispatch.issues ask.key.issue = some row) (key : ask.key = row.key ask.key.issue)
+    (captured : (s.native.drain.rows ask.key.issue).effects (.personAsk, id) = some stamp)
+    (active : (s.native.drain.ledger s.fleet ask.key.issue).activeAt row stamp)
+    (unanswered : (s.native.drain.rows ask.key.issue).receipts (.personAsk, id) = none)
+    (undisposed : (s.native.drain.rows ask.key.issue).dispositions (.personAsk, id) = none) :
+    ∃ event t, timedEvent event = some (askCommit id) ∧
+      RuleRunner.Step Original s .dispatch event t ∧ RuleRunner.NativeUrgency.permits Original s event := by
+  let w := world s
+  let after := { w with dispatch := { w.dispatch with personAsks := put w.dispatch.personAsks id (some ask) } }
+  let action : Fleet.Action := .engine (.engine (.commitAsk id))
+  let f := s.fleet.afterBase action { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := after } }
+  have worldMove : Move w .dispatch (.commitAsk id) after := .commitAsk w id ask row authored found key fresh
+  have timedMove : TimedFleet.Step s.fleet .dispatch (askCommit id) f :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ worldMove rfl) trivial trivial) trivial trivial
+  have kept : s.keepsMode f := coherent
+  have native : Original.permitsNativeFleet s (askCommit id) f :=
+    by simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, unbuffered, askCommit]
+  have drain : Original.permitsDrainFleet s (askCommit id) f := by
+    simp only [RuleRunner.Rules.permitsDrainFleet, configured]
+    refine ⟨fun _ x existsRow => ⟨x, existsRow, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro issue ⟨kind, request⟩ wrote
+      cases kind <;> try cases wrote
+      change (decide (id = request ∧ (world s).dispatch.personAsks request = none) &&
+        ((put (world s).dispatch.personAsks id (some ask)) request).any (fun a => decide (a.key.issue = issue))) =
+        true at wrote
+      by_cases same : id = request
+      · subst request
+        have scope : ask.key.issue = issue := by simpa [put, fresh] using wrote
+        subst issue
+        refine ⟨?_, fun absent => by rw [captured] at absent; cases absent⟩
+        intro actual seen
+        have sameEffect := Option.some.inj (captured.symm.trans seen)
+        subst actual
+        exact ⟨row, found, Or.inl active, unanswered, undisposed, trivial⟩
+      · simp [same] at wrote
+  have urgent : ∀ e, RuleRunner.NativeUrgency.permits Original s e :=
+    fun _ => Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, unbuffered]))
+  cases route : s.gap with
+  | none =>
+    exact ⟨.fleet (askCommit id), _, rfl,
+      .fleet s (.native timedMove) (RuleRunner.State.keepsModeAtOfKeepsMode kept) route
+        trivial (Or.inl rfl) native drain, urgent _⟩
+  | some cursor =>
+    have edge : GapControls.Step Original.gap (cursor.withFleet s.fleet) .dispatch
+        (.fleet (askCommit id)) ((cursor.withFleet s.fleet).afterFleet .dispatch f) :=
+      .native _ timedMove (Or.inl (by decide)) (Or.inl trivial)
+    have nativeGap : Original.permitsNativeGap s (.fleet (askCommit id)) f :=
+      by simpa [RuleRunner.Rules.permitsNativeGap, configured] using native
+    have drainGap : Original.permitsDrainGap s (.fleet (askCommit id)) f :=
+      by simpa [RuleRunner.Rules.permitsDrainGap, configured] using drain
+    exact ⟨.gap (.fleet (askCommit id)), _, rfl,
+      .gap s route edge (RuleRunner.State.keepsModeAtOfKeepsMode kept)
+        (Or.inl rfl) nativeGap drainGap, urgent _⟩
+
+#print axioms activeNativeAskCommitEnabled
+
 end Engine.V7.Contracts.Proofs.R9ARecovery
