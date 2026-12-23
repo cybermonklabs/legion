@@ -12,7 +12,6 @@ import {
   expectReadWhileHeld,
   holdIssuePatches,
   lastEventSeq,
-  listRead,
   logReads,
   pagePicker,
   readAnsweredSince,
@@ -959,6 +958,9 @@ async function openBoard(page: Page): Promise<void> {
   await expect(page.getByRole("region", { name: "Project board" })).toBeVisible();
 }
 
+const todoBoardRead = (url: URL) =>
+  url.pathname === "/api/v2/projects/CORE/issues" && url.searchParams.get("status") === "todo";
+
 // SLOW(>=2s): a save held three seconds while the board reads its list again.
 test("picker keeps a pick on screen: the priority on the project board, over a list read that answers while its save is out", async ({
   browser,
@@ -970,7 +972,7 @@ test("picker keeps a pick on screen: the priority on the project board, over a l
     const page = await context.newPage();
     const shown = await watchShown(page, `Priority of ${key}`);
     const held = await holdIssuePatches(page, key);
-    const reads = logReads(page, listRead("project", "CORE"));
+    const reads = logReads(page, todoBoardRead);
     await page.goto("/projects/CORE");
     await openBoard(page);
     const picker = listTrigger(page, `Priority of ${key}`);
@@ -1094,7 +1096,7 @@ test("picker keeps a pick on screen: a pick made on the issue page shows on the 
     const page = await context.newPage();
     const shown = await watchShown(page, `Priority of ${key}`);
     const held = await holdIssuePatches(page, key);
-    const reads = logReads(page, listRead("project", "CORE"));
+    const reads = logReads(page, todoBoardRead);
     await page.goto(`/issues/${key}`);
     const picker = pagePicker(page, `Priority of ${key}`);
     await expect(picker).toHaveAccessibleName(`Priority of ${key} P3`);
