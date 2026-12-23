@@ -66,7 +66,8 @@ private theorem dutiesKeepOccupied {s f z p e next t z'}
   case delivery => cases ‹NativeDuties.Duty› <;> rfl
   case finalized =>
     have step := ‹NativeFinalization.Step _ _ _ _ _ _›
-    exact finalizationKeepsOccupied step
+    have kept := finalizationKeepsOccupied step
+    exact kept
 
 private theorem reserveOfNative {s t : RuleRunner.State} {p event res}
     (edge : RuleRunner.Step Original s p event t)

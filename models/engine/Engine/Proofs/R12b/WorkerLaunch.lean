@@ -1,4 +1,4 @@
-import Engine.Proofs.R12b.GitShutdown
+import Engine.NativeDrainControls
 import Engine.Proofs.R12b.WorkerRequest
 
 noncomputable section
@@ -6,7 +6,12 @@ noncomputable section
 namespace Engine.V7.Proofs.R12b.WorkerTrace
 
 open Engine.V6 Contracts TimedFleet
-open GitTrace (sent activeIssue startKey)
+
+private def sent : RuleRunner.State :=
+  RuleRunner.grantLaunchState (OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩) 6
+
+private def startKey : EscalationKey := ⟨0, 0⟩
+private def activeIssue : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 
 def unsolicitedRules : Rules := { fleet := .startsUnrequestedWorker }
 
