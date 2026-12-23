@@ -150,6 +150,42 @@ func requireJournalledLabelWrite(t *testing.T, r *verdictRig, number int, action
 	}
 }
 
+// A later required-check App must not extend the running holder's original label deadline.
+func TestMergeWindowRunningHolderLabelExpiresAtTheOriginalLimit(t *testing.T) {
+	t.Parallel()
+	first := holderRead{runs: []holderRun{queuedRun("ci-ok", holderActions)}}
+	r := newHolderRig(t, holderOptions{first: &first})
+	r.h.RequireChecks("ci-ok")
+	r.h.Evaluator.CIGate = []string{mergewindowtest.Repo}
+	r.h.Evaluator.Labels = &heldLabels{h: r.h}
+	requireLabel := func(step string, want bool) {
+		t.Helper()
+		var labels []string
+		r.h.GitHub.Edit(2, func(p *mergewindowtest.Pull) { labels = slices.Clone(p.Labels) })
+		if slices.Contains(labels, "merge-window:held") != want {
+			t.Fatalf("%s: #2's GitHub labels are %q; want merge-window:held present = %t", step, labels, want)
+		}
+	}
+
+	requireLabel("before the window judges the running holder", false)
+	r.pass(false)
+	requireLabel("the running holder's first pass", true)
+
+	r.at(r.firstRead, time.Hour)
+	r.read(1, r.a, holderRead{runs: []holderRun{queuedRun("ci-ok", holderActions), queuedRun("ci-ok", holderOther)}})
+	r.h.PinChecks(holderOther, "ci-ok")
+	r.pass(false)
+	requireLabel("after the rules switch to the second App", true)
+
+	r.at(r.firstRead, 89*time.Minute)
+	r.pass(false)
+	requireLabel("89 minutes from the first read", true)
+
+	r.at(r.firstRead, 90*time.Minute+time.Second)
+	r.pass(false)
+	requireLabel("the first pass after the original 90-minute limit", false)
+}
+
 // TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel: in a repository of the CI gate, after
 // each decision the window sets merge-window:held to match the verdict, also where another writer
 // changed the label: a held verdict adds it, a free or unread one removes it, and a pull request

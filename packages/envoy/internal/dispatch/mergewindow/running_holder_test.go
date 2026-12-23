@@ -350,8 +350,8 @@ func (r *holderRig) mergeMain(head string) string {
 // TestMergeWindowRunningHolder holds c-running-holder's cases (spec R12, "Running holders"): A's
 // only missing facts of R1 wait for the CI of its head, so A holds B, whose change conflicts with
 // it, until the first pass after its limit, and nothing else makes A a holder. Each case runs the
-// evaluator's real passes on the window's fixed clock. The label assertions of the check wait for
-// R13's label writer (cybermonklabs/legion#11123): these cases assert the verdicts and the limit.
+// evaluator's real passes on the window's fixed clock. TestMergeWindowRunningHolderLabelExpiresAtTheOriginalLimit
+// checks that the label writer removes the hold at the same deadline.
 func TestMergeWindowRunningHolder(t *testing.T) {
 	t.Parallel()
 
