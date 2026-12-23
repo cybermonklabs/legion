@@ -8,6 +8,8 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -229,15 +232,13 @@ type daemonInventory struct {
 	// runfiles, which hold no module (testcheckout).
 	root string
 	// packages is each package of the module that no exemption covers (exemptBoundaryPackage),
-	// sorted by import path (testtypes.ModulePackages, which lists them as `go list ./...` does
-	// and runs no go command).
+	// in the go command's order.
 	packages []daemonPackage
 	// lookup opens the compiler's types of each package those packages import and of each
-	// package a planted file imports (plantedImports), through testtypes.CompiledDependencies:
-	// under Bazel every package fault_export_data holds, under go test the go command's build
-	// cache, where it names no package of the module that nothing imports, cmd/legion and the
-	// test helpers among them, since no check reads their own types and the go command would
-	// build each of them for nothing.
+	// package a planted file imports (plantedImports), from the build cache
+	// (testtypes.CompiledDependencies). It names no package of the module that nothing imports,
+	// cmd/legion and the test helpers among them, since no check reads their own types and the
+	// go command would build each of them for nothing.
 	lookup importer.Lookup
 }
 
@@ -251,8 +252,8 @@ var plantedImports = []string{
 	pgconnPath, unixPath, daemonModule + "/internal/claim", faultPath,
 }
 
-// daemonInventoryOnce lists the daemon module and opens the compiled types of what it imports
-// once for the test binary: both inventory tests read it.
+// daemonInventoryOnce lists the daemon module and builds the export data of what it imports once
+// for the test binary: both inventory tests read it.
 var daemonInventoryOnce = sync.OnceValues(listDaemonInventory)
 
 func listDaemonInventory() (daemonInventory, error) {
@@ -261,7 +262,21 @@ func listDaemonInventory() (daemonInventory, error) {
 		return daemonInventory{}, err
 	}
 	inv := daemonInventory{root: filepath.Join(dir, "..", "..")}
-	listed, err := testtypes.ModulePackages(daemonModule, inv.root)
+	goPath := "go"
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		prefix := filepath.Clean(runfiles) + string(os.PathSeparator)
+		goPath, err = exec.LookPath(goPath)
+		if err != nil || !strings.HasPrefix(filepath.Clean(goPath), prefix) {
+			return daemonInventory{}, fmt.Errorf("Bazel must provide go from runfiles: resolved %q (%v)", goPath, err)
+		}
+		cc, cgo := os.Getenv("CC"), os.Getenv("CGO_ENABLED")
+		if cgo != "1" || !strings.HasPrefix(filepath.Clean(cc), prefix) {
+			return daemonInventory{}, fmt.Errorf("Bazel must provide the C compiler from runfiles and enable cgo: CC=%q CGO_ENABLED=%q", cc, cgo)
+		}
+	}
+	cmd := exec.Command(goPath, "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
+	cmd.Dir = inv.root
+	out, err := testgo.Output(cmd)
 	if err != nil {
 		return daemonInventory{}, fmt.Errorf("list daemon packages: %w", err)
 	}
@@ -269,12 +284,16 @@ func listDaemonInventory() (daemonInventory, error) {
 	for _, path := range plantedImports {
 		imports[path] = true
 	}
-	for _, pkg := range listed {
-		if exemptBoundaryPackage(pkg.Path) {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 {
+			return daemonInventory{}, fmt.Errorf("go list returned no directory for %q", line)
+		}
+		if exemptBoundaryPackage(fields[0]) {
 			continue
 		}
-		inv.packages = append(inv.packages, daemonPackage{path: pkg.Path, dir: pkg.Dir})
-		for _, path := range pkg.Imports {
+		inv.packages = append(inv.packages, daemonPackage{path: fields[0], dir: fields[1]})
+		for _, path := range strings.Fields(fields[2]) {
 			if path != "C" {
 				imports[path] = true
 			}
