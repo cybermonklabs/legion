@@ -388,7 +388,19 @@ async function watchThreadSurface(
           }
           // The capture runs inside the page's own call, which a throw would break.
           try {
+            const pane = document.querySelector('[data-testid="inbox-pane"]');
+            const atMark = {
+              bodies: [...(pane?.querySelectorAll("[data-inbox-open-body]") ?? [])].map((body) => ({
+                pending: body.hasAttribute("data-markdown-pending"),
+                text: (body.textContent ?? "").length,
+              })),
+              pendingAnywhere: pane?.querySelectorAll("[data-markdown-pending]").length ?? null,
+              turns: [...(pane?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].map((turn) =>
+                turn.outerHTML.slice(0, 4000)
+              ),
+            };
             state.mark = { surface: read() };
+            (diag.__diagMarks.at(-1) as Record<string, unknown>).atMark = atMark;
           } catch (error) {
             state.mark = { refused: `the result could not be read at the mark: ${error}` };
           }
