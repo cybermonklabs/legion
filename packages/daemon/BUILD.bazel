@@ -4,7 +4,7 @@ load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":rig_binaries.bzl", "rig_binaries")
 load(":rig_binaries_test.bzl", "rig_binaries_guard_test")
@@ -155,6 +155,18 @@ sh_library(
     name = "worker_image_build",
     srcs = ["worker-image.sh"],
     data = ["//scripts:daemon-contract-order.sh"],
+)
+
+# Job test-arm64: the wrapper's harness (bash packages/daemon/worker-image.test.sh), over a stand-in
+# docker and scratch git clones of its own, with the real merge-order script.
+# keep
+harness_test(
+    name = "worker_image_test",
+    src = "worker-image.test.sh",
+    data = [
+        "worker-image.sh",
+        "//scripts:daemon-contract-order.sh",
+    ],
 )
 
 # Job test-x86_64: the worker image's CodeGraph text tests (docker/omp-plugins/codegraph-text.test.ts,
@@ -422,7 +434,8 @@ exports_files(
 # command rather than run a binary Bazel built, so their runs compile none of it as Bazel actions:
 # the legion release path check (//.github/scripts:check_legion_release_paths), which lists
 # legion's packages for every release target, so these sources must be all of what legion builds
-# from. `visibility` names its package.
+# from; and textcheck's go list test, which type-checks its packages. `visibility` names their
+# packages.
 # keep
 go_srcs(
     name = "legion_go_srcs",
