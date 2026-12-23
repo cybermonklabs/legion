@@ -47,13 +47,17 @@ body: |-
   `githubreceipts`, so the Go `legion`, which writes receipts through `githubrate`, links no log
   reader.
 
-  The shared text readers reject a quoted value followed immediately by other characters,
-  rather than reading its valid prefix. CI checks raw text-form reads through the `textreaders`
-  analyzer in nogo and a repository-wide script rule, with explicit reader exemptions and a
-  separate stale-entry check. A package that no Linux tag set builds gets no nogo pass, so a test
-  over the module's declared Go sources applies the same rule to it. The load-test cluster scrapes
-  `/metrics` through Dispatch's HTTP Service on port 8766 instead of an unused metrics Service on
-  port 6062.
+  The shared text readers reject repeated field names and a quoted value followed immediately by
+  other characters, rather than reading an overwritten field or a valid prefix. CI checks raw
+  text-form reads through the `textreaders` analyzer in nogo and a repository-wide script rule,
+  counting each admitted match separately, including module-root packages, a key after any of a
+  pattern's escapes or quantifiers, every access key beside the request message whatever follows
+  it but a shell expansion or a format verb, and nested constant formatting; a query's `?status=`
+  and a key a shell statement assigns after `;`, `&&` or `||` outside quotes stay unread. Stale
+  census entries and writer paths are reported only in the separate stale mode. A package that no
+  Linux tag set builds gets no nogo pass, so a test over the module's declared Go sources applies
+  the same rule to it. The load-test cluster scrapes `/metrics` through Dispatch's HTTP Service on
+  port 8766 instead of an unused metrics Service on port 6062.
 
   `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
   `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
