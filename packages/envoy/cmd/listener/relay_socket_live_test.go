@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -40,9 +41,10 @@ const (
 	relayLiveA           = "edge-a"
 	relayLiveB           = "edge-b"
 	relayLiveDispatch    = "edge-dispatch"
+	relayLiveObserver    = "edge-observer"
 	relayLivePerson      = "ada@example.com"
 	relayLiveOtherPerson = "bob@example.com"
-	relayLiveTokenLife   = 30 * time.Second
+	relayLiveTokenLife   = 20 * time.Second
 	relayLiveCheck       = time.Second
 	relayLiveCloseBound  = relayLiveCheck + ciphertoken.AffirmativeCacheTTL + time.Second
 )
@@ -55,6 +57,8 @@ type relayLiveRig struct {
 	proxy  *httptest.Server
 	stub   *ciphertokentest.StubBroker
 	a, b   *listenerProcess
+
+	observer natsgo.JetStreamContext
 }
 
 type relayLiveOptions struct {
@@ -72,7 +76,13 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		Flags: []string{"-ldflags", "-X main.relaySocketCheckBuild=" + relayLiveCheck.String()},
 	})}
 
-	grants := map[string]natsgrant.Permissions{relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch)}
+	grants := map[string]natsgrant.Permissions{
+		relayLiveDispatch: natsgrant.Dispatch(relayLiveDispatch),
+		relayLiveObserver: {
+			Publish:   []string{"$JS.API.CONSUMER.LIST." + bus.Stream},
+			Subscribe: []string{"_INBOX.>"},
+		},
+	}
 	for _, machineID := range []string{relayLiveA, relayLiveB} {
 		grant, err := natsgrant.Edge(machineID, strings.Split(options.edgeProjects, ","))
 		if err != nil {
@@ -81,6 +91,14 @@ func newRelayLiveRig(t *testing.T, options relayLiveOptions) *relayLiveRig {
 		grants[machineID] = grant
 	}
 	rig.edgeLiveHub = startEdgeLiveHub(t, grants, relayLiveDispatch, bus.ListenerBuckets())
+	observer, err := testnats.ConnectSeed(t, rig.uri, rig.seeds[relayLiveObserver])
+	if err != nil {
+		t.Fatalf("connect the observer's user: %v", err)
+	}
+	t.Cleanup(observer.Close)
+	if rig.observer, err = observer.JetStream(); err != nil {
+		t.Fatalf("open JetStream on the observer's user: %v", err)
+	}
 
 	var brokerURL, accountToken string
 	if options.stub {
@@ -121,6 +139,20 @@ func (r *relayLiveRig) requireNoViolation(t *testing.T) {
 	if found := r.violations(t); len(found) > 0 {
 		t.Fatalf("the server refused %d requests under the rendered grants: %q", len(found), found)
 	}
+}
+
+func (r *relayLiveRig) acknowledged(session string) bool {
+	delivered := false
+	for info := range r.observer.ConsumersInfo(bus.Stream) {
+		if !strings.Contains(info.Name, session) {
+			continue
+		}
+		if info.NumAckPending != 0 || info.NumRedelivered != 0 {
+			return false
+		}
+		delivered = delivered || info.Delivered.Consumer > 0
+	}
+	return delivered
 }
 
 type relayLiveSession struct {
@@ -384,7 +416,6 @@ func requireClosed(t *testing.T, client *relaySocketClient, within time.Duration
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
@@ -402,21 +433,13 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 		t.Fatalf("the frame's receipt subject is %q, want one under %s", frame.Reply, bus.RelayReplyPrefix)
 	}
 	answer(client, frame)
-	answered := time.Now()
-
-	until := answered.Add(bus.SessionConsumerAckWait + 5*time.Second)
-	for time.Now().Before(until) {
-		select {
-		case again := <-client.frames:
-			t.Fatalf("the message %s was sent again %s after it was answered done: %s", sent.EventID, time.Since(answered).Round(time.Millisecond), again.raw)
-		case err := <-client.closed:
-			var closed *websocket.CloseError
-			if !errors.As(err, &closed) || closed.Code != relaySocketCloseExpired {
-				t.Fatalf("the socket closed %v while the row watched for the frame again, want only its token's expiry", err)
-			}
-			client = rig.open(t, s, rig.mustTrade(t, s).token)
-		case <-time.After(time.Until(until)):
-		}
+	waitFor(t, "the session's consumer to hold "+sent.EventID+" acknowledged", func() bool { return rig.acknowledged(s.id) })
+	select {
+	case again := <-client.frames:
+		t.Fatalf("the message %s was sent again after it was answered done: %s", sent.EventID, again.raw)
+	case err := <-client.closed:
+		t.Fatalf("the socket closed %v after the frame was answered", err)
+	default:
 	}
 	rig.requireNoViolation(t)
 }
