@@ -1819,8 +1819,7 @@ func (s *server) taskOfAgent(ctx context.Context, key string, token claim.Token)
 // no longer serves (RemovedRoutes): it reads no body, applies no fact and answers 410
 // ROUTE_REMOVED, as removedChildRoute does.
 func (s *server) removedRetryRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/phase/retry, retry_or_escalate) is removed; "+
-		"to have a failed worker retried, call escalate with a reason that names the issue and the worker's role, and the controller then retries the worker.")
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route (POST /legion/v1/phase/retry, retry_or_escalate) is removed; to retry a failed worker, use legion claims retry for that worker.")
 }
 
 // signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the

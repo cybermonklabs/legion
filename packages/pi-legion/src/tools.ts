@@ -1093,8 +1093,7 @@ export function createLegionTool(deps: {
         "open request, and refuses any other with a code that names what Dispatch shows; the tool refuses one while your " +
         "document holds an open ask block, as dispatch request-approval does. " +
         "When a worker fails, the daemon does not put its task on hold: the task stays at the step it stood at. If the daemon's " +
-        "notice says the worker reached its restart limit, call escalate with a reason that names the issue key, the worker's " +
-        "role and the failure; the controller then retries the worker at that step. " +
+        "notice says the worker reached its restart limit, fix the cause, then retry the worker with legion claims retry. " +
         "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
         "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
         "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
