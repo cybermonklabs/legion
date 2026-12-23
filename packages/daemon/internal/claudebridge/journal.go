@@ -43,12 +43,14 @@ package claudebridge
 // delivery is settled for good when a read of the transcript that succeeded found its row and a
 // sync of the transcript has made that row durable (the predicate answers true), a decided record
 // says taken with row_found (the take's own row, which the restart's read found, was durable by
-// then), or a withdrawn record that is not provisional names its message. A take settles nothing,
-// even in a sealed turn, since Claude Code can drop a transcript append that fails: the journal
-// keeps it taken but not yet saved until its row is found. Nor does a decided take without
-// row_found, which a restart recorded with the turn incomplete, with only a descendant of the take
-// found, or before a sync covered its row: its handover and output records stay until a read finds
-// and a sync covers that row, or for the next restart to judge. An owed record settles nothing. An
+// then), a refused record of a handoff record Dispatch refused (handoff_refused) follows its newest
+// handover or saved frame, or a withdrawn record that is not provisional names its message. A take
+// settles nothing, even in a sealed turn, since Claude Code can drop a transcript append that
+// fails: the journal keeps it taken but not yet saved until its row is found. Nor does a decided
+// take without row_found, which a restart recorded with the turn incomplete, with only a
+// descendant of the take found, or before a sync covered its row: its handover and output records
+// stay until a read finds and a sync covers that row, or for the next restart to judge. An owed
+// record settles nothing. An
 // observed_row record stays until a read
 // finds, and a sync covers, the row it names, or a row the repair wrote for it, and while a
 // repair_owed record names it with no repair_done record after it; a repair_owed record goes with
@@ -171,7 +173,11 @@ const (
 	// until such a line, with Reason, the withdrawal's words, which that refused line carries. And it
 	// is the superseded answer of a marked line answered already (refuseSuperseded): Reason, the
 	// words of the answer a pending line gets, which that refused line carries, and Outcome,
-	// codeSuperseded, which tells it from a withdrawal.
+	// codeSuperseded, which tells it from a withdrawal. And it is the refusal of a marked line
+	// answered already whose client reported that Dispatch refused its handoff record for good
+	// (refuseHandoff): Reason, errHandoffRefused's words, and Outcome, handoff_refused. No bridge
+	// hands the attempt's saved frame over after it (restoreHeld), and a rewrite counts the
+	// attempt settled once no receipt line it owes waits.
 	JournalRefused JournalKind = "refused"
 	// JournalAck is the plugin's acknowledgement of a settled, refused or transcript_unread line:
 	// ID, UUID and Of, and Count for Of=refused. The ack retires only that refusal number.
@@ -549,8 +555,9 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 // acknowledged yet. Count is the refusal number for a refused line, and zero for any other. Reason
 // is the error a refused or transcript_unread line carries where its record names one, Drop the
 // lasting drop a refused line names where its record names one (InboxAnswer.Drop), and Outcome the
-// code of a refused line's record, codeSuperseded where it is a superseded answer and "" for any
-// other. Journal.Receipts sets the three; no ack names any of them.
+// code of a refused line's record: codeSuperseded where it is a superseded answer, handoff_refused
+// where its client reported Dispatch's refusal of its handoff record, and "" for any other.
+// Journal.Receipts sets the three; no ack names any of them.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
@@ -893,7 +900,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 // record recovery does not read, or all of them where holds fails. A delivery is settled for good
 // where a read of the transcript found its row, a decided record says taken with row_found, a
 // decided record says not taken after the attempt's newest handover or saved frame (JournalHeld),
-// or a withdrawn record that is
+// a refused record of a handoff record Dispatch refused (handoff_refused) follows that handover or
+// saved frame, or a withdrawn record that is
 // not provisional names its message, and no receipt answer it owes waits (receiptsOwed); the
 // withdrawn and released records themselves stay, and so do the refused records of an attempt
 // that only a not-taken decision settles, which keep its give-up count. A provisional withdrawal
@@ -935,7 +943,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 		return entries, nil, nil, nil
 	}
 	_, waiting := receiptsOwed(entries)
-	decided, notTaken := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
+	decided, notTaken, handoffRefused := make(map[JournalAttempt]bool), make(map[JournalAttempt]bool), make(map[JournalAttempt]bool)
 	beyondAcks := make(map[JournalAttempt]bool)
 	message := make(map[JournalAttempt]string)
 	withdrawn := make(map[string]bool)
@@ -961,14 +969,19 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 				notTaken[a] = true
 			}
 		case JournalHandover, JournalHeld:
-			// A frame saved behind undecided input after a not-taken decision came again, and
-			// the bridge owns it until a later decision of its own.
-			notTaken[a] = false
+			// A frame saved behind undecided input after a not-taken decision, or after Dispatch
+			// refused its handoff record, came again, and the bridge owns it until a later decision
+			// of its own.
+			notTaken[a], handoffRefused[a] = false, false
 			if r.DispatchMessageID != "" {
 				message[a] = r.DispatchMessageID
 			}
 			if r.Kind == JournalHandover {
 				delete(acked, a)
+			}
+		case JournalRefused:
+			if r.Outcome == receiptHandoffRefused {
+				handoffRefused[a] = true
 			}
 		case JournalWithdrawn:
 			if !r.Provisional {
@@ -991,7 +1004,7 @@ func keptJournal(entries []journalEntry, holds JournalHolds) ([]journalEntry, []
 		if err != nil {
 			return entries, nil, nil, err
 		}
-		over := held || decided[a] || message[a] != "" && withdrawn[message[a]]
+		over := held || decided[a] || handoffRefused[a] || message[a] != "" && withdrawn[message[a]]
 		settled[a] = (over || notTaken[a]) && !waiting[a]
 		countKept[a] = !over && notTaken[a]
 	}

@@ -329,8 +329,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Where a rewrite dropped the attempt's take and the bridge restarted, the redelivery records one new take on the row the restart's read finds, and still owes no settled line.
   An unconfirmed ack retires nothing, and a new hand-over owes a settled line of its own.
   A line marked `row_seen`, a Send whose row its plugin already holds while no take of it reached the plugin, is never handed to Claude Code: the journal or a read of the transcript decides it, and it stays owed until one does.
-  A line marked `handoff_record`, a Send its plugin accepted with Dispatch keeping its handoff record, goes to Claude Code only once that plugin acknowledges the bridge's `handoff` line of it, which it does once Dispatch holds the record, so Dispatch's gone deadline never fails a Send that Claude Code may hold; against a Dispatch that has no handoffs route the plugin acknowledges with no record (`packages/claude-envoy/ARCHITECTURE.md`).
+
+- A line marked `handoff_record`, a Send its plugin accepted with Dispatch keeping its handoff record, goes to Claude Code only once that plugin acknowledges the bridge's `handoff` line of it, which it does once Dispatch holds the record, so Dispatch's gone deadline never fails a Send that Claude Code may hold; against a Dispatch that has no handoffs route the plugin acknowledges with no record (`packages/claude-envoy/ARCHITECTURE.md`).
   The bridge waits for that acknowledgement with no bound, since the plugin decides when a Send may reach Claude Code with no record, and it asks only when it would write the line, never while the line waits behind a turn or a read.
+  Where Dispatch refuses that record for good, as only its own 404 `MESSAGE_NOT_FOUND` or 403 `ACCEPT_FORBIDDEN` does, the plugin gives the Send up and acknowledges the `handoff` line with `{"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"handoff_refused"}` in its place.
+  The bridge then never hands the line to Claude Code, and the queue behind it goes on.
+  It answers a line whose answer is owed with a plain refusal; a line it answered undecided already gets a refused line, once the journal holds that refusal durable, so a restart does not hand the line over either.
+  Only that exact form, of the attempt the bridge asked about, retires the line.
+  No new mark of what a bridge reads guards the form: no released bridge sends `handoff` lines, and a bridge that predates the form drops an acknowledgement of a kind it does not know, so it holds the line without running it.
 
 - A Send's take that its echo, or a result naming it alone, proves only after its `transcript_unread` answer or line went out, as where the row's fsync stalls past the take's bound and the echo follows, gets a `taken` line with the bridge's report of the take, which the journal owes until the plugin acknowledges it: that answer or line told only what the journal held when it went out.
   The line goes only to a receipts connection whose opening line lists it, and not once the Send's settled line goes out, whose written receipt replaces the taken one.

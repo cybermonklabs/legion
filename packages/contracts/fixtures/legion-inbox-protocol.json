@@ -1,5 +1,5 @@
 {
-  "description": "The Legion inbox protocol between claude-envoy (packages/claude-envoy/src/legion-inbox.ts, its owner) and the daemon's Claude Code bridge (packages/daemon/internal/claudebridge): the environment variables a bridge advertises it by; a line of each kind the plugin writes (lines); each answer the bridge gives a delivery line (answers), a stop line (stop_answers) and a turns line (turn_states); each line the bridge writes on a receipts connection (receipt_lines); and the plugin's acknowledgement of each (acks). claude-envoy's tests/legion-inbox-protocol.test.ts writes variables, lines and acks from the plugin's own code (UPDATE_FIXTURES=1 rewrites them) and reads every answer and receipt line as the plugin does. The bridge's TestInboxProtocolReadsTheContractsFixture serves each line and writes each answer and receipt line through the bridge's own types. Every delivery line and answer is of delivery evt-send, attempt 2 of the person's message 0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81.",
+  "description": "The Legion inbox protocol between claude-envoy (packages/claude-envoy/src/legion-inbox.ts, its owner) and the daemon's Claude Code bridge (packages/daemon/internal/claudebridge): the environment variables a bridge advertises it by; a line of each kind the plugin writes (lines); each answer the bridge gives a delivery line (answers), a stop line (stop_answers) and a turns line (turn_states); each line the bridge writes on a receipts connection (receipt_lines); and the plugin's acknowledgement of each (acks), with handoff_refused, the ack the plugin writes in place of the handoff line's where Dispatch refuses the Send's handoff record for good. claude-envoy's tests/legion-inbox-protocol.test.ts writes variables, lines and acks from the plugin's own code (UPDATE_FIXTURES=1 rewrites them) and reads every answer and receipt line as the plugin does. The bridge's TestInboxProtocolReadsTheContractsFixture serves each line and writes each answer and receipt line through the bridge's own types. Every delivery line and answer is of delivery evt-send, attempt 2 of the person's message 0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e81.",
   "variables": {
     "inbox": "LEGION_CLAUDE_INBOX",
     "stop": "LEGION_CLAUDE_INBOX_STOP",
@@ -207,6 +207,12 @@
       "id": "evt-send",
       "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
       "of": "rehand"
+    },
+    "handoff_refused": {
+      "kind": "ack",
+      "id": "evt-send",
+      "uuid": "0f8e3a52-6c1d-4b7e-9a2f-3d4c5b6a7e83",
+      "of": "handoff_refused"
     }
   }
 }

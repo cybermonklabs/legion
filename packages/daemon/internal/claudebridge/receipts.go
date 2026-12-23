@@ -25,9 +25,11 @@ import (
 // count only for a refused line, and the bridge journals the ack, which retires that line. A
 // refused line of a stop's withdrawal says so ("withdrawn":true) and carries the stop's words as
 // its error. A refused line of a marked line the bridge answered already and then found superseded
-// carries the superseded answer's words as its error (refuseSuperseded). A refused line of a frame
-// Claude Code dropped for good names that drop ("drop":"hook"|"prompt_check"), as the answer to a
-// line does (InboxAnswer.Drop), where its record names one.
+// carries the superseded answer's words as its error (refuseSuperseded), and one whose client
+// reported that Dispatch refused its handoff record carries errHandoffRefused's words
+// (refuseHandoff). A refused line of a frame Claude Code dropped for good names that drop
+// ("drop":"hook"|"prompt_check"), as the answer to a line does (InboxAnswer.Drop), where its record
+// names one.
 //
 // A settled line goes out only once a sync of the transcript covers its take's row, since Claude
 // Code never syncs it and the client's receipt is its last record of the take (publishReceipts).
@@ -84,6 +86,14 @@ import (
 // take of such a line names the row, on its answer {"id":...,"ok":true,"row_uuid":...} or its
 // settled line {"kind":"settled","id":...,"uuid":...,"row_uuid":...}; every other line and ack
 // stays keyed by the attempt's own uuid.
+//
+// A client whose opening line also lists handoff is written a handoff line before a Send marked
+// handoff_record goes to Claude Code, and answers it with
+// {"kind":"ack","id":...,"uuid":...,"of":"handoff"} once Dispatch holds the Send's handoff record,
+// or, where Dispatch refuses that record for good, with
+// {"kind":"ack","id":...,"uuid":...,"of":"handoff_refused"}, after which the line never goes to
+// Claude Code (receiptHandoff, handoffRefused). Neither ack is journaled; the refusal the second
+// makes is, where the line was answered already.
 
 // receiptLine is one settled, refused, transcript_unread, taken or rehand line. A refused line
 // names the lasting drop its refusal shows (Drop, InboxAnswer.Drop), where its record names one.
@@ -257,7 +267,7 @@ func (b *bridge) publishReceipts() {
 			case JournalAckSettled:
 				line.RowUUID = b.namedRow(r.Attempt)
 			case JournalAckRefused:
-				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "" && r.Outcome != codeSuperseded, r.Drop
+				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "" && r.Outcome == "", r.Drop
 			case JournalAckUnsynced:
 				line.Error, line.Taken = r.Reason, b.takenOf(r.Attempt)
 				if w.taken && late[r.Attempt] && line.Taken != nil && line.Taken.Reason == takenRowUnsaved {
@@ -674,10 +684,15 @@ func (b *bridge) refuseUnsynced(d delivery, why string, owe bool) {
 }
 
 // acknowledged journals a client's ack of a receipt line, which retires it once durable. An ack of
-// a rehand line lets the frame it names go to Claude Code (rehandAcked), and is not journaled.
+// a rehand or handoff line lets the frame it names go to Claude Code (rehandAcked, handoffAcked),
+// and an ack of handoff_refused refuses it (handoffRefused); none of them is journaled.
 func (b *bridge) acknowledged(a receiptAck) {
 	if a.Of == receiptRehand {
 		b.rehandAcked(a)
+		return
+	}
+	if a.Of == receiptHandoffRefused {
+		b.handoffRefused(a)
 		return
 	}
 	if a.Of == receiptHandoff {

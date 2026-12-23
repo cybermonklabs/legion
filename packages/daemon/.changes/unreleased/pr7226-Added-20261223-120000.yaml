@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Claude Code bridge reads {"kind":"ack","id":...,"uuid":...,"of":"handoff_refused"}, which
+  claude-envoy sends in place of a handoff line's ack where Dispatch refuses a Send's handoff
+  record for good (its own 404 MESSAGE_NOT_FOUND or 403 ACCEPT_FORBIDDEN). The Send's line never
+  goes to Claude Code, and the lines queued behind it go on. A line whose answer is owed is
+  answered with a plain refusal; a line answered undecided already gets a refused line once the
+  journal holds the refusal, and no restart hands that line over. An ack of another attempt, or
+  one with a count, retires nothing.
+time: 2026-12-23T12:00:00Z
+custom:
+  Issue: pr7226
