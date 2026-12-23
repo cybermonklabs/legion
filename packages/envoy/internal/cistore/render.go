@@ -363,7 +363,7 @@ func SummaryOf(s State, readVerificationMarks bool) Summary {
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
 	const verification = checknames.DispatchVerificationCheck
 	addVerificationUpdate := func(run AppRun) {
-		if run.CheckRunID == 0 || !verificationOrderApplies(run) || (readVerificationMarks && !run.Verification && run.VerificationUpdatedAt == 0) {
+		if run.CheckRunID == 0 || !verificationOrderApplies(run) {
 			return
 		}
 		if sum.VerificationUpdates == nil {

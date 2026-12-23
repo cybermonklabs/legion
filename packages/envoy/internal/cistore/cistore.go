@@ -2901,10 +2901,9 @@ func appRunOrder(a, b AppRun, verification bool) int {
 }
 
 // verificationOrderApplies leaves ordinary, unfinished unmarked copies in the ordinary CI fold.
-// Completed copies recorded with the App setting unset can join their marked copies.
+// Completed copies join even when a previous release left both times unset.
 func verificationOrderApplies(run AppRun) bool {
-	return run.Verification || run.Status == "completed" &&
-		(run.VerificationUpdatedAt > 0 || !verificationResultTime(run.ObservedAt).IsZero())
+	return run.Verification || run.Status == "completed"
 }
 
 func verificationResultTime(observed string) time.Time {
