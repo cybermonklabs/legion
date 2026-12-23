@@ -358,20 +358,23 @@ private def retryRules (faulty : Bool) : Rules :=
 
 private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 
+private def rebootResult (s : RuleRunner.State) : TimedFleet.State :=
+  s.fleet.afterBase (.engine (.engine .reboot)) s.fleet.fleet
+
 private def reboots : Nat → RuleRunner.State → RuleRunner.State
   | 0, s => s
   | n + 1, s =>
     let before := reboots n s
-    capture before rebootLabel before.fleet
+    capture before rebootLabel (rebootResult before)
 
 private theorem canReboot {s : RuleRunner.State} (attached : s.modeIssue = none)
     (ungapped : s.gap = none) (quiet : s.native.pendingInput = none) (config : s.native.limits = some {}) :
-    RuleRunner.Step (retryRules true) s .daemon (.fleet rebootLabel) (capture s rebootLabel s.fleet) := by
-  have actual : TimedFleet.Step s.fleet .daemon rebootLabel s.fleet :=
+    RuleRunner.Step (retryRules true) s .daemon (.fleet rebootLabel) (capture s rebootLabel (rebootResult s)) := by
+  have actual : TimedFleet.Step s.fleet .daemon rebootLabel (rebootResult s) :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
-  have native : (retryRules true).permitsNativeFleet s rebootLabel s.fleet := by
+  have native : (retryRules true).permitsNativeFleet s rebootLabel (rebootResult s) := by
     simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, config, quiet, rebootLabel]
-  have drain : (retryRules true).permitsDrainFleet s rebootLabel s.fleet := by
+  have drain : (retryRules true).permitsDrainFleet s rebootLabel (rebootResult s) := by
     simp only [RuleRunner.Rules.permitsDrainFleet, config]
     refine ⟨fun _ x seen => ⟨x, seen, rfl, rfl⟩, ?_, ?_⟩
     · rintro _ ⟨kind, _⟩ _ queued; cases kind <;> cases queued
