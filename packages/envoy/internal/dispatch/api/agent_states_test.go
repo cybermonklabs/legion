@@ -245,6 +245,63 @@ func TestAgentReadsNeverExposeDirectMarkDisplayFields(t *testing.T) {
 	}
 }
 
+func TestPublicActivityDoesNotExposeCurrentPrivateRosterFields(t *testing.T) {
+	t.Parallel()
+	const stamp = "2026-12-22T08:09:10.123456789Z"
+	rig := newStatesRig(t,
+		map[string]any{"session_id": "private-busy", "title": "live-private-title", "host": "live-private-host", "projects": []string{"PRIV"}, "state": "live"},
+		map[string]any{"session_id": "private-sleep", "title": "suspended-private-title", "host": "suspended-private-host", "projects": []string{"PRIV"}, "state": "suspended", "marked_at": stamp},
+		map[string]any{"session_id": "public-live", "title": "ordinary-public-title", "host": "ordinary-public-host", "projects": []string{"OPEN"}, "state": "live"},
+	)
+	createTestProject(t, rig.handler, "PRIV")
+	key := createTestIssue(t, rig.handler, "OPEN", "Public subscriptions")
+	seedExec(t, rig.served.deps.Store, "the private project and previous public activity", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'PRIV';
+		insert into session_projects_filled default values;
+		insert into session_projects (session_id, project_key)
+		values ('private-busy', 'OPEN'), ('private-sleep', 'OPEN')`)
+	rig.listener.mu.Lock()
+	for _, id := range []string{"private-busy", "private-sleep", "public-live"} {
+		rig.listener.interests[id] = []string{issueSubscriberBase(key) + ".>"}
+	}
+	rig.listener.mu.Unlock()
+	rig.served.deps.SessionSuspension = func(_ context.Context, id string) (bool, string, error) {
+		if id != "private-sleep" {
+			t.Errorf("looked up %q, want only the marked session", id)
+		}
+		return true, stamp, nil
+	}
+	const ids = "?id=private-busy&id=private-sleep&id=public-live"
+	for _, route := range []struct {
+		path          string
+		host          bool
+		historicalIDs bool
+	}{
+		{"/api/v1/agents", true, false}, {"/api/v2/agents", true, false},
+		{"/api/v1/agents/states" + ids, true, false}, {"/api/v2/agents/states" + ids, true, false},
+		{"/api/v1/agents/known" + ids, false, true}, {"/api/v2/known-sessions" + ids, false, true},
+		{"/api/v1/issues/" + key + "/subscribers", false, true},
+		{"/api/v2/issues/" + key + "/subscribers", false, true},
+	} {
+		allowed := dispatchRequest(t, rig.handler, http.MethodGet, route.path, nil, "alice")
+		outside := dispatchRequest(t, rig.handler, http.MethodGet, route.path, nil, "bob")
+		a, b := allowed.Body.String(), outside.Body.String()
+		if allowed.Code != http.StatusOK || outside.Code != http.StatusOK || !strings.Contains(b, "ordinary-public-title") {
+			t.Fatalf("%s: Alice %d %s; Bob %d %s; want an ordinary public row", route.path, allowed.Code, a, outside.Code, b)
+		}
+		for _, word := range []string{"live-private-title", "suspended-private-title", "live-private-host", "suspended-private-host"} {
+			if ((route.host || strings.HasSuffix(word, "-title")) && !strings.Contains(a, word)) || strings.Contains(b, word) {
+				t.Errorf("%s: Alice %s; Bob %s; project access must decide who sees %q", route.path, a, b, word)
+			}
+		}
+		if strings.Contains(b, `"state":"suspended"`) ||
+			strings.Contains(b, `"session_id":"private-busy"`) != route.historicalIDs ||
+			strings.Contains(b, `"session_id":"private-sleep"`) != route.historicalIDs {
+			t.Errorf("%s: Bob %s; want no current private state and historical IDs=%t", route.path, b, route.historicalIDs)
+		}
+	}
+}
+
 // statesRig uses the stored roster rather than bypassing it. A listener change expires that
 // roster so the next read observes the change without waiting for routeRosterTTL.
 type statesRig struct {
