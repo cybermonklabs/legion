@@ -88,6 +88,11 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		refusal := liveRefusal(sub, apicode.StreamUnavailable.V1Name(), "this deployment has no agent conversation relay (it needs NATS)")
 		return nil, &refusal
 	}
+	ctx, _, err := s.socketViewContext(ctx, stream)
+	if err != nil {
+		refusal := liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
+		return nil, &refusal
+	}
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
 }
 

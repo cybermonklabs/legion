@@ -133,7 +133,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			socket.RefuseHiddenDocument(w)
 			return
 		}
-		socket.ServeHTTP(w, r)
+		socket.ServeHTTP(w, r.WithContext(withSocketRequestReader(r.Context(), reader)))
 	}
 }
 

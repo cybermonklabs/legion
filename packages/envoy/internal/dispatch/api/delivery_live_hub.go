@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -37,11 +38,8 @@ type deliveryLiveConn interface {
 	Send(frame any) bool
 }
 
-// deliverySubscription is a subscribe frame for a delivery view as the socket hands it to the hub,
-// its resume decoded as a delivery view's. Visible is the projects the socket's caller sees now,
-// as access.Resolve reads them (subscribeLive), which a legion view is refused without its project
-// among and has its board's numbers read for; every other kind reads none. Caller is that caller,
-// whose projects each recompute of a legion view reads again (recheckLegionSubs).
+// deliverySubscription carries the authenticated caller and the projects
+// checked by the Legion board's existing guard (Visible).
 type deliverySubscription struct {
 	Sub     string
 	View    DeliveryLiveView
@@ -79,6 +77,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		conn.Send(*refusal)
 		return false
 	}
+	spec.forReader(frame.Caller)
 	var held *DeliveryLiveRevs
 	if frame.Resume != nil {
 		seq, err := strconv.ParseInt(frame.Resume.Seq, 10, 64)
@@ -421,6 +420,7 @@ type deliveryLiveSpec struct {
 	// of its runs marks (dirtyLegionIssue); every other kind names none.
 	issue string
 	key   string
+	reader *model.Actor
 }
 
 // seenBy holds a legion view to its subscriber's projects, visible: a project visible does not
@@ -436,11 +436,24 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 	return nil
 }
 
+func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
+	spec.reader = nil
+	viewer := reader.Viewer
+	if viewer == nil || (viewer.Open && !viewer.AnyPrivate) {
+		return
+	}
+	// The key names grants, not credentials. The viewer contains only scalar
+	// fields and strings, all of which JSON encodes without error.
+	key, _ := json.Marshal(viewer)
+	spec.key += "\x00" + string(key)
+	spec.reader = &reader
+}
+
 // legionSubCheck is one sub of a legion view with the projects its caller sees as a recompute read
 // them again (recheckLegionSubs).
 type legionSubCheck struct {
 	sub  *deliverySub
-	sees []string
+	viewer model.Viewer
 }
 
 // legionSubsLocked is every sub of a legion view, whose callers' projects the recompute reads again
@@ -467,7 +480,7 @@ func (h *deliveryHub) recheckLegionSubs(ctx context.Context, checks []legionSubC
 		if err != nil {
 			return fmt.Errorf("read the projects a legion view's subscriber sees: %w", err)
 		}
-		checks[index].sees = viewer.Sees
+		checks[index].viewer = viewer
 	}
 	return nil
 }
@@ -486,11 +499,11 @@ func (h *deliveryHub) holdLegionSubsLocked(g *hubGeneration, view *deliveryView,
 			continue
 		}
 		switch {
-		case !slices.Contains(check.sees, view.spec.project):
+		case !slices.Contains(check.viewer.Sees, view.spec.project):
 			sub.conn.Send(liveRefusal(sub.id, apicode.ProjectNotFound.V1Name(), "project not found"))
 			h.dropLocked(sub.conn, sub.id)
-		case !seesAll(check.sees, view.spec.visible):
-			h.moveLegionSubLocked(g, sub, check.sees, now)
+		case !seesAll(check.viewer.Sees, view.spec.visible):
+			h.moveLegionSubLocked(g, sub, check.viewer, now)
 		}
 	}
 }
@@ -506,12 +519,15 @@ func seesAll(sees, visible []string) bool {
 }
 
 // moveLegionSubLocked moves sub, a sub of a legion view whose caller still sees its project, to the
-// view of the same board read for the projects that caller sees now, sees: the view held under
+// view of the same board read for the projects that caller sees now: the view held under
 // that key, or a new one, which answers the sub a snapshot as a fresh subscribe is answered.
-func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, sees []string, now time.Time) {
+func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
 	spec := sub.view.spec
 	spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
-	_ = spec.seenBy(sees)
+	_ = spec.seenBy(viewer.Sees)
+	reader := sub.caller
+	reader.Viewer = &viewer
+	spec.forReader(reader)
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {
