@@ -172,8 +172,9 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 		return CallResult{}, err
 	}
 	if prefix != nil {
-		prompt, skip := prefix.prepare(field, c.messages)
-		c.model = &prefixModel{LanguageModel: c.model, prompt: prompt, transport: c.transport, skip: skip}
+		if prompt, skip := prefix.prepare(field, c.messages); prompt != nil {
+			c.model = &prefixModel{LanguageModel: c.model, prompt: prompt, transport: c.transport, skip: skip}
+		}
 	}
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
 

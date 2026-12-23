@@ -66,7 +66,7 @@ func (p *RequestPrefix) convert(out []provider.Message, msgs []Message, start in
 			p.neutral = append(p.neutral, cachedMessage{})
 		}
 		entry := &p.neutral[j]
-		if !sameMessage(entry.message, m) {
+		if entry.message.Role == "" || !sameMessage(entry.message, m) {
 			converted, err := providerMessage(m, p.key.kind)
 			if err != nil {
 				return nil, fmt.Errorf("message %d: %w", i+1, err)
@@ -144,6 +144,14 @@ func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) b
 }
 
 func (p *RequestPrefix) prepare(field string, messages []provider.Message) (*wirePrompt, int) {
+	if len(messages) == 0 {
+		return nil, 0
+	}
+	// At least one suffix message must encode to an item. An unsupported last
+	// message can disappear entirely (Anthropic drops empty unsigned thinking).
+	if _, ok := independentItems(messages[len(messages)-1], field == "messages"); !ok {
+		return nil, 0
+	}
 	w := &wirePrompt{cache: p, field: field, messages: messages}
 	for start := 0; start < len(messages); {
 		end := start + 1
@@ -177,6 +185,9 @@ func (p *RequestPrefix) prepare(field string, messages []provider.Message) (*wir
 			w.groups = append(w.groups, wireGroup{end: end, items: n})
 		}
 		start = end
+	}
+	if len(w.groups) == 0 {
+		return nil, 0
 	}
 	return w, w.reusedMessages()
 }

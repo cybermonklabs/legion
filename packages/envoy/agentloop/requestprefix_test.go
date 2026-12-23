@@ -83,3 +83,40 @@ func TestRequestPrefixKeepsToolResultValidation(t *testing.T) {
 		t.Fatalf("provider received %d requests; want only the warmup", n)
 	}
 }
+
+func TestRequestPrefixLeavesUnencodableTailToTheSDK(t *testing.T) {
+	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+	req := callRequest(t, s, AnthropicMessages)
+	req.NoCache = true
+	cache := &RequestPrefix{}
+	req.History = req.Input
+	req.Input = []Message{{Role: Assistant, Blocks: []Block{{Kind: TextBlock, Text: "not empty"}}}}
+	req.Prefix = cache
+	if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+		t.Fatalf("warming the request prefix: %+v, %v", r, err)
+	}
+	req.Input = []Message{{Role: Assistant, Blocks: []Block{{Kind: ThinkingBlock}}}}
+	for _, prefix := range []*RequestPrefix{nil, cache} {
+		req.Prefix = prefix
+		if r, err := Call(t.Context(), req); err != nil || r.Fault != "" {
+			t.Fatalf("provider dropped empty thinking: %+v, %v", r, err)
+		}
+	}
+	got := s.requests()
+	if len(got) != 3 || !bytes.Equal(got[1].body, got[2].body) {
+		t.Fatal("cached request with an omitted tail differs from the SDK request")
+	}
+}
+
+func TestRequestPrefixDoesNotHideAnInvalidMessage(t *testing.T) {
+	s := newStandInAnsweringEvery(t, reply{body: recording(t, claudeToolCalls)})
+	req := callRequest(t, s, AnthropicMessages)
+	req.Input = []Message{{}}
+	req.Prefix = &RequestPrefix{}
+	if _, err := Call(t.Context(), req); err == nil || !strings.Contains(err.Error(), `message 1: a "" message`) {
+		t.Fatalf("expected invalid message error, got %v", err)
+	}
+	if n := len(s.requests()); n != 0 {
+		t.Fatalf("provider received %d requests; want none", n)
+	}
+}
