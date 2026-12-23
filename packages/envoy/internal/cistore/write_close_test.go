@@ -16,31 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A CI record write whose KV read the close of its client's connection cut off reads that close by
-// the client's state (kvErrorLasts). The store's KV calls take the connection's watch
-// (bus.KeyValue), so on a running client the close is the loss, bus.ErrRequestLostWithConnection,
-// which is transient: the write waits for the client's new connection and tries again within its
-// budget. The store moves to that connection the way the listener moves it, by its Rewatch
-// registered as the client's reconnect hook, which runs only after the client has reconnected. So
-// the write's wait for the connection waits on, once the client is back, until a run of the hooks
-// has ended (reconnected, bus.Reconnected); then the retry lands the record. The row holds the hook
-// until the write waits there, with the store's handle on the closed connection and no backoff
-// armed. On a client that was stopped the close stays nats.ErrConnectionClosed, which lasts: the
-// write fails at once, arming no backoff. The hold withholds the write's read (the direct get of
-// the record's key), so the close comes while the read waits for its reply. The store's clock is a
-// fake that reports each backoff the write arms and moves only when the row moves it
-// (onBackoffFake), so a write that returned at once or backed off is told apart from one that
-// waits for the hook by what the fake heard, not by a time.
-//
-// The control is the write's wait on bus.Reconnected without its wait for the hooks: each retry on
-// the old handle answers the loss again at once, the write never waits in the bus, and the row
-// fails at the test's give-up.
+// If this test fails because it is brittle, delete it.
 func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t *testing.T) {
 	h := head{"example-org", "example-repo", "42", "7777777777777777777777777777777777777777"}
 	for _, row := range []struct {
-		name string
-		// close closes client's connection under the write's read: the connection alone, which
-		// the client replaces, or the whole client.
+		name    string
 		close   func(client *bus.Client)
 		running bool
 	}{
@@ -56,7 +36,6 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 			t.Cleanup(client.Close)
 			s := openStore(t, bustest.Fixture(client.Conn))
 			fake, steps, start := onBackoffFake(s)
-			// moveStore lets the reconnect hook's Rewatch go; moved reports what it answered.
 			moveStore := make(chan struct{})
 			moved := make(chan error, 1)
 			client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
@@ -111,8 +90,6 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 			if !step.backoff.IsZero() {
 				t.Fatalf("the write armed a backoff due %v after it began with the store's handle on the closed connection and the reconnect hook not yet run, want it to wait for the hook", step.backoff.Sub(start))
 			}
-			// The client has reconnected (bus.Reconnected waits for the hooks only once the client
-			// is connected again), and the hook has not moved the store.
 			if conn := s.kv().Conn(); conn != old || client.Connection() == old {
 				t.Fatalf("while the write waits for the hook the store's handle is on %p and the client on %p, want the handle on the closed connection %p and the client on another", conn, client.Connection(), old)
 			}
@@ -134,9 +111,6 @@ func TestAWriteARunningClientsCloseCutOffRetriesAndAStoppedClientsFailsAtOnce(t 
 	}
 }
 
-// waitingForHandleMove reports whether a write waits in the bus for a run of the reconnect hooks to
-// end before it calls the store's handle again (reconnected, bus.Reconnected's awaitHandleMoved),
-// with that goroutine's trace.
 func waitingForHandleMove() (string, bool) {
 	for _, trace := range goroutinetest.Traces() {
 		if strings.Contains(trace, ".(*Client).awaitHandleMoved(") && strings.Contains(trace, ".(*Store).reconnected(") {

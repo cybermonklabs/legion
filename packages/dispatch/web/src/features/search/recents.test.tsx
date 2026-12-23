@@ -12,8 +12,6 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { readRecents, useRecordRecents } from "./recents";
 
-/** How many times the hook's host has drawn. The host is the shell, which draws the whole page
- *  under it each time. */
 const shell = { draws: 0 };
 
 function Shell(): ReactNode {
@@ -27,7 +25,6 @@ afterEach(() => {
   window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
 });
 
-/** The shell at `path`, signed in as alice, with `seed` putting the page's reads in the cache. */
 function renderShell(path: string, seed: (queryClient: QueryClient) => void) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -50,7 +47,6 @@ function renderShell(path: string, seed: (queryClient: QueryClient) => void) {
   };
 }
 
-/** A version of a document, as the document's answer and its issue's document list carry it. */
 function version(number: number) {
   return {
     authors: [{ id: "alice", kind: "user" as const }],
@@ -62,9 +58,7 @@ function version(number: number) {
   };
 }
 
-// Every event of an issue reads the issue again, and the answer moves its sequence and its time
-// at least; a document's new version moves that document's list of versions too. The shell keeps
-// the title alone for the person's recent items, so only a new title draws it again.
+// If this test fails because it is brittle, delete it.
 test("a new answer of the issue read draws the shell again only when it brings a new title", async () => {
   const issue = issueDetails();
   const key = issueQuery(issue.key).queryKey;
@@ -102,8 +96,7 @@ test("a new answer of the issue read draws the shell again only when it brings a
   }
 });
 
-// A project document's read takes a new answer at each of its versions. The shell keeps the
-// document's name alone, so only a new name draws it again.
+// If this test fails because it is brittle, delete it.
 test("a new answer of a project document's read draws the shell again only when it brings a new name", async () => {
   const notes: Artifact = {
     ...artifact("artifact-notes", "notes"),

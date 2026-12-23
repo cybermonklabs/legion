@@ -55,6 +55,22 @@ filegroup(
 )
 
 http_archive(
+    name = "nats_hub_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-amd64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_hub_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
+)
+
+http_archive(
     name = "redpanda_connect_linux_amd64",
     build_file_content = 'exports_files(["redpanda-connect"])',
     sha256 = "0b1e3b37ea6e7e733a75b92d71d4d3ed685ee29b0a83fd6647e511864dbf8869",
