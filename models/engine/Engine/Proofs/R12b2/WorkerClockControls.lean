@@ -1,0 +1,138 @@
+import Engine.Proofs.R12b2.WorkerLaunch
+
+namespace Engine.V7.Proofs.R12b2.WorkerClockControls
+
+open Engine.V6 Contracts TimedFleet
+
+private def key : EscalationKey := ⟨0, 0⟩
+private def heartbeatFault : Rules := { fleet := .restartsWorkerProgressOnHeartbeat }
+private def budgetFault : Rules := { fleet := .ignoresSpentWorkerBudget }
+
+private def ticked (s : RuleRunner.State) : RuleRunner.State :=
+  let t := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := t, native := s.native.captureFleet s.fleet .tick t }
+
+private theorem clockStep (rules : Rules) {s : RuleRunner.State}
+    (configured : s.native.limits = some {}) (gap : s.gap = none) (unattached : s.modeIssue = none)
+    (empty : s.native.pendingInput = none) :
+    RuleRunner.Step rules s .daemon (.fleet .tick) (ticked s) := by
+  have timing : rules.permitsNativeFleet s .tick (ticked s).fleet := by
+    simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, empty]
+  have drain : rules.permitsDrainFleet s .tick (ticked s).fleet := by
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [configured]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  have kept : s.keepsMode (ticked s).fleet := by
+    intro i atIssue
+    rw [unattached] at atIssue
+    cases atIssue
+  exact .fleet _ (.native (.tick _)) (RuleRunner.State.keepsModeAtOfKeepsMode kept) gap trivial
+    (Or.inr (by cases rules.parent <;> simp [TimedFleet.ParentCapacityControls.removedRule])) timing drain
+
+private def dueSample (merge : OpaqueMerge.State) : RuleRunner.State := ticked (WorkerLaunch.runningState merge)
+
+private theorem heartbeat {s : RuleRunner.State} {limits : NativeTiming.Limits}
+    (configured : s.native.limits = some limits)
+    (notAttached : s.modeIssue = none)
+    (running : (world s).daemon.attempts 7 = some ⟨key, .worker, .running⟩) :
+    RuleRunner.Step Original s .agent (.workerClock (.heartbeat 7)) s ∧
+    RuleRunner.Step heartbeatFault s .agent (.workerClock (.heartbeat 7))
+      { s with fleet := heartbeatFault.afterWorkerClock s.fleet (.heartbeat 7) } := by
+  have worker : NativeWorker.Step limits s.native.spent s.native.sessionProvenance s.native.workers s.fleet .agent
+    (.heartbeat 7) s.native.workers s.fleet := .heartbeat _ _ 7 key running
+  have keeps (f : TimedFleet.State) : s.keepsMode f := by
+    intro i attached
+    rw [notAttached] at attached
+    cases attached
+  exact ⟨.workerClock s limits configured worker (keeps _),
+    .workerClock s limits configured worker (keeps _)⟩
+
+set_option maxHeartbeats 1200000 in
+/-- The worker came from an empty boot and a real activation of its durable
+work. A genuine heartbeat at a later clock sample changes only the mutant. -/
+theorem bootedHeartbeatFork (merge : OpaqueMerge.State) :
+    ∃ before bad : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      (world before).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      (world before).daemon.clocks 7 = some 0 ∧
+      RuleRunner.Step Original before .agent (.workerClock (.heartbeat 7)) before ∧
+      RuleRunner.Step heartbeatFault before .agent (.workerClock (.heartbeat 7)) bad ∧
+      (world bad).daemon.clocks 7 = some 1 ∧ bad.native.spent = before.native.spent := by
+  obtain ⟨boot, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
+  have fork := heartbeat (s := dueSample merge) (limits := {}) rfl rfl rfl
+  exact ⟨dueSample merge, _, .next boot (clockStep Original rfl rfl rfl rfl), rfl, rfl, fork.1, fork.2, rfl, rfl⟩
+
+/-- Both arms reach the budget after metering a real worker turn. The selected
+fault removes exhaustion but keeps the clock and metering; its first tick
+past the bound has the same live worker and an even larger debit. -/
+theorem bootedBudgetFork (merge : OpaqueMerge.State) :
+    ∃ before ended later : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      (world before).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      before.native.spent 7 = 1 ∧
+      RuleRunner.Step Original before .daemon (.workerClock (.exhaust 7)) ended ∧
+      (world ended).daemon.attempts 7 = some ⟨key, .worker, .ended⟩ ∧
+      (∀ p t, ¬ RuleRunner.Step budgetFault before p (.workerClock (.exhaust 7)) t) ∧
+      RuleRunner.Step budgetFault before .daemon (.fleet .tick) later ∧
+      later.native.spent 7 = 2 ∧ (world later).daemon.attempts 7 = some ⟨key, .worker, .running⟩ := by
+  obtain ⟨boot, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
+  have exhaust : RuleRunner.Step Original (dueSample merge) .daemon (.workerClock (.exhaust 7)) _ :=
+    .workerClock _ {} rfl (.exhaust _ _ 7 key rfl (Nat.le_refl 1)) (by intro i h; cases h)
+  refine ⟨dueSample merge, _, ticked (dueSample merge), .next boot (clockStep Original rfl rfl rfl rfl),
+    rfl, rfl, exhaust, rfl, ?_, clockStep budgetFault rfl rfl rfl rfl, rfl, rfl⟩
+  intro p t step
+  cases step
+  exact (by assumption : False)
+
+private def ordinaryEnd : TimedFleet.Event := .base (.engine (.engine (.attemptEnded 7)))
+
+private def naturallyEnded (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := dueSample merge
+  let f := NativeTiming.mapDaemon s.fleet fun d => {
+    d with attempts := put d.attempts 7 (some ⟨key, .worker, .ended⟩) }
+  { s with fleet := f, native := s.native.captureFleet s.fleet ordinaryEnd f }
+
+set_option maxHeartbeats 1200000 in
+/-- A correctly classified natural end after one real metered worker turn
+writes the same durable result as exhaustion and ends the exact attempt. -/
+theorem naturalEndClassifiesSpentWorker (merge : OpaqueMerge.State) :
+    ∃ before after : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
+      (world before).daemon.attempts 7 = some ⟨key, .worker, .running⟩ ∧
+      ({} : NativeTiming.Limits).workerBudget key.issue ≤ before.native.spent 7 ∧
+      RuleRunner.Step Original before .daemon (.fleet ordinaryEnd) after ∧
+      (world after).daemon.attempts 7 = some ⟨key, .worker, .ended⟩ ∧
+      after.native.workers.exhausted 7 = some key ∧
+      (world after).dispatch.issues key.issue = (world before).dispatch.issues key.issue ∧
+      ∀ p next, ¬ RuleRunner.Step Original after p (.workerClock (.exhaust 7)) next := by
+  let s := dueSample merge
+  let t := (naturallyEnded merge).fleet
+  let attempt : Attempt := ⟨key, .worker, .running⟩
+  have endMove : TimedFleet.Step s.fleet .daemon ordinaryEnd t :=
+    .base s.fleet .daemon (.engine (.engine (.attemptEnded 7))) _
+      (.engine s.fleet.fleet .daemon (.engine (.attemptEnded 7)) _
+        (.engine _ _ _ _ (.endAttempt _ 7 attempt rfl (by decide)) rfl) trivial trivial)
+      trivial ⟨attempt, rfl, rfl⟩
+  have drain : Original.permitsDrainFleet s ordinaryEnd t := by
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ no; cases kind <;> cases no
+    · rintro _ ⟨kind, _⟩ no; cases kind <;> cases no
+  have step : RuleRunner.Step Original s .daemon (.fleet ordinaryEnd) (naturallyEnded merge) :=
+    .fleet s (.native endMove) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
+  obtain ⟨boot, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
+  refine ⟨s, naturallyEnded merge, .next boot (clockStep Original rfl rfl rfl rfl), rfl, Nat.le_refl 1,
+    step, rfl, rfl, rfl, ?_⟩
+  intro p next move
+  obtain ⟨_, _, _, exhaust, _⟩ := move.workerClockEffect
+  obtain ⟨_, exhaustedKey, running, _⟩ := exhaust.exhaustExactly
+  have impossible : some ⟨key, .worker, .ended⟩ = (some ⟨exhaustedKey, .worker, .running⟩ : Option Attempt) := running
+  cases impossible
+
+#print axioms naturalEndClassifiesSpentWorker
+
+#print axioms bootedHeartbeatFork
+#print axioms bootedBudgetFork
+
+end Engine.V7.Proofs.R12b2.WorkerClockControls
