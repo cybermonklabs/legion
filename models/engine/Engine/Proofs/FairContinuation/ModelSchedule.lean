@@ -57,6 +57,7 @@ inductive ScopedNeed : (RuleRunner.State → RuleRunner.Event → Prop) → Prop
   | nativeDisposition issue epoch address source : ScopedNeed (NativeDispositionSelects issue epoch address source)
   | attachedDisposition issue epoch source : ScopedNeed (AttachedDispositionSelects issue epoch source)
   | dutyDisposition issue epoch duty : ScopedNeed (DutyDispositionSelects issue epoch duty)
+  | rejectDecision obligation decision : ScopedNeed (DecisionRejectionSelects obligation decision)
 
 inductive SenderNeed : Part → SenderAction → Prop where
   | offer req : SenderNeed .dispatch (.offer req)
@@ -140,9 +141,10 @@ theorem temporalOfServices {rules : Rules} {r : Runner rules}
       fun key outcome => native (.finalized key outcome), fun key outcome => native (.publishFinal key outcome),
       fun i => native (.drainBoot i), fun _ _ => native .attachedBoot, fun key => native (.choice key),
       fun i a => native (.authorizeCancel i a), ?_,
-      fun i ep addr effect => stateService (.nativeDisposition i ep addr effect),
-      fun i ep effect => stateService (.attachedDisposition i ep effect),
-      fun i ep duty => stateService (.dutyDisposition i ep duty)⟩
+      ⟨fun i ep addr effect => stateService (.nativeDisposition i ep addr effect),
+       fun i ep effect => stateService (.attachedDisposition i ep effect),
+       fun i ep duty => stateService (.dutyDisposition i ep duty)⟩,
+      fun obligation decision => stateService (.rejectDecision obligation decision)⟩
     intro issue epoch
     simpa only [ServicesAt, Services, conclusionSelects, attachment] using stateService (.conclusion issue epoch)
   · exact ⟨fun id => native (.receive id), fun id => native (.publishReply id), native .reconnect,
