@@ -490,20 +490,14 @@ func TestTheTransactionRefusesEachWayAroundItsRecord(t *testing.T) {
 	}
 }
 
-func TestABareBatchMayOnlyBeASelfContainedRead(t *testing.T) {
+func TestABareBatchHoldingTransactionControlIsRefusedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
-	p := database.Pool
-	var b pgx.Batch
-	b.Queue("begin")
-	b.Queue("set local synchronous_commit = off")
-	b.Queue("select pg_advisory_xact_lock(71)")
-	b.Queue("select 42")
-	b.Queue("commit")
-	if err := p.SendBatch(ctx, &b).Close(); err != nil {
-		t.Fatalf("event horizon batch: %v", err)
-	}
+	sent := new(storetest.SentStatements)
+	p := storetest.SentStore(t, database, sent).Pool
+	before := len(sent.Statements())
 	for _, statements := range [][]string{
+		{"begin", "set local synchronous_commit = off", "select pg_advisory_xact_lock(71)", "select 42", "commit"},
 		{"begin", "insert into classed_items values (1)", "commit"}, {"commit"}, {"begin", "select 1", "end"},
 		{"begin", "select 1; commit", "commit"},
 	} {
@@ -518,6 +512,9 @@ func TestABareBatchMayOnlyBeASelfContainedRead(t *testing.T) {
 	_, err = p.Query(ctx, "select @n::int", pgx.NamedArgs{"n": 1})
 	requireRefusal(t, err)
 	requireRefusal(t, p.QueryRow(ctx, "commit").Scan())
+	if got := sent.Statements()[before:]; len(got) != 0 {
+		t.Fatalf("refusals sent %+v", got)
+	}
 }
 
 func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {

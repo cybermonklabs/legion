@@ -307,9 +307,7 @@ func TestTheCensusSamplesAgainOnANewConnectionOnceTheServerEndedItsOwn(t *testin
 // item i+1 while the client reads item i, so a sample from outside it could charge one item's locks
 // to another. A bare batch runs in one transaction under census as its pipeline does: an item that
 // fails leaves nothing of the items before it, and a client's error (a callback's, or a scan's that
-// the callback swallowed) stops the reads and callbacks but not the items, which commit. A
-// self-contained batch answers its begin and commit as its pipeline does, through Exec, Query and
-// QueryRow alike, and its commit ends the transaction its items ran in.
+// the callback swallowed) stops the reads and callbacks but not the items, which commit.
 func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *testing.T) {
 	t.Parallel()
 	database := openEmptyTestStore(t)
@@ -335,7 +333,7 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 		defer tx.Rollback(context.Background())
 		var log censusLog
 		statements := []string{"select pg_advisory_xact_lock(7304)", "select 1", "insert into census_batch values (1)"}
-		results := sampleBatch(ctx, log.census(sampler.Sample), queue(statements...), tx, false, nil)
+		results := sampleBatch(ctx, log.census(sampler.Sample), queue(statements...), tx, nil)
 		for _, statement := range statements {
 			if _, err := results.Exec(); err != nil {
 				t.Fatalf("%s: %v", statement, err)
@@ -386,60 +384,6 @@ func TestACensusOfABatchChargesEachItemItsOwnLocksAndKeepsItsTransaction(t *test
 		}
 		if unobserved := (map[string]txrecord.Unobserved{statements[1]: txrecord.UnobservedFailed, statements[2]: txrecord.UnobservedFailed}); !maps.Equal(log.unobserved, unobserved) {
 			t.Errorf("the census was told it observed nothing of %v, want %v: the second insert failed, and its failure kept the select from running", log.unobserved, unobserved)
-		}
-	})
-
-	t.Run("self-contained", func(t *testing.T) {
-		statements := []string{"begin", "set local synchronous_commit = off", "select pg_advisory_xact_lock(7305)", "commit"}
-		beside := connectBeside(t, database)
-		read := map[string]func(pgx.BatchResults) string{
-			"Exec": func(results pgx.BatchResults) string {
-				tag, err := results.Exec()
-				return tag.String() + " " + answerOf(err)
-			},
-			"Query": func(results pgx.BatchResults) string {
-				rows, err := results.Query()
-				if err != nil {
-					return "query " + answerOf(err)
-				}
-				var count int
-				for rows.Next() {
-					count++
-				}
-				rows.Close()
-				return fmt.Sprintf("%s %d rows %s", rows.CommandTag(), count, answerOf(rows.Err()))
-			},
-			"QueryRow": func(results pgx.BatchResults) string {
-				return answerOf(results.QueryRow().Scan())
-			},
-		}
-		for _, reads := range [][]string{{"Exec", "Exec", "Exec", "Exec"}, {"Query", "Exec", "Query", "QueryRow"}} {
-			answers := func(results pgx.BatchResults) []string {
-				got := make([]string, len(statements))
-				for i := range statements {
-					got[i] = reads[i] + ": " + read[reads[i]](results)
-				}
-				if err := results.Close(); err != nil {
-					t.Fatalf("close: %v", err)
-				}
-				var held int
-				if err := beside.QueryRow(ctx, "select count(*) from pg_locks where locktype = 'advisory' and objid = 7305").Scan(&held); err != nil || held != 0 {
-					t.Fatalf("%d sessions hold the batch's advisory lock after its commit (%v), want none", held, err)
-				}
-				return got
-			}
-			want := answers(database.Pool.pool.SendBatch(ctx, queue(statements...)))
-			var log censusLog
-			if got := answers(database.Pool.sampleBareBatch(ctx, log.census(sampler.Sample), queue(statements...))); !slices.Equal(got, want) {
-				t.Errorf("under census the batch read through %q answered %q, want %q, as its pipeline", reads, got, want)
-			}
-			if len(log.failures) != 0 || len(log.records) != 2 || log.records[0].sql != statements[1] || log.records[1].sql != statements[2] ||
-				len(log.records[1].observation.Locks) != 1 || log.records[1].observation.Locks[0].Type != "advisory" {
-				t.Errorf("the census recorded %v with failures %v, want the set and the advisory lock observed, and neither begin nor commit", log.records, log.failures)
-			}
-			if unobserved := (map[string]txrecord.Unobserved{"begin": txrecord.UnobservedTransactionControl, "commit": txrecord.UnobservedTransactionControl}); !maps.Equal(log.unobserved, unobserved) {
-				t.Errorf("the census was told it observed nothing of %v, want %v: the census's transaction stands for the batch's begin and commit", log.unobserved, unobserved)
-			}
 		}
 	})
 
