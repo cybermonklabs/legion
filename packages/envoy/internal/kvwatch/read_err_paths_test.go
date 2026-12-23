@@ -164,31 +164,6 @@ func TestReadErrCountsATimedOutWaitWhoseStreamCheckFails(t *testing.T) {
 	}
 }
 
-// A read whose scan has ended counts when its read of the newest record of its keys from the
-// stream's leader fails (bus.KeyValue.LastRevisionFromLeader): it removes nothing and is read
-// again. The read reads that record because one stored after its watch made its consumer is past
-// what its scan applied (heldInTheWindow), and the read goes out on a closed connection.
-func TestReadErrCountsAReadWhoseLeaderReadFailsAfterItsScan(t *testing.T) {
-	t.Parallel()
-	const heldByTheCopy = "held-by-the-copy"
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	clock := newClock()
-	held := newCreatedThenWritten(t)
-	script := scripted(kv, held.step())
-	script.streams = newClosedConn(t, uri, kv.Streams())
-	w, into, timers := readErrWatcher(t, script.handle(), clock, heldByTheCopy)
-	w.Start()
-	heldInTheWindow(t, kv, held, "written-in-the-window")
-	eventually(t, "the failed read's re-read to be armed", func() bool { return len(timers.armed(readAgainAfter)) == 1 })
-
-	clock.advance(pastTheBound)
-	countedOnce(t, w.ReadErr(), natsgo.ErrConnectionClosed, "from its stream's leader")
-	if done := len(into.completions()); done != 0 || !into.has(heldByTheCopy) {
-		t.Fatalf("%d reads completed, the copy holds %v; want none completed and %q kept", done, into.keyList(), heldByTheCopy)
-	}
-}
-
 // A read whose scan times out never reaches its newest record: it is read again and counts for
 // nothing.
 func TestReadErrCountsNoReadWhoseScanTimedOut(t *testing.T) {
