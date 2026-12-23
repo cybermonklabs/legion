@@ -251,6 +251,8 @@ _ROUTE_CHECK_LOGS = "TestRouteCheckLogs"
 
 _ROUTE_CHECK_CONNECTIONS = "TestRouteCheckConnections"
 
+_ROUTE_CHECK_BARE_CONNECTION = "TestRouteCheckBareConnection"
+
 _NATSLIVE_PARTS = {
     "gcp_natslive_cluster_test": "TestClusteredNatsHubCluster",
     "gcp_natslive_reload_test": "TestClusteredNatsHubReload",
@@ -269,6 +271,7 @@ go_tagged_test(
             _ROUTE_CHECK_PEERS,
             _ROUTE_CHECK_LOGS,
             _ROUTE_CHECK_CONNECTIONS,
+            _ROUTE_CHECK_BARE_CONNECTION,
         ]),
     ],
     data = glob(["testdata/**"]) + [
@@ -333,6 +336,18 @@ go_test_part(
     args = [
         "-test.run",
         anchored([_ROUTE_CHECK_CONNECTIONS]),
+    ],
+    shared = True,
+    tools = ["clustered_hub"],
+)
+
+# keep
+go_test_part(
+    name = "gcp_natslive_routecheck_bare_connection_test",
+    of = "gcp_natslive_routecheck_test",
+    args = [
+        "-test.run",
+        anchored([_ROUTE_CHECK_BARE_CONNECTION]),
     ],
     shared = True,
     tools = ["clustered_hub"],
