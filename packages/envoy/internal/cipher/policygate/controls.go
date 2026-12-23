@@ -482,8 +482,15 @@ func admitControlOutsider(text, outsider string) string {
 	if !ok {
 		return text
 	}
+	// The converted automatic permit puts its optional @maxGrant check last.
+	// Keep it outside the widened requester condition so Cedar still validates the annotation.
+	const capPrefix = " && (!context.session && context.lifetime <= duration("
+	var capSuffix string
+	if terms, cap, ok := strings.Cut(condition, capPrefix); ok {
+		condition, capSuffix = terms, capPrefix+cap
+	}
 	return before + `when { context.decision == "automatic" && (principal == Person::` + strconv.Quote(outsider) +
-		` || (true` + condition + `)) }` + after
+		` || (true` + condition + `))` + capSuffix + ` }` + after
 }
 
 func changeRequester(text, outsider string) string {

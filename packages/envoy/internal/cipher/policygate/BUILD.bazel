@@ -36,6 +36,7 @@ go_test(
     name = "policygate_test",
     srcs = [
         "appoperations_test.go",
+        "capped_controls_acceptance_test.go",
         "controls_test.go",
         "decisions_test.go",
         "report_test.go",
