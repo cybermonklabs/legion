@@ -121,14 +121,22 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 	requireOneRowPerEvent(t, store, database, project)
 	sender := &dispatchSender{process: first, database: database, issue: issue, sent: map[string][]telemetrytest.Message{}, ids: map[string][]string{}}
 	moves := sender.statusCase(t, project, "in_progress", model.IssueStatusTriage, "in_progress")
-	moves.DeliverTwice(t, store, sender.send)
+	wroteRunRecords := false
+	moves.DeliverTwice(t, store, func(tb testing.TB, s *telemetrytest.Store, p telemetrytest.Publish) telemetrytest.Sent {
+		// The notification durable reads more than the status subjects. Publish the run's
+		// record events in the first hold so the delivery check also sees that other traffic.
+		if !wroteRunRecords {
+			recordRun(t, first, project, issue)
+			wroteRunRecords = true
+		}
+		return sender.send(tb, s, p)
+	})
 	inProgress := "FROM events.dispatch_events FINAL WHERE " + inProgressEvents(project, issue)
 	owners := storeCount(t, store, "SELECT count() "+inProgress)
 	ids := store.Query(t, telemetrytest.Admin, "SELECT arrayStringConcat(arraySort(groupArray(toString(event_id))), ' ') "+inProgress)
 	content := storeCount(t, store, "SELECT uniqExact(type, issue_key, JSONExtractString(payload, 'status')) FROM ("+store.TypedView(t, "dispatch_events")+") WHERE "+inProgressEvents(project, issue))
 	step2 := sameContent{owners: owners, content: content}
 	t.Logf("step 2: %s's two moves to in_progress are %d rows FINAL under event ids %s; the copy of events.dispatch_events with no key, keyed on the content (type, issue_key, status), counts %d against %d owners", issue, owners, ids, content, owners)
-	recordRun(t, first, project, issue)
 	awaitEveryEventPublished(t, database)
 	store.Settle(t)
 	requireRecordRows(t, store, database, project, issue)
