@@ -101,6 +101,7 @@ func (s *server) listEventPagesV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Query, before []int64) ([]issueEventPageV2, error) {
+	visible, arguments := childEventVisibility(ctx, []any{query.Issue, before, query.EventsLimit})
 	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
@@ -108,11 +109,11 @@ func (s *server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		left join lateral (
 			select e.seq, e.type, e.created_at, e.actor
 			from events e
-			where e.issue_key = i.key and e.seq < requested.before_seq
+			where e.issue_key = i.key and e.seq < requested.before_seq`+visible+`
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc
-	`, query.Issue, before, query.EventsLimit)
+	`, arguments...)
 	if err != nil {
 		return nil, fmt.Errorf("read issue event pages: %w", err)
 	}

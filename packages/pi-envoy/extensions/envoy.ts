@@ -321,6 +321,7 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import { opensAsk } from "../src/opens-ask";
+import { registrationProofStore } from "../src/registration-proof";
 import {
   createRegistrationState,
   type DialLimit,
@@ -895,6 +896,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let stopInboundKeeper = (): void => {};
   let sessionDirectory = "";
   let sessionID = "";
+  const registrationProof = registrationProofStore();
   let recordedSessionKey: string | undefined;
   const recordOwner = {};
   let heartbeatRegistered = false;
@@ -4855,6 +4857,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
     const place = tmuxPlaces.place();
     const registeringFor = sessionID;
+    let proof: string | undefined;
+    try {
+      proof = registrationProof.current(registeringFor);
+    } catch {
+      logger.warn("envoy: could not read the session's registration proof file");
+    }
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
     const role = registrationState.heldRole();
@@ -4878,6 +4886,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         send({
           sessionID: registeringFor,
           directory: sessionDirectory,
+          ...(proof === undefined ? {} : { registrationProof: proof }),
           topics,
           exactTopics: hasRelayedSubagentTopics,
           port: 0,
@@ -4893,6 +4902,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ...(place === undefined ? {} : { place }),
         }),
       answered: (result) => {
+        if (
+          result.registrationProofOrder !== undefined &&
+          !shuttingDown &&
+          registeringFor === sessionID &&
+          registeringFor === activeSessionContext?.sessionManager.getSessionId() &&
+          result.session_id === registeringFor
+        ) {
+          try {
+            registrationProof.record(
+              registeringFor,
+              result.registrationProof,
+              result.registrationProofOrder
+            );
+          } catch {
+            logger.warn("envoy: could not update the session's registration proof file");
+          }
+        }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },
       drop: (topics, reason) => {
