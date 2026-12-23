@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -905,7 +906,9 @@ func famLegacyReads(t *testing.T, h *identifierRefusalsHarness, stack *identifie
 // passes only where b holds h's value there, a migration the head applied and W had not writes it
 // (r4NotRemovablePlace.writtenBy), and an entry of the W-to-B list names the member
 // (identifierWToBListedMembers): it is reported with the entry and each such migration's file, and
-// fails by name otherwise. No message names a stored value.
+// fails by name otherwise. An entry with a legacy rule for the place's table (Legacy) judges every
+// such place of that table, and a place it refuses fails naming the entry. No message names a
+// stored value.
 func famLegacyJudge(w r4NotRemovableKeyImage, b *r4NotRemovableKeyImage, h r4NotRemovableKeyImage, migration func(version int64) (r4NotRemovableMigration, error)) (effects, failures []string) {
 	var applied []r4NotRemovableMigration
 	for _, version := range h.versions {
@@ -939,14 +942,28 @@ func famLegacyJudge(w r4NotRemovableKeyImage, b *r4NotRemovableKeyImage, h r4Not
 		table, column, _ := strings.Cut(place.at, ".")
 		table, _, _ = strings.Cut(table, "[")
 		var entries []string
+		refused := map[string]error{}
 		for _, listed := range identifierWToBListedMembers {
-			if listed.Table == table && listed.Member == column {
+			if listed.Table != table {
+				continue
+			}
+			if listed.Legacy != nil {
+				if err := listed.Legacy(place.at, w.rows[place.key], h.rows[place.key]); err != nil {
+					refused[listed.Entry] = err
+					continue
+				}
+			}
+			if listed.Member == column {
 				entries = append(entries, listed.Entry)
 			}
 		}
 		switch {
 		case len(by) == 0:
 			failures = append(failures, fmt.Sprintf("%s differs from the row W wrote, and no migration the head applied writes it", place))
+		case len(refused) > 0:
+			for _, entry := range slices.Sorted(maps.Keys(refused)) {
+				failures = append(failures, fmt.Sprintf("%s differs from the row W wrote, written by migration %s, and the W-to-B list entry %s refuses it: %v", place, strings.Join(by, ", "), entry, refused[entry]))
+			}
 		case len(entries) == 0:
 			failures = append(failures, fmt.Sprintf("%s differs from the row W wrote, written by migration %s, and no W-to-B list entry names %s.%s", place, strings.Join(by, ", "), table, column))
 		default:
@@ -960,7 +977,9 @@ func famLegacyJudge(w r4NotRemovableKeyImage, b *r4NotRemovableKeyImage, h r4Not
 // W-to-B list: rows the three builds hold alike pass with no effect; a column the head alone changed
 // fails even though a migration both builds applied writes that column; a column a migration both
 // applied rewrote fails where no list entry names it, and passes, named with its entry and the
-// migration's file, where one does.
+// migration's file, where one does. WB-62's legacy rule (wtobWB62Legacy) passes the controller
+// columns B's migration 20261221234500 adds and copies, and fails, naming WB-62, another value or
+// another column of the row.
 func TestLegacyJudgeHoldsBsRowsToHs(t *testing.T) {
 	const added = int64(20270101000000)
 	migrations := map[int64]r4NotRemovableMigration{added: {
@@ -996,6 +1015,48 @@ func TestLegacyJudgeHoldsBsRowsToHs(t *testing.T) {
 	effects, failures := famLegacyJudge(w, &listed, image(`["LGA\rLGB"]`, "2", 1, added), migration)
 	if len(failures) != 0 || len(effects) != 1 || !strings.Contains(effects[0], "WB-19") || !strings.Contains(effects[0], migrations[added].name) {
 		t.Errorf("a column a migration both applied rewrote, which WB-19 names: effects %q failures %q, want one effect naming WB-19 and the migration's file", effects, failures)
+	}
+
+	const binding = int64(20261221234500)
+	bound, err := r4NotRemovableEmbeddedMigration(binding)
+	if err != nil {
+		t.Fatalf("read migration %d: %v", binding, err)
+	}
+	controller := func(session string, columns ...string) r4NotRemovableKeyImage {
+		row := map[string]string{"project_controllers[0].project_key": `"FLG0"`, "project_controllers[0].session": session, "project_controllers[0].published_session": "null"}
+		for i := 0; i+1 < len(columns); i += 2 {
+			row["project_controllers[0]."+columns[i]] = columns[i+1]
+		}
+		versions := []int64{1}
+		if len(columns) > 0 {
+			versions = append(versions, binding)
+		}
+		return r4NotRemovableKeyImage{versions: versions, rows: map[string]map[string]string{"controller": row}}
+	}
+	byVersion := func(version int64) (r4NotRemovableMigration, error) {
+		if version != binding {
+			return r4NotRemovableMigration{}, fmt.Errorf("no migration %d", version)
+		}
+		return bound, nil
+	}
+	wController := controller(`"s-1"`)
+	copied := controller(`"s-1"`, "status_session", `"s-1"`, "published_status_session", "null")
+	effects, failures = famLegacyJudge(wController, &copied, copied, byVersion)
+	if len(failures) != 0 || len(effects) != 2 || !strings.Contains(effects[0], "WB-62") || !strings.Contains(effects[1], "WB-62") {
+		t.Errorf("the controller columns the migration added and copied: effects %q failures %q, want two effects naming WB-62", effects, failures)
+	}
+	for name, c := range map[string]struct {
+		head r4NotRemovableKeyImage
+		want string
+	}{
+		"a value the migration does not copy": {controller(`"s-1"`, "status_session", `"s-2"`, "published_status_session", "null"), "status_session is not session"},
+		"another column of the row":           {controller(`"s-3"`, "status_session", `"s-3"`, "published_status_session", "null"), "WB-62 names no member session"},
+	} {
+		_, failures := famLegacyJudge(wController, &c.head, c.head, byVersion)
+		if len(failures) != 1 || !strings.Contains(failures[0], "entry WB-62 refuses it") || !strings.Contains(failures[0], c.want) {
+			t.Errorf("%s: failures %q, want one naming WB-62 and %q", name, failures, c.want)
+		}
+		t.Logf("must-fail control %s: %q", name, failures)
 	}
 }
 

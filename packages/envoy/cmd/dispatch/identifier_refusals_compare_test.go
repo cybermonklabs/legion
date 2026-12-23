@@ -611,9 +611,13 @@ type identifierCompatibilityRule struct {
 // or W-to-H comparison row pairing sets such a member aside (rowSignature), so a row B writes as W
 // does but for it pairs with W's and binds its id; each such member that differs is still a
 // difference, which only its entry may judge. A member that is one of the row's key columns pairs
-// rows whose keys differ in it alone (identifierListedKeyRow).
+// rows whose keys differ in it alone (identifierListedKeyRow). Legacy, where set, is the entry's
+// rule for each place of a row of its table that W wrote before a migration of B rewrote it
+// (famLegacyJudge), given the place and both rows by place; where unset, the entry naming the
+// member is all the legacy judgment asks.
 type identifierWToBListedMember struct {
 	Entry, Table, Member string
+	Legacy               func(at string, w, h map[string]string) error
 }
 
 type expectedWriteRecipients struct {
