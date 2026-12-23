@@ -461,6 +461,15 @@ var corpusRows = []corpusRow{
 		naming: []string{"api.tablesQuotedWrite at", "writes moves, which api.tablesRead at"}},
 	{kind: "judgecarry", form: "later-call-held-reading-a-view", check: ckCarry,
 		naming: []string{"api.tablesViewWrite at", "writes moves, and api.tablesViewRead at", "reads the view moves_view"}},
+	{kind: "judgecarry", form: "copy-from-between-a-pair", check: ckCarry, naming: []string{"api.tablesCopyWrite at", "writes moves, which api.tablesRead at"}},
+	{kind: "judgecarry", form: "select-into-between-a-pair", check: ckCarry, naming: []string{"api.tablesIntoWrite at", "writes moves, which api.tablesRead at"}},
+	{kind: "judgecarry", form: "cte-named-as-a-table-read-outside-it", check: ckCarry,
+		naming: []string{"api.tablesShadowWrite at", "writes moves, which api.tablesShadowRead at"}},
+	{kind: "judgecarry", form: "admitted-later-call-held-over-a-read-of-nested-queries", check: ckAdmitted},
+	{kind: "judgecarry", form: "later-call-held-over-an-unscannable-statement", check: ckCarry,
+		naming: []string{"api.tablesUnscannedWrite at", "sends a statement which Postgres's scanner does not read"}},
+	{kind: "judgecarry", form: "later-call-held-over-a-report-whose-fault-holds-a-colon", check: ckCarry,
+		naming: []string{"api.tablesKeyedWrite at", `is where the walk of the writes reports that it calls tablesKeyed["settle: moves"]`}},
 	{kind: "judgecarry", form: "later-held-at-call-code-moved", check: ckCarry,
 		naming: []string{"pins the code of api.tablesNeverAtCall as 0123456789abcdef in Holds"}},
 	{kind: "judgecarry", form: "admitted-later-call-held-handing-its-arguments", check: ckAdmitted},
@@ -700,18 +709,25 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "admitted-write-of-a-repair", check: ckAdmitted},
 	{kind: "writes", form: "admitted-writer-never-converted", check: ckAdmitted},
 	{kind: "writes", form: "admitted-resolution-token", check: ckAdmitted},
+	{kind: "writes", form: "admitted-resolution-schema-qualified", check: ckAdmitted},
 	{kind: "writes", form: "admitted", check: ckAdmitted},
 	{kind: "writes", form: "admitted-resolution", check: ckAdmitted},
 	{kind: "writes", form: "admitted-docs-read", check: ckAdmitted},
 	{kind: "writes", form: "admitted-outbound-read", check: ckAdmitted},
 	{kind: "writes", form: "admitted-call-read", check: ckAdmitted},
 	// What a stop holds: beneath a Drops stop, only the writes its own path hands a helper, a Deps
-	// field's method's write, and a write of a table its code builds at run time as one it cannot
-	// read; beneath a walk stop, the refusal of a layer its function returns, and the refusal of a
-	// status a helper returns as its second result.
+	// field's method's write, a write of a table its code builds at run time as one it cannot read,
+	// and a text Postgres's scanner does not read as one too; beneath a walk stop, the refusal of a
+	// layer its function returns, and the refusal of a status a helper returns as its second result.
+	// A Drops stop whose reason names its writes pins the code of each function beneath it that
+	// writes what the census cannot read (UnreadWrites).
 	{kind: "writes", form: "admitted-drops-param-at-call", check: ckAdmitted},
 	{kind: "writes", form: "admitted-drops-deps-call", check: ckAdmitted},
 	{kind: "writes", form: "admitted-drops-runtime-table", check: ckAdmitted},
+	{kind: "writes", form: "unscannable-text-beneath-a-stop", check: ckHeld, naming: []string{"api.server.markStepsSeen writes unread"}},
+	{kind: "writes", form: "admitted-unread-writer-pinned", check: ckAdmitted},
+	{kind: "writes", form: "unread-writer-code-moved", check: ckStop,
+		naming: []string{"pins the code of api.server.markStepsMoved as 0123456789abcdef in UnreadWrites"}},
 	{kind: "writes", form: "admitted-walk-stop-wrapper", check: ckAdmitted},
 	{kind: "writes", form: "admitted-walk-stop-status-result", check: ckAdmitted},
 	// unread: a rule on a handler's own path that the census cannot read, and a call on a write's

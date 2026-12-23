@@ -26,7 +26,7 @@ var walkStops = map[string]WalkStop{
 	"api.server.readThroughPullRequests": {Kind: Drops, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed " +
 		"(delivery.Attributor.ReadThroughCommitPulls), and a failure is only logged: its writes are the pull requests, their heads and former heads, their link " +
 		"and commit reads, the branch's commits, the check states it moves to a head's new key, the effects it applies once (applied_deliveries), and the " +
-		"owner locks and events that record them"},
+		"owner locks and events that record them", UnreadWrites: map[string]string{}},
 	"api.blockContent": {Kind: Drops, Reason: "a typed block's content for its tree, rendered apart from its document: a content pmdoc.Render refuses is logged " +
 		"and answered empty, so it refuses nothing"},
 	"api.searchHitSnippet": {Kind: Drops, Reason: "a search hit's snippet and its tree, which scanSearchRows reads into an answer's body, as the related-item check of a " +

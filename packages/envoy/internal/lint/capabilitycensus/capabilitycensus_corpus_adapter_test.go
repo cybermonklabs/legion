@@ -33,12 +33,12 @@ func (table corpusTable) census(pins string) Census {
 		Views:           table.views,
 	}
 	for name, stop := range table.walk {
-		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop)}
+		census.Walk[name] = WalkStop{Reason: stop.reason, Kind: kindOf(stop), UnreadWrites: stop.unreadWrites}
 	}
 	for route, stops := range table.routes {
 		census.Routes[route] = map[string]RouteStop{}
 		for name, stop := range stops {
-			census.Routes[route][name] = RouteStop{Reason: stop.reason, Kind: kindOf(stop)}
+			census.Routes[route][name] = RouteStop{Reason: stop.reason, Kind: kindOf(stop), UnreadWrites: stop.unreadWrites}
 		}
 	}
 	for name, codes := range table.sites {

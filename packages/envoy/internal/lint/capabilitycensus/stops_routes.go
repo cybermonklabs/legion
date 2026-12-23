@@ -63,8 +63,8 @@ var routeStops = map[string]map[string]RouteStop{
 		"graphstore.QueueCaused": {Kind: Holds, Reason: "the retraction an unfollow states on the ask's node, over nodes the server builds from the path's ask and session"},
 	},
 	"POST /api/v2/projects/{key}/architecture-syncs": {
-		"api.server.importArchitectureSource": {Kind: Drops, Reason: architectureImportReason},
-		"api.server.importProjectSources":     {Kind: Drops, Reason: architectureImportReason},
+		"api.server.importArchitectureSource": {Kind: Drops, Reason: architectureImportReason, UnreadWrites: map[string]string{}},
+		"api.server.importProjectSources":     {Kind: Drops, Reason: architectureImportReason, UnreadWrites: map[string]string{}},
 	},
 	"POST /api/v2/artifacts/{id}/edits": {
 		"docs.Service.AcquireConditionalEdit": {Kind: Holds, Reason: "the bound of the conditional edits that wait on one document, which only the edits waiting at the call decide, " +
