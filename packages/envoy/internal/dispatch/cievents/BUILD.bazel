@@ -20,6 +20,7 @@ go_library(
         "repair_receipts.go",
         "runs.go",
         "selection.go",
+        "serving.go",
         "statuses.go",
         "suite_order.go",
         "suites.go",

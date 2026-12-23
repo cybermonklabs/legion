@@ -25,6 +25,7 @@ go_library(
         "ready.go",
         "retry_provenance.go",
         "size.go",
+        "snapshot_checks.go",
         "stacks.go",
         "staging.go",
         "staging_contracts.go",

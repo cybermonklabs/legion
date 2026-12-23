@@ -45,6 +45,7 @@ go_library(
         "kv_refusals.go",
         "kv_stored_keys.go",
         "kv_watcher.go",
+        "listener_ci_repairs.go",
         "marker_gate.go",
         "nats.go",
         "no_stream.go",

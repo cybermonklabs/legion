@@ -169,7 +169,7 @@ func StartIntakes(ctx context.Context, connect func(name string) (*bus.Client, e
 // moves it.
 func startIntakes(ctx context.Context, tuning *intakeTuning, connect func(name string) (*bus.Client, error), pool *store.Pool, leases IntakeLeases, github *githubapp.Client, broker *events.Broker, settingsWake <-chan struct{}, pushes PushImports, attributor *Attributor, windowRepos []string, windowCI CIRecords, cancels []cancel.Entry) (stop func(), err error) {
 	if github == nil {
-		if connect == nil || pool == nil || windowCI == nil {
+		if connect == nil || pool == nil {
 			tuning.log.Info("dispatch delivery: no GitHub App key — the intakes are idle")
 			return func() {}, nil
 		}

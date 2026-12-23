@@ -95,8 +95,8 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := stampFake()
-			s := openStampingStore(t, conn, fake)
+			fake := standingFake()
+			s := openStore(t, conn, WithClock(stampsOn(t, fake)))
 			build := recordRunsCheck("build", 50, "completed", "success", at+"1:00Z")
 			build.AppID = appsActions
 			recordAll(t, s, append([]contracts.CIObservation{build}, row.first...)...)
@@ -211,7 +211,7 @@ func TestTheWindowsAndTheBotsOwnRunsKeepNoRunOfAnotherApp(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := stampFake()
+			fake := standingFake()
 			s := openStore(t, conn, WithClock(stampsOn(t, fake)), row.option)
 			own := func(status, conclusion, observedAt string) contracts.CIObservation {
 				run := recordRunsCheck(row.name, 300, status, conclusion, observedAt)
