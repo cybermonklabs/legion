@@ -37,7 +37,6 @@ import { resetMermaidDiagrams } from "./mermaid-diagrams";
 import { PostBody } from "./PostBody";
 import { DeletedBody } from "./PostMarks";
 import { AddOnWorker, addOnAnswers } from "./painted-holders-fixture";
-import { settleRefPickerSearch } from "./ref-picker-fixture";
 import { SessionAgentName } from "./SessionName";
 import { WHOLE_TEXT } from "./task-comments";
 
@@ -382,11 +381,12 @@ test("the composer draws as main does outside the Inbox, idle and with a drafted
   const field = within(reply).getByLabelText<HTMLTextAreaElement>("Comment");
   await user.click(field);
   await user.paste("Status please");
-  // The composer reads the draft's parties once the draft has rested (`useSettled`), a wait the
-  // picker's settle outlasts.
-  await settleRefPickerSearch();
-  const replyDom = await settledDom(reply, () => field.value === "Status please");
-  expect(replyDom).toBe(MAIN_DOM.MentionComposerReply);
+  // The composer reads the draft's parties once the draft has rested (`useSettled`), so the row
+  // waits until the reply draws as main's does.
+  await waitFor(async () => {
+    const replyDom = await settledDom(reply, () => field.value === "Status please");
+    expect(replyDom).toBe(MAIN_DOM.MentionComposerReply);
+  });
 });
 
 test("an ask's thread draws as main does outside the Inbox, its replies and its open fold over the earlier one", async () => {
