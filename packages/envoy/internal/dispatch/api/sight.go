@@ -109,11 +109,19 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 
 // holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
 // (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
-// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
-// row, or sees listed already, needs none, and the holds read viewer itself.
+// viewer, that read, seeing listed, the project the token names, as well (holdListed).
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || viewerSeesEveryRow(viewer) {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		holdListed(lazy, viewer, listed)
+	}
+}
+
+// holdListed records listed on lazy, so a later read of the same caller's grants in a snapshot
+// holds it again (snapshotViewerOf), and holds viewer, lazy's read, seeing listed as well. A viewer
+// that sees every row, or sees listed already, needs no hold, and the holds read viewer itself.
+func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
+	lazy.listed.Store(&listed)
+	if viewerSeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
