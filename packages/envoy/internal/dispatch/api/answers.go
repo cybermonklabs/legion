@@ -22,8 +22,6 @@ const (
 	myAnswersMaxLimit     = 200
 )
 
-// parseMyAnswersPage reads the complete offset page that GET /api/v1/me/answers,
-// GET /api/v1/me/agreements and GET /api/v1/people/{login}/nodes each always return.
 func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 	query := r.URL.Query()
 	limit = myAnswersDefaultLimit
@@ -42,13 +40,6 @@ func parseMyAnswersPage(r *http.Request) (limit, offset int, err error) {
 	return limit, offset, nil
 }
 
-// listMyAnswers returns the caller's real answer transitions (answerEventsQuery) and their replies
-// on asks, newest first. Each row's ask state, and whether its answer is the one the ask holds now
-// (current), are the ask's node's (asks.ReadAnswer), as every read of an answer reads them (R3): an
-// answer is current while the ask is answered and its answer was given at that answer's time. A
-// reply the caller edited carries the time of the edit (edited_at), and one the caller deleted
-// carries its mark (deleted_at, deleted_by) and the empty body the delete left, so the page says
-// that the post is edited or deleted.
 func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -72,16 +63,6 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// readMyAnswers reads limit of the caller's answers and replies from offset, newest first, with
-// the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
-// /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
-// of the whole list as the page's rows carry it, so a page past the end carries none.
-//
-// An answer row carries the id of the ask.answered event it reads (event_id), which an agree mark
-// names the answer by, and, where that event's act names a personal token, the token it was made
-// through (through_token, myAnswerTokens). Every row carries the person its ask waits on now
-// (waiting_on_person), by the rule every read of that person shares (askedOfPersonExpression).
-// History filters apply before the total and page are computed.
 func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	args := []any{model.CanonicalLogin(caller.ID), limit, offset}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
@@ -91,8 +72,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
 		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
 		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
-		// The canonical login on both halves: a row a build stored under a login before sign-in
-		// lower-cased it is the same person's (user_threads_login, as the replies half reads).
 		`user_threads_login(e.actor->>'id') = $1`)+`
 		), mine as (
 			select * from answered
@@ -119,8 +98,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
-	// unscoped is, by row, the personal token of each answer whose act recorded no scopes, whose
-	// scopes are then the token's own (myAnswerTokens).
 	unscoped := map[int]string{}
 	for rows.Next() {
 		var row displaymodel.MyAnswerRow
@@ -195,8 +172,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 				unscoped[len(response.Rows)] = token.id
 			}
 		} else {
-			// The reply's own marks, so a reply the caller edited reads as edited, and one the
-			// caller deleted reads as deleted and not as an empty line.
 			deletedAt, deletedBy, err := model.DeletedPostMark(replyDeletedAt, replyDeletedBy)
 			if err != nil {
 				return displaymodel.MyAnswersResponse{}, err
@@ -220,12 +195,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err := s.myAnswerTokens(r.Context(), response.Rows, unscoped); err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
-	// Each row's texts are registered once the page is whole: the question the answer was given
-	// to, the text written with it and each label it chose, and the body of a reply, all of them
-	// stored texts the table holds the trees of. The reply is a comment, so its body is read in
-	// the body mode its write stored (displayTreeReader.body); the rest are an ask's, read in the
-	// latest one. A row of a slice still being appended to is a row the reader must not hold the
-	// address of.
 	for index := range response.Rows {
 		row := &response.Rows[index]
 		reader.text(&row.QuestionTree, row.Question)
@@ -241,25 +210,15 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	return response, nil
 }
 
-// answerIsCurrent reports whether the answer given at answeredAt is the one ask holds now, the
-// rule every read of a person's answers decides `current` by (R3), and every agree mark too: the
-// ask is answered and its answer was given at that time. ask is the ask's state and answer as its
-// node holds them (asks.ReadAnswer).
 func answerIsCurrent(answeredAt time.Time, ask model.Ask) bool {
 	return ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(answeredAt)
 }
 
-// recordedToken is the personal token an answer's act names: the row's through_token, nil for an
-// act that names no personal token, and the token's id, which the row does not carry.
 type recordedToken struct {
 	answer *model.MyAnswerToken
 	id     string
 }
 
-// answerToken reads the personal token an answer was made through out of act, the act its
-// ask.answered event's actor records (model.ActorAct): its session, the token's name and the
-// scopes the act recorded. A browser's answer records no act, and a broker-issued token's act
-// names no personal token, so neither names one.
 func answerToken(act []byte) (recordedToken, error) {
 	if len(act) == 0 {
 		return recordedToken{}, nil
@@ -277,11 +236,6 @@ func answerToken(act []byte) (recordedToken, error) {
 	}, nil
 }
 
-// myAnswerTokens gives each row of unscoped, the answers whose act recorded no scopes, the scopes
-// its personal token holds now, read from agent_tokens by the token's id, and none where no row
-// holds that token: the scopes an act records are a snapshot taken at the act (model.ActorAct),
-// and an act recorded before acts carried them has nothing else to read. A token id that is no
-// uuid names no token.
 func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
 	if len(unscoped) == 0 {
 		return nil

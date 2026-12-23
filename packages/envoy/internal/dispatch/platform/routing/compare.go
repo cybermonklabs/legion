@@ -5,15 +5,12 @@ import (
 	"net/http"
 )
 
-// RecordedMount pairs the registered ServeMux pattern with the row and package that used it.
-// Leave Row and MounterPackage zero for a pattern registered without a Path.
 type RecordedMount struct {
 	Pattern        string
 	Row            Row
 	MounterPackage string
 }
 
-// RecordingMux serves requests and records mounts in registration order.
 type RecordingMux struct {
 	http.ServeMux
 	Mounts []RecordedMount
@@ -33,9 +30,6 @@ func (m *RecordingMux) RecordMount(row Row, mounterPackage string) {
 	last.Row, last.MounterPackage = row, mounterPackage
 }
 
-// CompareMounts reports faults for one mux. Each declaration for that mux must be mounted
-// once by its declaring package. recorded contains only registrations on that mux, with any
-// registrations from the API route table already removed.
 func CompareMounts(recorded []RecordedMount, declared []Row, mux string) []string {
 	counts := make(map[Row]int)
 	for _, row := range declared {
