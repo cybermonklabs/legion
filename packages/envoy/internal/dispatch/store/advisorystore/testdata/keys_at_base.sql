@@ -571,4 +571,11 @@ begin;
 select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || :'login', 0)) \g /dev/null
 select 'going-runs', 'tried', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+-- 884c8e3b internal/dispatch/api/session_moves.go:216, the lock of one session's moves
+begin;
+select pg_advisory_xact_lock(hashtextextended('session-moves:' || :'session', 0)) \g /dev/null
+\echo '# captured at 884c8e3b (internal/dispatch/api/session_moves.go:216)'
+select 'session-moves', 'exclusive', 'transaction', 'session=' || :'session', * from fixture_advisory_locks;
+rollback;
 \endif

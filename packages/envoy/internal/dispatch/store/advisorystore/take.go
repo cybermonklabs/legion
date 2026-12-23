@@ -449,6 +449,11 @@ func LockCIMergedHead(repo, sha string) Take {
 	return take(&CIMergedHead, Exclusive, Transaction, repo+":"+sha, repo, sha)
 }
 
+// LockSessionMoves takes the lock of the moves of session, a session id.
+func LockSessionMoves(session string) Take {
+	return take(&SessionMoves, Exclusive, Transaction, session, session)
+}
+
 // LockHNSWFreezeWork takes the HNSW freeze's work guard, tried by a pass or held, waiting, by
 // freezetest's fixture, on a connection of the caller's own.
 func LockHNSWFreezeWork(mode Mode) Take {

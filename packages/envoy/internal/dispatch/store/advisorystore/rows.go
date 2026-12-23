@@ -266,6 +266,7 @@ const (
 	gitHubSnippetCacheSQL         = `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	ciMergedHeadSQL               = `select pg_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`
+	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	hnswFreezeWorkTry             = `select pg_try_advisory_lock($1, 0)`
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
@@ -662,6 +663,13 @@ var (
 		KeyCapturedAt: "a3763285",
 		Statements:    []Statement{{Exclusive, Transaction, ciMergedHeadSQL}},
 	}
+	SessionMoves = Row{
+		Name: "session-moves", Key: single(extendedHash("session-moves:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The moves of one session id: a reservation's clear of the session's expired reservation and its insert, a consumption's read and mark of its reservation, and an assignment's read of the session's current move and its insert.",
+		ChanceMeeting: chance64,
+		KeyCapturedAt: "884c8e3b",
+		Statements:    []Statement{{Exclusive, Transaction, sessionMovesSQL}},
+	}
 	// The freeze pass tries HNSWFreezeWork; only freezetest's fixture holds it, waiting, to hold
 	// every pass off until both of its processes have booted.
 	HNSWFreezeWork = Row{
@@ -701,7 +709,7 @@ var Rows = []*Row{
 	&ProcessRegistry, &BuildAnnounce, &Migration, &DeliveryChangeLog,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk, &GitHubGraphQLSlot,
+	&CIMergedHead, &SessionMoves, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk, &GitHubGraphQLSlot,
 	&DeferredIndexBuild, &GoingAgent, &GoingRuns,
 }
 
