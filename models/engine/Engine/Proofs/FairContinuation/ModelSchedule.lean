@@ -91,7 +91,7 @@ structure Policy (rules : Rules) (Node Label : Type) where
   native : ∀ {part selects}, NativeNeed part selects →
     ∃ id, (∀ s, NativeOffer rules (view s) part selects → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = part ∧ selects (choice a).event)
-  scoped : ∀ {selects}, ScopedNeed selects →
+  stateService : ∀ {selects}, ScopedNeed selects →
     ∃ id, (∀ s, (∃ e t, selects (view s).state e ∧ RuleRunner.Step rules (view s).state .dispatch e t ∧
           RuleRunner.NativeUrgency.permits rules (view s).state e) → scheduler.Enabled s id) ∧
       (∀ s a t, scheduler.serves id s a t → (choice a).owner = .dispatch ∧ selects (view s).state (choice a).event)
@@ -117,7 +117,7 @@ structure Policy (rules : Rules) (Node Label : Type) where
 
 private theorem assembleTemporal {rules : Rules} {r : Runner rules}
     (native : ∀ {p selects}, NativeNeed p selects → Services r p selects)
-    (scoped : ∀ {selects}, ScopedNeed selects → ServicesAt r .dispatch selects)
+    (stateService : ∀ {selects}, ScopedNeed selects → ServicesAt r .dispatch selects)
     (sender : ∀ {p action}, SenderNeed p action → SenderService r p action)
     (duty : ∀ kind attempt, DutyService r kind attempt)
     (attachment : ∀ n, (r.state n).modeIssue = (r.state 0).modeIssue)
@@ -136,10 +136,10 @@ private theorem assembleTemporal {rules : Rules} {r : Runner rules}
       fun key outcome => native (.finalized key outcome), fun key outcome => native (.publishFinal key outcome),
       fun i => native (.drainBoot i), fun _ _ => native .attachedBoot, fun key => native (.choice key),
       fun i a => native (.authorizeCancel i a), ?_,
-      fun i ep addr effect => scoped (.nativeDisposition i ep addr effect),
-      fun i ep effect => scoped (.attachedDisposition i ep effect)⟩
+      fun i ep addr effect => stateService (.nativeDisposition i ep addr effect),
+      fun i ep effect => stateService (.attachedDisposition i ep effect)⟩
     intro issue epoch
-    simpa only [ServicesAt, Services, conclusionSelects, attachment] using scoped (.conclusion issue epoch)
+    simpa only [ServicesAt, Services, conclusionSelects, attachment] using stateService (.conclusion issue epoch)
   · exact ⟨fun id => native (.receive id), fun id => native (.publishReply id), native .reconnect,
       fun req => ⟨sender (.offer req), sender (.arrive req), sender (.receive req)⟩⟩
 
@@ -187,7 +187,7 @@ private theorem Policy.ofFairTrace {rules : Rules} {Node Label : Type} (policy :
       exact ⟨m, past, covers _ ⟨e, t, wanted, edge, urgent⟩⟩
     exact ⟨m, later, selected _ _ _ served⟩
   · intro selects needed n recurrent
-    obtain ⟨id, covers, selected⟩ := policy.scoped needed
+    obtain ⟨id, covers, selected⟩ := policy.stateService needed
     obtain ⟨m, later, served⟩ := recurrence n id fun k after => by
       obtain ⟨m, past, e, t, wanted, edge, urgent⟩ := recurrent k after
       exact ⟨m, past, covers _ ⟨e, t, wanted, edge, urgent⟩⟩

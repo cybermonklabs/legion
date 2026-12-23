@@ -199,6 +199,7 @@ theorem Prefix.temporalJoin (p : Prefix rules cut) (tail : Runner rules) (unifor
       exact liftNative (attached issue (attachment.symm.trans fixed))
     · intro issue epoch
       apply liftNative
+      change ((p.join tail uniform state sender).state 0).modeIssue = (tail.state 0).modeIssue at attachment
       simpa only [attachment] using conclude issue epoch
     · intro issue epoch address source
       exact joinServicesAt p tail uniform state sender (nativeDisposition issue epoch address source)
