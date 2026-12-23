@@ -96,7 +96,7 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 // reads the pull request of the task that merges, b's #45, and not the pull request on the issue's
 // own branch, task a's #42, which merged: the parent moves into merging with b at its merge, the
 // merger's start names #45 and b's plan task, and the retro beside it names #45 too. The merge a
-// move into merging finds made (record.MergedInMerging, mergeClosesAtMove) is b's, which is open,
+// move into merging finds made (record.MergedInMerging) is b's, which is open,
 // so the merger starts and nothing closes.
 //
 // The fault it catches is the release reading the pull request on the issue's own branch, which on

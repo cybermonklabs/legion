@@ -542,7 +542,7 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 		"The retro moves the issue nowhere and holds neither the merge nor the close.")
 }
 
-// retroMergedTask is the task of the retro beside a merge taken at entry (mergeClosesAtMove).
+// retroMergedTask is the task of the retro beside a merge taken at entry.
 // The retro moves the issue nowhere and holds no close.
 func retroMergedTask(stood record.Issue, at Standing, linked bool) string {
 	pullRequest := "its pull request"

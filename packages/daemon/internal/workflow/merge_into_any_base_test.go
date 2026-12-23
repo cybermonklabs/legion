@@ -249,7 +249,7 @@ type movedOn struct {
 
 // A merge of the task's own pull request into another Legion issue's branch before the move into
 // merging is taken at that move exactly as the same merge into main is, whichever move it is
-// (startMove, mergeClosesAtMove): the release of a parent held for its child before its merge and
+// (startMove): the release of a parent held for its child before its merge and
 // its retro, once the child leaves (StartHeldRetro), and the pass of the last step of a parent with
 // nothing beneath it (transition). Each path runs once with #42 merged into main, the control, and
 // once with #42 merged into LEGION-300's branch, and the two end where the control does: out of

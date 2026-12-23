@@ -117,7 +117,7 @@ type moveStart struct {
 //     next or where an ask made at the implementation step no longer covers the step the task
 //     stands at. It comes after the start, so the worker of the phase entered is started before
 //     the hold that tells it to wait for the merge.
-//   - The take of a merge already made where the move takes it (mergeClosesAtMove, closeMerged):
+//   - The take of a merge already made where the move takes it (record.MergedInMerging, closeMerged):
 //     the merge's own move, into verifying, where the close waits, or into done, where it waits
 //     for nothing. The issues beneath the issue are a term of what its close waits for
 //     (record.CloseFacts.Beneath), so the issue waits for them in verifying, and the document of
@@ -160,15 +160,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if linkedMerge != nil {
 		merge = linkedMerge
 	}
-	standing := record.MergedInMerging(merge, move.into)
-	closes := mergeClosesAtMove(merge, move.into)
-	linkHolds := false
+	closes := record.MergedInMerging(merge, move.into)
+	standing := closes
 	if closes {
 		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 		if err != nil {
 			return err
 		}
-		linkHolds = len(holds) > 0
+		linkHolds := len(holds) > 0
 		// Until this process's boot has taken the links of the running issues, a link that holds
 		// the merge may be one the record does not hold yet, so the merger starts to work it; where
 		// none holds, the boot's sweep takes the merge and moves the issue on.
@@ -196,7 +195,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, closes && !linkHolds); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, standing); err != nil {
 			return err
 		}
 	}
@@ -218,14 +217,6 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	}
 	_, err = e.closeMerged(ctx, tx, s, merge, nil)
 	return err
-}
-
-// mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
-// request row, nil for none: pr merged before the move into merging (record.MergedInMerging).
-// The move takes it (closeMerged): the issue waits in verifying for its close, or closes where
-// its close waits for nothing.
-func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
-	return record.MergedInMerging(pr, into)
 }
 
 // markRunStarted records that issue's run started now, at its own first phase: the run of issue

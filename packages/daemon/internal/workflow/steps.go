@@ -764,14 +764,14 @@ func (e *Engine) recordMadeMerge(ctx context.Context, tx pgx.Tx, issue record.Is
 
 // recordUpgradedMerge writes, at the boot, the record of step, the merge of issue that GitHub made
 // before any merger started (upgradedStart's ""), where the release before left issue in merging:
-// a merged pull request (mergeClosesAtMove) at a place with no run of issue's generation. This
+// a merged pull request (record.MergedInMerging) at a place with no run of issue's generation. This
 // release moves such an issue out of merging in the transaction that moves it into merging
 // (startMove, closeMerged) or that records the merge (merged), so none of its own stands there at
 // a boot. The record is written whole (recordMadeMerge), its end at the head of task's own pull
 // request, no run is opened, and the next fact moves the issue on (sweepMerged).
 func (e *Engine) recordUpgradedMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, step standing) error {
 	pr, err := phaseFinishedBy(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key, phase.Merging)
-	if err != nil || !mergeClosesAtMove(pr, phase.Merging) {
+	if err != nil || !record.MergedInMerging(pr, phase.Merging) {
 		return err
 	}
 	latest, ran, err := e.store.LatestRun(ctx, tx, issue.Key, step.place)
