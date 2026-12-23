@@ -40,7 +40,7 @@ Rejected premises:
 | `awaitingChoice`, `choiceAction`, `workerActivity`, `stillWorking`, `keepRunning`, `retained`, `notice` | Current first-decision ticket and actual architect action; distinguish worker lifecycle inputs, heartbeat output, and the architect's durable retention decision for one nudge with a reason. The issue and recipient come from the delivered notice envelope. |
 | `admissionLimit`, `failureLimit`, `replaceLimit`, `stopLimit`, `stopFeedBound`, `stopFeedInput`, `workerLimit`, `workerBudget`, `workerSpent`, `workerExhausted` | Deployment configures the limits; Dispatch commits the stop; Envoy conveys a raw stop input to daemon intake within the feed allowance. The daemon records worker clock, usage and exhaustion. A fair but arbitrarily delayed handler is not a time bound. |
 | `trainApproved`, `trainOutcome`, `taskImplementer`, `taskPass` | Dispatch's engine-facing acceptance, an opaque protected landing, intermediate landing or rejection, and independent evidence for every implementation task at the exact pull request revision. There is no tested-candidate or Dispatch merge-authorization premise. |
-| `lostReply`, `retrySent`, `senderReceipt`; `modeLedger`, `effectAt` | Transport losses are typed by request family, and the retry and receipt must use that exact identity and durable payload. Cutover stamps are per issue; `AppliedFleetEffect` identifies native start, first turn, grant, report, decision, terminal and wait effects requiring stamps. |
+| `lostReply`, `retrySent`, `senderReceipt`; `modeLedger`, `effectAt` | `ActualSenderReceipt` binds the native work receive or the non-work sender's acceptance input to one request. Grant, terminal and parent each read their own durable answer table, including refusal. `ObservedModeLedger` binds each issue's phase and epoch to Dispatch or the attached cutover transition; queue and receipt rows are the latest actual queue and commit for that issue and effect key. External train landings create no engine receipt. |
 
 ## R9 witness targets
 
@@ -53,7 +53,7 @@ Rejected premises:
 
 ## R12 witness targets
 
-Every `r12_NN_…` proposition includes a `CertifiedOriginal` universal claim and a paired mutant that must negate its property under the same service premises. “None” in the table means no additional case-specific premise. Both arms must share the external script and the original prefix. `ExactControl` also shares the typed request, issue, attempt or other witness identifying the precise subcase with an outcome on each arm; the looser `Control` is not yet adequate where the failure can select a different identity. No proposition on this branch has been proved, and the old register's builds do not establish these targets.
+Every `r12_NN_…` proposition includes a `CertifiedOriginal` universal claim and a paired mutant that must negate its property under the same service premises. “None” means no additional case-specific premise. Both arms share the external script and original prefix. `ExactControl` has one typed witness for the trigger and both outcomes. The rearm case supplies the exact parent, child and deadline to a fault-restricted suffix after episode 0 has completed. No proposition on this branch has been proved, and the old register's builds do not establish these targets.
 
 | README row | Property; extra premises | Each separate witness (suffix of `r12_NN_`) |
 | --- | --- | --- |
@@ -103,7 +103,8 @@ Every `r12_NN_…` proposition includes a `CertifiedOriginal` universal claim an
 - Decisions 2 and 5: ranked candidates precede all unranked candidates in committed rank order; the direct-working route still wins a tie at the same committed rank. Unranked candidates go oldest-created first across routes.
 - Decision 7: the architect can record one reasoned decision to retain a worker in answer to a nudge. The obligation stays open with its original deadline, with no repeated nudge for that deadline. Output and retention do not move the worker's progress clock or reset its budget; a worker whose budget is spent is exhausted. The engine does not guarantee that legitimate worker activity converges.
 
-## Remaining statement gaps
+## Statement boundaries that still need evidence
 
-- `Observed` still lacks complete bindings for non-parent duty receipts, all source commits, blocker-only edits, every effect stamp and finalization publication. The pinned runner has only a single attached mode ledger and a work-only transport cursor. `AllReplyTransport` states retry and correlated receipt for work, grant, terminal and parent families, but `Observed` can tie retries and sender receipts to actual transitions only for work.
-- `ExactControl` ties architect starts, person waits, close, train outcomes, stale/drain release, work retry, lost reservation and a real fleet mode act to the same witness. Rearm has a fault-restricted suffix for the exact child, parent and deadline. Other `Control` cases can still select unrelated failures; their typed anchor is not yet threaded through both outcomes.
+- Decision 1: sender receipts for work, grant, terminal and parent have bidirectional bindings. The pinned runner records native retry selection only for work. A grant, terminal or parent send still needs a native retry event to prove `AllReplyTransport`; the acceptance input does not assume the daemon retried.
+- §11: queued effects and commit receipts have per-issue bindings. The pinned runner has an explicit draining phase and dispositions only for its attached issue. To witness independent drains for two issues, or to check an explicit cancellation rather than an attempt ending for another reason, the runner must expose those events.
+- §1.1 and decision 4a: normal-work duty receipts, all source commits and finalization publication still need complete observation bindings. `Observed` does not count an unmodeled receipt as proof of delivery.
