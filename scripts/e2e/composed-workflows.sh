@@ -231,6 +231,7 @@ if [[ -n "$holds_case" ]]; then
     v87-missing-review-entry) assertion="v87 missing review entry refused the earlier session's actual report" ;;
     v87-repeat-launch) assertion='v87 repeated launch of the same entered claim' ;;
     v87-omit-default-migration) assertion='v87 default-plan migration did not give legacy-' ;;
+    v87-widen-no-way-back) assertion='v87 way back left 1 unexpected and 0 missing schema definitions' ;;
     v87-reject-stored-plan) assertion='v87 stored unattested plan stopped at boot before continuing its stored entry' ;;
     v87-accept-later-plan) assertion='v87 refused the text-only later plan version' ;;
     v87-drop-owner-hint) assertion='obsolete-holds architect launch lacked the planner-block parent instruction' ;;
@@ -420,6 +421,14 @@ if [[ -n "$holds_case" ]]; then
     [[ -s "$step_runs" ]] || refuse_input 'the candidate does not embed the default-plan migration to omit'
     sha256sum "$step_runs" >"$evidence/v87-omitted-migration.sha256"
     mv "$step_runs" "$scratch/omitted-step-runs.up.sql"
+  elif [[ "$control" == v87-widen-no-way-back ]]; then
+    # One column more in a migration with no way back, and the fixed list of what those
+    # migrations write (v87NoWayBackAdded) unchanged: the early way back's schema comparison
+    # finds that one definition unexpected.
+    widened="$candidate/packages/daemon/internal/store/migrations/20261202073007_answer_questions_holds_decision.up.sql"
+    [[ -s "$widened" ]] || refuse_input 'the candidate does not embed the no-way-back migration to widen'
+    printf '\nalter table answer_questions add column v87_widen_control text;\n' >>"$widened"
+    sha256sum "$widened" >"$evidence/v87-widened-migration.sha256"
   elif [[ -n "$control_patch" ]]; then
     cp "$control_patch" "$evidence/v87-source-control.patch"
     git -C "$candidate" apply --numstat "$evidence/v87-source-control.patch" |

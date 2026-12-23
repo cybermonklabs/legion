@@ -21,8 +21,9 @@ const pausedV87Predecessor = "7a5969af083f634b7d189a758c6760cabd0dbead"
 
 // v87NoWayBackShapes are the migrations after legion-v28.13.1 whose headers say they carry no way
 // back, in version order: the answer loop's seven, the two claims-index migrations and the project
-// release's 20261221094715. The documented ways back leave each one's schema, so the reference
-// receives each one's own SQL in this order and the schema diff allows nothing else.
+// release's 20261221094715. The documented ways back leave each one's schema. The reference is a
+// fresh v28.13.1 schema with the fixed definitions those migrations change
+// (v87ExpectedWayBackSchema), and the schema diff allows nothing else.
 var v87NoWayBackShapes = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003, 20261202073004, 20261202073005,
 	20261202073007, 20261211045931, 20261212194018, 20261221094715,
@@ -107,17 +108,10 @@ func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Sn
 	if !slices.Equal(retainedSet, v87NoWayBackShapes) {
 		t.Fatalf("v87 way back left migrations %v with no way back, want exactly %v", retainedSet, v87NoWayBackShapes)
 	}
-	for _, version := range v87NoWayBackShapes {
-		migration, exists := byVersion[version]
-		if !exists {
-			t.Fatalf("v87 expected migration %d's documented no-way-back shape", version)
-		}
-		// Only the empty reference receives these native DDL blocks. The older database under
-		// test keeps whatever the documented ways back left, including records.
-		v87PSQL(t, old, "reference-"+migration.Name, migration.SQL)
-	}
-	v87PSQL(t, old, "reference-sign-off-placeholder.sql", `alter table step_starts add column sign_off_placeholder boolean not null default false;`)
-	want, got := v87Schema(t, old), v87Schema(t, db.pausedDaemon)
+	// The older database under test keeps whatever the documented ways back left, including
+	// records; the empty reference is compared with it only after the fixed change of the ten
+	// migrations and sign_off_placeholder, never their SQL as the candidate embeds it.
+	want, got := v87ExpectedWayBackSchema(t, v87Schema(t, old)), v87Schema(t, db.pausedDaemon)
 	v87SchemaArtifact(t, "v87-expected-way-back-schema.json", want)
 	v87SchemaArtifact(t, "v87-observed-way-back-schema.json", got)
 	if !slices.Equal(want, got) {
