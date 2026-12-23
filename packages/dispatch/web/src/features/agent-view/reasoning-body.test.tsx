@@ -26,13 +26,8 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "../refs/parse-worker-fixture";
-import {
-  heldLines,
-  ReasoningBody,
-  ReasoningThread,
-  ReasoningTurn,
-  useColumnWidth,
-} from "./reasoning-body";
+import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
+import { heldLines } from "./turn-frames";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

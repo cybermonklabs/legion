@@ -18,12 +18,13 @@ import {
   type AgentEventData,
   type AgentEventKind,
 } from "../conversation";
-import { heldLines, TurnHoldsTheLine } from "../reasoning-body";
+import { TurnHoldsTheLine } from "../reasoning-body";
 import {
   CARD_INSET,
   EventFrame,
   HELD_TEXT,
   type Held,
+  heldLines,
   SM_LINE_PX,
   smLines,
   XS_LINE_PX,

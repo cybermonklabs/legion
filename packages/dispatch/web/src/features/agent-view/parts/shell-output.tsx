@@ -3,8 +3,7 @@ import type { ShellCommandReport } from "@legion/contracts";
 import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import type { ReactNode } from "react";
 
-import { heldLines } from "../reasoning-body";
-import { HELD_TEXT, type Held, XS_LINE_PX } from "../turn-frames";
+import { HELD_TEXT, type Held, heldLines, XS_LINE_PX } from "../turn-frames";
 import { TerminalBlock, terminalWords } from "./terminal-block";
 
 /** The name of the data part a person's `!command` report becomes in their row

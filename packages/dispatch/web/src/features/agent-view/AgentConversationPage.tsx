@@ -1,6 +1,14 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import {
+  Icon,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -23,7 +31,6 @@ import {
 import {
   canvasText,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   liveDotBg,
@@ -764,19 +771,28 @@ export function AgentConversationPage({
                 className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
                 data-testid="agent-composer-facts"
               >
-                <select
-                  aria-label="Delivery mode"
-                  className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
-                  data-testid="agent-delivery-picker"
-                  onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
+                <Select<MessageDeliveryMode>
+                  items={MODE_LABELS}
+                  onValueChange={setPicked}
                   value={mode}
                 >
-                  {modes.map((candidate) => (
-                    <option key={candidate} value={candidate}>
-                      {MODE_LABELS[candidate]}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    aria-label="Delivery mode"
+                    className="shrink-0"
+                    data-testid="agent-delivery-picker"
+                    sizing="content"
+                  >
+                    <SelectValue />
+                    <Icon name="chevron-down" />
+                  </SelectTrigger>
+                  <SelectPopup align="start" aria-label="Delivery modes">
+                    {modes.map((candidate) => (
+                      <SelectItem key={candidate} value={candidate}>
+                        {MODE_LABELS[candidate]}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
                 {/* A claim that the session is gone starts only from a current list. The header's
                 presence and the transcript's line keep that fact through a failed read, from the
                 kept rows of the last read that returned a list; this line waits for a current one,
@@ -797,10 +813,10 @@ export function AgentConversationPage({
                     </span>
                     {/* The flex item the ellipsis applies to is the span inside, not this one
                     (`packages/dispatch/AGENTS.md`): a flex container never draws one on its own
-                    text. `min-w-24` keeps a shortened directory readable: the machine gives way
+                    text. `min-w-[8em]` keeps a shortened directory readable: the machine gives way
                     before it does. */}
                     <span
-                      className={`flex min-w-24 flex-1 items-center truncate ${textMutedOnCanvas}`}
+                      className={`flex min-w-[8em] flex-1 items-center truncate ${textMutedOnCanvas}`}
                       data-testid="agent-footer-dir"
                     >
                       <TruncatedText className="min-w-0 flex-1" title={agent.dir}>

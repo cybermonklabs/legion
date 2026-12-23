@@ -192,6 +192,7 @@ export function SubagentOpener({
       {children} <span className={`shrink-0 text-xs ${textMutedOnCanvas}`}>{NO_TRANSCRIPT}</span>
     </div>
   ) : (
+    // design-allow nativeControl: Button holds only a string drawn on one line, never cut, and this press is a whole row: the kind's mark, the title cut to the row's width, the agent and the state's mark
     <button className={className} onClick={() => onOpen(child)} type="button">
       {children}
       {marked ? (
@@ -224,8 +225,8 @@ function SubagentWords({ child }: { child: CallChild | AskedTask }): ReactNode {
 const ROW = `flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left text-sm ${textSecondaryOnCanvas}`;
 
 /** One subagent's row: a press opens its own transcript in the view's main column, and one
- *  whose runtime records no transcript says so. `after` stands at the row's end. */
-function SubagentRow({ after, child }: { after?: ReactNode; child: CallChild }): ReactNode {
+ *  whose runtime records no transcript says so. `children` stand at the row's end. */
+function SubagentRow({ child, children }: { child: CallChild; children?: ReactNode }): ReactNode {
   const reads = useContext(AgentReadsContext);
   return (
     <div
@@ -237,7 +238,7 @@ function SubagentRow({ after, child }: { after?: ReactNode; child: CallChild }):
       <SubagentOpener child={child} className={ROW} marked onOpen={reads?.openSubagent}>
         <SubagentWords child={child} />
       </SubagentOpener>
-      {after === undefined ? null : <> {after}</>}
+      {children === undefined ? null : <> {children}</>}
     </div>
   );
 }
@@ -335,7 +336,9 @@ export function SubagentCall({
   const rows = listed.length;
   const row = (after: ReactNode) => (key: string, each: CallChild | AskedTask) =>
     "id" in each ? (
-      <SubagentRow after={after} child={each} key={key} />
+      <SubagentRow child={each} key={key}>
+        {after}
+      </SubagentRow>
     ) : (
       <div
         className="flex min-w-0 flex-wrap items-center gap-x-2"
@@ -386,6 +389,6 @@ export function SubagentCall({
 }
 
 /** Where a row's words stand after its kind's glyph (`KindIcon`'s 16 px and the row's 8 px gap),
- *  and a call box's after its border and padding as well. */
+ *  and a call box's after its padding as well. */
 export const ROW_WORDS_INDENT = "pl-6";
-export const CALL_BOX_WORDS_INDENT = "pl-9";
+export const CALL_BOX_WORDS_INDENT = `ml-3 ${ROW_WORDS_INDENT}`;

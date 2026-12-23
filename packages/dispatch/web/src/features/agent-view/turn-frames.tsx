@@ -18,12 +18,12 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { PendingSendLabel } from "../conversation/PendingSendTurn";
+import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSendTurn";
+import type { SessionSends } from "../conversation/useSessionSends";
 import { AGENT_EVENT_PART, type AgentEventData, type AgentEventKind } from "./conversation";
 import { readDispatchMarks } from "./dispatch-marks";
 import { RunMemberBox } from "./parts/tool-group";
 import { TURN_PART_ATTRIBUTE } from "./readers-line";
-import { heldLines } from "./reasoning-body";
 import { turnMember } from "./thread-runs";
 
 /**
@@ -97,6 +97,33 @@ export const SM_LINE_PX = 20;
 export const XS_LINE_PX = 16;
 export const SM_PER_XS = 14 / 12;
 
+/** Inter's average character width over English text, in em: Capsize's `xWidthAvg` of the app's
+ *  own subset, 978 of its 2048 units, which this prints when run outside the repository (Bun
+ *  installs the package an import names only where no `node_modules` holds it):
+ *  `bun -e "import { fromFile } from '@capsizecss/unpack@4.0.1/fs'; console.log((await
+ *  fromFile('<path of web/src/fonts/inter/InterVariable-subset.woff2>')).xWidthAvg)"`. */
+const INTER_CHARACTER_EM = 978 / 2048;
+
+/** The size reasoning's words are drawn at (`text-xs`). */
+const REASONING_TEXT_PX = 12;
+
+/** The characters a line holds in a column not measured yet: a guess at a desktop pane's, for a
+ *  commit before the thread's column is drawn. */
+const UNMEASURED_LINE_CHARS = 95;
+
+/** How many lines a held block's words take in a column `width` px wide; a final line break draws
+ *  no line of its own. The block holds this height whatever its words draw to, and the browser
+ *  skips their layout far from the screen, so a block far from the reader costs no layout of
+ *  its words, and the transcript's height stays near what drawing them would give. */
+export function heldLines(text: string, width: number | null): number {
+  const lineChars =
+    width === null ? UNMEASURED_LINE_CHARS : width / (INTER_CHARACTER_EM * REASONING_TEXT_PX);
+  const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
+  let count = 0;
+  for (const line of lines) count += Math.max(1, Math.ceil(line.length / lineChars));
+  return count;
+}
+
 /** A part in its turn's held form, and the height in px it is estimated to take. */
 export interface Held {
   readonly height: number;
@@ -141,7 +168,7 @@ export const BUBBLE_INSET: Inset = { across: 2 * 12, className: "px-3 py-2", dow
 export const BUBBLE_WIDTH = { className: "max-w-[80%]", share: 0.8 } as const;
 
 /** The bubble a person's own message is drawn in. */
-export const PERSON_BUBBLE = `${BUBBLE_WIDTH.className} rounded-xl ${BUBBLE_INSET.className} text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`;
+export const PERSON_BUBBLE = `${BUBBLE_WIDTH.className} rounded-lg ${BUBBLE_INSET.className} text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`;
 
 /** The line that names the model a turn was written by. */
 export const MODEL_LINE = `mb-1 truncate text-xs ${textMutedOnCanvas}`;
@@ -204,17 +231,27 @@ export function usePersonMarks(): PersonMarks {
 export const WITHDRAWN_LINE = `mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`;
 export const NOT_RUN = "Not run";
 
+/** The sends of the session the full form draws, which a Send not saved yet reads its state
+ *  from. */
+export const SendControls = createContext<SessionSends | null>(null);
+
+function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
+  const sends = useContext(SendControls);
+  if (sends === null) throw new Error("A held Send row needs SendControls");
+  // The write can settle before the runtime publishes the updated marks for this row.
+  const pending = sends.pending.find((send) => send.rowKey === rowKey);
+  return pending === undefined ? null : <PendingSendStatus held={pending} sends={sends} />;
+}
+
 /** A person's message: theirs at the right in a bubble, another's in a delivered card, under the
  *  sender line its stored part draws. A Send not saved yet is a row of its own, its bubble faded
- *  and labelled. `after` stands under the bubble. */
+ *  and labelled, and in the full form its send's state under the bubble. */
 export function PersonFrame({
-  after,
   children,
   held,
   marks: { dispatchTurn, heldSendRowKey, other },
   turn,
 }: {
-  after?: ReactNode;
   children: ReactNode;
   held?: HeldRoot;
   marks: PersonMarks;
@@ -239,7 +276,9 @@ export function PersonFrame({
         {unsaved ? <PendingSendLabel /> : null}
         {children}
       </div>
-      {after}
+      {held === undefined && heldSendRowKey !== undefined ? (
+        <LiveSendStatus rowKey={heldSendRowKey} />
+      ) : null}
     </div>
   );
 }

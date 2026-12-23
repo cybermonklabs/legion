@@ -6139,11 +6139,13 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await waitFor(() => expect(mode).toHaveTextContent("Send"));
   // The pick is made before the clock is held still, so a plain user makes it.
-  await userEvent.setup().selectOptions(mode, "aside");
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  const picker = userEvent.setup();
+  await picker.click(mode);
+  await picker.click(await screen.findByRole("option", { name: "Aside" }));
+  await waitFor(() => expect(mode).toHaveTextContent("Aside"));
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -6222,9 +6224,10 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const page = await renderPlannerLiveView();
   const plainNotice = /does not advertise Send/;
   try {
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-    await user.selectOptions(mode, "btw");
-    await waitFor(() => expect(mode.value).toBe("btw"));
+    const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+    await user.click(mode);
+    await user.click(await screen.findByRole("option", { name: "BTW" }));
+    await waitFor(() => expect(mode).toHaveTextContent("BTW"));
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );

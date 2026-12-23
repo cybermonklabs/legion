@@ -1,12 +1,10 @@
 import type { ToolCallMessagePartProps } from "@assistant-ui/react";
-import type { AgentStreamQuestion, AgentStreamToolKind } from "@legion/contracts";
+import type { AgentStreamToolKind } from "@legion/contracts";
 import { type ReactNode, useContext, useMemo } from "react";
 
 import { textMutedOnCanvas } from "../../../theme/classes";
-import { textSecondaryOnCanvas } from "../../../theme/shell-classes";
-import { MODE_LABELS } from "../../conversation/delivery";
 import type { AgentToolArtifact } from "../conversation";
-import { callQuestions, type QuestionForm } from "../native-question";
+import { callQuestions } from "../native-question";
 import { callMember } from "../thread-runs";
 import { type Held, XS_LINE_PX } from "../turn-frames";
 import {
@@ -22,10 +20,10 @@ import {
 import { AgentReadsContext } from "./agent-reads";
 import { CodeDiff } from "./code-diff";
 import { LeftOut } from "./left-out";
+import { FormWords } from "./question-form";
 import { TerminalBlock } from "./terminal-block";
 import { ToolFallback, ToolFallbackResult } from "./tool-fallback";
 import { RunMemberBox } from "./tool-group";
-import { keyedByWords } from "./word-keys";
 
 /** What each kind is called in a call's header. */
 export const KIND_WORDS: Readonly<Record<AgentStreamToolKind, string>> = {
@@ -126,50 +124,6 @@ export function heldCall(
   return { height: HELD_CALL_LINE.down + XS_LINE_PX, node: <HeldToolPart {...part} /> };
 }
 
-function QuestionWords({ question }: { question: AgentStreamQuestion }): ReactNode {
-  return (
-    <>
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question.question}</p>
-      {question.choices.length === 0 ? null : (
-        <ul className="list-disc pl-6">
-          {keyedByWords(question.choices, (choice) => choice).map(([key, choice]) => (
-            <li key={key}>{choice}</li>
-          ))}
-        </ul>
-      )}
-      <LeftOut count={question.omitted} item={["choice", "choices"]} />
-    </>
-  );
-}
-
-/** A form's questions, in its order, and how many more its publisher left out. */
-function FormWords({ form }: { form: QuestionForm }): ReactNode {
-  return (
-    <>
-      {keyedByWords(form.questions, (question) => question.question).map(([key, question]) => (
-        <QuestionWords key={key} question={question} />
-      ))}
-      <LeftOut count={form.omitted} item={["question", "questions"]} />
-    </>
-  );
-}
-
-/** A question that waits for the person in the session's own terminal, and how to answer it
- *  from here. `titled` where the call's header does not already say it is a question. */
-function QuestionNotice({ form, titled }: { form: QuestionForm; titled: boolean }): ReactNode {
-  return (
-    <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-      {titled ? <p className="text-xs font-semibold">Question from the agent</p> : null}
-      <FormWords form={form} />
-      <p className={`text-xs ${textSecondaryOnCanvas}`}>
-        Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>. If
-        this question stays here after your message is sent, the form is still open, and the agent
-        reads your message only once the form is answered or closed where the session runs.
-      </p>
-    </div>
-  );
-}
-
 interface CallProps {
   readonly argsText: string;
   readonly artifact: AgentToolArtifact;
@@ -193,15 +147,12 @@ function QuestionCall({ call, label }: { call: CallProps; label: string }): Reac
   return (
     <ToolFallback
       {...call}
-      body={
-        <>
-          {form === undefined || waiting ? null : <FormWords form={form} />}
-          <ToolFallbackResult output={artifact.output} />
-        </>
-      }
       label={label}
-      notice={waiting && form !== undefined ? <QuestionNotice form={form} titled={byName} /> : null}
-    />
+      question={waiting && form !== undefined ? { form, titled: byName } : undefined}
+    >
+      {form === undefined || waiting ? null : <FormWords form={form} />}
+      <ToolFallbackResult output={artifact.output} />
+    </ToolFallback>
   );
 }
 
@@ -276,9 +227,17 @@ function ToolCall({
     case "question":
       return <QuestionCall call={call} label={label} />;
     case "execute":
-      return <ToolFallback {...call} body={<ExecuteBody artifact={artifact} />} label={label} />;
+      return (
+        <ToolFallback {...call} label={label}>
+          <ExecuteBody artifact={artifact} />
+        </ToolFallback>
+      );
     case "edit":
-      return <ToolFallback {...call} body={<EditBody artifact={artifact} />} label={label} />;
+      return (
+        <ToolFallback {...call} label={label}>
+          <EditBody artifact={artifact} />
+        </ToolFallback>
+      );
     case "plan":
       return <PlanRow argsText={argsText} artifact={artifact} toolCallId={toolCallId} />;
     case "subagent":

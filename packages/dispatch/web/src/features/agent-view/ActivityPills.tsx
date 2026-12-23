@@ -1,4 +1,5 @@
 import type { AgentStreamPlan, AgentStreamSubagent } from "@legion/contracts";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { PanelTrigger } from "../../components/PanelTrigger";
@@ -7,7 +8,6 @@ import { usePanelDismiss } from "../../components/usePanelDismiss";
 import {
   borderDefault,
   card,
-  dismissButtonText,
   surfaceBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
@@ -28,7 +28,33 @@ import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 const PILL = `inline-flex h-7 max-w-full min-w-0 items-center rounded-full border px-3 text-xs font-medium ${borderDefault} ${surfaceBg} ${textSecondaryOnCanvas}`;
 
 /** The frame of a pill's list, a popover over the pill. */
-const POPOVER = `flex max-h-(--container-xs) w-80 max-w-full flex-col gap-2 overflow-y-auto rounded-lg border p-3 text-sm font-normal shadow-lg ${card}`;
+const POPOVER = `flex max-h-(--container-xs) w-xs max-w-full flex-col gap-2 overflow-y-auto rounded-lg border p-3 text-sm font-normal shadow-lg ${card}`;
+
+/** What a pill's list shows: the session's to-do list, or its subagents, a press on one of which
+ *  closes the list and opens that subagent's own page (`onOpen`). */
+type PillList =
+  | { readonly kind: "todo"; readonly plan: AgentStreamPlan }
+  | {
+      readonly kind: "subagents";
+      readonly frame: Pick<AgentStreamSubagentsFrame, "omitted" | "runningOmitted" | "subagents">;
+      readonly onOpen: (child: CallChild) => void;
+    };
+
+/** A pill's list, in its popover or its sheet, which `close` closes. */
+function PillListBody({ close, list }: { close: () => void; list: PillList }): ReactNode {
+  return list.kind === "todo" ? (
+    <TodoList plan={pinnedPlan(list.plan)} title="To-do" />
+  ) : (
+    <PinnedSubagents
+      foldFinished={false}
+      frame={list.frame}
+      onOpen={(child) => {
+        close();
+        list.onOpen(child);
+      }}
+    />
+  );
+}
 
 /**
  * One pill and its list: from 768 px of the view's width (`wide`) a popover over the pill, which
@@ -45,7 +71,7 @@ function ActivityPill({
   wide,
   words,
 }: {
-  list: (close: () => void) => ReactNode;
+  list: PillList;
   listName: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -53,50 +79,49 @@ function ActivityPill({
   wide: boolean;
   words: string;
 }): ReactNode {
-  const face = <TruncatedText title={words}>{words}</TruncatedText>;
   if (wide) {
     return (
       <span className="flex min-w-0" data-testid={testId}>
         <PanelTrigger
           appearance={{ className: PILL, kind: "class" }}
-          label={face}
+          label={<TruncatedText title={words}>{words}</TruncatedText>}
           onOpenChange={onOpenChange}
           open={open}
           over
           panelClassName={POPOVER}
           panelLabel={listName}
         >
-          {list}
+          {(close) => <PillListBody close={close} list={list} />}
         </PanelTrigger>
       </span>
     );
   }
   return (
     <SheetPill
-      face={face}
       list={list}
       listName={listName}
       onOpenChange={onOpenChange}
       open={open}
       testId={testId}
+      words={words}
     />
   );
 }
 
 function SheetPill({
-  face,
   list,
   listName,
   onOpenChange,
   open,
   testId,
+  words,
 }: {
-  face: ReactNode;
-  list: (close: () => void) => ReactNode;
+  list: PillList;
   listName: string;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   testId: string;
+  words: string;
 }): ReactNode {
   const trigger = useRef<HTMLButtonElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -112,17 +137,15 @@ function SheetPill({
   };
   return (
     <span className="flex min-w-0" data-testid={testId}>
-      <button
+      <Button
         aria-controls={open ? sheetId : undefined}
         aria-expanded={open}
         aria-haspopup="dialog"
-        className={PILL}
         onClick={() => onOpenChange(!open)}
         ref={trigger}
-        type="button"
       >
-        {face}
-      </button>
+        {words}
+      </Button>
       {open ? (
         <div
           aria-label={listName}
@@ -130,23 +153,25 @@ function SheetPill({
           data-testid="agent-activity-sheet"
           id={sheetId}
           ref={sheet}
+          // design-allow dialog: the package's Dialog draws its sheet fixed to the window and portalled out of the view, and this sheet stands at the view's own foot, inside the page's column beside the Navigation and the Open agents column
           role="dialog"
         >
           <div className="flex shrink-0 items-center gap-2">
             <h2 className={`min-w-0 flex-1 text-sm font-semibold ${textPrimaryOnCanvas}`}>
               {listName}
             </h2>
-            <button
+            <Button
               aria-label={`Close ${listName}`}
-              className={`flex min-h-11 min-w-11 items-center justify-center rounded-lg ${dismissButtonText}`}
               onClick={close}
               ref={closeButton}
-              type="button"
+              variant="ghost"
             >
-              <span aria-hidden="true">×</span>
-            </button>
+              ×
+            </Button>
           </div>
-          <div className="min-h-0 overflow-y-auto">{list(close)}</div>
+          <div className="min-h-0 overflow-y-auto">
+            <PillListBody close={close} list={list} />
+          </div>
         </div>
       ) : null}
     </span>
@@ -221,7 +246,7 @@ export function ActivityPills({
     >
       {shownPlan === undefined ? null : (
         <ActivityPill
-          list={() => <TodoList plan={pinnedPlan(shownPlan)} title="To-do" />}
+          list={{ kind: "todo", plan: shownPlan }}
           listName="To-do"
           onOpenChange={setPlanOpen}
           open={planOpen}
@@ -232,16 +257,7 @@ export function ActivityPills({
       )}
       {shownSubagents === undefined ? null : (
         <ActivityPill
-          list={(close) => (
-            <PinnedSubagents
-              foldFinished={false}
-              frame={shownSubagents}
-              onOpen={(child) => {
-                close();
-                onOpenSubagent(child);
-              }}
-            />
-          )}
+          list={{ frame: shownSubagents, kind: "subagents", onOpen: onOpenSubagent }}
           listName="Subagents"
           onOpenChange={setSubagentsOpen}
           open={subagentsOpen}

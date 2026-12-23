@@ -28,10 +28,15 @@ import { TodoList } from "./parts/todo-list";
 import { pinnedPlan, pinnedSubagents, progressWords, subagentCounts } from "./plan-subagents";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
-/** The live view's own width from which the activity pane stands beside the transcript: below
- *  it, as in a split view's narrowest pane, the 320 px pane leaves the transcript too little room,
- *  and the two lists show as pills above the message box. */
-export const ACTIVITY_PANE_FITS_PX = 768;
+/** The container query that takes the activity pane away in a live view narrower than the width
+ *  from which the pane stands beside the transcript: below it, as in a split view's narrowest
+ *  pane, the 320 px pane leaves the transcript too little room, and the two lists show as pills
+ *  above the message box. Tailwind reads a class only as written whole, so the number is written
+ *  here and `ACTIVITY_PANE_FITS_PX` reads it. */
+const PANE_FITS_QUERY = "@max-[768px]:hidden";
+
+/** The live view's own width from which the activity pane stands beside the transcript. */
+export const ACTIVITY_PANE_FITS_PX = Number(/\d+/.exec(PANE_FITS_QUERY)?.[0]);
 
 /** Whether `ref`'s element is drawn `px` wide or wider, read again as its width changes; its
  *  user draws again only when the width crosses `px`. */
@@ -202,6 +207,7 @@ export function ActivityPaneToggle({
 }): ReactNode {
   const label = open ? "Close the activity pane" : "Open the activity pane";
   return (
+    // design-allow nativeControl: IconButton draws only the package's icon set, which holds no panel mark, and words in the mark's place would say what the mark says
     <button
       {...ARM_ON_PRESS}
       aria-expanded={open}
@@ -250,7 +256,7 @@ export function ActivityPane({
     // the transcript to a sliver, whose rewrapped height carries the reader's place off.
     <aside
       aria-label="Activity"
-      className={`flex min-h-0 w-80 shrink-0 flex-col border-l pl-4 @max-[768px]:hidden ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}
+      className={`flex min-h-0 w-xs shrink-0 flex-col border-l pl-4 ${PANE_FITS_QUERY} ${borderDefault} ${HIDDEN_WITH_KEYBOARD}`}
       data-testid="agent-activity-pane"
     >
       <div

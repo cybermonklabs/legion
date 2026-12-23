@@ -1316,7 +1316,7 @@ test("a person's message and a delivered card far above the newest screenful dra
     expect(own).toHaveAttribute("data-turn-held", "");
     expect(own).toHaveAttribute("data-agent-turn", "user");
     expect(own).toHaveAttribute("data-testid", "agent-message-user");
-    expect(own.firstElementChild).toHaveClass("max-w-[80%]", "rounded-xl", "px-3", "py-2");
+    expect(own.firstElementChild).toHaveClass("max-w-[80%]", "rounded-lg", "px-3", "py-2");
     expect(own.textContent).toBe("Count the files.");
 
     const card = thread.querySelector('[data-message-id="e20"]');
@@ -1650,7 +1650,7 @@ const TURN_KINDS: readonly {
       ]),
   },
   {
-    check: ({ held }) => expect(held.html).toContain("pl-9"),
+    check: ({ held }) => expect(held.html).toContain("ml-3 pl-6"),
     id: "a10",
     kind: "a wait call that started no subagent",
     messages: () =>

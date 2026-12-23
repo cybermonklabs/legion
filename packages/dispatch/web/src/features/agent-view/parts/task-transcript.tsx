@@ -44,6 +44,7 @@ import {
 } from "@assistant-ui/react";
 import type { AgentStreamSubagent } from "@legion/contracts";
 import type { AgentStreamHistoryPageRead } from "@legion/contracts/agent-stream";
+import { Button } from "@legion/design/ui";
 import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
@@ -53,9 +54,6 @@ import {
   borderDefault,
   canvasText,
   dangerText,
-  linkHoverText,
-  linkText,
-  secondaryButtonCompact,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
@@ -235,14 +233,15 @@ function SubagentTranscript({
       ref={box}
     >
       {pages.hasNextPage ? (
-        <button
-          className={`self-start ${secondaryButtonCompact}`}
-          disabled={pages.isFetchingNextPage}
-          onClick={() => void pages.fetchNextPage()}
-          type="button"
-        >
-          Load earlier rows
-        </button>
+        <div className="self-start">
+          <Button
+            onClick={() => void pages.fetchNextPage()}
+            pending={pages.isFetchingNextPage}
+            variant="secondary-compact"
+          >
+            Load earlier rows
+          </Button>
+        </div>
       ) : null}
       {rows}
     </div>
@@ -326,16 +325,15 @@ export function SubagentPage({
         className={`flex shrink-0 flex-wrap items-center gap-x-2 border-b text-sm ${borderDefault}`}
         data-testid="agent-subagent-crumbs"
       >
-        <button
+        <Button
           aria-label={`Back to ${parentName}`}
-          className={`flex min-h-11 items-center gap-1 ${linkText} ${linkHoverText}`}
           data-testid="agent-subagent-back"
           onClick={onBack}
           ref={back}
-          type="button"
+          variant="ghost"
         >
-          <span aria-hidden="true">←</span> {parentName}
-        </button>{" "}
+          {`← ${parentName}`}
+        </Button>{" "}
         <span aria-hidden="true" className={textMutedOnCanvas}>
           ›
         </span>{" "}

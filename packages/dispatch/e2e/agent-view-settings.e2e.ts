@@ -494,7 +494,8 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
 
     // The composer set to BTW: the pick still goes as a steer, and the composer keeps its mode.
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await mode.selectOption("btw");
+    await mode.click();
+    await page.getByRole("option", { exact: true, name: "BTW" }).click();
     await model.selectOption("anthropic/model-a");
     await expect(status).toHaveText("Switching model to anthropic/model-a…");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(2);
@@ -504,7 +505,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
       mode: "steer",
       target: id,
     });
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
   } finally {
     await context.close();
   }

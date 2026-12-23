@@ -11,7 +11,6 @@ import type { PostDeletion } from "../../refs/post-marks";
 import { AGENT_IMAGES_PART } from "../conversation";
 import {
   DISPATCH_MESSAGE_PART,
-  type DispatchAuthor,
   type DispatchMessageData,
   readDispatchMarks,
 } from "../dispatch-marks";
@@ -40,25 +39,16 @@ export function useCorrection(): { deleted: PostDeletion | null; edited: string 
 /** The status a stored body draws with: Dispatch's copy of a message is whole. */
 const STORED = { type: "complete" } as const;
 
-/** A sender's name as `AgentName` draws it, a link to them in a turn's full form. */
-function liveName(actor: DispatchAuthor["actor"]): ReactNode {
-  return <AgentName actor={actor} inline />;
-}
-
-/** A sender's name with no control, in a turn's held form. */
-function staticName(actor: DispatchAuthor["actor"]): ReactNode {
-  return <AgentName actor={actor} inline kind="static" />;
-}
-
 /** The line over a message Dispatch holds that names its sender, where it has one to name: the
- *  session's own reply through Dispatch, or an author other than the viewer by the name `nameOf`
- *  draws; with the marks its author's corrections left. */
+ *  session's own reply through Dispatch, or an author other than the viewer by `AgentName`, a
+ *  link to them in a turn's full form and with no control in its held form (`held`); with the
+ *  marks its author's corrections left. */
 function SenderLine({
   data: { deleted, edited, sender },
-  nameOf,
+  held,
 }: {
   data: DispatchMessageData;
-  nameOf: (actor: DispatchAuthor["actor"]) => ReactNode;
+  held: boolean;
 }): ReactNode {
   if (sender === undefined) return null;
   return (
@@ -67,7 +57,11 @@ function SenderLine({
         REPLY_SENDER
       ) : (
         <>
-          {nameOf(sender.actor)}
+          {held ? (
+            <AgentName actor={sender.actor} inline kind="static" />
+          ) : (
+            <AgentName actor={sender.actor} inline />
+          )}
           {sender.issue === undefined ? null : ` · ${sender.issue}`}
         </>
       )}
@@ -82,7 +76,7 @@ function SenderLine({
  *  its author or stops naming it. */
 const StoredMessagePart: DataMessagePartComponent<DispatchMessageData> = ({ data }) => (
   <>
-    <SenderLine data={data} nameOf={liveName} />
+    <SenderLine data={data} held={false} />
     {data.deleted === undefined ? (
       <MarkdownText status={STORED} text={data.body} type="text" />
     ) : (
@@ -103,7 +97,7 @@ export function heldStored(data: DispatchMessageData, words: string, width: numb
     height: (data.sender === undefined ? 0 : XS_LINE_PX) + body.height,
     node: (
       <>
-        <SenderLine data={data} nameOf={staticName} />
+        <SenderLine data={data} held />
         {body.node}
       </>
     ),

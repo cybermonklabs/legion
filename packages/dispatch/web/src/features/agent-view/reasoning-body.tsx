@@ -22,6 +22,7 @@ import { cachedReferenceNames } from "../refs/held-text-references";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import { heldLines } from "./turn-frames";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /** What the thread gives its reasoning parts. */
@@ -131,33 +132,6 @@ export function useColumnWidth(element: HTMLElement | null): number | null {
     return () => observer.disconnect();
   }, [element]);
   return width;
-}
-
-/** Inter's average character width over English text, in em: Capsize's `xWidthAvg` of the app's
- *  own subset, 978 of its 2048 units, which this prints when run outside the repository (Bun
- *  installs the package an import names only where no `node_modules` holds it):
- *  `bun -e "import { fromFile } from '@capsizecss/unpack@4.0.1/fs'; console.log((await
- *  fromFile('<path of web/src/fonts/inter/InterVariable-subset.woff2>')).xWidthAvg)"`. */
-const INTER_CHARACTER_EM = 978 / 2048;
-
-/** The size reasoning's words are drawn at (`text-xs`). */
-const REASONING_TEXT_PX = 12;
-
-/** The characters a line holds in a column not measured yet: a guess at a desktop pane's, for a
- *  commit before the thread's column is drawn. */
-const UNMEASURED_LINE_CHARS = 95;
-
-/** How many lines a held block's words take in a column `width` px wide; a final line break draws
- *  no line of its own. The block holds this height whatever its words draw to, and the browser
- *  skips their layout far from the screen, so a block far from the reader costs no layout of
- *  its words, and the transcript's height stays near what drawing them would give. */
-export function heldLines(text: string, width: number | null): number {
-  const lineChars =
-    width === null ? UNMEASURED_LINE_CHARS : width / (INTER_CHARACTER_EM * REASONING_TEXT_PX);
-  const lines = (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
-  let count = 0;
-  for (const line of lines) count += Math.max(1, Math.ceil(line.length / lineChars));
-  return count;
 }
 
 /** What a part's formatted body drew before the part was held again: its height, for the text it

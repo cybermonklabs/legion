@@ -16,6 +16,7 @@ import type {
   AgentStreamTurnFrame,
   MessageDeliveryMode,
 } from "@legion/contracts";
+import { Button, IconButton } from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -33,7 +34,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChevronIcon } from "../../components/DisclosureToggle";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
@@ -53,17 +53,12 @@ import {
   card,
   dangerText,
   inputClasses,
-  linkHoverText,
-  linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus, useDraftUploadWithCounter } from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
-import { PendingSendStatus } from "../conversation/PendingSendTurn";
 import {
   refusesTyping,
   replaceInTextarea,
@@ -101,6 +96,7 @@ import {
   NOT_RUN,
   PersonFrame,
   ReplyFrame,
+  SendControls,
   type TurnKind,
   turnKindOf,
   usePersonMarks,
@@ -117,16 +113,6 @@ import type { EarlierTurns, GapControl } from "./useAgentStream";
  */
 
 const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
-
-const SendControls = createContext<SessionSends | null>(null);
-
-function LiveSendStatus({ rowKey }: { rowKey: string }): ReactNode {
-  const sends = useContext(SendControls);
-  if (sends === null) throw new Error("A held Send row needs SendControls");
-  // The write can settle before the runtime publishes the updated marks for this row.
-  const held = sends.pending.find((send) => send.rowKey === rowKey);
-  return held === undefined ? null : <PendingSendStatus held={held} sends={sends} />;
-}
 
 export interface SendAgainControl {
   readonly pending: ReadonlySet<string>;
@@ -160,15 +146,11 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   // (AgentRuntimeThread names them): it sits on the session's side of the thread in a delivered
   // event's card, under the sender line its stored part draws, never styled as the viewer's own.
   const marks = usePersonMarks();
-  const { heldSendRowKey, withdrawnBody } = marks;
+  const { withdrawnBody } = marks;
   // Attribution can arrive or disappear after the row is painted. Keep the body in the same
   // subtree, and change only the alignment and the frame; the stored part draws the sender line.
   return (
-    <PersonFrame
-      after={heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
-      marks={marks}
-      turn={turn}
-    >
+    <PersonFrame marks={marks} turn={turn}>
       <CorrectedParts />
       {withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />}
     </PersonFrame>
@@ -1211,15 +1193,18 @@ export function AgentThread({
                 />
               </ThreadPrimitive.Viewport>
               {follow.atEnd || reading ? null : (
-                <button
-                  className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-                  data-testid="jump-to-latest"
-                  onClick={follow.jumpToEnd}
-                  ref={jumpRef}
-                  type="button"
-                >
-                  Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-                </button>
+                // After the viewport, it stands over the rows with no z-index of its own, and the
+                // message box's command and reference lists, which take one, stand over it.
+                <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
+                  <Button
+                    data-testid="jump-to-latest"
+                    onClick={follow.jumpToEnd}
+                    ref={jumpRef}
+                    variant="primary"
+                  >
+                    {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
+                  </Button>
+                </div>
               )}
               {/* Each page under the one in front stays drawn, hidden, so the way back finds it,
                 its place and the row that opened the page over it as the reader left them. */}
@@ -1360,6 +1345,7 @@ export function AgentThread({
                 {boxTextEmpty ? (
                   <span
                     aria-hidden="true"
+                    // design-allow type: the words stand over the box in place of its placeholder, at the 16 px a field takes below 1280 px, the size under which a phone's browser zooms into a field it focuses
                     className={`pointer-events-none absolute inset-0 m-px truncate px-3 py-2 text-sm max-xl:[font-size:1rem] ${textMutedOnCanvas}`}
                   >
                     {placeholder}
@@ -1387,16 +1373,20 @@ export function AgentThread({
                 holds a draft. A focus the script gives a textarea puts its selection back. A press
                 here keeps the box's focus until the click decides. */}
               {phone && (typing || !boxEmpty) ? (
-                <button
-                  aria-label={keyboardLabel}
-                  className={composerIconButton}
-                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                  onMouseDown={(event) => event.preventDefault()}
-                  title={keyboardLabel}
-                  type="button"
+                // The package's one chevron points down; turned, it points up while the keyboard
+                // is down, which a press brings back.
+                <span
+                  className={`inline-flex shrink-0 transition-transform ${typing ? "" : "rotate-180"}`}
                 >
-                  <ChevronIcon expanded={!typing} />
-                </button>
+                  <IconButton
+                    icon="chevron-down"
+                    label={keyboardLabel}
+                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                    onMouseDown={(event) => event.preventDefault()}
+                    title={keyboardLabel}
+                    variant="secondary"
+                  />
+                </span>
               ) : null}
               {/* A submit button, so a click and Enter both reach the form's submit, which the
                 composer root turns into assistant-ui's own send: one way out for a message. On a
@@ -1439,14 +1429,13 @@ export function AgentThread({
                   The page reloaded before it could add every file reference. Attach any missing
                   files again.
                 </p>
-                <button
+                <Button
                   aria-label="Dismiss attachment notice"
-                  className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
                   onClick={() => views.dismissInterruptedAttachment(sessionId)}
-                  type="button"
+                  variant="ghost"
                 >
                   Dismiss
-                </button>
+                </Button>
               </div>
             ) : null}
             {/* The Send control's own words, and nothing else: while a switch is pending this line

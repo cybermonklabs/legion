@@ -20,6 +20,7 @@ import {
   type AgentStreamReplayNeededFrame,
   type AgentStreamSettingsReported,
   type AgentStreamTurnFrame,
+  type MessageDeliveryMode,
 } from "@legion/contracts";
 import {
   formatAgentStreamDeliveredMessage,
@@ -85,6 +86,7 @@ import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { MODE_LABELS } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
@@ -615,9 +617,7 @@ describe("Stop", () => {
     spies.push(send);
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
-    );
+    await modeSettled("steer");
 
     await sendFromLiveView(user, "A message before Stop");
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
@@ -807,9 +807,8 @@ describe("Stop", () => {
     spies.push(send);
     openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
     const user = userEvent.setup();
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" });
-    await waitFor(() => expect(mode).toHaveValue("steer"));
-    await user.selectOptions(mode, "aside");
+    await modeSettled("steer");
+    await pickMode(user, "aside");
     const again = await screen.findByRole("button", { name: "Send again" });
     act(() => {
       again.click();
@@ -1160,9 +1159,7 @@ describe("Stop", () => {
     openStopView({ replay: [RUNNING_TURN] });
     await user.click(stopButton());
     await screen.findByTestId("agent-stop-outcome");
-    await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
-    );
+    await modeSettled("steer");
     await sendFromLiveView(user, "Try again");
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
   });
@@ -2671,15 +2668,8 @@ test("the live view sends as Send by default where the session takes it, and as 
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
 
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  expect(
-    within(mode)
-      .getAllByRole("option")
-      .map((option) => option.textContent)
-  ).toEqual(["Send", "Aside", "BTW"]);
+  await modeSettled("steer");
+  expect(await modeWords(user)).toEqual(["Send", "Aside", "BTW"]);
   await user.click(composerInput());
   await user.paste("try the other branch");
   await user.click(
@@ -2702,15 +2692,8 @@ test("the live view sends as Send by default where the session takes it, and as 
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const asideOnly = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(asideOnly.value).toBe("aside"));
-  expect(
-    within(asideOnly)
-      .getAllByRole("option")
-      .map((option) => option.textContent)
-  ).toEqual(["Aside"]);
+  await modeSettled("aside");
+  expect(await modeWords(user)).toEqual(["Aside"]);
 });
 
 /** A fetch that failed, as the client hands it on: no answer from Dispatch at all. */
@@ -2741,10 +2724,7 @@ test("the live view's send retries under one key", async () => {
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
 
   await onFakeClock(async () => {
     await sendFromLiveView(userOnFakeClock(), "try the other branch");
@@ -2782,10 +2762,7 @@ test("leaving the live view leaves its send being tried, under its key", async (
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
 
   await onFakeClock(async () => {
     await sendFromLiveView(userOnFakeClock(), "try the other branch");
@@ -2815,10 +2792,7 @@ async function renderSendingView(): Promise<void> {
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
 }
 
 // W25 / INFRA-442. Send is pressable whenever the box holds text: each press is its own write under
@@ -2930,7 +2904,7 @@ test.each([
   await modeSettled("steer");
   await screen.findByText("Last turn before sending");
   const user = userEvent.setup();
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), mode);
+  await pickMode(user, mode);
   const input = await modeSettled(mode);
   await type(user, input, "try the other branch");
   await user.keyboard("{Enter}");
@@ -3119,7 +3093,7 @@ test("a bound Aside taken before an earlier Send moves with its reply, keeps bot
   const first = message("take-order-send", "Earlier waiting Send");
   await act(async () => held[0]?.resolve(first));
   await waitFor(() => expect(firstRow).toHaveAttribute("data-testid", "agent-message-user"));
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "aside");
+  await pickMode(user, "aside");
   const asideInput = await modeSettled("aside");
   await type(user, asideInput, "Later Aside");
   await user.keyboard("{Enter}");
@@ -4959,11 +4933,7 @@ test("the live view says a session advertising no delivery mode takes no message
 // one Dispatch could not read says that; neither narrows the delivery modes to none.
 test("the live view says the session may have ended only from a current agent list", async () => {
   const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 });
-  const modes = async () =>
-    [
-      ...((await screen.findByRole("combobox", { name: "Delivery mode" })) as HTMLSelectElement)
-        .options,
-    ].map((option) => option.textContent);
+  const user = userEvent.setup();
 
   renderLiveView({
     agentState: {},
@@ -4975,7 +4945,7 @@ test("the live view says the session may have ended only from a current agent li
     AGENT_LIST_REFILLING
   );
   expect(screen.queryByText(/may have ended/)).not.toBeInTheDocument();
-  expect(await modes()).toEqual(["Send", "Aside", "BTW"]);
+  expect(await modeWords(user)).toEqual(["Send", "Aside", "BTW"]);
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -4988,7 +4958,7 @@ test("the live view says the session may have ended only from a current agent li
   await screen.findByTestId("agent-list-unreachable");
   expect(screen.queryByTestId("agent-list-refilling")).not.toBeInTheDocument();
   expect(screen.queryByText(/may have ended/)).not.toBeInTheDocument();
-  expect(await modes()).toEqual(["Send", "Aside", "BTW"]);
+  expect(await modeWords(user)).toEqual(["Send", "Aside", "BTW"]);
 
   cleanup();
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -6560,10 +6530,7 @@ async function renderWithCommands(commands?: AgentStreamCommand[]): Promise<HTML
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
     replay: commands === undefined ? [] : [commandsFrame(1, commands)],
   });
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  await modeSettled("steer");
   return within(screen.getByTestId("agent-composer")).getByRole("textbox") as HTMLTextAreaElement;
 }
 
@@ -6725,7 +6692,7 @@ test("no command completion is offered without a command list or in BTW", async 
   }
   const input = await renderWithCommands(COMMANDS);
 
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
+  await pickMode(user, "btw");
   await waitFor(() => expect(input).toHaveAccessibleName(/^Delivered as BTW/));
   await type(user, input, "/");
   await waitFor(() => expect(commandOptions()).toEqual(MODE_OPTIONS));
@@ -6872,12 +6839,11 @@ test("a row shows its whole description rather than cutting it", async () => {
 test("picking a delivery mode from the slash list sets Send as and writes no text", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
 
   await type(user, input, "/bt");
   await waitFor(() => expect(commandOptions()).toEqual(["BTWdelivery mode"]));
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(mode.value).toBe("btw"));
+  await modeSettled("btw");
   expect(input.value).toBe("");
   expect(screen.queryByRole("listbox", { name: "Slash commands" })).not.toBeInTheDocument();
 });
@@ -6913,8 +6879,7 @@ test("a frame of the stream leaves the / list's highlight on the row the reader 
 
   // Enter picks the row the reader moved to.
   await user.keyboard("{Enter}");
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  await modeSettled("aside");
 });
 
 /** The models a session lists, in its own order: two providers interleaved, and a custom
@@ -7423,7 +7388,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   const createAgentMessage = spyOnSwitchSends();
   const send = spyOn(api, "send");
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
+  await pickMode(user, "btw");
 
   await user.selectOptions(picker("Model"), "custom/model@v2:high");
   await waitFor(() =>
@@ -7648,12 +7613,26 @@ function sendHeld(): boolean {
 
 /** Waits for the session list to settle the delivery mode on `expected`, then returns the
  *  composer's input. */
-async function modeSettled(expected: string): Promise<HTMLTextAreaElement> {
-  const mode = (await screen.findByRole("combobox", {
-    name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe(expected));
+async function modeSettled(expected: MessageDeliveryMode): Promise<HTMLTextAreaElement> {
+  const mode = await screen.findByRole("combobox", { name: "Delivery mode" });
+  await waitFor(() => expect(mode).toHaveTextContent(MODE_LABELS[expected]));
   return composerInput();
+}
+
+/** Picks `mode` in the delivery picker, as a person does: opens it and presses the mode. */
+async function pickMode(user: UserEvent, mode: MessageDeliveryMode): Promise<void> {
+  await user.click(screen.getByRole("combobox", { name: "Delivery mode" }));
+  await user.click(await screen.findByRole("option", { name: MODE_LABELS[mode] }));
+}
+
+/** The words of the modes the delivery picker offers, in its order, read from its opened list,
+ *  which Escape closes again. */
+async function modeWords(user: UserEvent): Promise<(string | null)[]> {
+  await user.click(await screen.findByRole("combobox", { name: "Delivery mode" }));
+  const words = (await screen.findAllByRole("option")).map((option) => option.textContent);
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+  return words;
 }
 
 /** Waits for the session's mid-turn text to show in the thread. */

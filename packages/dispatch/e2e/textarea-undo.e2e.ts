@@ -1012,12 +1012,12 @@ test("agent live composer: a picked delivery mode is an undo step of its own", a
   await expect(field).toBeVisible();
   const { undo } = await chords(page);
   const mode = page.getByRole("combobox", { name: "Delivery mode" });
-  await expect(mode).toHaveValue("steer");
+  await expect(mode).toHaveText("Send");
   await field.pressSequentially("/bt");
   const list = page.getByRole("listbox", { name: "Slash commands" });
   await expect(list.getByRole("option")).toHaveText([/^BTW/]);
   await field.press("Enter");
-  await expect(mode).toHaveValue("btw");
+  await expect(mode).toHaveText("BTW");
   await expect(field).toHaveValue("");
   const edited = await reading(field);
   await field.press(undo);
@@ -1057,7 +1057,7 @@ for (const command of ["native edit", "unavailable command"] as const) {
     const field = await listBox(page, "agent live composer");
     const { redo, undo } = await chords(page);
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await expect(mode).toHaveValue("steer");
+    await expect(mode).toHaveText("Send");
     await field.pressSequentially("hello  tail");
     await field.press("Home");
     for (let key = 0; key < 6; key += 1) await page.keyboard.press("ArrowRight");
@@ -1077,7 +1077,7 @@ for (const command of ["native edit", "unavailable command"] as const) {
       const readings = [before];
       for (const key of ["Enter", undo, redo]) {
         readings.push(...(await readKeys(page, field, [key])));
-        await expect(mode).toHaveValue("btw");
+        await expect(mode).toHaveText("BTW");
         await expect(field).toBeFocused();
       }
       expect(readings).toEqual([
@@ -1187,7 +1187,7 @@ for (const focus of ["another control", "none"] as const) {
       await pastePicture(field, "background.png");
       await expect.poll(held.posts).toBe(1);
       const mode = page.getByRole("combobox", { name: "Delivery mode" });
-      const modeBefore = await mode.inputValue();
+      const modeBefore = (await mode.textContent()) ?? "";
       if (focus === "another control") await mode.focus();
       else await field.blur();
       const before = await page.evaluateHandle(() => {
@@ -1207,7 +1207,7 @@ for (const focus of ["another control", "none"] as const) {
           sameFocus: snapshot.active === document.activeElement,
         }))
       ).toEqual({ events: [], sameFocus: true });
-      await expect(mode).toHaveValue(modeBefore);
+      await expect(mode).toHaveText(modeBefore);
       await before.dispose();
       await field.focus();
       await field.press(undo);

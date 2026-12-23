@@ -589,7 +589,7 @@ test("the conversation view replays what the session held, streams its next turn
 
     // Talking to the agent is the delivery the Agents page already uses, not a new write path,
     // and its default is Send - Enter at the session's terminal - since the session takes a steer.
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     await page.getByTestId("agent-composer").locator("textarea").fill("try the other branch");
     await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
     await page.getByRole("button", { name: "Send" }).click();
@@ -653,7 +653,7 @@ test("Send stays pressable while the session is mid-turn: a click sends as Send 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     const composer = page.getByTestId("agent-composer");
     await composer.locator("textarea").fill("stop after this file");
     const send = composer.getByRole("button", { exact: true, name: "Send" });
@@ -702,7 +702,8 @@ test("Enter sends mid-turn in the delivery mode the person picked", async ({ bro
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await page.getByRole("combobox", { name: "Delivery mode" }).click();
+    await page.getByRole("option", { exact: true, name: "Aside" }).click();
     const field = page.getByTestId("agent-composer").locator("textarea");
     await field.fill("note the flaky test for later");
     await field.press("Enter");
@@ -964,7 +965,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     const composer = page.getByTestId("agent-composer");
     const input = composer.locator("textarea");
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await expect(mode).toHaveValue("steer");
+    await expect(mode).toHaveText("Send");
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -981,7 +982,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await input.press("Enter");
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
     await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     // Nothing went out: the pick is a choice, not a message.
@@ -1744,8 +1745,9 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(box).toHaveValue("");
-    await mode.selectOption("aside");
-    await expect(mode).toHaveValue("aside");
+    await mode.click();
+    await page.getByRole("option", { exact: true, name: "Aside" }).click();
+    await expect(mode).toHaveText("Aside");
     await expect(footer).toBeVisible();
 
     const hint = box.locator("..").locator('span[aria-hidden="true"]');

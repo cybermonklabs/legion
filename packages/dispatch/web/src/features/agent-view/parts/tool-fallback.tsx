@@ -54,9 +54,11 @@ import {
   textSecondaryOnSurface,
 } from "../../../theme/shell-classes";
 import type { AgentToolArtifact } from "../conversation";
+import type { QuestionForm } from "../native-question";
 import { formatDuration } from "./duration";
 import { AgentImages } from "./image";
 import { KindIcon } from "./kind-icon";
+import { QuestionNotice } from "./question-form";
 import { TOOL_STATUS_WORDS } from "./status-words";
 
 /** What a call's two boxes of text are called while each runs past its 16 rem and scrolls: the
@@ -115,6 +117,7 @@ function ToolFallbackTrigger({
   const { endedAt, startedAt, status } = artifact;
   const ran = startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : undefined;
   return (
+    // design-allow nativeControl: Button holds only a string drawn on one line, never cut, and this press is the call's whole header: the kind's mark, the title cut to the row's width, the status in its colour and the fold's chevron
     <button
       aria-controls={controls}
       aria-expanded={open}
@@ -196,24 +199,24 @@ export function ToolFallbackResult({ output }: { output: string | undefined }): 
   );
 }
 
-/** What an opened call shows: `body`, what the tool answered where none is given, the result's
- *  images and the raw toggle. A row that folds a call's result under a control of its own, as a
- *  subagent's row does, draws it too. */
+/** What an opened call shows: `children`, what the tool answered where none is given, the
+ *  result's images and the raw toggle. A row that folds a call's result under a control of its
+ *  own, as a subagent's row does, draws it too. */
 export function ToolFallbackOpened({
   argsText,
   artifact,
-  body,
+  children,
   id,
 }: {
   argsText: string;
   artifact: AgentToolArtifact;
-  body?: ReactNode;
+  children?: ReactNode;
   id: string;
 }): ReactNode {
   const { images = [], imagesOmitted } = artifact;
   return (
     <ToolFallbackContent id={id}>
-      {body ?? <ToolFallbackResult output={artifact.output} />}
+      {children ?? <ToolFallbackResult output={artifact.output} />}
       {images.length === 0 && imagesOmitted === undefined ? null : (
         <AgentImages images={images} omitted={imagesOmitted} />
       )}
@@ -223,24 +226,25 @@ export function ToolFallbackOpened({
 }
 
 /**
- * One call drawn as the generic tool view: its header, and, once the reader opens it, `body`
+ * One call drawn as the generic tool view: its header, and, once the reader opens it, `children`
  * (what the tool answered, by default) and the raw toggle. `title` is the header's one line after
- * `label`. `notice` stands under the header whether the call is open or not.
+ * `label`. The `question` that waits for the person stands under the header whether the call is
+ * open or not.
  */
 export function ToolFallback({
   argsText,
   artifact,
-  body,
+  children,
   label,
-  notice,
+  question,
   title,
   toolCallId,
 }: {
   argsText: string;
   artifact: AgentToolArtifact;
-  body?: ReactNode;
+  children?: ReactNode;
   label: string;
-  notice?: ReactNode;
+  question?: { readonly form: QuestionForm; readonly titled: boolean };
   title: string | undefined;
   toolCallId: string;
 }): ReactNode {
@@ -256,9 +260,13 @@ export function ToolFallback({
         open={open}
         title={title}
       />
-      {notice}
+      {question === undefined ? null : (
+        <QuestionNotice form={question.form} titled={question.titled} />
+      )}
       {open ? (
-        <ToolFallbackOpened argsText={argsText} artifact={artifact} body={body} id={contentId} />
+        <ToolFallbackOpened argsText={argsText} artifact={artifact} id={contentId}>
+          {children}
+        </ToolFallbackOpened>
       ) : null}
     </ToolFallbackRoot>
   );

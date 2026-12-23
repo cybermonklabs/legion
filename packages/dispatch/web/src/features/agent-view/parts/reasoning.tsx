@@ -41,8 +41,8 @@ import { textMutedOnCanvas } from "../../../theme/classes";
 import { borderDefault } from "../../../theme/shell-classes";
 import { heldWords } from "../../refs/held-text";
 import type { ReferenceNameLookup } from "../../refs/markdown-engine";
-import { heldLines, ReasoningBody } from "../reasoning-body";
-import { type Held, type Inset, within, XS_LINE_PX } from "../turn-frames";
+import { ReasoningBody } from "../reasoning-body";
+import { type Held, heldLines, type Inset, within, XS_LINE_PX } from "../turn-frames";
 
 /** A reasoning part's frame and the px it takes down the turn: the words' size and muted ink,
  *  set on it so a held block and a formatted body, each a `.dispatch-markdown` that inherits its
