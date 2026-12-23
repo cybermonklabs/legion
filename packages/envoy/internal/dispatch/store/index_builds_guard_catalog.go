@@ -114,9 +114,17 @@ func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFuncti
 	return found
 }
 
+// catalogDefinitionReads is how many times catalogOverloads reads the definitions in a row where
+// each read finds a function dropped while it ran.
+const catalogDefinitionReads = 3
+
 // catalogOverloads reads, in one statement, the catalog's definition of every overload of each of
 // names into the overloads the guard follows. A definition the reader cannot read is followed as a
 // body of a language it does not read, which it refuses wherever a migration of the run calls it.
+// pg_get_functiondef reads the catalog as it stands, not the statement's snapshot, so a function
+// that another process's migration drops while the statement runs comes back with no definition;
+// that migration may have made it again under a new oid, which only a later snapshot lists, so the
+// statement runs again, up to catalogDefinitionReads times, until it reads every definition it lists.
 func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, names []string) (*overloads, error) {
 	o := &overloads{defs: map[overloadKey]pgmigrate.CreateFunction{}}
 	if len(names) == 0 {
@@ -125,17 +133,30 @@ func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lo
 	type definition struct{ name, oid, text string }
 	var definitions []definition
 	if err := guardRead(ctx, run, name, "the functions the recorded migrations define", func(ctx context.Context) error {
-		definitions = nil
-		rows, err := q.Query(ctx, catalogDefinitionsQuery, names)
-		if err != nil {
-			return err
+		var dropped []string
+		for range catalogDefinitionReads {
+			definitions, dropped = nil, nil
+			rows, err := q.Query(ctx, catalogDefinitionsQuery, names)
+			if err != nil {
+				return err
+			}
+			var fn, oid string
+			var text *string
+			if _, err := pgx.ForEachRow(rows, []any{&fn, &oid, &text}, func() error {
+				if text == nil {
+					dropped = append(dropped, fn)
+				} else {
+					definitions = append(definitions, definition{fn, oid, *text})
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			if len(dropped) == 0 {
+				return nil
+			}
 		}
-		var d definition
-		_, err = pgx.ForEachRow(rows, []any{&d.name, &d.oid, &d.text}, func() error {
-			definitions = append(definitions, d)
-			return nil
-		})
-		return err
+		return fmt.Errorf("another process dropped %s while each of %d reads of the definitions ran", strings.Join(dropped, ", "), catalogDefinitionReads)
 	}); err != nil {
 		return nil, err
 	}

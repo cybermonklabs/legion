@@ -1,10 +1,14 @@
 package store
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -115,4 +119,68 @@ func TestARelationTheCatalogLacksBeforeTheRunIsMeasuredAtItsStatement(t *testing
 			t.Errorf("the run returned %v, want PostgreSQL's undefined table (42P01)", outcome.err)
 		}
 	})
+}
+
+// vanishingDefinitions is a querier whose first vanishing reads of the catalog's definitions answer
+// gone_fn with no definition, as pg_get_functiondef answers for the oid another process's migration
+// dropped while the statement ran, and list no gone_fn it made again under a new oid.
+type vanishingDefinitions struct {
+	pgmigrate.Querier
+	vanishing, reads int
+}
+
+func (q *vanishingDefinitions) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == catalogDefinitionsQuery {
+		q.reads++
+		if q.reads <= q.vanishing {
+			sql = "select d.* from (" + catalogDefinitionsQuery + ") d(n, o, t) where d.n <> 'gone_fn' union all select 'gone_fn', '0', null::text"
+		}
+	}
+	return q.Querier.Query(ctx, sql, args...)
+}
+
+// The guard reads the catalog's definition of each function a recorded migration defines, and a
+// boot beside another process's migration can find a function the other process drops, and may
+// make again under a new oid, while that read runs: pg_get_functiondef answers no definition for
+// the oid it listed. The guard reads the definitions again and follows the function as a later
+// read finds it, and fails the boot, naming the function, where every read finds one dropped.
+func TestTheGuardReadsTheCatalogAgainWhereAFunctionIsDroppedWhileItReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	for _, f := range []string{"kept_fn", "gone_fn"} {
+		if _, err := store.Pool.Exec(ctx, "create function public."+f+"() returns integer language sql as 'select 1'"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name      string
+		vanishing int
+		refused   []string
+	}{
+		{name: "gone_fn dropped while the first read ran and made again", vanishing: 1},
+		{name: "gone_fn dropped while each read ran", vanishing: catalogDefinitionReads, refused: []string{"gone_fn", fmt.Sprintf("%d reads", catalogDefinitionReads)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			q := &vanishingDefinitions{Querier: store.Pool, vanishing: row.vanishing}
+			o, err := catalogOverloads(ctx, q, pgmigrate.Locking{}, "0001_m.up.sql", []string{"kept_fn", "gone_fn"})
+			if row.refused != nil {
+				for _, want := range row.refused {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Fatalf("catalogOverloads returned %v, want an error naming %q", err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("catalogOverloads with gone_fn dropped while the first read ran: %v", err)
+			}
+			for _, f := range []string{"kept_fn", "gone_fn"} {
+				if found := o.define(pgmigrate.RelationName{Name: f}); len(found) != 1 || found[0].Language != "sql" {
+					t.Errorf("the guard follows %v for %s, want its one sql overload", found, f)
+				}
+			}
+		})
+	}
 }
