@@ -110,6 +110,9 @@
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,
 # vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
+# LOADTEST_PG_PRELOAD names more libraries, comma-separated, that every start of Postgres preloads
+# beside pg_textsearch (a load run's pg_stat_statements), and that start finds a running Postgres
+# preloading.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -217,6 +220,26 @@ install_commit_trigger() {
   text=$(loadgen trigger-sql) || die "loadgen trigger-sql failed, so commit-trigger.sql cannot go on $1"
   [ -n "$text" ] || die "loadgen trigger-sql printed nothing, so commit-trigger.sql cannot go on $1"
   sql "$1" "$text" >/dev/null || die "could not install commit-trigger.sql on $1"
+}
+
+# prewarm_dispatch reads every file of database dispatch's relations once (tables, their TOAST,
+# indexes and materialized views, each fork and segment), so the clone's pages are in the OS page
+# cache before its Dispatch starts, as a running production database's are. Postgres's own buffers
+# stay as a fresh start leaves them. reset runs it where LOADTEST_RESET_PREWARM is set. Prints one
+# note with the relations, bytes and seconds.
+prewarm_dispatch() {
+  local started=$SECONDS paths path f n=0 bytes=0
+  paths=$(sql dispatch "select pg_relation_filepath(c.oid) from pg_class c where c.relkind in ('r', 't', 'i', 'm') and c.relpersistence = 'p' and pg_relation_filepath(c.oid) is not null") || return 1
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    n=$((n + 1))
+    for f in "$PGDATA/$path" "$PGDATA/$path".* "$PGDATA/$path"_*; do
+      [ -f "$f" ] || continue
+      bytes=$((bytes + $(stat -c %s -- "$f")))
+      cat -- "$f" >/dev/null || return 1
+    done
+  done <<<"$paths"
+  note "prewarm: read the files of $n relations of database dispatch, $bytes bytes, in $((SECONDS - started)) s"
 }
 
 need_stack() { [ -f "$STACK" ] || die "$STACK does not exist; run stack.sh setup first"; }
@@ -506,11 +529,16 @@ ports_of() {
 }
 
 start_postgres() {
+  local preload=pg_textsearch${LOADTEST_PG_PRELOAD:+,$LOADTEST_PG_PRELOAD} library
+  [[ $preload =~ ^[a-z_]+(,[a-z_]+)*$ ]] ||
+    die "LOADTEST_PG_PRELOAD='${LOADTEST_PG_PRELOAD:-}' is no comma-separated list of library names"
   if running postgres; then
     local preloads compression
     preloads=$(sql postgres 'show shared_preload_libraries') || return 1
-    [[ $preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
-      die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
+    for library in ${preload//,/ }; do
+      [[ $preloads =~ (^|,)[[:space:]]*($library|\"$library\")[[:space:]]*(,|$) ]] ||
+        die "the running Postgres does not preload $library. Run stack.sh stop, then stack.sh start."
+    done
     compression=$(sql postgres 'show pg_textsearch.compress_segments') || return 1
     [[ $compression == off ]] ||
       die "the running Postgres runs with pg_textsearch.compress_segments '$compression', not off. Run stack.sh stop, then stack.sh start."
@@ -519,7 +547,7 @@ start_postgres() {
   check_port postgres postgres
   local log=$LOGS/postgres.out
   spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
+    -c shared_preload_libraries="$preload" -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -615,7 +643,8 @@ start_envoy_proxy() {
 }
 
 start_dispatch() {
-  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-120}
+  local log=$1 binary=${2:-$BIN/envoy-dispatch} db=${3:-dispatch} healthz_seconds=${4:-${LOADTEST_DISPATCH_HEALTHZ_SECONDS:-120}}
+  [[ $healthz_seconds =~ ^[1-9][0-9]*$ ]] || die "LOADTEST_DISPATCH_HEALTHZ_SECONDS='$healthz_seconds' is no whole number of seconds above 0"
   [ -x "$binary" ] || die "no Dispatch binary at $binary; run stack.sh setup first"
   running dispatch && die "Dispatch is already running (pid $(pid_of dispatch)); stack.sh stop dispatch first"
   local direct=false rtt=${LOADTEST_ENVOY_RTT:-}
@@ -1064,6 +1093,7 @@ cmd_reset() {
   sql postgres 'drop database if exists dispatch' >/dev/null
   sql postgres 'create database dispatch template dispatch_seed' >/dev/null
   install_commit_trigger dispatch
+  [ -z "${LOADTEST_RESET_PREWARM:-}" ] || prewarm_dispatch || die "prewarm the clone dispatch before its Dispatch starts"
   stop_one nats
   start_nats
   start_listener
