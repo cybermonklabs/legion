@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secrets/secretstest"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -86,6 +87,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
+		&secrets.SlackLogin{},
 		// The userdata minter asks the same IAM stand-in for the bound account's token and trades
 		// it at the Google stand-in, which answers its access_token as the exchange does.
 		&secrets.UserData{
@@ -125,7 +127,7 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 // under a key no type names, fails here rather than when a session asks for that secret.
 func TestTypeMinters(t *testing.T) {
 	t.Parallel()
-	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{}, &secrets.UserData{})
+	minters := typeMinters(secrets.GitHubApp{}, secrets.GoogleLogin{}, secrets.AzureLogin{}, &secrets.GoogleServiceAccount{}, &secrets.AnthropicFederation{}, &secrets.SlackLogin{}, &secrets.UserData{})
 	for _, secretType := range policy.Types {
 		if minters[secretType] == nil {
 			t.Errorf("typeMinters has no minter for type %q, which the policy serves", secretType)
@@ -138,6 +140,32 @@ func TestTypeMinters(t *testing.T) {
 	}
 	if len(minters) != len(policy.Types) {
 		t.Errorf("typeMinters has %d minters for %d types: %v", len(minters), len(policy.Types), minters)
+	}
+}
+
+func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	cfg := config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix)}
+	req := secrets.MintRequest{Name: "SLACK_MCP", Source: "fixture/slack", Type: "slack-login", Value: `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`}
+	machine := newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
+	mint := machine.Minters[req.Type]
+	if mint == nil {
+		t.Fatal("request machine has no Slack login minter")
+	}
+	if got, err := mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || got.Value != "" {
+		t.Fatalf("unbound mint did not refuse with ErrMintNotBound: %v", err)
+	}
+	// A stopped chain needs no KMS or Slack calls, but only a bound minter reaches its refusal.
+	_, err := st.Pool.Exec(t.Context(), `insert into slack_login_chains (source, seed_digest, refresh_digest, refused_code)
+		values ($1,encode(sha256('xoxe-1-fixture'::bytea),'hex'),encode(sha256('xoxe-1-fixture'::bytea),'hex'),'token_revoked')`, req.Source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.SlackChainKMSKey = "projects/acme/locations/global/keyRings/broker/cryptoKeys/slack-login-chains"
+	machine = newRequestMachine(cfg, st, nil, nil, nil, nil, nil, nil, nil, nil)
+	if _, err := machine.Minters[req.Type](t.Context(), req); !errors.Is(err, secrets.ErrMintRefused) {
+		t.Fatalf("bound minter did not reach the stopped chain: %v", err)
 	}
 }
 
