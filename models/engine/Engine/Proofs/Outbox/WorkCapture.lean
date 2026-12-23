@@ -89,6 +89,7 @@ theorem workCaptureHasAuthor {f : TimedFleet.State} {id issue : Nat} {addr : Nat
           cases prior : f.fleet.engine.world.agents.decisions addressId <;>
             simp [NativeDrain.captureCommit, sent, prior, NativeDrain.world,
               TimedFleet.afterBaseFleet, Fleet.State.applyWork, Fleet.State.work, put, different] at observed
+          exact Option.noConfusion (observed.2.2.2.1.symm.trans observed.2.2.2.2)
         subst addressId
         have scope : owed.key.issue = issue := by
           have read := observed

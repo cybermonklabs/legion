@@ -14,7 +14,7 @@ private def UniqueSlots (slots : List Admission.Reservation) : Prop :=
 private theorem uniqueAfterSlotChange {s t : Fleet.State} (edge : SlotChange s t)
     (unique : UniqueSlots s.occupied) : UniqueSlots t.occupied := by
   cases edge with
-  | unchanged held _ _ | answer _ _ held _ _ _ => rw [held]; exact unique
+  | unchanged held _ _ | answer _ _ _ _ _ held _ _ _ => rw [held]; exact unique
   | release _ _ _ changed _ _ =>
     rw [changed]
     intro a ha b hb same
@@ -43,7 +43,7 @@ private theorem slotReplySticks {s t : Fleet.State} (edge : SlotChange s t) {id 
     (saved : s.grantReplies id = some reply) : t.grantReplies id = some reply := by
   cases edge with
   | unchanged _ _ eq | reserve _ _ _ _ _ _ _ _ _ _ eq | release _ _ _ _ _ eq => rwa [eq]
-  | answer written _ _ _ fresh recorded =>
+  | answer written _ _ _ _ _ _ fresh recorded =>
     rw [recorded]
     by_cases same : id = written
     · subst id
@@ -74,7 +74,7 @@ private theorem allocationOnWrite (r : Runner Original) (k id : Nat) (res : Admi
     ∃ row, (world (r.state k)).dispatch.issues res.key.issue = some row ∧ res.basis = row.row.basis ∧
       res.key = row.key res.key.issue ∧ Admission.Issue.route row res.route := by
   cases slotChangeAt r k with
-  | unchanged _ unchanged _ | release _ _ _ _ unchanged _ | answer _ _ _ unchanged _ _ =>
+  | unchanged _ unchanged _ | release _ _ _ _ unchanged _ | answer _ _ _ _ _ _ unchanged _ _ =>
     rw [unchanged, fresh] at stored
     cases stored
   | reserve written row current basis scope route free unused held table _ =>
@@ -93,7 +93,7 @@ private theorem heldSlotStaysAtTodo {s t : Fleet.State} (delta : SlotChange s t)
     (sameRun : row.key res.key.issue = res.key) (todo : row.row.status = .todo)
     (unanswered : s.grantReplies res.id = none) : res ∈ t.occupied := by
   cases delta with
-  | unchanged same _ _ | answer _ _ same _ _ _ => rwa [same]
+  | unchanged same _ _ | answer _ _ _ _ _ same _ _ _ => rwa [same]
   | reserve _ _ _ _ _ _ _ _ added _ _ => rw [added]; exact List.mem_cons_of_mem _ held
   | release other heldOther allowed changed _ _ =>
     rw [changed]
@@ -151,6 +151,91 @@ theorem successfulPendingGrantHeldThroughout (r : Runner Original) (boot : Boots
     (R9.canonicalRequestsPersist r (source+1)).1 id res allocated j lower,
     unansweredGrantEarlier r upper unanswered, row, current, sameRun, Or.inl todo⟩
 
+theorem occupiedReservationsAgree (r : Runner Original) (boot : Boots r) (n : Nat)
+    (a b : Admission.Reservation) (heldA : a ∈ (fleet (r.state n)).occupied)
+    (heldB : b ∈ (fleet (r.state n)).occupied) (sameIssue : a.key.issue = b.key.issue) : a = b :=
+  bootedUniqueSlots r boot n a heldA b heldB sameIssue
+
+private def SlotCanonical (s : Fleet.State) : Prop :=
+  ∀ res ∈ s.occupied, s.grants res.id = some res
+
+private theorem slotCanonicalStep {s t : Fleet.State} (delta : SlotChange s t)
+    (before : SlotCanonical s) : SlotCanonical t := by
+  cases delta with
+  | unchanged held grants _ | answer _ _ _ _ _ held grants _ _ =>
+    rw [show SlotCanonical t = (∀ res ∈ t.occupied, t.grants res.id = some res) from rfl, held, grants]
+    exact before
+  | reserve new _ _ _ _ _ _ fresh added grants _ =>
+    intro res held
+    rw [added] at held
+    rw [grants]
+    rcases List.mem_cons.mp held with rfl | old
+    · simp [put]
+    · have found := before res old
+      have different : res.id ≠ new.id := by
+        intro same
+        rw [same, fresh] at found
+        cases found
+      simpa only [put, ite_eq_right different] using found
+  | release _ _ _ held grants _ =>
+    intro res member
+    rw [held] at member
+    rw [grants]
+    exact before res (List.mem_filter.mp member).1
+
+private def RepliesHaveRoute (s : Fleet.State) : Prop :=
+  ∀ id, s.grantReplies id ≠ none → ∃ res, s.grants id = some res ∧ res.route = .needsGrant
+
+private theorem repliesHaveRouteStep {s t : Fleet.State} (delta : SlotChange s t)
+    (before : RepliesHaveRoute s) : RepliesHaveRoute t := by
+  cases delta with
+  | unchanged _ grants replies | release _ _ _ _ grants replies =>
+    intro id written
+    rw [replies] at written
+    rw [grants]
+    exact before id written
+  | reserve new _ _ _ _ _ _ fresh _ stored replies =>
+    intro id written
+    rw [replies] at written
+    obtain ⟨res, known, needs⟩ := before id written
+    by_cases same : id = new.id
+    · rw [same, fresh] at known
+      cases known
+    · exact ⟨res, by rw [stored, put, ite_eq_right same]; exact known, needs⟩
+  | answer written res _ asked route _ saved _ recorded =>
+    intro id known
+    rw [saved]
+    by_cases same : id = written
+    · subst id
+      exact ⟨res, asked, route⟩
+    · rw [recorded, put, ite_eq_right same] at known
+      exact before id known
+
+private theorem bootedGrantSlots (r : Runner Original) (boot : Boots r) (n : Nat) :
+    SlotCanonical (fleet (r.state n)) ∧ RepliesHaveRoute (fleet (r.state n)) := by
+  induction n with
+  | zero =>
+    obtain ⟨⟨_, _, _, empty⟩, _⟩ := boot
+    change SlotCanonical (r.state 0).fleet.fleet ∧ RepliesHaveRoute (r.state 0).fleet.fleet
+    rw [empty]
+    simp [SlotCanonical, RepliesHaveRoute]
+  | succ k ih =>
+    exact ⟨slotCanonicalStep (slotChangeAt r k) ih.1, repliesHaveRouteStep (slotChangeAt r k) ih.2⟩
+
+theorem alreadyWorkingSlotHasNoGrantReply (r : Runner Original) (boot : Boots r) (n : Nat)
+    (res : Admission.Reservation) (held : res ∈ (fleet (r.state n)).occupied) (working : res.route = .alreadyWorking) :
+    (fleet (r.state n)).grantReplies res.id = none := by
+  apply Classical.byContradiction
+  intro replied
+  obtain ⟨canonical, routes⟩ := bootedGrantSlots r boot n
+  obtain ⟨other, reserved, needs⟩ := routes res.id replied
+  have equal := Option.some.inj (reserved.symm.trans (canonical res held))
+  subst other
+  rw [working] at needs
+  cases needs
+
+#print axioms occupiedReservationsAgree
+#print axioms alreadyWorkingSlotHasNoGrantReply
 #print axioms unansweredGrantEarlier
 #print axioms grantReplyPersists
 #print axioms successfulPendingGrantHeldThroughout

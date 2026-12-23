@@ -28,7 +28,8 @@ inductive SlotChange (s t : Fleet.State) : Prop where
       (changed : t.occupied = s.occupied.filter (fun other => other.key.issue != res.key.issue))
       (saved : t.grants = s.grants)
       (replies : t.grantReplies = s.grantReplies)
-  | answer (id : Nat) (reply : Admission.Reply)
+  | answer (id : Nat) (res : Admission.Reservation) (reply : Admission.Reply)
+      (asked : s.grants id = some res) (route : res.route = .needsGrant)
       (held : t.occupied = s.occupied) (saved : t.grants = s.grants)
       (fresh : s.grantReplies id = none)
       (recorded : t.grantReplies = put s.grantReplies id (some reply))
@@ -41,7 +42,7 @@ private theorem fleetSlotChange {s t : Fleet.State} {p e} (move : Fleet.Step s p
       expose_names
       exact .reserve ⟨id, x.key i, x.row.basis, route⟩ x eligible.1.1 rfl rfl eligible.2.1 eligible.2.2 fresh rfl rfl rfl
     case release => exact .release _ (by assumption) (by assumption) rfl rfl rfl
-    case answer => exact .answer _ _ rfl rfl (by assumption) rfl
+    case answer => exact .answer _ _ _ (by assumption) (by assumption) rfl rfl (by assumption) rfl
     all_goals try exact .unchanged rfl rfl
     all_goals expose_names; exact (show False from allowed).elim
 
@@ -69,7 +70,7 @@ private theorem finalizedSlotChange {flag s t f next p e} (move : NativeFinaliza
   | reserve res row current basis scope route free fresh held stored replies =>
     exact .reserve res row current basis scope route free fresh held stored replies
   | release res held allowed changed saved replies => exact .release res held allowed changed saved replies
-  | answer id reply held saved fresh recorded => exact .answer id reply held saved fresh recorded
+  | answer id res reply asked route held saved fresh recorded => exact .answer id res reply asked route held saved fresh recorded
 
 private theorem nativeSlotChange {s t : RuleRunner.State} {p e} (move : RuleRunner.Step Original s p e t) :
     SlotChange (fleet s) (fleet t) := by

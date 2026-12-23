@@ -17,6 +17,8 @@ private theorem missingReportDoesNotCapture {f t : TimedFleet.State} {event : Ti
     case work action =>
       cases action <;> try rfl
       case answer => simp [NativeDrain.captureCommit, missing]
+    case admission action => cases action <;> rfl
+    case terminal action => cases action <;> rfl
 
 private theorem missingDecisionDoesNotCapture {f t : TimedFleet.State} {event : TimedFleet.Event} {issue id : Nat}
     (missing : (NativeDrain.world t).dispatch.decided id = none) :
@@ -31,11 +33,12 @@ private theorem missingDecisionDoesNotCapture {f t : TimedFleet.State} {event : 
       cases action <;> try rfl
       case answer transport =>
         unfold NativeDrain.captureCommit
-        cases request : f.fleet.workRequests transport <;> try rfl
-        case some duty =>
-          cases duty <;> try rfl
-          case commit =>
-            cases authored : (NativeDrain.world f).agents.decisions id <;> simp_all
+        dsimp only
+        split
+        · simp [missing]
+        · rfl
+    case admission action => cases action <;> rfl
+    case terminal action => cases action <;> rfl
 
 private theorem afterAttachedReceipts (s : RuleRunner.NativeState) (f : TimedFleet.State) (owner issue : IssueId)
     (next : OpaqueModeDrain.State) (event : OpaqueModeDrain.Event) :
@@ -58,10 +61,13 @@ private theorem drainKeepsReceipts {s t : NativeDrain.State} {f g p e owner}
 theorem uncapturedKeepsReceipts {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) (uncaptured : e.capturedFleet = none) (issue : IssueId) :
     (t.native.drain.rows issue).receipts = (s.native.drain.rows issue).receipts := by
-  cases move <;> try rfl <;> try (solve | simp [RuleRunner.Event.capturedFleet] at uncaptured)
+  cases move <;> try rfl
+  case fleet | admission | parent | acceptReady | recoverReady | eligibility =>
+    cases (show some _ = (none : Option TimedFleet.Event) from uncaptured)
   case mode => exact afterAttachedReceipts _ _ _ _ _ _
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> try (solve | simp [RuleRunner.Event.capturedFleet] at uncaptured)
+    cases ‹GapControls.Step _ _ _ _ _›
+    case native => cases (show some _ = (none : Option TimedFleet.Event) from uncaptured)
     all_goals
       expose_names
       cases configured : s.native.limits with

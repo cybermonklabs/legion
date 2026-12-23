@@ -17,6 +17,8 @@ private theorem noGrantCaptureWithoutReply {f t : TimedFleet.State} {event : Tim
     case admission action =>
       cases action <;> try rfl
       case reply => simp [NativeDrain.captureCommit, missing]
+    case work action => cases action <;> rfl
+    case terminal action => cases action <;> rfl
 
 /-- No generation can acquire a commit receipt from a reserved slot alone or
 from a handover. Only the exact successful reply can write such a receipt. -/

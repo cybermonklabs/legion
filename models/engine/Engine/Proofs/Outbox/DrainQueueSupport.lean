@@ -124,8 +124,8 @@ theorem nativeQueueFinite (d : NativeDrain.State) (s t : TimedFleet.State) (e : 
       case reportAuthored id =>
         obtain ⟨kind, number⟩ := address
         cases kind <;> try cases wrote
-        change (if decide (id = number ∧ (NativeDrain.world s).agents.reports id = none) &&
-          ((NativeDrain.world t).agents.reports id).any (fun r => decide (r.key.issue = i))
+        change (if decide (id = number ∧ (NativeDrain.world s).agents.reports number = none) &&
+          ((NativeDrain.world t).agents.reports number).any (fun r => decide (r.key.issue = i))
           then _ else none) = some effect at wrote
         have same := (of_decide_eq_true (Bool.and_eq_true_iff.mp (recordedGuard wrote)).1).1
         subst number
@@ -133,8 +133,8 @@ theorem nativeQueueFinite (d : NativeDrain.State) (s t : TimedFleet.State) (e : 
       case workDecided id =>
         obtain ⟨kind, number⟩ := address
         cases kind <;> try cases wrote
-        change (if decide (id = number ∧ (NativeDrain.world s).agents.decisions id = none) &&
-          ((NativeDrain.world t).agents.decisions id).any (fun r => decide (r.key.issue = i))
+        change (if decide (id = number ∧ (NativeDrain.world s).agents.decisions number = none) &&
+          ((NativeDrain.world t).agents.decisions number).any (fun r => decide (r.key.issue = i))
           then _ else none) = some effect at wrote
         have same := (of_decide_eq_true (Bool.and_eq_true_iff.mp (recordedGuard wrote)).1).1
         subst number
@@ -142,8 +142,8 @@ theorem nativeQueueFinite (d : NativeDrain.State) (s t : TimedFleet.State) (e : 
       case authorAsk id attempt =>
         obtain ⟨kind, number⟩ := address
         cases kind <;> try cases wrote
-        change (if decide (id = number ∧ (NativeDrain.world s).agents.personAskIntents id = none) &&
-          ((NativeDrain.world t).agents.personAskIntents id).any (fun r => decide (r.key.issue = i))
+        change (if decide (id = number ∧ (NativeDrain.world s).agents.personAskIntents number = none) &&
+          ((NativeDrain.world t).agents.personAskIntents number).any (fun r => decide (r.key.issue = i))
           then _ else none) = some effect at wrote
         have same := (of_decide_eq_true (Bool.and_eq_true_iff.mp (recordedGuard wrote)).1).1
         subst number
@@ -180,7 +180,7 @@ private theorem handoverQueueFinite (s : NativeDrain.State) (f : TimedFleet.Stat
     by_cases installs : kind = .admissionGrant epoch ∧ s.canHandoverGrant f owner epoch id
     · rcases installs with ⟨rfl, valid⟩
       obtain ⟨r, held, identity, _⟩ := valid.1
-      exact Or.inr (List.mem_map.mpr ⟨r, held, congrArg (fun key => (.admissionGrant epoch, key)) identity⟩)
+      exact Or.inr (List.mem_map.mpr ⟨r, held, congrArg (fun key => (OpaqueModeDrain.Kind.admissionGrant epoch, key)) identity⟩)
     · exact Or.inl (oldIncluded _ _ (by simpa [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, installs] using found))
   · obtain ⟨old, oldIncluded⟩ := before
     exact ⟨old, fun addr effect found => oldIncluded addr effect
@@ -226,14 +226,19 @@ private theorem attachedQueueFinite (s : RuleRunner.NativeState) (f : TimedFleet
 private theorem uncapturedQueueFinite {s t : RuleRunner.State} {p event} (move : RuleRunner.Step Original s p event t)
     (uncaptured : event.capturedFleet = none) (issue : IssueId) (before : FiniteQueue s.native.drain issue) :
     FiniteQueue t.native.drain issue := by
-  cases move <;> try exact before <;> try (solve | cases uncaptured)
+  cases move <;> try exact before
+  case fleet | admission | parent | acceptReady | recoverReady | eligibility =>
+    cases (show some _ = (none : Option TimedFleet.Event) from uncaptured)
   case mode => exact attachedQueueFinite _ _ _ _ _ _ before
   case drain => exact nativeDrainQueueFinite (by assumption) issue before
   case gap =>
-    cases ‹GapControls.Step _ _ _ _ _› <;> try (solve | cases uncaptured)
+    cases ‹GapControls.Step _ _ _ _ _›
+    case native => cases (show some _ = (none : Option TimedFleet.Event) from uncaptured)
     all_goals
       expose_names
-      cases configured : s.native.limits <;> simpa [RuleRunner.NativeState.captureGap, configured] using before
+      cases configured : s.native.limits with
+      | none => simpa only [RuleRunner.NativeState.captureGap, configured] using before
+      | some _ => simpa only [RuleRunner.NativeState.captureGap, RuleRunner.NativeState.afterFleet, configured] using before
   case ingress => cases ‹RuleRunner.Ingress› <;> exact before
   case releaseEndInput => unfold RuleRunner.NativeState.recordReleaseEnd; split <;> exact before
 
