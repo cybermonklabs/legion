@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -1294,4 +1295,30 @@ func TestFlowReadingCountsKeptRunsUnderConfirmedRepositoryName(t *testing.T) {
 	if got := read(); !reflect.DeepEqual(got, []record.FlowReading{wantCurrent}) {
 		t.Fatalf("after confirmation: got readings %+v, want %+v only", got, wantCurrent)
 	}
+	src := source{records: r.records, project: r.issue.Project, flowReasons: func(context.Context, pgx.Tx, time.Time) (map[string][]string, error) {
+		return map[string][]string{}, nil
+	}}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		flow, err := src.flowState(ctx, tx, r.now)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(flow)
+		if err != nil {
+			return err
+		}
+		var served api.FlowAdmission
+		if err := json.Unmarshal(data, &served); err != nil {
+			return err
+		}
+		if len(served.Repositories) != 1 || len(served.Runs) != 1 {
+			t.Fatalf("state after confirmation: want one reading and one run: %s", data)
+		}
+		reading, run := served.Repositories[0], served.Runs[0]
+		if reading.InFlight != 1 || reading.Delivered != 1 || run.Repo != reading.Repo ||
+			run.DeliveryRepo == nil || *run.DeliveryRepo != reading.Repo || run.DeliveredAt == nil || !run.DeliveredAt.Equal(r.now) {
+			t.Fatalf("canonical counts cannot be reproduced from the serialized run: %s", data)
+		}
+		return nil
+	})
 }
