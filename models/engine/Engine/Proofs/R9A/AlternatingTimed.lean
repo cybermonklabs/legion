@@ -349,24 +349,24 @@ private theorem retryTailNoTimeout (merge : OpaqueMerge.State) (n : Nat) {p t}
   cases move
   expose_names
   have guard : Original.permitsNativeGap ((retryTail merge).state n) (.fleet (.timeout 4)) _ := by assumption
-  have sent := (show ((retryTail merge).state n).fleet.sent 4 = some () ∧ _ from by
-    simpa only [RuleRunner.Rules.permitsNativeGap, cfg, RuleRunner.Rules.permitsNativeFleet] using guard.2).1
+  have reduced : ((retryTail merge).state n).fleet.sent 4 = some () ∧
+      ¬ ((retryTail merge).state n).protectedReady 4 := by
+    simpa only [RuleRunner.Rules.permitsNativeGap, cfg, RuleRunner.Rules.permitsNativeFleet] using guard
+  have sent := reduced.1
   cases pending.2.1.symm.trans sent
 
-private theorem retryTailNoRetire (merge : OpaqueMerge.State) (n : Nat) (ticket : StartClock)
-    (pending : (timed ((retryTail merge).state n)).pending 4 ticket) {p t}
+private theorem retryTailNoRetire (merge : OpaqueMerge.State) (n : Nat) {p t}
     (move : TimedFleet.Step (timed ((retryTail merge).state n)) p (.retire 4) t) : False := by
-  have exactTicket := Option.some.inj (pending.1.symm.trans (retryTailPendingExact merge n).1)
-  subst ticket
+  have everyPending (ticket : StartClock) (pending : (timed ((retryTail merge).state n)).pending 4 ticket) :
+      (timed ((retryTail merge).state n)).current ticket.key := by
+    have exactTicket := Option.some.inj (pending.1.symm.trans (retryTailPendingExact merge n).1)
+    rw [exactTicket]
+    refine ⟨rootIssue, ?_, rfl, Or.inl rfl⟩
+    change (fleet ((retryTail merge).state n)).engine.world.dispatch.issues 0 = _
+    rw [authoredRetryFleetFrame]
+    rfl
   cases move
-  expose_names
-  have ticketEq := Option.some.inj (pending_1.1.symm.trans (retryTailPendingExact merge n).1)
-  subst ticket
-  apply obsolete
-  refine ⟨rootIssue, ?_, rfl, Or.inl rfl⟩
-  change (fleet ((retryTail merge).state n)).engine.world.dispatch.issues 0 = _
-  rw [authoredRetryFleetFrame]
-  rfl
+  exact (by assumption : ¬ _) (everyPending _ (by assumption))
 
 private theorem retryTimedFamily (merge : OpaqueMerge.State) {part : Part} {selects : RuleRunner.Event → Prop}
     (matched : ∀ label, selects label → ∃ e, timedEvent label = some e ∧ ServiceTag e) :
@@ -387,7 +387,7 @@ private theorem retryTimedFamily (merge : OpaqueMerge.State) {part : Part} {sele
     · rcases cause with rfl | rfl | rfl
       · exact retryTailNoExactSend merge m step
       · exact retryTailNoTimeout merge m step
-      · exact retryTailNoRetire merge m ticket pending timed)
+      · exact retryTailNoRetire merge m timed)
   exact impossible.elim
 
 private theorem authoredRetryTailTemporal (merge : OpaqueMerge.State) : Temporal (retryTail merge) := by

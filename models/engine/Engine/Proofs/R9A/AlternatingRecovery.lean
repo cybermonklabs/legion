@@ -3137,20 +3137,24 @@ private theorem dueRetryIntentEdge (merge : OpaqueMerge.State) :
   trackedDaemon rfl rfl rfl rfl (dueRetryCore merge) (dueRetryInView merge)
     (dueRetryNativeAllowed merge) (retryIntentCapture merge)
 
-/-- Author the retry at its first due, jointly live cut. -/
-theorem reopenedRoomCanAuthorDelayedRetry (merge : OpaqueMerge.State) :
-    ∃ due issued, RuleRunner.Step Original (backoffReleased merge) .daemon (.gap (.fleet .tick)) due ∧
-      due.fleet.now = 2 ∧
-      RuleRunner.Step Original due .daemon (.gap (.fleet (.start root 4))) issued ∧
-      PendingStart issued 4 ⟨root, .architect, 3⟩ ∧ issued.native.releaseDebt.issued 4 := by
-  refine ⟨retryDueCut merge, retryIntentCut merge, tickEdge rfl rfl rfl rfl rfl, rfl, dueRetryIntentEdge merge,
-    ⟨rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, 1, rfl, rfl, rfl, ?_, ?_⟩⟩
+private theorem retryIntentProtected (merge : OpaqueMerge.State) :
+    (retryIntentCut merge).native.releaseDebt.issued 4 := by
+  refine Or.inr ⟨rfl, 1, rfl, rfl, rfl, ?_, ?_⟩
   · have wanted := (delayedBackoffAlternationCore merge).2.2.1.1
     change (fleet (backoffReleased merge)).admission.wanted root at wanted
     exact wanted
   · have idle := (delayedBackoffAlternationCore merge).2.2.1.2.1
     change ¬ LiveOrReplacing (world (backoffReleased merge)) root at idle
     exact ⟨idle, ⟨{ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }, rfl, rfl, rfl, rfl, rfl⟩⟩
+
+/-- Author the retry at its first due, jointly live cut. -/
+theorem reopenedRoomCanAuthorDelayedRetry (merge : OpaqueMerge.State) :
+    ∃ due issued, RuleRunner.Step Original (backoffReleased merge) .daemon (.gap (.fleet .tick)) due ∧
+      due.fleet.now = 2 ∧
+      RuleRunner.Step Original due .daemon (.gap (.fleet (.start root 4))) issued ∧
+      PendingStart issued 4 ⟨root, .architect, 3⟩ ∧ issued.native.releaseDebt.issued 4 := by
+  exact ⟨retryDueCut merge, retryIntentCut merge, tickEdge rfl rfl rfl rfl rfl, rfl, dueRetryIntentEdge merge,
+    ⟨rfl, rfl, rfl, rfl⟩, retryIntentProtected merge⟩
 
 #print axioms reopenedRoomCanAuthorDelayedRetry
 
@@ -3355,6 +3359,36 @@ theorem authoredRetryBoot (merge : OpaqueMerge.State) : Boots (authoredRetryRun 
 #print axioms authoredRetryCausal
 #print axioms authoredRetryBoot
 
+private theorem repairReleaseDebt (s : RuleRunner.State) (e : GapControls.Event) (next : TimedFleet.State)
+    (repair : e = .disconnect ∨ ∃ mark, e = .reconnect mark) :
+    (s.native.captureGap s.fleet e next).releaseDebt = s.native.releaseDebt := by
+  rcases repair with rfl | ⟨_, rfl⟩ <;>
+    cases cfg : s.native.limits <;> rfl
+
+private theorem tickReleaseDebt (s : RuleRunner.State) (cursor : GapControls.Cursor) :
+    (tickedState s cursor).native.releaseDebt = s.native.releaseDebt := by
+  change (s.native.captureGap s.fleet (.fleet .tick) _).releaseDebt = _
+  cases cfg : s.native.limits with
+  | none => simp only [RuleRunner.NativeState.captureGap, cfg]
+  | some _ =>
+    simp only [RuleRunner.NativeState.captureGap, cfg, RuleRunner.NativeState.captureFleet,
+      RuleRunner.NativeState.captureReleaseDebtTick]
+
+private theorem phaseReleaseDebt (w : OfflineWindow) (p : Nat) :
+    (phaseState w p).native.releaseDebt = w.state.native.releaseDebt := by
+  have online : (onlineState w).native.releaseDebt = w.state.native.releaseDebt :=
+    repairReleaseDebt (crashState w) _ _ (Or.inr ⟨_, rfl⟩)
+  have tick : (tickState w).native.releaseDebt = w.state.native.releaseDebt :=
+    (tickReleaseDebt (onlineState w) (onlineCursor w)).trans online
+  have lost : (lostState w).native.releaseDebt = w.state.native.releaseDebt :=
+    (repairReleaseDebt (tickState w) _ _ (Or.inl rfl)).trans tick
+  rcases p with _ | _ | _ | _ | _
+  · rfl
+  · rfl
+  · exact online
+  · exact tick
+  · exact lost
+
 private theorem retryTailTimedFrames (merge : OpaqueMerge.State) (n : Nat) :
     let t := (retryTail merge).state n
     let seed := retryIntentCut merge
@@ -3369,10 +3403,11 @@ private theorem retryTailTimedFrames (merge : OpaqueMerge.State) (n : Nat) :
     refine ⟨files.trans before.1, ?_, ?_, ?_⟩
     · rcases p with _ | _ | _ | _ | _ <;> exact before.2.1
     · rcases p with _ | _ | _ | _ | _ <;> exact before.2.2.1
-    · rcases p with _ | _ | _ | _ | _ <;> exact before.2.2.2
+    · exact (phaseReleaseDebt w p).trans before.2.2.2
   have windows (k : Nat) : Frame (retryWindows merge k).state := by
     induction k with
-    | zero => exact ⟨rfl, rfl, rfl, rfl⟩
+    | zero =>
+      exact ⟨rfl, rfl, rfl, repairReleaseDebt (retryIntentCut merge) _ _ (Or.inl rfl)⟩
     | succ k ih => exact phaseFrame _ 4 ih
   exact phaseFrame _ _ (windows _)
 
@@ -3386,6 +3421,127 @@ theorem retryTailPendingExact (merge : OpaqueMerge.State) (n : Nat) :
   change (fleet ((retryTail merge).state n)).engine.world.daemon.attempts 4 = _
   rw [retryTailFleetFrame]
   rfl
+
+theorem authoredRetryAtFirstDue (merge : OpaqueMerge.State) (b : Boundary) :
+    let r := authoredRetryRun merge
+    Seen r 16 (.start root 4) ∧
+      LaunchRunnable r b 16 (.architect root) ∧
+      SubmittedStart r b 16 4 ⟨root, .architect, 3⟩ := by
+  let r := authoredRetryRun merge
+  have atDue : r.state 16 = retryDueCut merge := rfl
+  have idle : ¬ LiveOrReplacing (world (retryDueCut merge)) root := by
+    have idle := (delayedBackoffAlternationCore merge).2.2.1.2.1
+    change ¬ LiveOrReplacing (world (backoffReleased merge)) root at idle
+    exact idle
+  have owed : ArchitectOwed (retryDueCut merge) root := by
+    have wanted := (delayedBackoffAlternationCore merge).2.2.1.1
+    change (fleet (backoffReleased merge)).admission.wanted root at wanted
+    exact ⟨wanted, idle, dueRetryOwns merge⟩
+  have offered : OfferedStart r b 16 root := by
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · rwa [atDue]
+    · change (fleet (r.state 16)).startsOpen
+      rw [atDue]
+      exact ⟨1, rfl⟩
+    · rw [atDue]
+      exact Nat.le_refl 2
+    · rw [atDue]
+      refine ⟨{ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }, rfl, rfl, ?_⟩
+      intro id attempt stored exactKey notEnded _ architect
+      apply idle
+      refine ⟨id, attempt, stored, exactKey, architect, ?_⟩
+      cases phase : attempt.phase
+      · exact Or.inr rfl
+      · exact Or.inl rfl
+      · exact (notEnded phase).elim
+  have noWait : ¬ (world (r.state 16)).openPersonWait root := by
+    rw [atDue]
+    rintro ⟨_, _, absent, _⟩
+    cases absent
+  have written : StartWritten r 16 4 ⟨root, .architect, 3⟩ := ⟨rfl, rfl, rfl⟩
+  exact ⟨rfl, ⟨offered, noWait⟩, written, Or.inl ⟨rfl, offered⟩⟩
+
+#print axioms authoredRetryAtFirstDue
+
+private theorem authoredRetryAtTail (merge : OpaqueMerge.State) (n : Nat) :
+    (authoredRetryRun merge).state (18+n) = (retryTail merge).state n :=
+  (retryPrefix merge).joinStateAtTail (retryTail merge) rfl rfl rfl n
+
+private theorem authoredRetryWriteAt (merge : OpaqueMerge.State) (n : Nat) (ticket : StartClock)
+    (written : StartWritten (authoredRetryRun merge) n 4 ticket) :
+    n = 16 ∧ ticket = ⟨root, .architect, 3⟩ := by
+  by_cases before : n < 16
+  · have empty : (timed ((authoredRetryRun merge).state (n+1))).starts 4 = none := by
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
+      all_goals first | omega | rfl
+    exact Option.noConfusion (empty.symm.trans written.2.1)
+  · by_cases after : 18 ≤ n
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+      have blank := written.1
+      rw [authoredRetryAtTail] at blank
+      cases (retryTailPendingExact merge k).1.symm.trans blank
+    · have cuts : n = 16 ∨ n = 17 := by omega
+      rcases cuts with rfl | rfl
+      · exact ⟨rfl, Option.some.inj (written.2.1.symm.trans (by rfl))⟩
+      · cases written.1
+
+private theorem authoredRetryMode (merge : OpaqueMerge.State) :
+    (project (authoredRetryRun merge) (authoredRetryInputs merge)).attemptMode 4 = 0 := by
+  classical
+  let observed := fun epoch => ∃ n ticket x, StartWritten (authoredRetryRun merge) n 4 ticket ∧
+    (world ((authoredRetryRun merge).state n)).dispatch.issues ticket.key.issue = some x ∧ x.modeEpoch = epoch
+  have zeroOnly (epoch : Nat) (got : observed epoch) : epoch = 0 := by
+    obtain ⟨n, ticket, row, written, found, stamp⟩ := got
+    obtain ⟨rfl, rfl⟩ := authoredRetryWriteAt merge n ticket written
+    have rowEq : ({ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } : Issue) = row := Option.some.inj found
+    subst row
+    exact stamp.symm
+  change (if h : ∃ epoch, observed epoch then some (Classical.choose h) else none).getD 0 = 0
+  split
+  · rename_i h
+    exact zeroOnly _ (Classical.choose_spec h)
+  · rfl
+
+theorem authoredRetryLacksExactSendAvailability (merge : OpaqueMerge.State) :
+    let r := authoredRetryRun merge
+    let b := project r (authoredRetryInputs merge)
+    let exactSend : OwedLaunch := .send 4 ⟨root, .architect, 3⟩
+    (∀ n ≥ 18, LaunchRunnable r b n exactSend) ∧ ¬ JointLaunchAvailability r b exactSend := by
+  let r := authoredRetryRun merge
+  let b := project r (authoredRetryInputs merge)
+  have available (n : Nat) (after : 18 ≤ n) : LaunchRunnable r b n (.send 4 ⟨root, .architect, 3⟩) := by
+    obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+    have joined := authoredRetryAtTail merge k
+    have rowAt : (world (r.state (18+k))).dispatch.issues root.issue =
+        some ({ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } : Issue) := by
+      change (fleet (r.state (18+k))).engine.world.dispatch.issues root.issue = _
+      rw [show r.state (18+k) = _ from joined, retryTailFleetFrame]
+      rfl
+    refine ⟨?_, ?_, ?_⟩
+    · change PendingStart (r.state (18+k)) 4 _
+      rw [show r.state (18+k) = _ from joined]
+      exact retryTailPendingExact merge k
+    · change (fleet (r.state (18+k))).startsOpen
+      rw [show r.state (18+k) = _ from joined, retryTailFleetFrame]
+      exact ⟨1, rfl⟩
+    · rintro (notCurrent | ⟨row, found, differs⟩ | ⟨issue, cancelled⟩)
+      · exact notCurrent ⟨_, rowAt, rfl, Or.inl rfl⟩
+      · rw [rowAt] at found
+        cases Option.some.inj found
+        exact differs (authoredRetryMode merge).symm
+      · change r.event (18+k) = .drain (.cancelStart issue 4) at cancelled
+        rw [show r.event (18+k) = _ from (retryPrefix merge).joinEventAtTail (retryTail merge) rfl rfl rfl k] at cancelled
+        change phaseEvent _ (k%5) = _ at cancelled
+        generalize k%5 = phase at cancelled
+        rcases phase with _ | _ | _ | _ | _ <;> cases cancelled
+  refine ⟨available, ?_⟩
+  intro joint
+  obtain ⟨m, after, _, connected, live⟩ := joint 18 (fun k late => ⟨k, le_rfl, available k late⟩) 18 le_rfl
+  obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le after
+  rw [authoredRetryAtTail] at connected live
+  exact phaseNoOverlap (retryWindows merge (k/5)) (k%5) ⟨connected, live⟩
+
+#print axioms authoredRetryLacksExactSendAvailability
 
 theorem authoredRetryHasNoSend (merge : OpaqueMerge.State) (n id : Nat) (late : 15 ≤ n) :
     ¬ Seen (authoredRetryRun merge) n (.send id) := by
@@ -3438,7 +3594,7 @@ private theorem authoredRetryNeverClears (merge : OpaqueMerge.State) (n : Nat) (
       rw [retryTailFleetFrame]
       rfl
   intro cleared
-  rcases cleared with (⟨x, found, replaced⟩ | ⟨x, y, start, found, changed⟩) | ⟨id, ask, intent, _⟩
+  rcases cleared with (⟨x, found, replaced⟩ | ⟨x, y, start, found, changed⟩) | ⟨id, ask, _, intent, _⟩
   · rw [present] at found
     cases Option.some.inj found
     rcases replaced with closed | ⟨_, stopped, _⟩ | different
@@ -3453,6 +3609,26 @@ private theorem authoredRetryNeverClears (merge : OpaqueMerge.State) (n : Nat) (
   · rw [intents] at intent
     cases intent
 
+private theorem authoredRetryStateAtRelease (merge : OpaqueMerge.State) :
+    (authoredRetryRun merge).state 15 = backoffReleased merge := rfl
+
+private theorem authoredRetrySawRelease (merge : OpaqueMerge.State) :
+    Seen (authoredRetryRun merge) 14 (.finishRelease 1) := rfl
+
+private theorem authoredRetryOwedAtRelease (merge : OpaqueMerge.State) :
+    ArchitectOwed ((authoredRetryRun merge).state 15) root := by
+  rw [authoredRetryStateAtRelease]
+  have owed := (delayedBackoffAlternationCore merge).2.2.1
+  change ArchitectOwed (backoffReleased merge) root at owed
+  exact owed
+
+private theorem authoredRetryLateAtRelease (merge : OpaqueMerge.State) :
+    (timed ((authoredRetryRun merge).state 15)).now <
+      ((fleet ((authoredRetryRun merge).state 15)).engine.retries root |>.getD {}).nextAt := by
+  rw [authoredRetryStateAtRelease]
+  change 1 < 2
+  decide
+
 /-- Even with availability for authoring, this exact release continuation
 cannot clear the debt or send any architect ticket after reopening. -/
 theorem authoredRetryViolatesDelayedContinuation (merge : OpaqueMerge.State) (b : Boundary) :
@@ -3461,7 +3637,8 @@ theorem authoredRetryViolatesDelayedContinuation (merge : OpaqueMerge.State) (b 
     (timed (r.state 15)).now < ((fleet (r.state 15)).engine.retries root |>.getD {}).nextAt ∧
     JointLaunchAvailability r b (.architect root) ∧
     (∀ n ≥ 15, ¬ delayedClear r n) ∧ (∀ n ≥ 15, ∀ id, ¬ StartSent r n id root) := by
-  exact ⟨rfl, rfl, (delayedBackoffAlternationCore merge).2.2.1, (by change 1 < 2; decide),
+  exact ⟨authoredRetrySawRelease merge, (by rw [authoredRetryStateAtRelease]; rfl),
+    authoredRetryOwedAtRelease merge, authoredRetryLateAtRelease merge,
     authoredRetryArchAvailability merge b, authoredRetryNeverClears merge,
     fun n late id sent => authoredRetryHasNoSend merge n id late sent.1⟩
 
@@ -3520,8 +3697,7 @@ theorem retryTailProtected (merge : OpaqueMerge.State) (n : Nat) :
     ((retryTail merge).state n).native.releaseDebt.issued 4 := by
   obtain ⟨_, _, _, debt⟩ := retryTailTimedFrames merge n
   rw [debt]
-  exact Or.inr ⟨rfl, 1, rfl, rfl, rfl, (delayedBackoffAlternationCore merge).2.2.1.1,
-    (delayedBackoffAlternationCore merge).2.2.1.2⟩
+  exact retryIntentProtected merge
 
 theorem retryTailHasGap (merge : OpaqueMerge.State) (n : Nat) :
     ∃ c, ((retryTail merge).state n).gap = some c :=
@@ -3727,30 +3903,31 @@ private theorem retryArchitectService (merge : OpaqueMerge.State) (key : Escalat
     Services (retryTail merge) .daemon (fun label => ∃ id, timedEvent label = some (.start key id)) := by
   apply retryAbsentService merge
   rintro n e t ⟨id, seen⟩ step
-  obtain ⟨cursor, tracked⟩ := retryTailHasGap merge n
-  rcases architectStartRoute seen with rfl | rfl
-  · cases step <;> exact Option.noConfusion (tracked.symm.trans (by assumption : _ = none))
-  · cases step
-    cases ‹GapControls.Step _ _ _ _ _›
-    cases ‹TimedFleet.Step _ _ _ _›
-    expose_names
-    cases ‹Fleet.Step _ _ _ _›
-    cases ‹V7.Step _ _ (.retryArchitect _ _) _›
-    expose_names
-    change (fleet ((retryTail merge).state n)).engine.world.dispatch.issues key.issue = some x at found
-    have keyIssue : key.issue = 0 := by
-      rw [retryTailFleetFrame] at found
-      by_cases rootIssue : key.issue = 0
-      · exact rootIssue
-      · change (put (put (fun _ => none) 0 _) 0 _) key.issue = some x at found
-        simp [put, rootIssue] at found
-    rw [keyIssue, retryTailFleetFrame] at found
-    have eq : ({ row := ⟨.in_progress, true, ⟨2, 0⟩⟩ } : Issue) = x := Option.some.inj found
-    subst x
-    have exactKey : key = root := by simpa only [keyIssue] using current
-    subst key
-    exact unique ⟨4, ⟨root, .architect, .pending⟩, (retryTailPendingExact merge n).2.2.2,
-      rfl, rfl, Or.inr rfl⟩
+  let w := retryWindows merge (n/5)
+  let phase := n%5
+  let s := (retryTail merge).state n
+  obtain ⟨cursor, tracked⟩ := phaseGap w phase
+  have route : e = .gap (.fleet (.start key id)) := by
+    rcases architectStartRoute seen with rfl | label
+    · cases step <;>
+        (have absent : s.gap = none := by assumption
+         cases tracked.symm.trans absent)
+    · exact label
+  subst e
+  obtain ⟨online, live, row, found⟩ :=
+    trackedArchitectUsesJointWindow tracked (retryTailConfigured merge n) step
+  have onlyRoot : key.issue = 0 := by
+    change (fleet s).engine.world.dispatch.issues key.issue = some row at found
+    rw [show fleet s = fleet (retryIntentCut merge) from retryTailFleetFrame merge n] at found
+    by_cases rootIssue : key.issue = 0
+    · exact rootIssue
+    · change (put (put (fun _ => none) 0 _) 0 _) key.issue = some row at found
+      simp [put, rootIssue] at found
+  have allOnline : ∀ c, s.gap = some c → c.connected = true := by
+    intro c exactCursor
+    cases Option.some.inj (tracked.symm.trans exactCursor)
+    exact online
+  exact phaseNoOverlap w phase ⟨allOnline, by rw [← onlyRoot]; exact live⟩
 
 theorem retryTailSenderServices (merge : OpaqueMerge.State) (p : Part) (action : RuleRunner.SenderAction) :
     SenderService (retryTail merge) p action := by
