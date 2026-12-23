@@ -222,7 +222,7 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
     (clock : DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty)
     (replacement : ArchitectOwed (r.state (m + 1)) key ∨
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
-      ∃ ask, CurrentWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
+      ∃ ask, RegisteredWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
         (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty) :
     DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt := by
   by_cases outcome : DeliveryOutcome r b n key duty
@@ -234,6 +234,30 @@ theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Bo
   exact outcome (Or.inr ⟨h, after, Or.inl ⟨attempt, staysOpen h after, read, accountable h after before⟩⟩)
 
 #print axioms accountableDepartureKeepsDebt
+
+/-- The accepted wait, not the latest declaration, accounts for this
+departure. The original work clock is recovered from its durable row. -/
+theorem workDepartureUnderRegisteredWait (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (daemon : DaemonService r) (wake : WakeProgress r (project r input))
+    {n m attempt ask id : Nat} {key : EscalationKey} (later : n ≤ m)
+    (opened : DutyOpen (r.state n) key (.work id))
+    (reader : (world (r.state m)).currentArchitect key attempt)
+    (gone : ¬ (world (r.state (m + 1))).currentArchitect key attempt)
+    (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
+    (registered : RegisteredWait (r.state (m + 1)) key ask)
+    (unanswered : (world (r.state (m + 1))).dispatch.personAnswers ask = none)
+    (held : (fleet (r.state (m + 1))).hasAdmittedSlot key) :
+    DeliveryOutcome r (project r input) n key (.work id) ∨
+      DepartedDuty r (project r input) n key (.work id) attempt := by
+  by_cases outcome : DeliveryOutcome r (project r input) n key (.work id)
+  · exact Or.inl outcome
+  have after := Nat.le_trans later (Nat.le_succ m)
+  have ongoing : DutyOpen (r.state (m + 1)) key (.work id) :=
+    Classical.byContradiction (fun closed => outcome (Or.inr ⟨m + 1, after, Or.inr (Or.inr closed)⟩))
+  exact accountableDepartureKeepsDebt later reader gone accountable (workDutyClockPersists r n (m + 1) key id opened after)
+    (Or.inr (Or.inr ⟨ask, registered, unanswered, held, workWaitDeliveryDebt r input boot daemon wake _ key id ongoing⟩))
+
+#print axioms workDepartureUnderRegisteredWait
 
 #print axioms deliveryOrFirstReaderCut
 
