@@ -19,10 +19,7 @@ import (
 )
 
 const (
-	// retiredPromptLine is the line of each role prompt file the retired role_prompt_files names,
-	// and of each copy of one that the release before wrote below the state directory at boot.
 	retiredPromptLine = "retired-role-prompt-line: the deployment's own job text"
-	// repositoryImplementerLine is the line of the repository's .legion/roles/implementer.md.
 	repositoryImplementerLine = "repository-implementer-line: this repository's own guidance"
 )
 
@@ -111,14 +108,6 @@ func TestAStepStartsWithItsRoleFilesWhileLegionYAMLStillSetsRolePromptFiles(t *t
 	}
 }
 
-// bootingOnLegionYAML has the rig boot on what the loader `legion start` runs (config.Load) makes
-// of a legion.yaml holding the rig's own settings and extra's keys: its project, store, addresses,
-// bearer files, broker, Dispatch and listed models. Where Load's default differs from the rig's
-// configuration, the file writes the rig's: the project's production check off, as
-// config.Project{} holds it, and the wake pacing off. Its Apps' keys sign nothing, since the rig
-// stands in for every App token (overrides.workflowTokens). The worker stream's port is the one
-// setting no file gives: 0, which the listener resolves at bind time and Load refuses
-// (testConfig).
 func bootingOnLegionYAML(extra map[string]any) func(*ownerStepsRig) {
 	return func(r *ownerStepsRig) {
 		t := r.t
