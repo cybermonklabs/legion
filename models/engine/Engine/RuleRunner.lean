@@ -146,6 +146,7 @@ def Rules.permitsNativeFleet (rules : Rules) (s : State) (e : TimedFleet.Event) 
     | .base (.engine (.enqueue key)) => NativeTiming.parentEnvelope s.fleet t key limits
     | .finishRelease episode => s.native.releaseEnds episode = some ()
     | .base (.engine (.engine (.answerAsk _))) | .parentDelivered .. => False
+    | .base (.admission (.eligibility _)) => False
     | .base (.engine (.engine (.basisRecorded issue))) =>
       ∀ x y, s.fleet.fleet.engine.world.dispatch.issues issue = some x →
         t.fleet.engine.world.dispatch.issues issue = some y →
@@ -346,6 +347,42 @@ theorem senderRecoversWithoutRetry (s : State) (req : RequestRef) (reply : Reply
     have h := (move.retryRequiresExpiration).2.2.1
     simp [put] at h
 
+inductive VerdictSource where
+  | protectedDelivery (blocker : IssueId) (pullRequest : Nat)
+  | blockerEdit (blocker : IssueId)
+  | other
+  deriving DecidableEq
+
+structure EligibilityVerdict where
+  issue : IssueId
+  eligibility : Admission.Eligibility
+  source : VerdictSource
+  deriving DecidableEq
+
+def EligibilityVerdict.event (verdict : EligibilityVerdict) : TimedFleet.Event :=
+  .base (.admission (.eligibility verdict.issue))
+
+/-- Dispatch's reason for publishing the verdict. A protected-delivery verdict
+names the blocking issue and its selected, durably recorded train result. -/
+def EligibilityVerdict.authorized (s : State) (verdict : EligibilityVerdict) : Prop :=
+  ∃ issue, s.fleet.fleet.engine.world.dispatch.issues verdict.issue = some issue ∧
+    issue.row.basis = verdict.eligibility.basis ∧
+    match verdict.source with
+    | .other => True
+    | .blockerEdit _ => False
+    | .protectedDelivery blocker pr =>
+      verdict.issue ≠ blocker ∧ verdict.eligibility.blockersHold = true ∧
+      s.fleet.fleet.eligibility verdict.issue = some ⟨issue.row.basis, false⟩ ∧
+      ∃ b revision, s.fleet.fleet.engine.world.dispatch.issues blocker = some b ∧
+        b.row.status ≠ .done ∧ b.closeBasis.issueRevision = b.row.basis.revision ∧
+        b.closeBasis.deliveryResults pr = some .mergedIntoProtectedBase ∧
+        s.native.finalization.Selected ⟨blocker, pr, revision⟩ ∧
+        s.native.finalization.recorded ⟨blocker, pr, revision⟩ = some .landedProtected
+
+def Rules.losesVerdict (rules : Rules) (verdict : EligibilityVerdict) : Prop :=
+  rules.admission = .missesProtectedVerdict ∧
+  ∃ blocker pr, verdict.source = .protectedDelivery blocker pr
+
 inductive Event where
   | fleet (event : TimedFleet.Event)
   | merge (event : OpaqueMerge.Event)
@@ -367,10 +404,12 @@ inductive Event where
   | duties (event : NativeDuties.Event)
   | finalization (event : NativeFinalization.Event)
   | releaseEndInput (episode : Nat)
+  | eligibility (verdict : EligibilityVerdict)
 
 def Event.capturedFleet : Event → Option TimedFleet.Event
   | .fleet event | .gap (.fleet event) => some event
   | .acceptReady id => some (.connected id)
+  | .eligibility verdict => some verdict.event
   | _ => none
 
 def modeIsA2 (mode : OpaqueModeDrain.State) : Bool :=
@@ -583,6 +622,18 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
   | releaseEndInput (s : State) (episode : Nat) :
       Step rules s .daemon (.releaseEndInput episode) { s with
         native := s.native.recordReleaseEnd s.fleet.fleet.release episode }
+  | eligibility (s : State) (verdict : EligibilityVerdict) {intended next : TimedFleet.State}
+      (authorized : verdict.authorized s)
+      (publish : Audit.MoveWith rules.fleet s.fleet .dispatch verdict.event intended)
+      (payload : intended.fleet.eligibility verdict.issue = some verdict.eligibility)
+      (applied : (¬ rules.losesVerdict verdict ∧ next = intended) ∨
+        (rules.losesVerdict verdict ∧ next = s.fleet))
+      (keepsMode : s.keepsMode next)
+      (drain : rules.permitsDrainFleet s verdict.event next) :
+      Step rules s .dispatch (.eligibility verdict) { s with
+        fleet := next
+        gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 }
+        native := s.native.captureFleet s.fleet verdict.event next }
 
 theorem Step.dutyInputEffect {rules : Rules} {s t : State} {p duty attempt}
     (step : Step rules s p (.dutyInput duty attempt) t) :

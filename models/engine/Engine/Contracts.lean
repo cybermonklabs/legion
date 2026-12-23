@@ -297,11 +297,7 @@ structure IssueModeLedger where
   landed : Table Nat Unit
   process : OpaqueModeDrain.Process
 
-inductive VerdictSource where
-  | protectedDelivery (blocker : IssueId) (pullRequest : Nat)
-  | blockerEdit (blocker : IssueId)
-  | other
-  deriving DecidableEq
+abbrev VerdictSource := RuleRunner.VerdictSource
 
 structure Boundary where
   blockers : Nat → IssueId → Option (Nat × Bool)
@@ -1171,7 +1167,7 @@ inductive Input where
   | dutyTaken (duty : DutyId) (attempt : SessionId)
   | stopFeed (receipt : StopReceipt)
   | trainResult (issue : IssueId) (pr revision : Nat) (result : TrainResult)
-  | eligibility (issue : IssueId) (revision : Nat) (holds : Bool) (source : VerdictSource)
+  | eligibility (verdict : RuleRunner.EligibilityVerdict)
   | pass (issue : IssueId) (pr revision task verifier : Nat)
   | retract (issue : IssueId) (pr revision task verifier : Nat)
   | trainCandidate (issue : IssueId) (pr revision check : Nat)
@@ -1213,11 +1209,12 @@ def nativeInputAt : RuleRunner.Event → Option Input
   | .trainInput (.retract key task verifier) => some (.retract key.issue key.pr key.revision task verifier)
   | .trainInput (.candidate key check) => some (.trainCandidate key.issue key.pr key.revision check)
   | .trainInput (.select key) => some (.selectedDelivery key.issue key.pr key.revision)
+  | .eligibility verdict => some (.eligibility verdict)
   | _ => none
 
 def Input.isNativeIntake : Input → Prop
   | .dutyTaken .. | .trainResult .. | .implementation .. | .pass .. | .retract ..
-  | .trainCandidate .. | .selectedDelivery .. => True
+  | .trainCandidate .. | .selectedDelivery .. | .eligibility .. => True
   | _ => False
 
 def NativeInputsFit {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
@@ -1308,6 +1305,15 @@ theorem fittedNativeIntake {rules : Rules} (r : Runner rules) (input : InputTrac
     (fits : FitsInputs r input) (n : Nat) (entry : Input) (typed : entry.isNativeIntake) :
     input.at n = some entry ↔ nativeInputAt (r.event n) = some entry :=
   ⟨fits.1.2 n entry typed, fits.1.1 n entry⟩
+
+theorem fittedEligibility {rules : Rules} (r : Runner rules) (input : InputTrace)
+    (fits : FitsInputs r input) (n : Nat) (verdict : RuleRunner.EligibilityVerdict) :
+    input.at n = some (.eligibility verdict) ↔ r.event n = .eligibility verdict := by
+  rw [fittedNativeIntake r input fits n (.eligibility verdict) trivial]
+  generalize r.event n = event
+  cases event <;> simp [nativeInputAt]
+  case dutyInput duty _ => cases duty <;> simp
+  case trainInput event => cases event <;> simp
 
 theorem Runner.ingressAt {rules : Rules} (r : Runner rules) (n : Nat) (event : RuleRunner.Ingress)
     (taken : r.event n = .ingress event) :
@@ -1499,7 +1505,8 @@ def CancelledStartAt {rules : Rules} (r : Runner rules) (n : Nat) (id : SessionI
 noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace) : Boundary := by
   classical
   let eligibility := fun n issue => latest (fun m => match input.at m with
-    | some (.eligibility i rev holds src) => if i = issue then some ((rev, holds), src) else none
+    | some (.eligibility verdict) => if verdict.issue = issue then
+        some ((verdict.eligibility.basis.revision, verdict.eligibility.blockersHold), verdict.source) else none
     | _ => none) (n + 1)
   let author := fun issue pr rev task who => ∃ n,
     (r.state n).native.finalization.isImplementer ⟨issue, pr, rev⟩ task who
