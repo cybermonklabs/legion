@@ -1,15 +1,4 @@
 #!/usr/bin/env bash
-# The browser Job: the cases of the selection-cost and block-place timings, one at a time, each in
-# a fresh database and a fresh stack, every case in this one pod. drive.sh runs it as
-# `bash -c "$(cat gcs.sh common.sh job-browser.sh)"`, so their helpers are defined.
-#
-# The manifest gives, besides common.sh's four and NODE_NAME:
-#   SPECS      the entry of a `git archive` of the commit whose browser rows and harness the cases
-#              run (it holds selection-in-view-cost.e2e.ts and block-places.e2e.ts)
-#   BUILDS     "<name>:<object>:<generation>:<sha256> ...", the build Job's archives: dist-fixed,
-#              dist-fixed-timed, dist-base, dist-base-timed, sources-fixed and dispatch-bins
-# It writes, under $OUTPUT_PREFIX$POD_NAME/, `cases-<stage>.tar.gz` after each stage (setup, first,
-# pairs, final), so a lost node keeps what ran before it, and `result.txt`.
 # shellcheck disable=SC2164 # common.sh, which runs before this file in the same bash, sets -e
 : "${SPECS:?}" "${BUILDS:?}"
 export T="$W/run"
@@ -42,7 +31,6 @@ install_bun "$T/src"
 cd "$T/src"
 bun install --frozen-lockfile > "$T/logs/job-install.log" 2>&1
 bun run --cwd packages/dispatch build:contracts > "$T/logs/job-contracts.log" 2>&1
-# One PostgreSQL for every case; each case makes and drops its own database in it (run-case.mjs).
 initdb -D "$W/pg" -U legion_test --auth=trust > "$T/logs/job-initdb.log" 2>&1
 mkdir -p "$W/pgsock"
 pg_ctl -D "$W/pg" -o "-p 5433 -c listen_addresses=127.0.0.1 -k $W/pgsock -c max_connections=300" -l "$T/pg.log" -w start
@@ -61,17 +49,13 @@ cat "$T/versions.txt"
 checkpoint setup
 
 cd "$T"
-# The selection-cost audit: the boxes y-prosemirror's in-view test reads with Mod+A.
 ./seq.sh first.json > first.log 2>&1 << 'EOF'
 fixed|selection-in-view-cost.e2e.ts|in-view boxes of S select-all 1804|
 base|selection-in-view-cost.e2e.ts|in-view boxes of S select-all 1804|
 EOF
 checkpoint first
-# The selection-cost timing: 12 alternating pairs of the two builds.
 ./pairs.sh > pairs.log 2>&1
 checkpoint pairs
-# The block-place work: the profiled rows on the fixed build, then every placement callback timed
-# on both timed builds. The fourth field is the Playwright project (empty: chromium-alone).
 ./seq.sh places.json > places.log 2>&1 << 'EOF'
 fixed|block-places.e2e.ts|placement cost caret 1804$|
 fixed|block-places.e2e.ts|placement cost select-all 1804$|
@@ -81,8 +65,6 @@ base-timed|placement-timing.e2e.ts|timed caret$|chromium
 base-timed|placement-timing.e2e.ts|timed select-all$|chromium
 EOF
 pg_ctl -D "$W/pg" -m fast stop
-# Each profiled row's CPU profiles, mapped through the fixed build's source maps: the row's own
-# output files, in the results folder its row names.
 for results in $(jq -r '.[] | select(.spec == "block-places.e2e.ts" and (.grep | startswith("placement cost"))) | .results' places.json); do
   mapfile -t files < <(find "$T/results/$results" -name '*.cpuprofile' | sort -V)
   [ "${#files[@]}" -gt 0 ] || continue
