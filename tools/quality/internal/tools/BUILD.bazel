@@ -101,8 +101,10 @@ go_test(
     target_compatible_with = ["@platforms//os:linux"],  # keep
     tools = [
         "bun",
+        "node",
         "shellcheck",
         "sqruff",
+        "tar",
     ],  # keep
     deps = [
         "//packages/envoy/testexec",
@@ -129,7 +131,10 @@ go_test(
         of = "tools_test",
         args = ["-test.run=" + anchored(tests)],
         shared = True,
-        tools = ["bun"],
+        tools = [
+            "bun",
+            "tar",
+        ],
     )
     for name, tests in _TSC_GROUPS.items()
 ]

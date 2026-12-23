@@ -187,4 +187,6 @@ if [[ -n $manifest ]]; then
   cp "$work/files" "$manifest/files.txt"
   cp "$work/programs" "$manifest/programs.txt"
 fi
-printf 'LEGION_PLATFORM=%s\n' "$(sha256sum <"$work/files" | cut -c1-64)"
+# A command can resolve to another file already in the inventory. Key its name
+# and resolved path as well as the bytes of the selected files.
+printf 'LEGION_PLATFORM=%s\n' "$(cat "$work/programs" "$work/files" | sha256sum | cut -c1-64)"
