@@ -604,7 +604,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 
 func startDaemonGrantServer(t *testing.T, release string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.ContainerServer, string) {
 	t.Helper()
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+	if os.Getenv("TEST_SRCDIR") != "" {
 		binary := "TESTNATS_SERVER_" + strings.ReplaceAll(release, ".", "_")
 		if os.Getenv(binary) == "" {
 			t.Fatalf("Bazel grant tests need the declared nats_servers tool to set %s", binary)
