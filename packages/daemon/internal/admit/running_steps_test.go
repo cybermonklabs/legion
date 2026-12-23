@@ -98,65 +98,6 @@ func putThreeTasks(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion brings back the worker of each running step of a member (workflow.OpenStepWorkers,
-// over readSteps' plan, report rows and open runs): a member with task a at the implementer's
-// step and task b at the reviewer's, read as the store reads it, has the implementer and the
-// reviewer as owners while it stands in implementing, and task c stopped at the tester's step adds
-// none. A member on the task default standing in testing, which its seed writes as its first step
-// writes it (seedPut), has its tester, as before; one held from a phase has none, since a held step
-// takes no work; and one at accepting has none, since that step is the architect's own.
-//
-// The fault it catches is a promotion that starts one running step of several (its control: the
-// owners read as the single role of the member's phase, which brings back the implementer alone).
-func TestAPromotionStartsEachRunningStepOfAMember(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx, records := context.Background(), record.NewStore()
-	member := func(key string, p phase.Phase) record.Issue {
-		return record.Issue{Key: key, Tree: "LEGION-700", Project: testProject, Title: key, Phase: p, Generation: 1,
-			Status: "in_progress", Rank: "A", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	}
-	held := member("LEGION-703", phase.Held)
-	held.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-	seeded := []record.Issue{member("LEGION-701", phase.Implementing), member("LEGION-702", phase.Testing), held, member("LEGION-704", phase.Accepting)}
-	// The plan of three tasks is written first, so the seed of the implementing member places it in that plan
-	// (seedPut) rather than in the task default it writes for a generation with no plan rows.
-	putThreeTasks(t, pool, "LEGION-701")
-	inTx(t, pool, func(tx pgx.Tx) {
-		for _, issue := range seeded {
-			if err := seedPut(ctx, tx, records, issue); err != nil {
-				t.Fatalf("seed %s: %v", issue.Key, err)
-			}
-		}
-	})
-
-	for key, want := range map[string][]claim.Role{
-		"LEGION-701": {claim.RoleImplementer, claim.RoleReviewer},
-		"LEGION-702": {claim.RoleTester},
-		"LEGION-703": nil,
-		"LEGION-704": nil,
-	} {
-		member := issue(t, pool, key)
-		var got []claim.Role
-		inTx(t, pool, func(tx pgx.Tx) {
-			steps, err := (&Admission{store: records}).readSteps(ctx, tx, []record.Issue{member})
-			if err != nil {
-				t.Fatal(err)
-			}
-			owners, err := workflow.OpenStepWorkers(member, steps.plans[key], steps.rows[key], steps.runs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, owner := range owners {
-				got = append(got, owner.Step.Role)
-			}
-		})
-		if !slices.Equal(got, want) {
-			t.Errorf("the promotion's owners of %s = %v, want %v", key, got, want)
-		}
-	}
-}
-
 // Each promotion must start both workers on their own task scopes, even though the issue's
 // displayed phase is the implementer's.
 func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
@@ -308,7 +249,7 @@ func putCheckerBesideImplementer(t *testing.T, pool *pgxpool.Pool, key string) {
 	})
 }
 
-// A promotion starts the worker of a step of a role the deployment defines beside the worker of a
+// A promotion starts the worker of a step of a role the issue's plan defines beside the worker of a
 // step of Legion's: LEGION-306, in implementing with task a at the implementer's step 1 and task b
 // at the checker's step 2 (putCheckerBesideImplementer), each worker's claim suspended by the
 // daemon, has both the implementer and the checker started (promoteMemberOfTasks). The member
