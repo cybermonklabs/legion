@@ -31,22 +31,29 @@ const legacyReviewerRunsVersion = 20261210084214
 // 20261210084214_legacy_reviewer_runs carries, as a failure to read that block names it.
 const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's decision its run"
 
-// notOnMainVersions is every migration a database main migrated never ran, in the order the upgrade
-// applies them: this one; 20261210084214_legacy_reviewer_runs, which reads the rows this one makes;
-// 20261215102522_plan_run_generation_bounds, which replaces the generation check this one writes
-// on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
-// adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
-// drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either; 20261221115720_experiment_owner_plan_selections, whose backfill reads the generation and
-// plan version the step runs add; the tree fence, which protects sign-offs and selections;
-// 20261222161205_shared_return_reports_fence and 20261222161319_blocker_merge_reads, whose triggers
-// call the fence's function. A test of main's order migrates every other migration through
-// blockerMergeReadsVersion first, then applies these.
-var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion, sharedReturnReportsFenceVersion, blockerMergeReadsVersion}
+// notOnMainVersions lists the migrations deferred until the historical step-run upgrade, in
+// stamp order. The upgrade adds the step runs and legacy reviewer runs, then updates their
+// generation bounds, adds the sign-off time and drops the round columns read by the step-run
+// backfill. Owner plan selections and attestation block identity need the generation added to
+// step_starts. The tree fence protects sign-offs and selections, and the shared-return,
+// blocker-merge and worker-event triggers need its function.
+var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion,
+	signOffTimeVersion, noRoundCountVersion, ownerPlanSelectionVersion, treeFenceVersion,
+	sharedReturnReportsFenceVersion, blockerMergeReadsVersion, AttestationBlockIdentityVersion,
+	workerEventsFenceVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
 	return slices.Contains(notOnMainVersions, migration.Version)
+}
+
+// migrationsThroughWorkerEventsFence includes the worker-event tables and their fence but
+// excludes the branch-write retirement stamped before that fence.
+func migrationsThroughWorkerEventsFence(t *testing.T) []migrations.Migration {
+	t.Helper()
+	return slices.DeleteFunc(migrationsThrough(t, workerEventsFenceVersion), func(migration migrations.Migration) bool {
+		return migration.Version == daemonTaskWritesRemovedVersion
+	})
 }
 
 // stepRunsKey is the columns of the primary key of step_starts, in order.
@@ -452,7 +459,7 @@ func runPullRequests(t *testing.T, store *Store, issues ...string) []string {
 func TestTheStepRunMigrationNamesEachRunsTaskOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	all := migrationsThrough(t, blockerMergeReadsVersion)
+	all := migrationsThroughWorkerEventsFence(t)
 	from := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version >= stepRunsVersion })
 	if from < 0 || all[from].Version != stepRunsVersion {
 		t.Fatalf("the embedded migrations hold no %d", stepRunsVersion)

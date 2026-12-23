@@ -51,7 +51,7 @@ func migrateBeforePullRequestRekey(t *testing.T, st *store.Store) {
 	migrateBeforeDaemonTaskWritesRemoval(t, st,
 		pullRequestRekeyMigration, nextChangeFollowsRepoMigration, dropOutboxKindsMigration, stepRunsMigration,
 		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-		ownerPlanSelectionMigration)
+		ownerPlanSelectionMigration, attestationBlockIdentityStamp)
 }
 
 // linkInDispatch has a person link the walk's issue to pull request number of acme/deploy, which

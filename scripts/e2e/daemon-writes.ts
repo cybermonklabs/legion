@@ -1,15 +1,8 @@
-// Counts writes from the historical outbox audit and recorded review submissions, corroborated
-// against GitHub where possible. It does not record Git processes or HTTP requests. See
-// docs/daemon-writes.md for the scope of each verdict and the controls.
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { SQL } from "bun";
 
-// The outbox kinds whose action writes to GitHub or runs a git or jj write on the host: ghbranch's
-// writes are called from these actions alone, and the close of task pull requests posts its comment
-// before each close (outbox_close_comment.go). A kind a later release adds is a row of no kind
-// here, which the verdict names rather than counts (otherKinds).
 export const writeKinds: Record<string, "github" | "local"> = {
   issue_branch: "github",
   task_branch: "github",
@@ -17,7 +10,6 @@ export const writeKinds: Record<string, "github" | "local"> = {
   task_copy_remove: "local",
 };
 
-// The issue's execution worktree removal is listed but not counted.
 export const exemptKinds = ["workspace_remove"];
 
 export type AuditRow = {
@@ -51,11 +43,9 @@ export type Step = {
   pull_request: number | null;
 };
 
-// A review the daemon posted on GitHub itself, from its review route (submitted_reviews): the
-// one daemon write no outbox row makes.
 export type SubmittedReview = {
   issue: string;
-  repo?: string;
+  repo: string;
   number: number;
   reviewId: number | null;
   attemptedAt: string;
@@ -74,9 +64,6 @@ export type Input = {
   branches: TaskBranchRow[];
 };
 
-// A task's branch as the daemon's store names it (plan_tasks.branch): legion/<issue>.<slug>, a
-// later give's legion/<issue>.<slug>.<give>, or the issue's own branch, where a slug can differ
-// from the task's id.
 export type TaskBranchRow = {
   issue: string;
   generation: number;
@@ -118,9 +105,6 @@ export type Verdict = {
   otherKinds: string[];
 };
 
-// GitHub stamps its records to the second and the store stamps the outbox to the microsecond on the
-// box's clock, so a row and the write it made are matched within this many milliseconds either side
-// of the row's run.
 const slackMs = 10_000;
 
 function ms(value: string): number {
@@ -137,9 +121,6 @@ function isPush(write: GitHubWrite): boolean {
   return ["branch_creation", "push", "force_push"].includes(write.kind);
 }
 
-// taskBranchOf is the branch a task_branch row acts on: the task's branch the store names for its
-// issue, generation and task, where an empty one is the issue's own branch, as the store reads ''
-// (record.PlanTask.BranchOf); else, for a store that names none, legion/<issue>.<task>.
 function taskBranchOf(row: Row, branches: TaskBranchRow[]): string {
   const task = typeof row.payload.task === "string" ? row.payload.task : "";
   const generation = Number(row.payload.generation);
@@ -150,9 +131,6 @@ function taskBranchOf(row: Row, branches: TaskBranchRow[]): string {
   return named.branch || branchOf(row.issue);
 }
 
-// Whether a GitHub write is the effect of an outbox row of a GitHub write kind: a write to the
-// branch or pull request the row's action makes (issueBranch, taskBranch with its join and its
-// pull request, and the close of task pull requests with the comment it posts first).
 function madeBy(
   row: Row,
   write: GitHubWrite,
@@ -181,8 +159,6 @@ function issueOfRef(ref: string | undefined, issues: string[]): string | undefin
   return issues.find((issue) => ref === branchOf(issue) || ref?.startsWith(`${branchOf(issue)}.`));
 }
 
-// The audit counts rows queued in the window; any audit operation or review submission in the
-// window shows the daemon at work, including a submission with no outbox activity.
 export function judge(input: Input): Verdict {
   const why: string[] = [];
   const from = ms(input.since);
@@ -206,8 +182,6 @@ export function judge(input: Input): Verdict {
     const row = rows.get(entry.row.id);
     if (row && entry.op === "DELETE") {
       row.finishedAt = entry.at;
-      // The runner deletes a row it leased once its action is done (finishLease); a row deleted
-      // with no lease was dropped unrun.
       row.ran = entry.row.lease_until !== null;
     }
   }
@@ -295,7 +269,7 @@ export function judge(input: Input): Verdict {
     } else verdict.unconfirmed.push(record);
   }
   for (const review of reviews) {
-    const sameRepo = !review.repo || review.repo.toLowerCase() === input.repo.toLowerCase();
+    const sameRepo = review.repo.toLowerCase() === input.repo.toLowerCase();
     const made = [...unclaimed].filter(
       (write) =>
         write.kind === "review" &&
@@ -322,9 +296,6 @@ export function judge(input: Input): Verdict {
   }
   const known = new Set([...Object.keys(writeKinds), ...exemptKinds, ...knownReadKinds]);
   verdict.otherKinds = [...kinds].filter((kind) => !known.has(kind)).sort();
-  // A step's commit identifies a push of the agent's own work; a step's pull request names only
-  // the subject of a write, not who made it, so an opening, close, review or comment no outbox row
-  // made stays unattributed.
   for (const write of unclaimed) {
     const step = input.steps.find((s) => write.sha && s.end_commit === write.sha && isPush(write));
     if (step) verdict.agentWrites.push({ ...write, by: `${step.role} of task ${step.task}` });
@@ -349,8 +320,6 @@ export function judge(input: Input): Verdict {
   return verdict;
 }
 
-// These outbox kinds do not write to GitHub or make a counted local write. A supervise start
-// provisions the clone and execution worktree. A kind in no list stops a ZERO verdict.
 export const knownReadKinds = [
   "agent_message",
   "attestation_record",
@@ -410,9 +379,6 @@ async function store(dsnFile: string): Promise<SQL> {
   return new SQL(dsn);
 }
 
-// install adds the audit table and the trigger that copies every insert, update and delete of an
-// outbox row into it, with the time of the write. The runner deletes a row once its action is done,
-// so the table alone keeps a record of what ran.
 async function install(dsnFile: string) {
   const db = await store(dsnFile);
   try {
@@ -458,9 +424,6 @@ async function readAudit(dsnFile: string, issues: string[]): Promise<AuditRow[]>
   }
 }
 
-// readReviews reads the reviews the daemon's review route posted for the issues. A store with no
-// submitted_reviews table is a build with no such route, and answers none; any other failure stops
-// the count.
 async function readReviews(dsnFile: string, issues: string[]): Promise<SubmittedReview[]> {
   const db = await store(dsnFile);
   try {
@@ -490,8 +453,6 @@ async function readReviews(dsnFile: string, issues: string[]): Promise<Submitted
   }
 }
 
-// readBranches reads each task's branch of the issues as the store names it (plan_tasks.branch).
-// A store with no such column is a build that names a task's branch by its id alone.
 async function readBranches(dsnFile: string, issues: string[]): Promise<TaskBranchRow[]> {
   const db = await store(dsnFile);
   try {
@@ -517,16 +478,11 @@ async function readBranches(dsnFile: string, issues: string[]): Promise<TaskBran
 export type GitHubPage<T> = { body: T; next: string };
 export type Pager = <T>(path: string) => Promise<GitHubPage<T>>;
 
-// nextPage is the path of the page after PATH, from its Link header LINK, or "" on the last: PATH's
-// own path with the query the next link carries. GitHub's next link can name a repository by its
-// id (repositories/<id>/pulls), a route that answers 404 to a token the owner/name route takes.
 export function nextPage(path: string, link: string): string {
   const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1];
   return next ? `${path.split("?")[0]}${new URL(next).search}` : "";
 }
 
-// ghPage answers PATH's body and, from the Link header gh's --include prints, the path of the next
-// page, or "" on the last.
 export async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
   const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
     stdout: "pipe",
@@ -544,9 +500,6 @@ export async function ghPage<T>(path: string): Promise<GitHubPage<T>> {
   return { body: JSON.parse(stdout.slice(split).trim()) as T, next: nextPage(path, link) };
 }
 
-// readPages reads PATH and each next page its Link header names, until the last page or until
-// stop says a page reaches past what the caller needs, and throws past 100 pages: a read cut
-// short throws, so it never reads as the whole.
 export async function readPages<T>(
   page: Pager,
   path: string,
@@ -592,13 +545,6 @@ type Review = {
 };
 type Comment = { id: number; created_at: string; user: { login: string } | null };
 
-// readGitHub reads every write GitHub records on the run's branches in [since, until]: the
-// repository's activity on each branch of the issues (creations, pushes, force pushes, deletions),
-// and of each pull request whose head is one of them its opening, its closes, reopens, merges and
-// head deletions, its reviews and its comments. Every list is read page by page through the cursor
-// of each page's Link header (readPages). The activity, newest first, stops at a page that ends
-// before since; the pull requests are read whole, since one created before since can take a close,
-// a merge, a review or a comment inside the window.
 export async function readGitHub(
   repo: string,
   issues: string[],

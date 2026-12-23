@@ -1071,11 +1071,11 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
 // does not linger. It answers whether the completion goes on, false when it wrote the
-// answer, and whether it goes on with GitHub unread. Its mint and its read count as
-// handoffPullRequestCaller's (githubrate.WithCaller).
+// answer, and whether it goes on with GitHub unread. Its read counts as HandoffPullRequestCaller's
+// (githubrate.WithCaller); its token's request counts as token_mint.
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
 	issue, branch, recorded := position.issue, position.branch, position.pullRequest
-	ctx := githubrate.WithCaller(r.Context(), handoffPullRequestCaller)
+	ctx := githubrate.WithCaller(r.Context(), HandoffPullRequestCaller)
 	applied, err := intake.Applied(ctx, s.pool, "api", []string{eventID})
 	if err != nil {
 		s.logRequestFailure(r, err, "api: read whether a completion is already applied", "issue", issue.Key)
@@ -1285,9 +1285,9 @@ func openedApplyFailure(err error, failed, outcome string) string {
 	return failed + "; " + outcome
 }
 
-// handoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which
-// the daemon's rate reading counts its calls on each installation by.
-const handoffPullRequestCaller = "handoff_pull_request"
+// HandoffPullRequestCaller is the caller kind of implementationPullRequest's GitHub calls, which
+// the daemon's rate reading and its github_rate messages count its calls on each installation by.
+const HandoffPullRequestCaller = "handoff_pull_request"
 
 // checkReport records a report on the current look of the check explicitly named by
 // CheckOpenedAt, the look the report's look id names. Before any fact, in this order, it refuses:

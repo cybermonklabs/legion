@@ -20,15 +20,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// joinMigrations names the older migrations the daemon must apply after seedOldDefaultSteps
-// writes the old rows. The seed has no join fields and writes phases.last_handoff and
-// phases.rounds, which later migrations drop. It omits run_retros.task_attestations so the
-// migration defaults the existing row to false, rather than the seed getting the new-row
-// default of true. The fence must run after task_attestations and submitted_reviews create the
-// tables it fences, and before its two dependent migrations install their triggers.
+// joinMigrations lists the migration suffixes to leave pending while seedOldDefaultSteps writes
+// the old rows. The seed has no join fields and writes phases.last_handoff and phases.rounds,
+// which boot drops. Leaving out run_retros.task_attestations lets boot default the existing row
+// to false. Boot creates task_attestations before adding its block identities and creates both
+// task_attestations and submitted_reviews before installing the fence and its dependent triggers.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_tree_fence.up.sql",
-	"_shared_return_reports_fence.up.sql", "_blocker_merge_reads.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql",
+	"_attestation_block_identity.up.sql", "_tree_fence.up.sql", "_shared_return_reports_fence.up.sql",
+	"_blocker_merge_reads.up.sql", "_worker_events_fence.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second

@@ -145,7 +145,8 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 		if err := e.startStandingStep(ctx, tx, s, pull); err != nil {
 			return err
 		}
-		return e.tellOwnersAcceptance(ctx, tx, s, pull, func(at Standing) string { return startTaskOf(begun, s.issue, at) })
+		return e.tellOwnersAcceptance(ctx, tx, s, pull, begun.StartMovedBack || begun.StepWaitFrom == phase.Held,
+			func(at Standing) string { return startTaskOf(begun, s.issue, at) })
 	}
 	if begun.AgentWaitEffect > 0 {
 		return e.keepStart(ctx, tx, s, begun)
@@ -193,6 +194,11 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err
+	}
+	if begun.StartMovedBack || begun.StepWaitFrom == phase.Held {
+		if err := record.BindSendBack(ctx, tx, s.issue, s.pullRequestTask(), role, s.walk.placePhase(), entry); err != nil {
+			return err
+		}
 	}
 	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {

@@ -246,6 +246,9 @@ const blockerMergeReadsMigration = 20261222161319
 // withholds the fence withholds it too, and Store.Migrate applies it after the fence.
 const sharedReturnReportsFenceMigration = 20261222161205
 
+// workerEventsFenceMigration installs worker-event triggers that call the tree fence.
+const workerEventsFenceMigration = 20261223023410
+
 // daemonTaskWritesRemovedMigration drops branch_refusals and close_comments, which
 // treeFenceMigration still needs. An older fixture replaying the fence must stop before this
 // migration so the upgrade installs the fence before dropping those tables.
@@ -266,7 +269,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 }
 
 // migrateBeforeDaemonTaskWritesRemoval applies the migrations before the daemon task writes
-// removal, except the named versions, the tree fence and its two dependent migrations. A later
+// removal, except the named versions, the tree fence and the migrations that use its function. A later
 // Store.Migrate applies everything left pending.
 func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, versions ...int) {
 	t.Helper()
@@ -282,7 +285,7 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut], func(migration migrations.Migration) bool {
 		switch migration.Version {
-		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration:
+		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)

@@ -67,10 +67,9 @@ const tasksControlEnv = "TASKS_CONTROL"
 // with one walks the joined case before the four issues (TestTasksLive).
 const joinedControlPrefix = "joined-"
 
-// tasksControls is each control of tasks.sh, by its value of tasksControlEnv, and the check it must
-// fail, as the script's header names them. A control marked "tasks.sh" is a change of the daemon's
-// own code that the script makes before it builds the driver, which reads no change of its own for
-// it; every other is the driver's own change of its input.
+// tasksControls maps each TASKS_CONTROL value accepted by tasks.sh to the check it must fail.
+// A control marked "tasks.sh" edits daemon code before the driver builds. The other controls
+// change the driver's own input.
 var tasksControls = map[string]string{
 	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b has
 	// passed its own steps. c's needs taken out alone would leave b needed by no task, a second
@@ -98,7 +97,7 @@ var tasksControls = map[string]string{
 	// C's preparation agent omits B's commit, so C's first joined head lacks B's work.
 	"joined-first-need-only": "joined-initial-ancestry",
 	// tasks.sh: a failed test returns each input its step attests, not only the failed ones
-	// (workflow's returnAttested), so b returns beside a.
+	// (the workflow core's returnAttested), so b returns beside a.
 	"joined-return-both": "joined-only-a-returned",
 	// c's tester's working copy stands at the first joined head for its second run, which lacks
 	// a's fix.

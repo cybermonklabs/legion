@@ -681,7 +681,7 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	ctx := context.Background()
 	st, _ := storeWithholding(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration,
 		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
-		ownerPlanSelectionMigration)
+		ownerPlanSelectionMigration, attestationBlockIdentityStamp)
 	pool := st.Pool()
 	records := record.NewStore()
 	// The two issues in the release before's columns, as that release writes them: it names no

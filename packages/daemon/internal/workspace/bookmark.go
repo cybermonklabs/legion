@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -246,7 +248,7 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 	var commits []string
 	for _, line := range nonEmptyLines(result.Stdout) {
 		id, described, ok := strings.Cut(line, "|")
-		if !ok || !commitID.MatchString(id) || described != "0" && described != "1" {
+		if !ok || !commitid.Valid(id) || described != "0" && described != "1" {
 			return nil, fmt.Errorf("Bookmark %s's move %s printed %q, not a commit id and 0 or 1; workspace %s was not created", workspace.Bookmark, revset, line, workspace.Dir)
 		}
 		if described == "1" {
@@ -440,7 +442,7 @@ func parseBookmarkRow(line string) (string, bookmarkRow, bool) {
 	}
 	row := bookmarkRow{present: flags[0], conflict: flags[1], tracked: flags[2], added: commitList(fields[4]), removed: commitList(fields[5])}
 	for _, id := range slices.Concat(row.added, row.removed) {
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return "", bookmarkRow{}, false
 		}
 	}
