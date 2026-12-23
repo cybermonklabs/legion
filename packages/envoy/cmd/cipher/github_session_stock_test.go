@@ -512,6 +512,8 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("first grant did not carry a read: %d, %v", status, err)
 			}
 			if mode == "revoke" {
+				t.Setenv("OMP_SESSION_ID", "receiver-test-session")
+				t.Setenv("CODEX_THREAD_ID", "")
 				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {
 					t.Fatal(err)
 				}

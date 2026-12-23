@@ -102,7 +102,9 @@ const versionsBlockersMigration = "20261222063651_versions_prompts_blockers.up.s
 func versionsBlockersStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStore(t)
+	holdBlockerRefreshes(t, store)
 	versionsBlockersIssues(t).send(store)
+	refreshBlockers(t, store)
 	return store
 }
 
@@ -312,7 +314,7 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 		{"ignores the blocker's done", "\n            AND NOT arrayExists(x -> x.1 <= m AND m < x.2, blocker_done)", ""},
 		{"ignores the waiter's done", " AND NOT arrayExists(x -> x.1 <= m AND m < x.2, waiter_done)", ""},
 	} {
-		restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits", control.from, control.to)
+		restore := changedBlockerRules(t, store, "issue_blocker_waits_rules", control.from, control.to)
 		if got := timelineRows(t, store, blockerQuery); got == wantBlocker {
 			t.Errorf("control: events.issue_blocker_waits that %s still gives TL-9 %q", control.what, got)
 		}
@@ -342,19 +344,21 @@ func TestTheHoursIssuesWaitedOnABlocker(t *testing.T) {
 	before := read()
 	const unrelated = "INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) " +
 		"SELECT 30000000 + number, 'issue.created', 'ZZOLD', concat('ZZOLD-', toString(number)), 'user', 'ann@example.com', " +
-		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(1000)"
+		"toDateTime64('2025-01-01 00:00:00', 3, 'UTC'), '{\"status\":\"todo\",\"labels\":[],\"blocked_by\":[\"ZZOLD-1\"]}', now64(3) FROM numbers(2000)"
 	if err := admin.Exec(t.Context(), unrelated); err != nil {
 		t.Fatalf("%s: %v", unrelated, err)
 	}
+	refreshBlockers(t, store)
 	after := read()
-	t.Logf("TL's blocker summary read %d rows, and %d once 1,000 events of another project are stored", before, after)
+	t.Logf("TL's blocker summary read %d rows, and %d once 2,000 waits of another project are stored", before, after)
 	if after-before >= 1000 {
-		t.Errorf("TL's blocker summary read %d rows more once 1,000 events of another project are stored, want fewer than 1,000", after-before)
+		t.Errorf("TL's blocker summary read %d rows more once 2,000 waits of another project are stored, want fewer than 1,000", after-before)
 	}
-	restore := changedViewOf(t, store, versionsBlockersMigration, "issue_blocker_waits",
-		"WHERE project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String} AND whole)", "WHERE whole)")
+	restore := changedViewOf(t, store, blockerWaitsStoredMigration, "issue_blocker_waits",
+		"AND project = splitByChar('-', {issues:String})[1] AND issue_key LIKE {issues:String}",
+		"AND lower(toString(project)) = lower(splitByChar('-', {issues:String})[1]) AND ilike(issue_key, {issues:String})")
 	if unbounded := read(); unbounded-after < 1000 {
-		t.Errorf("control: the blocker summary that finds the blockers in every project's events read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
+		t.Errorf("control: the blocker summary that reads every project's stored waits read %d rows, %d more than the bounded one, want at least 1,000 more", unbounded, unbounded-after)
 	}
 	restore()
 }
