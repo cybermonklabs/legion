@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,7 +31,8 @@ func TestAQuotedPartIsNoFilter(t *testing.T) {
 	matches := func(src, name string) []string {
 		var out []string
 		for _, s := range functionStatements(t, src, name) {
-			for _, st := range classify(s, columns) {
+			sites, _ := classify(s, migrated{tables: columns})
+			for _, st := range sites {
 				out = append(out, st.Table+" "+st.Rule+" "+strings.Join(st.Keys, "+")+" "+fmt.Sprintf("%q", st.Match["kind"]))
 			}
 		}
@@ -580,11 +582,11 @@ func TestATablePartAfterACommaOrUsingIsRead(t *testing.T) {
 	}
 	columns := map[string]map[string]bool{"issues": {"id": true}, "meaning_vectors": {"id": true}}
 	for _, text := range []string{"select m.id from issues i, meaning_⟨k⟩s m", "delete from issues i using meaning_⟨k⟩s m"} {
-		if got := completions(statement{text: text}, columns); !slices.Equal(got["completed meaning_…s"], []string{"meaning_vectors"}) {
+		if got := completions(statement{text: text}, migrated{tables: columns}); !slices.Equal(got["completed meaning_…s"], []string{"meaning_vectors"}) {
 			t.Errorf("a name a part completes in %q must read each table it can complete to: %q", text, got)
 		}
 	}
-	if got := completions(statement{text: "select i.id, meaning_⟨k⟩s from issues i"}, columns); len(got) != 0 {
+	if got := completions(statement{text: "select i.id, meaning_⟨k⟩s from issues i"}, migrated{tables: columns}); len(got) != 0 {
 		t.Errorf("a name a part completes outside a FROM list must read none: %q", got)
 	}
 }
@@ -1184,9 +1186,9 @@ func keptPulls(keeps string, arrays []string) string {
 func resolve(stmts []statement, columns map[string]map[string]bool) []resolution {
 	classified := map[statement][]site{}
 	for _, s := range stmts {
-		classified[s] = classify(s, columns)
+		classified[s], _ = classify(s, migrated{tables: columns})
 	}
-	return resolutions(stmts, classified, columns)
+	return resolutions(stmts, classified, migrated{tables: columns})
 }
 
 // TestEachCallPathBindsItsArgumentsTogether holds the parameter rule to the call paths: a
@@ -1345,7 +1347,8 @@ func (im outsideImporter) Import(path string) (*types.Package, error) {
 func siteRules(stmts []statement, columns map[string]map[string]bool) []string {
 	var out []string
 	for _, s := range stmts {
-		for _, st := range classify(s, columns) {
+		sites, _ := classify(s, migrated{tables: columns})
+		for _, st := range sites {
 			out = append(out, st.Table+" "+st.Rule+" "+strings.Join(st.Keys, "+"))
 		}
 	}
@@ -1403,7 +1406,7 @@ func TestAWholeStatementsFilterKeysTheReadACTECopies(t *testing.T) {
 	keyed(t, "a filter on a CTE column each arm of a union copies at its place",
 		`with c as (select a.id, a.issue_key from asks a union all select b.id, b.issue_key from asks b) select c.id from c where c.issue_key = $1`, "asks")
 	tree := parseText(`with c as (select a.id, a.issue_key from asks a union all select m.id as issue_key, m.ask_id as id from comments m) select c.id from c where c.issue_key = $1`)
-	if got := classifyRead("t.go:1", tree, map[string]map[string]bool{"asks": {"id": true, "issue_key": true}, "comments": {"id": true, "ask_id": true}}, true); !slices.ContainsFunc(got, func(s site) bool { return s.Table == "comments" && slices.Equal(s.Keys, []string{"ask_id"}) }) {
+	if got, _ := classifyRead("t.go:1", tree, migrated{tables: map[string]map[string]bool{"asks": {"id": true, "issue_key": true}, "comments": {"id": true, "ask_id": true}}}, true); !slices.ContainsFunc(got, func(s site) bool { return s.Table == "comments" && slices.Equal(s.Keys, []string{"ask_id"}) }) {
 		t.Errorf("a filter on a CTE column must key each arm's column at that column's place, not its name: %+v", got)
 	}
 	whole(t, "a filter on a CTE column of an arm that limits its rows",
@@ -1451,7 +1454,8 @@ func cteRules(wholeStatement bool) (keyed, whole func(t *testing.T, what, sql, t
 			t.Fatalf("%q does not parse", sql)
 		}
 		var out []string
-		for _, s := range classifyRead("t.go:1", tree, columns, wholeStatement) {
+		sites, _ := classifyRead("t.go:1", tree, migrated{tables: columns}, wholeStatement)
+		for _, s := range sites {
 			if s.Table == table {
 				out = append(out, s.Rule)
 			}
@@ -1539,7 +1543,8 @@ func TestUnreadPartsStandWhereTheyStand(t *testing.T) {
 			continue
 		}
 		var got []string
-		for _, s := range classifyTree("t.go:1", tree, columns) {
+		sites, _ := classifyTree("t.go:1", tree, migrated{tables: columns})
+		for _, s := range sites {
 			if s.Table == c.table {
 				got = append(got, s.Rule)
 			}
@@ -1728,15 +1733,16 @@ var routes = []any{
 // creates, the runner's own among them where the census holds no columns of it, fails naming that
 // table and the read's position.
 func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
-	columns, err := schemaColumns(filepath.Join("..", "..", migrationsAt))
+	sch, err := schemaOf(filepath.Join("..", "..", migrationsAt))
 	if err != nil {
 		t.Fatal(err)
 	}
+	columns := sch.tables
 	schema := maps.Clone(columns)
 	columns["schema_migrations"] = map[string]bool{"version": true, "applied_at": true}
 	rules := func(t *testing.T, st site) []string {
 		t.Helper()
-		sites, bound, err := shadowSites(st, columns)
+		sites, bound, err := shadowSites(st, migrated{tables: columns})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1770,7 +1776,7 @@ func TestAReadAtACutReadsItsTablesShadow(t *testing.T) {
 	for what, held := range map[string]map[string]map[string]bool{"post_body_history": columns, "schema_migrations": schema} {
 		dropped := maps.Clone(held)
 		delete(dropped, what)
-		if _, _, err := shadowSites(site{Table: "comments", Pos: "p.go:1", Rule: "whole"}, dropped); err == nil || !strings.Contains(err.Error(), what) || !strings.Contains(err.Error(), "p.go:1") {
+		if _, _, err := shadowSites(site{Table: "comments", Pos: "p.go:1", Rule: "whole"}, migrated{tables: dropped}); err == nil || !strings.Contains(err.Error(), what) || !strings.Contains(err.Error(), "p.go:1") {
 			t.Errorf("a shadow that reads %s, which the census holds no columns of, must fail naming it and the position: %v", what, err)
 		} else {
 			t.Logf("must-fail control %s dropped: %v", what, err)
@@ -1986,7 +1992,7 @@ func create() string {
 	}
 }
 
-// TestEveryReadOfTheMigrationRunnersTableIsHeld holds the census's columns (censusColumns) to the
+// TestEveryReadOfTheMigrationRunnersTableIsHeld holds the census's columns (censusSchema) to the
 // migration runner's table beside the migrations' tables, so any statement of B that reads it, not
 // only a shadow's, holds it as it reads it: whole for a health check's maximum version, keyed for
 // a read of one version. As the must-fail control, the migrations' tables alone hold no site of it.
@@ -2002,10 +2008,11 @@ const versionTable = "schema_migrations"
 const create = "create table if not exists schema_migrations (\n\tversion bigint primary key,\n\tapplied_at timestamptz not null default now()\n)"
 `)
 	store.PkgPath = modulePath + "/internal/dispatch/store"
-	columns, err := censusColumns(dir, []*packages.Package{store})
-	if err != nil || columns["issues"] == nil || !columns["schema_migrations"]["version"] {
-		t.Fatalf("the census's columns must hold the migrations' tables and the runner's: %v %v", columns, err)
+	sch, err := censusSchema(dir, []*packages.Package{store})
+	if err != nil || sch.tables["issues"] == nil || !sch.tables["schema_migrations"]["version"] {
+		t.Fatalf("the census's columns must hold the migrations' tables and the runner's: %v %v", sch.tables, err)
 	}
+	columns := sch.tables
 	const src = `package p
 
 func health() string { return "select coalesce(max(version), 0)::bigint from schema_migrations" }
@@ -2017,7 +2024,8 @@ func began() string { return "select m.applied_at from schema_migrations m where
 			t.Errorf("%s must read %q: %q", name, want, got)
 		}
 	}
-	schema, err := schemaColumns(dir)
+	migrations, err := schemaOf(dir)
+	schema := migrations.tables
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2028,7 +2036,143 @@ func began() string { return "select m.applied_at from schema_migrations m where
 	}
 }
 
-// TestABaselineStandsForTheFilesItCovers holds schemaColumns to the files a pgmigrate baseline
+// TestAViewReadHoldsTheTablesItsDefinitionReads holds schemaOf and the classifier to the views the
+// migrations leave: a read of a view holds each table its definition reads, as the definition
+// reads it, through a view the definition reads too, by the definition a CREATE OR REPLACE VIEW
+// leaves, a renamed view by its new name and a materialized view as a view, in a text that parses
+// and as a word of one that does not. As the must-fail controls, a dropped view's name, and a name
+// neither a table nor a view, is unknown, and unnamedRelations fails naming it and its position,
+// while it passes the names that hold none of Dispatch's rows: a system catalog, a common table
+// expression another text defines and an alias read as a table where a part renders empty.
+func TestAViewReadHoldsTheTablesItsDefinitionReads(t *testing.T) {
+	dir := t.TempDir()
+	for name, sql := range map[string]string{
+		"0001_init.up.sql": "create table files (repo text, number int, base_ref text);\ncreate table pushes (repo text, base_ref text, at timestamptz);\ncreate table old_lists (repo text);\n",
+		"0002_views.up.sql": "create view current_files as select f.repo, f.number from files f left join pushes p on p.repo = f.repo and p.base_ref = f.base_ref where p.at is null;\n" +
+			"create view lists as select repo from old_lists;\ncreate view nested as select c.repo from current_files c;\ncreate view gone as select repo from files;\ncreate view before as select repo from pushes;\n",
+		"0003_replace.up.sql": "create or replace view lists as select repo from files;\ndrop view gone;\nalter view before rename to after;\ncreate materialized view figures as select repo from pushes;\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(sql), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sch, err := schemaOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const src = `package p
+
+func current() string { return "select c.number from current_files c where c.repo = $1" }
+
+func nestedRead() string { return "select n.repo from nested n" }
+
+func nestedWord() string { return "select n.repo from nested n order by" }
+
+func replaced() string { return "select l.repo from lists l" }
+
+func renamed() string { return "select a.repo from after a" }
+
+func figures() string { return "select f.repo from figures f" }
+
+func dropped() string { return "select g.repo from gone g" }
+
+func unknown() string { return "select u.repo from unmigrated u" }
+
+func catalog() string { return "select c.relname from pg_catalog.pg_class c join pg_inherits h on h.inhrelid = c.oid" }
+
+func fragment() string { return "select o.repo from own_rows o" }
+
+func defines() string { return "own_rows as (select repo from files)" }
+
+func aliased(table string) string { return "select t.repo from " + table + " t" }
+
+func emptyTable() string { return aliased("") }
+
+var walkOf func(string) string
+
+func standingRead() string { return "(" + walkOf(` + "`standing`" + `) + " select s.repo from standing s)" }
+
+var kindOf func() string
+
+func legName() string { return "own_window_" + kindOf() }
+
+func legs() string { return legName() + " as (select repo from files)" }
+
+func legsRead() string { return "select 1 from own_window_" }
+
+func idleRead() string { return "select i.repo from idle_subjects i" }
+
+func removalRead() string { return "select max(removal.repo) from removal" }
+`
+	reads := func(name string) ([]string, []string) {
+		stmts := functionStatements(t, src, name)
+		var unknown []string
+		for _, s := range stmts {
+			_, names := classify(s, sch)
+			unknown = append(unknown, names...)
+		}
+		return siteRules(stmts, sch.tables), unknown
+	}
+	viewRules := func(stmts []statement) []string {
+		var out []string
+		for _, s := range stmts {
+			sites, _ := classify(s, sch)
+			for _, st := range sites {
+				out = append(out, st.Table+" "+st.Rule+" "+strings.Join(st.Keys, "+"))
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for name, want := range map[string][]string{
+		"current":    {"files whole ", "pushes keyed base_ref+repo"},
+		"nestedRead": {"files whole ", "pushes keyed base_ref+repo"},
+		"nestedWord": {"files whole-unclassified ", "pushes whole-unclassified "},
+		"replaced":   {"files whole "},
+		"renamed":    {"pushes whole "},
+		"figures":    {"pushes whole "},
+	} {
+		if got := viewRules(functionStatements(t, src, name)); !slices.Equal(got, want) {
+			t.Errorf("%s must read %q: %q", name, want, got)
+		}
+	}
+	for name, want := range map[string][]string{
+		"dropped":      {"gone"},
+		"unknown":      {"unmigrated"},
+		"catalog":      {"pg_catalog.pg_class", "pg_inherits"},
+		"fragment":     {"own_rows"},
+		"aliased":      {"census_unread_901", "t…"},
+		"standingRead": {"standing"},
+		"legsRead":     {"own_window_…"},
+		"idleRead":     {"idle_subjects"},
+		"removalRead":  {"removal…"},
+	} {
+		if got, unknown := reads(name); len(got) != 0 || !slices.Equal(unknown, want) {
+			t.Errorf("%s must read no table and name %q unknown: %q %q", name, want, got, unknown)
+		}
+	}
+	var stmts []statement
+	unknown := map[statement][]string{}
+	for _, name := range []string{"dropped", "unknown", "catalog", "fragment", "defines", "aliased", "standingRead", "legs", "legsRead", "idleRead", "removalRead"} {
+		for _, s := range functionStatements(t, src, name) {
+			stmts = append(stmts, s)
+			_, unknown[s] = classify(s, sch)
+		}
+	}
+	err = unnamedRelations(stmts, []string{"), idle_subjects as (", " removal\n\t\twhere removal.repo = $1"}, unknown)
+	if err == nil || !strings.Contains(err.Error(), "p.go:15: gone") || !strings.Contains(err.Error(), "p.go:17: unmigrated") {
+		t.Errorf("a dropped view's name and a name no migration creates must fail naming each and its position: %v", err)
+	} else {
+		t.Logf("must-fail control names no migration creates: %v", err)
+	}
+	for _, held := range []string{"pg_catalog.pg_class", "pg_inherits", "own_rows", "census_unread_901", "t…", "standing", "own_window_…", "idle_subjects", "removal…"} {
+		if err != nil && regexp.MustCompile(`(?m): `+regexp.QuoteMeta(held)+`$`).MatchString(err.Error()) {
+			t.Errorf("a name that holds none of Dispatch's rows (%s) must pass: %v", held, err)
+		}
+	}
+}
+
+// TestABaselineStandsForTheFilesItCovers holds schemaOf to the files a pgmigrate baseline
 // covers: the baseline, which sorts after a file it does not cover, leaves the columns that file
 // adds. As the must-fail control, a baseline that covers a file the directory does not hold fails
 // naming the file.
@@ -2051,13 +2195,14 @@ func TestABaselineStandsForTheFilesItCovers(t *testing.T) {
 		"0004_people_signin.up.sql":   "alter table people add column signin_epoch bigint;\n",
 		"0004_people_signin.down.sql": "alter table people drop column signin_epoch;\n",
 	})
-	columns, err := schemaColumns(dir)
+	sch, err := schemaOf(dir)
+	columns := sch.tables
 	if want := map[string]bool{"login": true, "name": true, "signin_epoch": true}; err != nil || !maps.Equal(columns["people"], want) {
 		t.Errorf("the columns must be those the files a baseline covers and the others leave: %v %v, want %v", columns["people"], err, want)
 	}
 	missing := t.TempDir()
 	write(missing, map[string]string{"0002_people_name.up.sql": "create table people (login text primary key, name text);\n", "0003_baseline.up.sql": baseline})
-	if _, err := schemaColumns(missing); err == nil || !strings.Contains(err.Error(), "0001_init.up.sql") {
+	if _, err := schemaOf(missing); err == nil || !strings.Contains(err.Error(), "0001_init.up.sql") {
 		t.Errorf("a baseline that covers a file the migrations do not hold must fail naming it: %v", err)
 	} else {
 		t.Logf("must-fail control a covered file missing: %v", err)
