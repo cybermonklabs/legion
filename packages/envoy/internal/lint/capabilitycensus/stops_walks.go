@@ -335,6 +335,10 @@ var atCut = map[string]string{
 // builtReads are the statements the walk of the capability route's writes reaches whose SQL is
 // built at run time, each with why every text it builds only reads (Census.BuiltReads).
 var builtReads = map[SiteKey]BuiltRead{
+	{Function: "api.documentRefKey", Form: "QueryRow", Ordinal: 1}: {Code: "",
+		Reason: "it reads the ref_key of one document: a select of artifacts by id, and for a viewer that is not the server's that select narrowed by " +
+			"access.DocumentClause over the row (items.go), which ProjectClause, PartyClause, SessionClause and SessionContentClause write from constants " +
+			"and the viewer parameter's name (access.go)"},
 	{Function: "refs.readItemState", Form: "QueryRow", Ordinal: 1}: {Code: "983d0723d617b1be",
 		Reason: "it reads the item's state row: a select over the item's table and its block state table (itemStateStatement), whose names the fields of " +
 			"itemTables give, which ItemKind.tables sets from constants alone (item_blocks.go)"},
@@ -344,7 +348,7 @@ var builtReads = map[SiteKey]BuiltRead{
 	{Function: "refs.heldItemBlockLinks", Form: "Query", Ordinal: 1}: {Code: "a9dee6cf4945b353",
 		Reason: "it reads the mentions the item's blocks hold: a select over its refs table (heldItemBlockLinksQuery), named by itemTables.refs and " +
 			"itemTables.item, constants of ItemKind.tables, and for an ask a select of ask_block_refs and refs (item_blocks.go)"},
-	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "1a15b7ace4793543",
+	{Function: "api.server.loadIssueWithProgress", Form: "QueryRow", Ordinal: 1}: {Code: "f5e7b9b38554b4f1",
 		Reason: "it reads one issue with its progress: the select issueRowSelect writes over the issue, its advances, components, repository and " +
 			"priority terms (issue_queries.go). asof.sqlList quotes each event type of a package-level slice of constants as a string literal, and " +
 			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it (inboxsql.AliasedVerificationRole and " +
@@ -354,13 +358,13 @@ var builtReads = map[SiteKey]BuiltRead{
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
 	{Function: "events.QueueOpenedEventIDs", Form: "Queue", Ordinal: 1}: {Code: "09a596e2130056b4",
 		Reason: openedEventIDsRead, Leaves: []string{sqlListLeaf, cutLiteralLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "a121921271dd5234",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 2}: {Code: "33347dd1b5363ab5",
 		Reason: "at a cut, it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksAtCutFor writes, which " +
 			"openApprovalAsksAtCutStatement holds (reviews.go), or inboxsql.GateOpenAsksAtCut, that select after GateArtifactsTerms (gates.go). " +
 			"asof.sqlList quotes the event types of a slice of constants, and inboxsql.DocumentRolePredicate adds a dot to its alias, a constant " +
 			"each caller hands it, so the text is a select whatever those leaves hold",
 		Leaves: []string{sqlListLeaf, documentRoleAliasLeaf}},
-	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "821982494d63f12b",
+	{Function: "api.queueApprovalFacts", Form: "Queue", Ordinal: 3}: {Code: "0293c15eaa57a7b0",
 		Reason: "it reads the open approval requests of the documents: the select inboxsql.OpenApprovalAsksFor writes, which " +
 			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go). " +
 			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever that leaf holds",
