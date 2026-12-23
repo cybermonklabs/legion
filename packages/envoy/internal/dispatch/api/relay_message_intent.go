@@ -347,7 +347,7 @@ func (s *server) unpinStoppedMessageIntent(
 	}()
 	if err != nil {
 		slog.Error("dispatch: take back the session a message's relay pinned before its turn stopped it",
-			"intent", intent.ID, "message", intent.PostID, "attempt", pending.attempt, "error", err)
+			"intent", intent.ID, "message_id", intent.PostID, "attempt", pending.attempt, "error", err)
 		return fmt.Errorf("take back the session a message's relay pinned before its turn stopped it: %w", err)
 	}
 	return nil

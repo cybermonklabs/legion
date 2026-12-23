@@ -506,7 +506,7 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		case err != nil && ctx.Err() != nil:
 			return ""
 		case err != nil:
-			slog.Warn("dispatch: read the answer to a side question", "message", id, "error", err)
+			slog.Warn("dispatch: read the answer to a side question", "message_id", id, "error", err)
 			return ""
 		case body != "":
 			return body
