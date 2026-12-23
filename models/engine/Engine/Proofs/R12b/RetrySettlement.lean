@@ -674,6 +674,153 @@ theorem missingRetryOfRequests (original : CertifiedOriginal Temporal Requests) 
 
 #print axioms missingRetryOfRequests
 
+private def OnlyRetryIdDiffers (e f : RuleRunner.Event) : Prop :=
+  e = f ∨ ∃ left right, e = .request (.retry left) ∧ f = .request (.retry right)
+
+private theorem inputsIgnoreRetryId {left right : Rules} {a : Runner left} {b : Runner right}
+    {i : InputTrace} (fit : CausalInputs a i)
+    (state : ∀ n, a.state n = b.state n) (owner : ∀ n, a.owner n = b.owner n)
+    (sender : ∀ n, a.senderEvent n = b.senderEvent n)
+    (event : ∀ n, OnlyRetryIdDiffers (a.event n) (b.event n)) : CausalInputs b i := by
+  have native (n : Nat) : nativeInputAt (a.event n) = nativeInputAt (b.event n) := by
+    rcases event n with same | ⟨_, _, h, k⟩
+    · rw [same]
+    · rw [h, k]; rfl
+  have timed (n : Nat) : timedEvent (a.event n) = timedEvent (b.event n) := by
+    rcases event n with same | ⟨_, _, h, k⟩
+    · rw [same]
+    · rw [h, k]; rfl
+  have inbound (n : Nat) (e : RuleRunner.Ingress) :
+      (a.event n = .ingress e) = (b.event n = .ingress e) := by
+    rcases event n with same | ⟨_, _, h, k⟩ <;> simp_all
+  have endRelease (n ep : Nat) :
+      (a.event n = .releaseEndInput ep) = (b.event n = .releaseEndInput ep) := by
+    rcases event n with same | ⟨_, _, h, k⟩ <;> simp_all
+  have loses (n id : Nat) :
+      (a.event n = .request (.lose id)) = (b.event n = .request (.lose id)) := by
+    rcases event n with same | ⟨_, _, h, k⟩ <;> simp_all
+  have disconnects (n : Nat) :
+      (a.event n = .gap .disconnect) = (b.event n = .gap .disconnect) := by
+    rcases event n with same | ⟨_, _, h, k⟩ <;> simp_all
+  simpa only [CausalInputs, FitsInputs, NativeInputsFit, Seen, StartSent, NewStop,
+    state, owner, sender, native, timed, inbound, endRelease, loses, disconnects] using fit
+
+private def wrongPolicy (merge : OpaqueMerge.State) :
+    Policy { request := .removesRetryContract } Nat Unit :=
+  Settled.policyWithRelease (retryCutQuiet merge false) .wrongRetry
+    (fun _ => Settled.emptyReleaseQuiet (emptySlots merge false) _)
+    (fun _ => committedCursorOffersExcluded (id := 5) rfl)
+
+private theorem wrongCarry (merge : OpaqueMerge.State) : (wrongIdRetryHistory merge).ReleaseCarry := by
+  intro n earlier episode active _
+  retry_cases n <;> first | cases active | omega
+
+private theorem onlyWrongRetry : SingleFault { request := .removesRetryContract } := by
+  unfold SingleFault
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inr ⟨fun h => h rfl, ?_⟩
+  refine Or.inl ⟨by decide, ?_⟩
+  intro q member
+  simp at member
+  exact member
+
+set_option maxHeartbeats 900000 in
+/-- The wrong retry ID does not alter an outside arrival. Both arms still
+record the same reply and follow the same fair schedule. -/
+theorem wrongRetryOfRequests (original : CertifiedOriginal Temporal Requests) :
+    r12_15_lostAnswerWrongId := by
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
+  let p := recoveredRetryHistory merge
+  let q := wrongIdRetryHistory merge
+  obtain ⟨a, b, nodes, _, start, aRuns, bRuns, aFair, bFair⟩ :=
+    Policy.pairedFairRun (retryTailPolicy merge false) (wrongPolicy merge) rfl 0
+  have aStarts : a.state 0 = p.state 31 :=
+    tailStartsAtCut (s := settled merge false) (offset := nodes 0) start (aRuns.2 0).1
+  have bStarts : b.state 0 = q.state 31 :=
+    (tailStartsAtCut (s := settled merge false) (offset := nodes 0) start (bRuns.2 0).1).trans
+      (wrongIdReceiptsMatch merge).1.symm
+  have aMail : a.sender 0 = p.sender 31 := (aRuns.2 0).2.1
+  have bMail : b.sender 0 = q.sender 31 := ((bRuns.2 0).2.1).trans (wrongIdReceiptsMatch merge).2.symm
+  let good := p.join a aRuns.1 aStarts aMail
+  let bad := q.join b bRuns.1 bStarts bMail
+  have aPrefix := p.joinBefore a aRuns.1 aStarts aMail
+  have bPrefix := q.joinBefore b bRuns.1 bStarts bMail
+  have matchedStates (n : Nat) : good.state n = bad.state n ∧ good.sender n = bad.sender n := by
+    by_cases before : n < 31
+    · have sample : p.state n = q.state n ∧ p.sender n = q.sender n := by
+        retry_cases n <;> first | exact ⟨rfl, rfl⟩ | omega
+      exact ⟨(aPrefix.1 n (by omega)).1.trans (sample.1.trans (bPrefix.1 n (by omega)).1.symm),
+        (aPrefix.1 n (by omega)).2.trans (sample.2.trans (bPrefix.1 n (by omega)).2.symm)⟩
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 31 ≤ n by omega)
+      constructor
+      · rw [p.joinStateAtTail, q.joinStateAtTail]
+        exact ((aRuns.2 k).1).trans (bRuns.2 k).1.symm
+      · rw [p.joinSenderAtTail, q.joinSenderAtTail]
+        exact ((aRuns.2 k).2.1).trans (bRuns.2 k).2.1.symm
+  have matchedLabels (n : Nat) : good.owner n = bad.owner n ∧ good.senderEvent n = bad.senderEvent n ∧
+      OnlyRetryIdDiffers (good.event n) (bad.event n) := by
+    by_cases before : n < 31
+    · obtain ⟨oa, ea, sa⟩ := aPrefix.2 n before
+      obtain ⟨ob, eb, sb⟩ := bPrefix.2 n before
+      rw [oa, ea, sa, ob, eb, sb]
+      retry_cases n <;> first | exact ⟨rfl, rfl, .inl rfl⟩ | exact ⟨rfl, rfl, .inr ⟨5, 6, rfl, rfl⟩⟩ | omega
+    · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (show 31 ≤ n by omega)
+      rw [p.joinOwnerAtTail, q.joinOwnerAtTail, p.joinSenderEventAtTail, q.joinSenderEventAtTail,
+        p.joinEventAtTail, q.joinEventAtTail]
+      have ga := (aRuns.2 k).2.2
+      have gb := (bRuns.2 k).2.2
+      exact ⟨ga.1.trans gb.1.symm, ga.2.2.1.trans gb.2.2.1.symm, .inl (ga.2.1.trans gb.2.1.symm)⟩
+  have aTicks (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none :=
+    ⟨(aRuns.2 n).2.2.1, (aRuns.2 n).2.2.2.1, (aRuns.2 n).2.2.2.2.1⟩
+  have aBoot : Boots good := joinedBoot a aRuns.1 aStarts aMail
+  have bBoot : Boots bad := by
+    simpa only [Boots, (matchedStates 0).1, (matchedStates 0).2] using aBoot
+  have aFit : CausalInputs good input := inputsFit a aRuns.1 aStarts aMail aTicks
+  have bFit : CausalInputs bad input := inputsIgnoreRetryId aFit
+    (fun n => (matchedStates n).1) (fun n => (matchedLabels n).1)
+    (fun n => (matchedLabels n).2.1) (fun n => (matchedLabels n).2.2)
+  have aTemporal := p.temporalJoin a aRuns.1 aStarts aMail (noReleaseCarry merge false) aFair
+  have bTemporal := q.temporalJoin b bRuns.1 bStarts bMail (wrongCarry merge) bFair
+  have sameScript : MatchedArrivals input input 17 true :=
+    sampleScriptMatches (fun _ _ => rfl) (fun _ _ _ _ => rfl)
+  have causes : CausalArrivals good bad input input := by
+    and_intros <;> intros <;> rfl
+  refine ⟨onlyWrongRetry, original, good, bad, input, input, 17, 5, aBoot, bBoot, aFit, bFit, rfl,
+    sameScript, causes, fun n _ => matchedStates n, ?_, aTemporal, bTemporal, ?_, ?_, ?_, ?_,
+    original good input aBoot aFit aTemporal, ?_⟩
+  · intro n early
+    have g := aPrefix.2 n (by omega)
+    have b := bPrefix.2 n (by omega)
+    retry_cases n <;> first
+      | exact ⟨g.1.trans b.1.symm, g.2.1.trans b.2.1.symm, g.2.2.trans b.2.2.symm⟩
+      | omega
+  · refine ⟨⟨{ id := 5, timedOut := true, retained := some .committed }, ?_, rfl, rfl, rfl⟩,
+      16, (by decide), (aPrefix.2 16 (by decide)).2.1, ?_⟩
+    · rw [(aPrefix.1 17 (by decide)).1]; rfl
+    · rw [(aPrefix.1 16 (by decide)).1]; intro h; cases h
+  · refine ⟨⟨{ id := 5, timedOut := true, retained := some .committed }, ?_, rfl, rfl, rfl⟩,
+      16, (by decide), (bPrefix.2 16 (by decide)).2.1, ?_⟩
+    · rw [(bPrefix.1 17 (by decide)).1]; rfl
+    · rw [(bPrefix.1 16 (by decide)).1]; intro h; cases h
+  · refine ⟨17, Nat.le_refl 17, (aPrefix.2 17 (by decide)).2.1, 19, (by decide),
+      { id := 5, receipt := some .committed }, .committed, ?_, rfl, rfl, ?_⟩
+    · rw [(aPrefix.1 20 (by decide)).1]; rfl
+    · rw [(aPrefix.1 19 (by decide)).1]; rfl
+  · exact ⟨6, (by decide), (bPrefix.2 17 (by decide)).2.1⟩
+  · intro holds
+    obtain ⟨c, found, equal, _, _⟩ := holds.2.2.1 17 6 (bPrefix.2 17 (by decide)).2.1
+    rw [(bPrefix.1 17 (by decide)).1] at found
+    have same : ({ id := 5, timedOut := true, retained := some .committed } :
+        RequestTransport.Cursor) = c := Option.some.inj found
+    subst c
+    cases equal
+
+#print axioms wrongRetryOfRequests
+
 #print axioms inputsFit
 
 #print axioms fullLabels
