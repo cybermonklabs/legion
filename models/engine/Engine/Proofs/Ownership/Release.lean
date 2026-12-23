@@ -45,6 +45,8 @@ private theorem releaseRoute {s t : RuleRunner.State} {p event e}
     simp [RuleRunner.EligibilityVerdict.event] at seen
     subst e
     contradiction
+  case creditWrongDelivery => expose_names; simp [RuleRunner.Rules.creditsWrongDelivery] at fault
+  case dropFinalization => simp [NativeDuties.Event.timedEvent] at seen
 
 private theorem releaseAt (r : Runner Original) (n : Nat) (e : TimedFleet.Event) (seen : Seen r n e)
     (release : ReleaseEvent e) : TimedFleet.Step (timed (r.state n)) (r.owner n) e (timed (r.state (n+1))) := by
