@@ -56,6 +56,8 @@ function bareLabel(): { label: string; script: string; env: Environment } {
   const env = {
     ...process.env,
     ...versionControlEnvironment(directory("home")),
+    // This fixture supplies shell stand-ins, not Go test binaries.
+    LEGION_GO_RIG_CASE_CAP_TARGET: undefined,
     PATH: `${hostBin}:${process.env.PATH ?? ""}`,
   };
   return { label, script, env };

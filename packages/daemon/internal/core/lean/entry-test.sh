@@ -66,7 +66,7 @@ binaries=("$@")
 id=$(basename "$entry" .json)
 ((${#binaries[@]})) || { echo "UNKNOWN: no Go test binary to run, so no test of $id ran" >&2; exit 1; }
 
-limit_seconds= fuzz_package= fuzz_target=
+limit_seconds='' fuzz_package='' fuzz_target=''
 if [ "$mode" != harness ]; then
   IFS=$'\t' read -r limit_seconds fuzz_package fuzz_target < <("$leancores" info "$entry") ||
     { echo "FAIL: leancores info could not read $id" >&2; exit 1; }
@@ -129,13 +129,22 @@ run() { # <index of the binary> <output name> <argument>...: the binary, from it
 run_env=() # more VAR=value pairs for the binary run_binary starts
 run_binary() { # <binary> <index of the binary of its package> <output name> <argument>...
   local binary=$1 index=$2 name=$3 status=0
+  local -a command=("$TEST_SRCDIR/$binary") case_env=(GO_TEST_WRAP=0)
   shift 3
+  case "$mode:$name" in
+    fixed-seed:control-*) ;; # Negative control, not a case of the public target.
+    entry:*|harness:*|fixed-seed:*)
+      command=("$TEST_SRCDIR/${LEAN_GO_WRAPPER:?cores.bzl declares the Go wrapper}" "${command[@]}")
+      case_env=("LEGION_GO_CASE_RUNFILES=$TEST_SRCDIR" "LEGION_GO_CASE_EVENTS=$events/$name.jsonl"
+        "LEGION_GO_CASE_EVENT_PACKAGE=${packages[$index]}")
+      ;;
+  esac
   (
     cd "$root/_main/${packages[$index]}"
     env -u XML_OUTPUT_FILE -u RUNFILES_MANIFEST_FILE -u LEANCOPY_SEED -u LEANCOPY_DURATION \
       -u LEANCOPY_COUNT -u LEANCOPY_FAILURES -u LEANCOMPARE_PLANT \
       TEST_SRCDIR="$root" RUNFILES_DIR="$root" LEGION_LEAN_EXPECTED=1 \
-      GO_TEST_RUN_FROM_BAZEL=1 GO_TEST_WRAP=0 "${run_env[@]}" "$TEST_SRCDIR/$binary" \
+      GO_TEST_RUN_FROM_BAZEL=1 "${case_env[@]}" "${run_env[@]}" "${command[@]}" \
       -test.timeout="${remaining}s" "$@" > "$events/$name.out" 2>&1
   ) || status=$?
   echo "$status" > "$events/$name.status"
@@ -167,7 +176,7 @@ outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR/outputs}
 mkdir -p "$outputs"
 case $mode in
   entry | harness)
-    for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json & done
+    for index in "${!binaries[@]}"; do run "$index" "$index" & done
     ;;
   fixed-seed | seeded)
     if [ "$mode" = fixed-seed ]; then
@@ -187,7 +196,9 @@ case $mode in
       run_env+=("LEANCOMPARE_PLANT=$LEANCOMPARE_PLANT")
     fi
     printf '%s\n' "${run_env[@]}"
-    for index in "${!binaries[@]}"; do run "$index" "$index" -test.v=test2json -test.skip '^TestLean_' & done
+    args=(-test.skip '^TestLean_')
+    [ "$mode" = fixed-seed ] || args+=(-test.v=test2json)
+    for index in "${!binaries[@]}"; do run "$index" "$index" "${args[@]}" & done
     ;;
   # Each worker starts its own Lean runtime. Do not size the pool from the host CPU count.
   fuzz) fuzz "${LEANCOMPARE_FUZZTIME:-30m}" 4 ;;
@@ -200,7 +211,15 @@ all=$events/all.jsonl
 for index in "${!binaries[@]}"; do
   [ -f "$events/$index.status" ] || continue
   package=${packages[$index]}
-  (cd "$TEST_TMPDIR" && GOTOOLCHAIN=local go tool test2json -t -p "$package" < "$events/$index.out") > "$events/$index.jsonl"
+  if [ "$mode" = seeded ]; then
+    (cd "$TEST_TMPDIR" && GOTOOLCHAIN=local go tool test2json -t -p "$package" < "$events/$index.out") > "$events/$index.jsonl"
+  fi
+  if [ ! -s "$events/$index.jsonl" ]; then
+    echo "FAIL: the Go converter wrote no events for $package" >&2
+    cat "$events/$index.out" >&2
+    failed=1
+    continue
+  fi
   echo "=== $package"
   "$leancores" output "$events/$index.jsonl"
   cat "$events/$index.jsonl" >> "$all"

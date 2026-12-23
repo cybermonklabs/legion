@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_case_cap", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_source_tree", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -628,6 +628,7 @@ go_test_part(
     data = [],
     deadline = 0,
     env = {},
+    fixture_binary = True,
     gotags = [
         "e2e",
         "testhooks",
@@ -651,6 +652,7 @@ _ISSUE_CREATE_DATA = [
     ":issue_create_inner",
     ":test_files",
     "//:bazel_pins",
+    "//bazel/go:wrapper.sh",
     "//packages/envoy/cmd/cipherd",
     "//packages/envoy/scripts:issue_create_producer",
     "//packages/envoy-client:dispatch_cli",
@@ -664,8 +666,13 @@ _ISSUE_CREATE_ENV = {
     "ISSUE_CREATE_BASE_BIN": "$(rlocationpath //packages/envoy/scripts:issue_create_producer)/envoy-dispatch",
     "ISSUE_CREATE_BROKER_BIN": "$(rlocationpath //packages/envoy/cmd/cipherd)",
     "ISSUE_CREATE_DISPATCH_BIN": "$(rlocationpath :dispatch_test_plain)",
-    "ISSUE_CREATE_DRIVER": "$(rlocationpath :issue_create_inner)",
 }
+
+# keep
+_ISSUE_RECEIVER_CAP = go_case_cap("issue_create_receiver_test", _ISSUE_CREATE_ENV, _ISSUE_CREATE_DATA, None)
+
+# keep
+_ISSUE_CLIENTS_CAP = go_case_cap("issue_create_clients_test", _ISSUE_CREATE_ENV, _ISSUE_CREATE_DATA, None)
 
 # keep
 with_tools_test(
@@ -673,13 +680,16 @@ with_tools_test(
     size = "large",
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
+        "--test",
         "TestIssueCreateReceiverLive",
+        "$(rlocationpath :issue_create_inner)",
         "-test.paniconexit0",
     ],
-    data = _ISSUE_CREATE_DATA + ["//scripts:e2e/issue-create-receiver.ts"],
+    data = _ISSUE_RECEIVER_CAP.data + ["//scripts:e2e/issue-create-receiver.ts"],
     deadline = 720,
-    env = _ISSUE_CREATE_ENV,
+    env = _ISSUE_RECEIVER_CAP.env,
     services = ["postgres"],
+    tags = ["go-case-cap"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "bun",
@@ -694,10 +704,12 @@ with_tools_test(
     size = "large",
     args = [
         "packages/envoy/cmd/dispatch/issue-create.sh",
+        "--test",
         "TestIssueCreateClientsLive",
+        "$(rlocationpath :issue_create_inner)",
         "-test.paniconexit0",
     ],
-    data = _ISSUE_CREATE_DATA + [
+    data = _ISSUE_CLIENTS_CAP.data + [
         "//packages/dispatch:package.json",
         "//packages/dispatch:web_dist",
         "//scripts:e2e/issue-create-clients.ts",
@@ -706,12 +718,15 @@ with_tools_test(
     ],
     deadline = 720,
     env = dict(
-        _ISSUE_CREATE_ENV,
+        _ISSUE_CLIENTS_CAP.env,
         ISSUE_CREATE_OLD_CLI = "$(rlocationpath @issue_create_cli//:bin/dispatch)",
         ISSUE_CREATE_WEB_DIST = "$(rlocationpath //packages/dispatch:web_dist)",
     ),
     services = ["postgres"],
-    tags = ["x86_64"],
+    tags = [
+        "go-case-cap",
+        "x86_64",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "bun",

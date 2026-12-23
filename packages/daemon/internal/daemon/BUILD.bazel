@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_library", "go_tagged_inner", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
@@ -392,6 +392,7 @@ go_test_part(
     # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
     deadline = 0,
     env = {},
+    fixture_binary = True,
     gotags = ["e2e"],
     services = [],
     tags = ["manual"],
@@ -621,6 +622,19 @@ go_tagged_inner(
 
 _STEP_MODELS_CHAIN_DEADLINE = 2400
 
+# keep
+_STEP_MODELS_CHAIN_CAP = go_case_cap(
+    "daemon_step_models_chain_test",
+    {
+        "GO_TEST_RUN_FROM_BAZEL": "1",
+        "LEGION_TEST_BUILD_BAZEL": "1",
+        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
+    },
+    ["//bazel/go:wrapper.sh"],
+    None,
+)
+
 # The inner and the legion and Dispatch binaries are built by Bazel. The test packs pi-envoy and
 # pi-legion, builds claude-envoy and runs the Dispatch CLI and comparator from its declared source
 # tree, with Bun's pinned install. Git and jj operate on scratch repositories, not the checkout.
@@ -636,12 +650,12 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 with_tools_test(
     name = "daemon_step_models_chain_test",
     args = [
+        "$(rootpath //bazel/go:wrapper.sh)",
         "$(rootpath :daemon_step_models_chain_test_inner)",
         "-test.run",
         anchored(STEP_MODELS_CHAIN),
-        "-test.v",
     ],
-    data = _PLUGIN_PACK_DATA + [
+    data = _STEP_MODELS_CHAIN_CAP.data + _PLUGIN_PACK_DATA + [
         ":daemon_step_models_chain_test_inner",
         ":test_files",
         "//:bazel_pins",
@@ -656,17 +670,15 @@ with_tools_test(
     deadline = _STEP_MODELS_CHAIN_DEADLINE,
     # Its live tests take testnats' pool, the target's nats_jetstream service, and its Postgres is
     # the target's postgres service, a server of its own (bazel/postgres/pg_server.sh).
-    env = {
-        "GO_TEST_RUN_FROM_BAZEL": "1",
-        "LEGION_TEST_BUILD_BAZEL": "1",
-        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
-        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
-    },
+    env = _STEP_MODELS_CHAIN_CAP.env,
     services = [
         "nats_jetstream",
         "postgres",
     ],
-    tags = ["x86_64"],
+    tags = [
+        "go-case-cap",
+        "x86_64",
+    ],
     test = "step-models-chain-run.sh",
     tools = [
         "bun",

@@ -75,6 +75,7 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
+load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
 
 # The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
@@ -106,6 +107,7 @@ def dispatch_build_test(
         deadline = None,
         data = [],
         declare = {},
+        case_caps = None,
         args = [],
         env_inherit = [],
         services = [],
@@ -132,6 +134,7 @@ def dispatch_build_test(
         inner's Go timeout is what is left of deadline.sh's budget, the deadline less 5 s, once
         the builds are prepared, which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
+      case_caps: the Go case cap fragment for this scenario, if any.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
@@ -178,16 +181,13 @@ def dispatch_build_test(
         runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--tool", "$(rlocationpath %s)" % _BUN, "--wrapper", "$(rootpath %s)" % _WRAPPER]
     runner_tools = [_WRAPPER, _BUN]
-    inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
     else:
-        # Verbose, so the check reads the test's own pass from the inner's output.
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
-        inner_args.append("-test.v=test2json")
-    runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
+    runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     inherited = list(env_inherit)
     if prepared:
@@ -204,14 +204,16 @@ def dispatch_build_test(
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
+    capped = go_case_cap(name, env, files, case_caps)
+    tags = list(tags) + ["go-case-cap"]
     if not services:
         deadline_test(
             name = name,
             src = _RUNNER,
             deadline = deadline,
             args = runner_args,
-            data = files,
-            env = env,
+            data = capped.data,
+            env = capped.env,
             env_inherit = job_url_inherit(inherited, test_tags(tags)),
             tags = test_tags(tags),
             **kwargs
@@ -224,8 +226,8 @@ def dispatch_build_test(
         name = name,
         runner = _RUNNER,
         args = runner_args,
-        data = files,
-        env = env,
+        data = capped.data,
+        env = capped.env,
         tags = tags,
         deadline = deadline,
         services = services,

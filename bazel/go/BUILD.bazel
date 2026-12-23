@@ -37,8 +37,7 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# The runner of the public test of a tagged, checked or sharded Go wrapper (defs.bzl), in every
-# package that writes one.
+# The runner of public Go tests (defs.bzl), including each separate public shard.
 exports_files(
     ["wrapper.sh"],
     visibility = ["//visibility:public"],
