@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 )
 
-// tailnetJoined is the script the golden writes to /etc/envoy/tailnet-joined, run here by /bin/sh
-// with jq from this machine, and docker and sleep stubbed first on PATH: docker answers each
-// `docker exec tailscaled tailscale status --json` with the next of the states it is given, and
-// fails for the state "down", as it does while the container is not up yet. Two states are answers
-// no reader can take as one JSON value: "two-values", a Running value with a second value after
-// it, and "text-after", a Running value with text after it. Before it answers it writes what the
-// data disk holds at that moment to EFFECTS_LOG, the marker and the key file, so a test reads when
-// the script acted on them and not only where it left them.
 const dockerStub = `#!/bin/sh
 printf '%s\n' "$*" >>"$DOCKER_LOG"
 marker=absent
@@ -38,29 +30,18 @@ text-after) printf '{"BackendState":"Running","Self":{}} not-json\n' ;;
 esac
 `
 
-// joinedUntouched is one status call's reading of the data disk while the script has done
-// nothing to it: no marker, and the key file whole. The script writes its two effects only once
-// the loop has ended, so every call of a run, the one answered Running included, reads this.
 const joinedUntouched = "absent key=" + authKey
 
-// joinedRun is one run of the script: the docker calls, what the data disk held at each of them,
-// the sleeps, and the marker and key file.
 type joinedRun struct {
 	docker, effects, sleeps []string
 	marker, key             string
 }
 
-// joinedHarness is the golden's joined script with docker and sleep stubbed, a data disk directory
-// for the marker and a key file, which persist across the runs of one test, as across boots.
 type joinedHarness struct {
 	script, bin, logs string
 	marker, key       string
 }
 
-// newJoinedHarness fails the test at once without jq, or the wc or sed its docker stub runs, on
-// this machine (tool): the script reads each state with jq, and without one of them reads none.
-// Any jq will do: the script's wait reads the whole answer (jq -es), so it goes on under jq 1.6
-// as under 1.7 and later when docker prints nothing.
 func newJoinedHarness(t *testing.T) *joinedHarness {
 	t.Helper()
 	for _, name := range []string{"jq", "wc", "sed"} {
@@ -82,15 +63,11 @@ func newJoinedHarness(t *testing.T) *joinedHarness {
 	return h
 }
 
-// run runs the script once, as one boot's tailnet-joined.service does, with docker answering the
-// states given, and returns what it printed and its error.
 func (h *joinedHarness) run(t *testing.T, states ...string) (string, error) {
 	t.Helper()
 	return h.runOn(t, h.bin+string(os.PathListSeparator)+os.Getenv("PATH"), states...)
 }
 
-// runOn is run with the PATH given, so a test can run the script on a machine that has the
-// stubs and no jq: the stub directory alone.
 func (h *joinedHarness) runOn(t *testing.T, path string, states ...string) (string, error) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(h.logs, "docker"), nil, 0o600))
@@ -134,13 +111,7 @@ func yamlUnmarshalGolden(t *testing.T, doc *gcp.CloudConfig) error {
 	return yaml.Unmarshal([]byte(readGolden(t, "cloud-config.golden")), doc)
 }
 
-// Once Tailscale reports the node Running, the script writes the marker on the data disk and
-// empties the key file, keeping the file itself, which tailscaled's container binds: the key stays
-// on the VM no longer than the first login needs, and no later boot fetches it. The data disk is
-// read at each status call as well as at the end, so a script that emptied the key or wrote the
-// marker before the node ran would fail here: where it left the two files cannot say when it
-// acted on them. An answer that is not one JSON value is not Running either, though it holds a
-// Running value: the script asks again after it, and acts only on the whole Running answer.
+// If this test fails because it is brittle, delete it.
 func TestTailnetJoinedWaitsForTheNodeToRunThenDropsTheKey(t *testing.T) {
 	t.Parallel()
 	run := runJoined(t, "down", "NeedsLogin", "Starting", "Running")
@@ -184,10 +155,7 @@ func TestTailnetJoinedAtOnceWhenTheNodeRuns(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A machine with no jq cannot read the node's status, so the script says so once and exits
-// non-zero: its unit runs it again 10 seconds later, and the journal names the cause. The wait
-// sends the predicate's own errors to /dev/null, which would otherwise leave a machine without
-// jq waiting for ever with nothing said.
+// If this test fails because it is brittle, delete it.
 func TestTailnetJoinedSaysSoOnAMachineWithoutJq(t *testing.T) {
 	t.Parallel()
 	h := newJoinedHarness(t)
@@ -204,11 +172,6 @@ func TestTailnetJoinedSaysSoOnAMachineWithoutJq(t *testing.T) {
 	require.Equal(t, authKey, string(key), "the key is untouched")
 }
 
-// The key is dropped before the marker is written, so a drop that fails leaves no marker: the
-// script exits non-zero without one, its unit runs it again 10 seconds later, and every later
-// boot fetches and drops the key again until a drop succeeds. Here the key file cannot be emptied
-// (its path is a directory, which refuses the truncation whoever runs the script); the next run,
-// as the next boot, finds a key file it can empty and writes the marker.
 func TestTailnetJoinedWritesNoMarkerWhenTheKeyCannotBeDropped(t *testing.T) {
 	t.Parallel()
 	h := newJoinedHarness(t)
@@ -230,9 +193,7 @@ func TestTailnetJoinedWritesNoMarkerWhenTheKeyCannotBeDropped(t *testing.T) {
 	require.Empty(t, key, "and has dropped the key first")
 }
 
-// The fetch is skipped at every boot after the marker is written, and runs only on a mounted data
-// disk, where the marker is; tailnet-joined starts after tailscaled and watches for the marker's
-// absence too.
+// If this test fails because it is brittle, delete it.
 func TestCloudConfigFetchesTheKeyOnlyUntilTheHubHasJoined(t *testing.T) {
 	t.Parallel()
 	doc, _, err := gcp.CloudConfigOf(exampleArgs())

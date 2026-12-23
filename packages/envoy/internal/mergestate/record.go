@@ -57,11 +57,10 @@ const (
 
 // PullRequest names one pull request.
 type PullRequest struct {
-	Owner  string `json:"owner"`
-	Repo   string `json:"repo"`
-	Number string `json:"number"`
-	// TopicOnly identifies a subscription name, never a canonical repository name.
-	TopicOnly bool `json:"topic_only,omitempty"`
+	Owner     string `json:"owner"`
+	Repo      string `json:"repo"`
+	Number    string `json:"number"`
+	TopicOnly bool   `json:"topic_only,omitempty"`
 }
 
 // FirstRead is a first CONFLICTING read of a head against a base, waiting for its second.
@@ -73,11 +72,10 @@ type FirstRead struct {
 
 // Event is a confirmed conflict decided for publication.
 type Event struct {
-	Head        string `json:"head"`
-	Base        string `json:"base"`
-	ConfirmedAt int64  `json:"confirmed_at"`
-	// Identity keeps a queued copy's original stream identity across a configured repository move.
-	Identity *PullRequest `json:"identity,omitempty"`
+	Head        string       `json:"head"`
+	Base        string       `json:"base"`
+	ConfirmedAt int64        `json:"confirmed_at"`
+	Identity    *PullRequest `json:"identity,omitempty"`
 }
 
 // Claim is a reader's hold on a record while it reads GitHub: Seq is the record's OwedSeq when the
@@ -97,57 +95,39 @@ type Delivery struct {
 // Record is one pull request's merge state. Times are Unix milliseconds.
 type Record struct {
 	PullRequest
-	// Base is the pull request's base branch, from its deliveries and each read; empty until either.
-	Base string `json:"base,omitempty"`
-	// Owed says a trigger owes a read; OwedSeq counts the triggers, so an answer read before the
-	// last of them leaves the read owed.
-	Owed    bool   `json:"owed,omitempty"`
-	OwedSeq uint64 `json:"owed_seq,omitempty"`
-	// Resolved marks a topic whose reads were durably owed for its observed sessions.
-	Resolved bool `json:"resolved,omitempty"`
-	// NextReadAt holds the next read back after an `unknown` answer or a failed read; Unknown counts
-	// the `unknown` answers in a row.
-	NextReadAt int64      `json:"next_read_at,omitempty"`
-	Unknown    int        `json:"unknown,omitempty"`
-	First      *FirstRead `json:"first,omitempty"`
-	Told       []string   `json:"told,omitempty"`
-	Pending    *Event     `json:"pending,omitempty"`
-	// Standing is the last decided event while no read has found its head clean, closed or
-	// replaced, and Reached the sessions its event was published or copied to: a session that
-	// subscribes later gets a copy (Listener.copyOne).
-	Standing *Event   `json:"standing,omitempty"`
-	Reached  []string `json:"reached,omitempty"`
-	// Delivered retains every sent (head, session), including across closes and reopens.
-	Delivered map[string][]string `json:"delivered,omitempty"`
-	Observed  []string            `json:"observed,omitempty"`
-	Queued    []Delivery          `json:"queued,omitempty"`
-	// MovedTo freezes the former record before its history and queue are copied. MoveCommitted
-	// is set only after the destination owns them, so a restart can finish either write boundary.
-	MovedTo       *PullRequest `json:"moved_to,omitempty"`
-	MoveCommitted bool         `json:"move_committed,omitempty"`
-	// InterestUntil is renewed by subscriber scans. Readers stop retrying after interest lapses.
-	InterestUntil int64  `json:"interest_until,omitempty"`
-	Claim         *Claim `json:"claim,omitempty"`
-	// Closed says a read found the pull request closed or merged: nothing reads it until a
-	// reopened delivery owes a read again.
-	Closed   bool  `json:"closed,omitempty"`
-	ClosedAt int64 `json:"closed_at,omitempty"`
-	Merged   bool  `json:"merged,omitempty"`
+	Base          string              `json:"base,omitempty"`
+	Owed          bool                `json:"owed,omitempty"`
+	OwedSeq       uint64              `json:"owed_seq,omitempty"`
+	Resolved      bool                `json:"resolved,omitempty"`
+	NextReadAt    int64               `json:"next_read_at,omitempty"`
+	Unknown       int                 `json:"unknown,omitempty"`
+	First         *FirstRead          `json:"first,omitempty"`
+	Told          []string            `json:"told,omitempty"`
+	Pending       *Event              `json:"pending,omitempty"`
+	Standing      *Event              `json:"standing,omitempty"`
+	Reached       []string            `json:"reached,omitempty"`
+	Delivered     map[string][]string `json:"delivered,omitempty"`
+	Observed      []string            `json:"observed,omitempty"`
+	Queued        []Delivery          `json:"queued,omitempty"`
+	MovedTo       *PullRequest        `json:"moved_to,omitempty"`
+	MoveCommitted bool                `json:"move_committed,omitempty"`
+	InterestUntil int64               `json:"interest_until,omitempty"`
+	Claim         *Claim              `json:"claim,omitempty"`
+	Closed        bool                `json:"closed,omitempty"`
+	ClosedAt      int64               `json:"closed_at,omitempty"`
+	Merged        bool                `json:"merged,omitempty"`
 }
 
 // Answer is GitHub's answer for one pull request.
 type Answer struct {
 	PullRequest
-	// State is GitHub's OPEN, CLOSED or MERGED.
 	State     string `json:"state"`
 	Head      string `json:"head"`
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
-	// Seq is the record's OwedSeq when the read began (Claim.Seq).
-	Seq uint64 `json:"seq"`
+	Seq       uint64 `json:"seq"`
 }
 
-// keyCleaner writes one segment of a key: a dot, which splits a key, becomes `=`, as cistore's.
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")
 
 // KeyPrefix begins a canonical record's key: merge.<owner>.<repo>.pr<n>.state,
@@ -221,7 +201,6 @@ func (r *Record) Fail(now time.Time) {
 	r.NextReadAt = ms(now) + LadderWait.Milliseconds()
 }
 
-// told reports whether an event was decided for head.
 func (r Record) told(head string) bool { return slices.Contains(r.Told, head) }
 
 // Apply writes GitHub's answer a, read under the claim it ends, to the record at now, and reports
@@ -235,7 +214,6 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.Seq != r.OwedSeq {
 		return false
 	}
-	// The standing conflict ends with a read that finds its head clean, closed or replaced.
 	if r.Standing != nil && (a.State != "OPEN" || a.Mergeable == Mergeable || a.Head != r.Standing.Head) {
 		r.Standing = nil
 	}
@@ -302,8 +280,6 @@ func (r *Record) Published(head string, sessions []string) bool {
 	if r.Pending == nil || r.Pending.Head != head {
 		return false
 	}
-	// The standing event, when a read has not ended it, is of this head: a newer decision would
-	// have replaced the pending event too.
 	r.Pending = nil
 	for _, session := range sessions {
 		r.recordDelivery(head, session)

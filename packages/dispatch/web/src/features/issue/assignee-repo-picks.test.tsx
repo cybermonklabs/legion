@@ -25,18 +25,11 @@ import { writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
 import { RepoControl } from "./RepoControl";
 
-// The rows of dispatch://INFRA-299 that `issue-field-writes.test.tsx` runs for the priority, run
-// here for the assignee and the repository through their own pickers: each pick joins the page's
-// write store on its issue's line (`issue:<KEY>`) as it is made, and picks nobody has sent are
-// one request, the newest.
-
-/** CORE-1 on its project's default repository, which it names none of its own for. */
 const issue: Issue = { ...pickedIssue, resolved_repo: "acme/widgets" };
 const details: IssueDetails = { ...issueDetails, ...issue };
 
 const detailKey = issueQuery(issue.key).queryKey;
 
-/** CORE, whose default repository, acme/widgets, is the one repository the list suggests. */
 const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
@@ -49,11 +42,6 @@ const projects: Project[] = [
   },
 ];
 
-/**
- * Dispatch's side of CORE-1's saves and reads: the first save is held until the row lets it go
- * (`release`), each save stores its change, and the issue's read answers what Dispatch stores
- * then. A repository the issue stops naming leaves it on the project's default.
- */
 function dispatch() {
   const held = Promise.withResolvers<void>();
   let stored = issue;
@@ -75,7 +63,6 @@ function dispatch() {
   };
 }
 
-/** Each picker as the issue page renders it: with the field it reads from the issue. */
 function Picker({
   field,
   read,
@@ -101,17 +88,12 @@ function Picker({
   );
 }
 
-/** Renders the picker of `field` on CORE-1, with the people who have signed in and the project
- *  list read once the reader reaches for it. Each picker is the shared list's single pick
- *  (`MultiSelect`): the assignee's lists the people, and the repository's suggests the project's
- *  default repository after Inherit and takes any other as typed text (`pickRepo`). */
 async function renderPicker(field: "assignee" | "repo") {
   const listUsers = spyOn(api, "listUsers").mockResolvedValue(
     ["alice", "bob", "carol", "dave"].map((login) => ({ login }))
   );
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const server = dispatch();
-  // The page's query client, signed in, holding CORE-1 as Dispatch last answered it.
   const client = signedInHolding([detailKey, details]);
   const view = render(
     <QueryClientProvider client={client}>
@@ -121,9 +103,6 @@ async function renderPicker(field: "assignee" | "repo") {
   const name = field === "assignee" ? "Assignee of CORE-1" : "Repository of CORE-1";
   const trigger = () => screen.getByRole("button", { name: pickNamed(name) });
   const user = userEvent.setup();
-  // What the control offers is read once the reader reaches for it, and its list, opened, holds
-  // it: the people, Unassigned first, or the suggestion after Inherit, the project's default
-  // repository.
   await user.hover(trigger());
   await user.click(trigger());
   if (field === "assignee") {
@@ -134,9 +113,7 @@ async function renderPicker(field: "assignee" | "repo") {
   return {
     ...server,
     client,
-    /** What the picker shows: the words its trigger's name reads after its label. */
     control: () => shownBy(trigger()),
-    // A pick is the value's row in the picker's list, which the reach above left open.
     pick:
       field === "assignee"
         ? (value: string) => pickIn(user, trigger, value)
@@ -150,7 +127,6 @@ async function renderPicker(field: "assignee" | "repo") {
   };
 }
 
-/** Each write of CORE-1's line in the store: its label, its line and where it stands. */
 function line(client: DispatchQueryClient) {
   return writesOf(client)
     .rows()
@@ -162,7 +138,6 @@ test("each assignee pick in the issue's picker joins the issue's line in the wri
   try {
     await pick("bob");
     await pick("carol");
-    // The second pick is the store's from its press, behind the first on `issue:CORE-1`.
     expect(line(client)).toEqual([
       ["CORE-1 assigned to bob", "issue:CORE-1", "sending"],
       ["CORE-1 assigned to carol", "issue:CORE-1", "queued"],
@@ -194,8 +169,6 @@ test("three assignee picks made while the first is out send two requests, the fi
     await pick("bob");
     await pick("carol");
     await pick("dave");
-    // The pick of carol, which nobody sent, is taken out by the pick of dave and puts nothing
-    // back.
     expect(line(client)).toEqual([
       ["CORE-1 assigned to bob", "issue:CORE-1", "sending"],
       ["CORE-1 assigned to dave", "issue:CORE-1", "queued"],
