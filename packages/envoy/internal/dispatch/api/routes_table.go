@@ -156,6 +156,9 @@ type routeDecl struct {
 	// (refuseLimitedToken), so a route added later stays closed to it until its declaration admits
 	ResultsScope bool
 
+	// DeploysScope admits a deploy token to a deploy record or to its own identity read.
+	DeploysScope bool
+
 	// (refuseLimitedToken). Lookup is included with the credential decisions it prepares.
 	CreatesCredential bool
 

@@ -40,6 +40,12 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
 	}
 	key := workflowKey{repository, workflow, ref}
+	if entry, reserved := p.deploys[resultKey{repository, workflow}]; reserved {
+		if entry.Ref != ref {
+			return exchange.Claims{}, fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
+		}
+		return deployRun(token, key, entry, jobRef, session, projects)
+	}
 	entry, listed := p.workflows[key]
 	if !listed {
 		return p.resultRun(token, repository, workflow, workflowRef, jobRef, ref, session, projects)
@@ -58,6 +64,33 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	return claims, nil
 }
 
+// deployRun checks the remaining identity claims before resolving the caller's fixed grant.
+func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef, session string, projects []string) (exchange.Claims, error) {
+	id, err := exchange.ClaimString(token, "repository_id")
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	// A match is already canonical because checkDeployEntry validated the configured ID.
+	if id != entry.RepositoryID {
+		if !repositoryIDPattern.MatchString(id) {
+			return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id claim is not a canonical positive decimal string", exchange.ErrClaimMissing)
+		}
+		return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id does not match the deploy entry", exchange.ErrNoEntry)
+	}
+	if recorder, ok := oauthwire.WorkflowPath(jobRef, key.repository, key.ref); !ok || recorder != entry.Recorder {
+		return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s requires job_workflow_ref %s",
+			exchange.ErrNoEntry, key.address(), key.repository+"/"+entry.Recorder+"@"+key.ref)
+	}
+	name, err := exchange.ResolveSession(entry.Session, session, key.repository+"/"+key.workflow)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	caller := key.address()
+	if _, err := exchange.EntryProjects(caller, "", projects); err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{Session: name, Service: caller, Scope: exchange.ProjectScopeDeploys, Principal: key.principal()}, nil
+}
 func (p *Provider) resultRun(token map[string]any, repository, workflow, workflowRef, jobRef, ref, session string, projects []string) (exchange.Claims, error) {
 	entries, listed := p.results[jobRef]
 	if !listed {

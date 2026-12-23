@@ -150,6 +150,18 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     WORKFLOW_REF,
     REPOSITORY
   ),
+  // `github.deployRun` checks the signed repository ID and called workflow.
+  policy(
+    "claimMissing",
+    "the subject token's repository_id claim is not a canonical positive decimal string"
+  ),
+  policy("noEntry", "the subject token's repository_id does not match the deploy entry"),
+  policy(
+    "noEntry",
+    "the deploy entry of %s requires job_workflow_ref %s",
+    WORKFLOW_REF,
+    WORKFLOW_REF
+  ),
   policy(
     "twoEntries",
     "the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of",
@@ -330,6 +342,10 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   "The 'as_of' parameter names a time later than this trade, and a cut is a time that has passed\\.",
   "The scope 'read' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope\\.",
   "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for 'read'\\.",
+  // A result entry's and a deploy entry's read trade, refused since each entry's token holds its
+  // one scope and no trade narrows it (`oauth/exchange.go`, `writeProjectScope`).
+  "A result entry's run is granted the scope results alone, and its trade may not ask for the scope read\\.",
+  "A deploy entry's run is granted the scope deploys alone, and its trade may not ask for the scope read\\.",
   "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true\\. Trade for read without the parameter\\.",
   `${PERSON_SLOT}'s sign-in on this machine holds no launcher credential yet, and a read trade makes none\\. Sign in with \`agent-secrets login\` first\\.`,
   `${PERSON_SLOT}'s sign-in on this machine holds a launcher credential that has lapsed, and a read trade renews none\\. One ordinary trade of the sign-in renews it, as \`agent-secrets\` makes; then trade for read again\\.`,
@@ -351,6 +367,7 @@ const LIBRARY_DESCRIPTIONS: readonly string[] = [
   "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.",
   "The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
   "The authorization server encountered an unexpected condition that prevented it from fulfilling the request.",
+  "The requested scope is invalid, unknown, or malformed.",
 ];
 const REFUSAL_CODE_PREFIX = /^[A-Z][A-Z_]{1,63}: /;
 const CODE_PREFIXES = [POD_SESSION_NOT_REGISTERED, SESSION_NAME_NOT_THIS_REGISTRARS].map(
