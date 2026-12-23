@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/target_test.go
-//
-// The exec form's --target: the GitHub target that narrows the run's one profile, which the
-// client checks and signs into the request object as its one detail's locations
-// (record.TargetLocations). Every refusal of a target exits 2 before the broker is asked anything,
-// and a release that does not answer that target as its locations exits 2 and runs nothing.
 package main
 
 import (

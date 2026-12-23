@@ -229,9 +229,6 @@ func TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds(t *testing.T) {
 	}
 }
 
-// A refusal says only what its caller can act on. A human's claim had no liveness to check and
-// has no session to message, so it names the person; and only POST /claim takes {force: true},
-// so a release refusal never points at a force that route does not have.
 func TestClaimRefusalNamesTheHolderAndOnlyWhatTheRouteOffers(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -324,8 +321,6 @@ func TestClaimRecordsTheRequestsOwnActor(t *testing.T) {
 	}
 }
 
-// The claim and the status are separate records: one names the session implementing the issue,
-// the other is how humans track where work has got to.
 func TestClaimAndStatusMoveIndependently(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -389,9 +384,6 @@ func labelledIssueKey(t *testing.T, handler http.Handler, project, title string,
 	}](t, issue).Key
 }
 
-// TestClaimAnswersWhoOwnsTheIssuesStatus covers the answer a session acts on: on an issue Legion
-// runs only its daemon writes the status, so both routes have to say so — on the issue's own
-// label whatever case it was typed in, and on a child that carries no label of its own.
 func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -456,14 +448,6 @@ func TestClaimAnswersWhoOwnsTheIssuesStatus(t *testing.T) {
 	}
 }
 
-// TestClaimSurvivesAFailingLegionLabelWalk: the walk that answers who owns the status runs inside
-// the claim's own transaction, so its failure once rolled back a claim that had otherwise
-// succeeded. A claim is what stops two sessions working one issue; the advisory answer is not.
-// The failure is forced by standing a statement Postgres refuses in for the walk, on this test's
-// own server (testServerOptions' claimWalkStatement), so the test runs beside the others. The
-// walk's bound is past any run, so what omits the field is the refusal and never the bound. The
-// package's other seam, server.adviceQueryHook, is not used instead because it fires from
-// computeWriteAdvice (write_advice.go) and never reaches claimWrite.
 func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -495,23 +479,6 @@ func TestClaimSurvivesAFailingLegionLabelWalk(t *testing.T) {
 	}
 }
 
-// TestClaimSurvivesAHangingLegionLabelWalk: the walk used to run unbounded, on the request's own
-// context, between the claim's event and its COMMIT. A walk that hung there held the issue's row
-// lock for as long as it hung, and a cancellation landing in that window - a client hang-up, a
-// write deadline - stopped the savepoint's rollback, failed the COMMIT and discarded a claim that
-// had otherwise succeeded. Two changes close both: the walk now runs before any of the claim's
-// writes, so nothing at all sits between appendEvent and COMMIT, and it runs detached from the
-// request (context.WithoutCancel) inside a savepoint bounded at 500 ms (claimWalkTimeout), as the
-// advice path bounds the same predicate (issue_claim.go, write_advice.go).
-//
-// The statement below stands in for a walk that hangs, as the test above stands in for one
-// Postgres refuses, on this test's own server (testServerOptions' claimWalkStatement), so the test
-// runs beside the others. That server bounds the walk at 10 ms (claimWalkBound) rather than
-// production's 500 ms, and the stand-in sleeps five seconds, far past it: it never finishes
-// inside the bound, however fast or loaded the machine, so what ends it is the bound, and no
-// verdict here rests on the short value. Nothing in this test races a Go timer against the
-// database, and nothing asserts on elapsed time. The release below runs the same stand-in, so its
-// walk too is ended by the bound and costs it the field alone.
 func TestClaimSurvivesAHangingLegionLabelWalk(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -707,10 +674,6 @@ func claimEventAncestors(t *testing.T, event claimEventRow) []string {
 	return ancestors
 }
 
-// A claim and a release name the issue's ancestors, parent first up to the root, as issue.created,
-// issue.updated and issue.closed do (newIssueEventPayload), so a reader that draws the tree above
-// the issue knows which of its maps the claim moved. The release a close makes carries them too,
-// and a root's claim and release carry [].
 func TestClaimAndReleaseEventsNameTheIssuesAncestors(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -814,9 +777,6 @@ func TestClaimIsOnEveryIssueRead(t *testing.T) {
 	}
 }
 
-// The liveness lookup runs before the row lock, so a holder can change in between. The write
-// must notice under the lock and redo the cycle rather than apply a verdict about a session
-// that no longer holds the issue.
 func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -877,9 +837,6 @@ func TestClaimRedoesTheCycleWhenTheHolderChangesBeforeTheLock(t *testing.T) {
 	}
 }
 
-// The liveness snapshot speaks only for the holder it was taken about. If the claim moves to
-// another live session in between, the locked decision must not read that session's absence
-// from the stale list as "ended" and take a live agent's work without force.
 func TestClaimNeverTakesALiveHoldersClaimFoundAfterTheSnapshot(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -942,13 +899,6 @@ func currentHolder(t *testing.T, handler http.Handler, key string) string {
 	return issue.Claim.Actor.ID
 }
 
-// resolutionAttempts is spent where a caller can see it: a holder that changes before each of
-// the two locks ends the request with CLAIM_CONTENDED naming the holder of the moment. One
-// attempt would answer after the first change (naming a session that has since lost the
-// issue), three would judge a third time and refuse for the live holder instead — so this
-// pins the bound itself, through the route, with the holder moved by writes that take no
-// lookup of their own (a human release and a claim of a free issue are both decided without
-// one).
 func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 	t.Parallel()
 	changes := []string{"session-two", "session-three"}
@@ -1016,11 +966,6 @@ func TestContendedClaimEndsTheCycleAtTheBound(t *testing.T) {
 	}
 }
 
-// The pre-lock read takes a liveness snapshot only when the taking rule needs one, so a
-// session releasing its own claim, and a claim on an issue nobody holds, are judged against
-// nobody. If the holder changes under the row lock, that judgement cannot speak for the
-// session the row now shows: the write must redo its cycle rather than read the snapshot it
-// never took as "nobody is live" and take a running session's claim.
 func TestClaimJudgedAgainstNobodyNeverTakesALiveHoldersClaim(t *testing.T) {
 	t.Parallel()
 	t.Run("a stale self-release", func(t *testing.T) {
@@ -1091,10 +1036,6 @@ func whileTheRowIsHeld(
 	return testwait.Receive(t, "the request's answer once the issue's owner lock was free", answered)
 }
 
-// A claim and a release begin their transaction before they take the issue's row, so a write that
-// holds the row while they wait and stamps updated_at at its own statement - a PATCH does - stamps
-// a time after their start. Neither moves updated_at back below that stamp, and each answers the
-// value the row holds, which a read after it returns too.
 func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
@@ -1167,13 +1108,6 @@ func TestAClaimWriteThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	}
 }
 
-// The statement's moment is a floor, not the value: a row whose updated_at is already past this
-// statement's clock keeps it through a PATCH, a claim and a release, as it does through an event
-// (TestEventDoesNotMoveIssueUpdatedAtBackward). The clock each of those writes stamps with is the
-// database's (now() or clock_timestamp()), so the row's updated_at is set past the database's own
-// moment (databaseNow), by more than any run (pastTheRun): no write's clock reaches it however
-// long a loaded machine takes over the three, and no drift between this process's clock and the
-// database's decides the case.
 func TestAnIssueWriteKeepsAnUpdatedAtAheadOfItsClock(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}

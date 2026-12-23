@@ -143,11 +143,6 @@ func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ in
 	})
 }
 
-// A member's linger ends its step (the settle of the fact that lingers its tree), and the hand-over
-// at the close of that linger re-admits it, which raises its generation: the settle of that fact
-// finds the run ended already, by the mark the store keeps, and writes no second end, and the
-// promotion of the new root starts its new generation's step. The seed opened the member's run, as
-// its entry into testing did (recordtest.SeedAt), and wrote no start record of it.
 func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -157,9 +152,6 @@ func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 	assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
 }
 
-// A member awaiting its merge keeps its merge step open through the linger (the workflow's
-// beginLinger), and the linger closes with no merge: the member is handed over, and its readmit
-// ends that merge step stopped, once, before the promotion starts the new generation's merger.
 func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -169,10 +161,6 @@ func TestALingeringMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
 	assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
 }
 
-// The linger leaves a member's merge step open, and only one of three writes ends it before any
-// new start of it: the promotion of the tree admitted again, which starts the member's merger
-// again; the merge, landing between the root's readmit and that promotion; or the hand-over at the
-// linger's close, where readmit ends it and the promotion of the new root ends nothing more.
 func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the promotion", func(t *testing.T) {
@@ -244,19 +232,6 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 	}
 }
 
-// A tree admitted again starts each member's step again: the linger ended each member's run
-// stopped, the run its seed opened (recordtest.SeedAt), and the promotion starts a new run of the
-// same place, another record. A member whose phase worker the promotion starts gets it from that
-// start (workflow.Engine.StartPromotedWorker); a member in accepting, whose role is an architect,
-// and one held from testing, whose hold starts no worker, get it from the promotion's own start
-// (workflow.Engine.StartStepRecord).
-//
-// The member in accepting is the work of its own architect, the owner of its acceptance
-// (record.OwnerClaim), which held its role when the run began and which the tree's close then
-// suspended. The promotion queues a start of it in the transaction that starts the new run, so
-// each write of its record names that architect. An operator's suspension, which no start wakes
-// before the operator's resume, changes nothing of that: the new run names the member's own
-// architect too, never the tree's.
 func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	t.Parallel()
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
@@ -299,10 +274,6 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	}
 }
 
-// A run's re-admission ends that run when nothing ended it before: a child left mid-run in testing
-// by a root that closed before hand-overs existed, so no linger of this release ended its step,
-// handed to Legion by a person. Its readmit ends the old generation's run stopped, the run its seed
-// opened, before the promotion starts the tester of the new generation.
 func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

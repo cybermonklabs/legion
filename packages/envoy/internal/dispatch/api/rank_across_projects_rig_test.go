@@ -65,9 +65,6 @@ func (r *crossRankTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	return ctx
 }
 
-// TraceBatchStart, TraceBatchQuery and TraceBatchEnd record each statement of a batch a marked
-// request sends, as TraceQueryStart records a lone statement: the owner locks go as a batch
-// (store.LockOwnersAndRead). A batched statement is never held.
 func (r *crossRankTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
 	return ctx
 }

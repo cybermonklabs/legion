@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/api/minted_installations_test.go
-// A profile served from a github-installations secret, over HTTP: installation tokens a minter
-// outside the broker minted ahead of any request, which the broker hands over and never mints.
 package api_test
 
 import (

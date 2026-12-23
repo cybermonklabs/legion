@@ -17,8 +17,6 @@ const rolePromptFilesKey = "role_prompt_files"
 var rolePromptFileRoles = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 var rolePromptFileRoleList = runtime.JoinRoles(rolePromptFileRoles)
 
-// RolePromptFile is a built-in step role's prompt path, resolved against legion.yaml.
-// The path's shape as written decides whether a diagnostic may print it.
 type RolePromptFile struct {
 	path     string
 	unshaped bool
@@ -26,7 +24,6 @@ type RolePromptFile struct {
 
 func rolePromptFileField(role claim.Role) string { return rolePromptFilesKey + "." + string(role) }
 
-// PathShown returns the path for settings and logs, or the setting's key when it cannot be quoted.
 func (f RolePromptFile) PathShown(role claim.Role) string {
 	if f.unshaped {
 		return rolePromptFileField(role)
@@ -34,7 +31,6 @@ func (f RolePromptFile) PathShown(role claim.Role) string {
 	return f.path
 }
 
-// Read reads the source at load, at boot, and before launches refresh the daemon's copy.
 func (f RolePromptFile) Read(role claim.Role) ([]byte, error) {
 	words, err := readPromptFile(rolePromptFileField(role), f.path, f.unshaped, readRegularPromptFile)
 	if err != nil {

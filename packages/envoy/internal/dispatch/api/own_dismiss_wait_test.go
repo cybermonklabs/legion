@@ -86,10 +86,6 @@ func TestAnOwnWriteLeavesAReplyThatCommittedWhileItWaitedUnread(t *testing.T) {
 	})
 }
 
-// A decline is dated by the database's clock, as an answer is: its transaction's now(), which
-// the dismissal it writes for the person and the read mark it moves take too. The decline waits
-// here for the issue's owner lock after its transaction began, so a time this process read once
-// the decline held the lock would be later than the database's clock read while it waited.
 func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})

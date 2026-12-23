@@ -1,9 +1,3 @@
-// results_ci_each_head_test.go holds GET /api/v1/issues/{key}/results to R8: for a check CI
-// proves, Dispatch derives one result at the head of each open pull request of the issue, from the
-// newest check run of the named job at that head, read in the repository of that pull request's own
-// row. A read whose bound ends before it does makes that head alone not known. The test reads the
-// route's answer as JSON into the types of this file, so it builds at a commit before the rule and
-// fails there on its own assertion.
 package api
 
 import (
@@ -30,14 +24,6 @@ const (
 	ciEachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
 
-// TestCIReadBoundHasDeadline holds ciReadBound to ciReadDeadline on the server's clock
-// (s.clock()), with no allowance: on a fake that stands still, the one deadline the bound
-// arms is ciReadDeadline after the fake's moment, exactly; the bound is still open a nanosecond
-// before that deadline, and ends with context.DeadlineExceeded once the fake reaches it. The fake's
-// deadline context keeps its deadline to itself (its Deadline reports the parent's, so no library
-// compares it with the wall clock), so the test reads the deadline the bound armed on the fake. A
-// bound of another length, one on the wall clock, which arms nothing on the fake, and one with no
-// deadline each fail it.
 // If this test fails because it is brittle, delete it.
 func TestCIReadBoundHasDeadline(t *testing.T) {
 	t.Parallel()
@@ -174,12 +160,7 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 	}
 }
 
-// TestACheckCIProvesDerivesAResultAtEachOpenHead: R8. Dispatch reads the named job's newest check
-// run at each open head, each in its own pull request's repository, and a read whose bound ends
-// before it does makes that head alone not known.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it writes the package variable githubapp.RequestTimeout, which every results read of the test binary reads.

@@ -23,19 +23,6 @@ func waitsForIssueOwnerLock(t *testing.T, database *store.Store, issue string, p
 	return waiting
 }
 
-// Two role-holder writes of one issue overlap, and the one that waited for the issue's owner lock
-// records its pair after the one that held it, in both tables. The second write's transaction
-// begins first, so its now() is the earlier, and it queues for the owner lock, which the test
-// holds at session level on a backend of its own: pg_locks shows it waiting. The first write then
-// begins on that backend and takes the owner lock at once, with the second still queued, since
-// Postgres grants an advisory lock to a session that already holds it whoever waits for it; it
-// records its pair and commits, and the second write still waits. The test then lets go of the
-// lock, and the second write takes it and stores the first pair and its own. A write records a
-// pair new to the issue at the clock it reads under the lock (clock_timestamp(),
-// putIssueRoleHoldersFrom), so the second pair is the later in issue_role_holders and in
-// issue_role_session_holders alike, and the fold's newest holder (foldWins) is the one that came
-// last. Control: read now() there in place of clock_timestamp(), and the second pair, recorded at
-// its transaction's start, is the earlier in both tables.
 func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

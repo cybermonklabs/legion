@@ -73,11 +73,6 @@ func issueKeyServed(t *testing.T, body []byte, name string) map[string]json.RawM
 	return served
 }
 
-// The state route serves each issue of `admission.waiting` its own place in that line and the
-// line's length: the places run 1 to the length in the order the list is published in, and no two
-// issues stand at the same one. The member a link blocks stands in the line like the answered
-// root and the queued root, and what holds it is `admission.blocked` beside this. An issue
-// holding a slot and an issue the line does not name are served no `waitingLine` key at all.
 func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 	t.Parallel()
 	state := waitingLineState()

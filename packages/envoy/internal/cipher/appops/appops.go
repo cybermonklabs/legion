@@ -1,10 +1,3 @@
-// Package appops is the broker's typed GitHub App operations, POST /v1/github/app-operations: the
-// seven operations a caller may name (wire.AppOperationRequest), each one fixed request to GitHub's
-// API made as the App its caller's binding names (BROKER_GITHUB_APP_OPERATIONS), with a JSON Web
-// Token the broker signs and keeps (secrets.GitHubApp.AppOperation). The caller is answered
-// GitHub's status, the headers it pages and waits by, and the body, and no token, key or other
-// header reaches it. Which caller may name which operation is the API package's table of caller
-// names, beside the power the route needs.
 package appops
 
 import (

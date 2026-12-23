@@ -72,15 +72,6 @@ func countRows(t *testing.T, database *store.Store, statement string, args ...an
 	return count
 }
 
-// A4. The fill, run the way a boot runs it. 20261101182447's table and 20261101182454's trigger
-// are undone, and the documents are then written as a build without this change writes them,
-// with no table to fill. 20261101182447 and 20261101182454 are applied, one more version is
-// written in the window between 20261101182454 and the fill, which the trigger catches, and the
-// fill writes the rest. The weighted keyword statement, which reads document_search for a
-// document's words, then answers what the release before this change answers over the same rows,
-// which is what says the filled table holds each document's latest version and no older one. It is
-// the statement a search at a cut and the related-item check build on (searchQueryBody over
-// searchKeywordLegsSQL); a search of the present reads search_items instead.
 // If this test fails because it is brittle, delete it.
 func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
@@ -137,11 +128,6 @@ func TestTheBackfillLeavesSearchAnsweringWhatMainsStatementDoes(t *testing.T) {
 	}
 }
 
-// A pass over more documents than one batch holds leaves every document in the table, at its
-// latest version. The documents are seeded as rows rather than written through the API, because
-// what this case is about is the count: store.DocumentSearchFillBatch of them plus two, so the
-// keyset takes a full batch, a partial one, and then the empty batch that says the pass is
-// finished.
 func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -197,11 +183,6 @@ func TestTheFillCoversEveryDocumentOverMoreThanOneBatch(t *testing.T) {
 	}
 }
 
-// The write guard under batching. A version that commits while the pass runs is in the table
-// through 20261101182454's trigger, at a number above the one the running batch read, and the
-// batch must leave it there. The version write is held open until the batch's insert has queued
-// behind its uncommitted row, which is the order of that race: the batch read artifact_versions
-// before the write committed, so the row it carries is the older version.
 func TestAVersionCommittedWhileTheFillRunsIsNotReplacedByTheOlderOneItRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -261,8 +242,6 @@ func awaitFillQueued(t *testing.T, database *store.Store) {
 	})
 }
 
-// The cheap boot: once the pass is finished, a second run writes nothing and leaves the table as
-// it was.
 func TestAFillAfterThePassIsFinishedReadsOneRowAndWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

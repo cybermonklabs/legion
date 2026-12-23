@@ -1,29 +1,3 @@
-// packages/envoy/cmd/cipher/source.go
-//
-// Where an answer came from. A machine can hold more than one secrets CLI, each answering the
-// same NAME from a store of its own, and a reader who takes one CLI's answer for another's acts
-// on a value that was never there: on 2026-10-26 one name held one GitHub App's key in a local
-// file and another App's key in this broker's store, and the agents that read the local one
-// reported on the broker's. So every line this CLI prints about a secret names its own source,
-// and so does every refusal, whether or not the command reached the broker at all.
-//
-// agent-secrets answers from the secrets broker AGENT_SECRETS_URL names and from nothing else:
-// it reads no local secrets file. A source is therefore that broker, named by the variable that
-// chose it, plus the kind of store the broker keeps the secrets in (GET /v1/settings: AWS Secrets
-// Manager or GCP Secret Manager) wherever the CLI has read it. The settings read is best effort
-// and bounded (describe): a broker that cannot be asked leaves a source naming the broker alone,
-// which already tells one CLI's store from another's, rather than failing a command or guessing
-// a store.
-//
-// A source as a session's forms print it (String) names no host, account, region or project:
-// those lines land in an agent's command output and from there in whatever it quotes, a public
-// pull request among them. Only the secret forms, which read and write one account's or project's
-// store themselves, name it (storeName), and their --json carries it.
-//
-// No source names a secret's version: the broker releases a grant's values as names and values
-// alone (POST /v1/grants/{id}/values), and a session holds no sign-in of its own to the store to
-// read one with. `agent-secrets secret show` names each version, from the store itself under the
-// cloud credential its environment gives it.
 package main
 
 import (

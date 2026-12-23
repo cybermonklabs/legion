@@ -1,6 +1,3 @@
-// handlers_containers_test.go drives PUT /v1/operator/containers/{name}, through which a person
-// signed in on their own machine stores a credential in their own container and the broker writes
-// it with its own store credential, on the same real broker api_test.go mounts.
 package api_test
 
 import (

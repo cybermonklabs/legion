@@ -58,9 +58,6 @@ func currentDeploy(ctx context.Context, q store.Queryer, repo, program string) (
 	return deploy, err
 }
 
-// DeployNotNewest refuses a deploy older than its program's current one: a deployed_at before the
-// current deploy's, or, for a deploy that names a generation, a generation below the newest the
-// program has recorded (NewestGeneration).
 type DeployNotNewest struct {
 	Current          displaymodel.Deploy
 	NewestGeneration *int64
@@ -78,9 +75,6 @@ func lockDeployProgram(ctx context.Context, tx pgx.Tx, repo, program string) err
 	return err
 }
 
-// DeployFanOutChannel is the Postgres notification channel a deploy that owes its deploy.recorded
-// events announces itself on, at the commit of the write that recorded it. Each process's fan-out
-// worker listens on it (RunDeployFanOut).
 const DeployFanOutChannel = "dispatch_deploy_fan_out"
 
 func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
@@ -88,15 +82,6 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-// DeployWrittenEventType is the event Dispatch appends with each write of a deploy row, in the
-// write's transaction: a deploy RecordDeploy records, and a production run RecordProductionDeploys
-// records or a rerun of it moves to a new build. Its payload is the row as the write left it
-// (displaymodel.Deploy, the row GET /api/v1/deploys answers), so a reader of the log holds every
-// deploy, where deploy.recorded tells only the open issues that check the program live. A deploy is
-// a fact of the whole deployment, and an event needs an owner that names where it is published, so
-// the event is appended on each project that names the deploy's repository as one of its own
-// (events.RepositoryProjects), one event a project; a repository no project names gets none. It is
-// quiet (events.Quiet): it records a fact for the log's readers and wakes nobody.
 const DeployWrittenEventType = "deploy.written"
 
 func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, projects []string, deploys ...displaymodel.Deploy) ([]model.Event, error) {
@@ -111,21 +96,6 @@ func appendDeployWritten(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	return written, nil
 }
 
-// RecordDeploy records deploy as its program's deployed build and answers the deploy and whether it
-// is new. It takes the lock of the deploy's repository and program, and, for a new deploy, the
-// owner locks of the projects that name its repository, on each of which it appends deploy.written
-// in the same transaction (appendDeployWritten), takes no issue-owner lock, and commits, then
-// publishes those events through broker; the fan-out worker announces the deploy on each open issue
-// with a live result later (FanOutDeploys).
-//
-// A deploy that names a generation is keyed by (repository, program, generation): the same
-// generation again answers the stored row and records nothing; a generation below the program's
-// newest, or a deployed_at before the current deploy's, is DeployNotNewest, so a new generation it
-// records is the program's current deploy; and any other generation records a new deploy whatever
-// its commit, so a roll of the same build with a new config opens a new observation window. A
-// deploy with no generation keeps the rule of the senders deployed before generations: the current
-// deploy's commit again records nothing, and a deployed_at before the current deploy's is
-// DeployNotNewest. A deploy that records nothing appends no event.
 func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -199,10 +169,6 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, broker *events.Broker, 
 	return deploy, true, nil
 }
 
-// RepeatedDeploy is the stored deploy a record of deploy would answer unchanged (created=false)
-// at deploy's own commit, and whether there is one: with a generation, that generation's row of
-// the program where its commit is deploy's; with none, the program's current deploy where its
-// commit is deploy's. It takes no lock: RecordDeploy reads it again under the program's lock.
 func RepeatedDeploy(ctx context.Context, q store.Queryer, deploy displaymodel.Deploy) (displaymodel.Deploy, bool, error) {
 	if deploy.Generation != nil {
 		stored, err := scanDeploy(q.QueryRow(ctx, `select `+deployColumns+` from deploys
@@ -236,14 +202,6 @@ var productionDeployCandidatesQuery = `select r.run_id, r.head_sha, r.run_attemp
 				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
 		order by job.completed_at, r.run_id`
 
-// RecordProductionDeploys observes each successful production job in completion order. The
-// source completion is stored separately from deployed_at: a rerun of the current build must
-// be remembered without starting a new interval for its existing results. A deploy of a new build
-// owes its deploy.recorded events (fanned_out_at null), which the fan-out worker appends after the
-// commit; the first deploys a repository records, and a rerun of the current build, owe none. Each
-// row it writes, a new run's or a rerun's that moves its row, gets its deploy.written on each project
-// that names the deploy repository, in the same transaction (appendDeployWritten), published
-// through broker once it commits.
 func RecordProductionDeploys(ctx context.Context, pool *store.Pool, broker *events.Broker, settings DeliverySettings) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {

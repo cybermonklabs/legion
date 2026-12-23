@@ -1,5 +1,3 @@
-// carried_decode_test.go is decodeCarriedBody's bound, which a test over HTTP cannot see: the
-// client writes the whole body whatever the route reads of it.
 package api
 
 import (

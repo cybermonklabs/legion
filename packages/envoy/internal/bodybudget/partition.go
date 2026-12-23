@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// Partition is one share of a hard total bound (NewPartitioned), which the intake receiver reads
-// one route's bodies against. Unlike a BodyBudget, no read takes a partition past its share: a read
-// charges its first buffer before it reads a byte into it, and its old and new buffers together
-// while it grows. A read whose next buffer does not fit waits for room, at most its room wait in
-// all, and is then refused with ErrNoRoom.
 type Partition struct {
 	mu    sync.Mutex
 	limit int64
@@ -21,9 +16,6 @@ type Partition struct {
 	room  chan struct{}
 }
 
-// NewPartitioned splits one hard total bound of limit bytes into an ordinary partition and a
-// priority partition of reserved bytes. The reserved share is clamped to leave the ordinary one at
-// least a byte where limit allows, and to the total, including a one-byte total.
 func NewPartitioned(limit, reserved int64) (ordinary, priority *Partition) {
 	reserved = min(max(reserved, 1), max(limit-1, 1))
 	return newPartition(max(limit-reserved, 0)), newPartition(min(reserved, limit))
@@ -33,21 +25,12 @@ func newPartition(limit int64) *Partition {
 	return &Partition{limit: limit, room: make(chan struct{})}
 }
 
-// Stats reports the bytes the partition holds now and the most it has held at once. It takes the
-// same lock as charging and releasing.
 func (p *Partition) Stats() (held, peak int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.held, p.most
 }
 
-// Read reads body, at most limit bytes and never past its declared length (-1 when unknown),
-// against the partition, waiting at most wait in all for room. A body longer than limit is an
-// *http.MaxBytesError: at once, before a byte is read, when its declared length says so, and
-// otherwise once a byte past limit arrives. With a declared length a shorter body is
-// io.ErrUnexpectedEOF. Call release on every return, once the caller no longer holds the body; a
-// panic inside the read gives back what it charged before it unwinds. The reader must honor a
-// connection deadline or unblock when its body is closed.
 func (p *Partition) Read(ctx context.Context, body io.Reader, declared, limit int64, wait time.Duration) ([]byte, func(), error) {
 	read := &partitionRead{partition: p, wait: wait}
 	handed := false

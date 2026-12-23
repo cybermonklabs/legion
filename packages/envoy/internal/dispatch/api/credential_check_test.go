@@ -355,17 +355,6 @@ func ended(done <-chan struct{}) bool {
 	}
 }
 
-// A check that cannot answer within its bound closes its socket for a reopen: on B, a personal
-// token of checkPerson's opens a live socket, and A revokes the token, which B's identity cache
-// does not hear of. Both token tables are then held under an ACCESS EXCLUSIVE lock, and B's clock
-// moves, a check at a time, to the first check at or past the end of B's entry for the token: that
-// check misses the entry, and its lookup waits on the lock past the bound B holds a check to
-// (socketCheckBound, short here). The socket closes with 4001, on which the page opens it again,
-// while the lock still holds the lookup; the reopened upgrade would read the revocation.
-//
-// Control: a check with no bound (whileCallerResolves calling stillResolves itself) waits on the
-// lookup until the identity read's own bound (identityReadTimeout, ten seconds) ends it, and the
-// socket then closes with 1008, as for a refused caller: the row fails at the close code.
 func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -396,19 +385,6 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 	}
 }
 
-// A live socket whose upgrade's read of its caller outlasts a check and that check's bound still
-// opens: no check of the socket runs before its upgrade has resolved its caller
-// (whileCallerResolves), so none joins the read the upgrade waits on and cancels it there. On B,
-// checkPerson's cookie opens a live socket while the table its sign-in's read reads,
-// user_sessions, is held under an ACCESS EXCLUSIVE lock. Once that read waits on the lock, B's
-// clock moves to the check CredentialCheck after the request came, and ten of B's bounds on a
-// check (socketCheckBound, short here) pass on the real clock with the upgrade unanswered. The
-// lock then goes, the upgrade is answered 101, the socket's first check is armed CredentialCheck
-// after its resolution, and the socket stays open through it.
-//
-// Control: the live socket mounted without awaitLiveUpgrade arms its first check at the request's
-// arrival; that check joins the held read, passes its bound and cancels the upgrade, which then
-// answers while the lock still holds its read, and the row fails there.
 func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -455,13 +431,6 @@ func TestALiveSocketWhoseUpgradeReadOutlastsACheckStillOpens(t *testing.T) {
 	}
 }
 
-// The state table of revocation on a socket: a revocation committed on A closes the socket B holds
-// for the credential at the first check after B's entry for it ends, at most the entry's 5
-// seconds and one check on B's clock, and a request on B is refused after it; while the credential
-// stands, B's checks read its entry and no statement; and a check of 15 seconds leaves the socket
-// open 10 seconds after the revocation. B's checks and its cache run on one fake the row moves a
-// check at a time: each check short of the entry's end finds the entry (socketChecksResolve), and
-// the close is the check's at that end (socketClosesAtNext). A read-only token opens no live
 // socket (403 READ_ONLY_TOKEN, refuseLimitedToken), so its row is its requests on B.
 func TestARevokedCredentialClosesItsSocketAtTheNextCheckAfterItsEntryEnds(t *testing.T) {
 	t.Parallel()
@@ -685,16 +654,6 @@ func strangerAtTheSocketsAddress(t *testing.T, rig *documentSocketTokenRig) func
 	}
 }
 
-// A check asks a broker token's kept answer through ciphertoken.Verifier.LiveUntil, which spends
-// nothing of the source address's bucket (unlike Verify, which spends one introspection per call):
-// a stranger who empties an address's bucket must not close every socket opened from it. A live
-// answer gives back what it took, so only an empty bucket tells the two apart: the stranger empties
-// it after the upgrade, with one token the broker never issued (asked about, and
-// not given back) and a second it is refused 429 for. 100 checks after that, across 20 of the
-// verifier's kept answers, each refreshed at the broker, leave the socket open and the bucket where
-// the stranger left it, refusing the stranger's third token 429 too. The verifier's clock is the
-// checks' fake, and the bucket refills one introspection an hour on it, so no refill falls inside
-// the row.
 func TestTheSocketCheckSpendsNoAddressBucket(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -738,19 +697,6 @@ func socketCheckWaitsOnAFlight() bool {
 	return false
 }
 
-// A live socket's check that joins the flight of a request the address bucket refuses takes the
-// broker's answer, not the refusal: an emptied bucket closes no sound socket. A stranger empties
-// the bucket of the address the socket connects from, as in
-// TestTheSocketCheckSpendsNoAddressBucket. The verifier reads a clock of its own, as the row of
-// the slow broker in another request's flight does
-// (TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds), so the kept answer ends on
-// it while the server's clock stands short of the socket's check at that end. A request on the
-// socket's token from that address then misses the cache and opens the token's flight, inside
-// which the address the verifier reads (Options.Address) holds it before the bucket is read; the
-// server's clock moves to the check, which misses the cache and joins that flight; and the request
-// is let go once the check waits on the flight. The bucket refuses the request 429, and the check
-// asks the broker again, spending nothing, so the socket stays open with the broker's fresh kept
-// answer.
 func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.T) {
 	// Not parallel: the row reads every goroutine of the process (socketCheckWaitsOnAFlight), and
 	const check = time.Second
@@ -829,12 +775,6 @@ func TestASocketCheckJoinedToARateLimitedRequestGetsTheBrokersAnswer(t *testing.
 	}
 }
 
-// The live socket's ping and heartbeat frame keep defaultStreamHeartbeat's fifteen seconds beside
-// the check's one second: a server built with no CredentialCheck set checks its sockets every
-// second and pings them every fifteen. The checks run on the server's clock and the pings on a
-// fake of their own; fifteen checks move the server's clock fifteen seconds with the socket's first
-// ping still armed at fifteen seconds on its own clock and no non-heartbeat frame sent
-// (sentNothingUnread skips heartbeats), and the ping clock's move there sends the heartbeat frame.
 func TestTheStreamHeartbeatStaysFifteenSecondsBesideAOneSecondCheck(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, time.November, 1, 0, 0, 0, 0, time.UTC)
@@ -958,16 +898,6 @@ func (rig *refusedSocketRig) refuse(t *testing.T, socket *liveSocket) {
 	testwait.Receive(t, "the socket's context to end at the check that refused its person", socket.ctx.Done())
 }
 
-// The live socket's writer reads its context before each data frame, and once that has ended, as
-// a refused check ends it, closes with 1008 and writes nothing more: no hub frame, no stream frame,
-// no stream frame its pick took ahead of a hub frame, and no heartbeat's ping or frame. Go's
-// select picks at random among the cases ready at once, so each row of the first, second and
-// fourth holds the writer at its pick, ends the context, puts the frame where the writer finds it
-// and lets the writer go, eight times: a writer that trusts the pick writes the frame about half
-// the time, and passes all eight one time in 256. The taken frame's row is held at its own
-// moment: once a pick has taken a stream frame ahead of a hub frame (tried up to 64 times), the
-// writer is held inside the hub frame's write (heldWrites), the context ended, and the write let
-// go; the page reads the hub frame, whose write began before the end, and then the close.
 func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	const rounds = 8
@@ -1039,11 +969,6 @@ func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	})
 }
 
-// A frame the page sends once its socket's context has ended, as a refused check ends it, starts
-// no subscription and ends none: the writer is held so the socket is still open, the page sends a
-// subscribe and an unsubscribe, and then a frame of no known type, whose refusal on the hub's
-// queue says the read loop has taken every frame before it. No subscription started, and once the
-// writer is let go the socket closes with 1008 and writes nothing, the refusal included.
 func TestTheLiveSocketTakesNoSubscribeOnceItsCredentialIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRefusedSocketRig(t, nil)
@@ -1145,18 +1070,6 @@ func dialHeld(t *testing.T, url string, header http.Header) *heldUpgrade {
 	return upgrade
 }
 
-// A broker token's live-socket check has a deadline on the server's clock: no frame reaches the
-// socket later than CredentialCheck (1 s) after the verifier's kept answer ends unless a fresh
-// live answer has arrived by then. Holding the broker's introspection past that second closes the
-// socket with contracts.LiveSocketMaxAgeClose (reopen) without waiting on the in-flight
-// introspection — whether the check opened the flight itself or joined another request's — and
-// delivers no frame queued after the deadline. Answering not-live inside that second closes as a
-// revoke (1008); answering live inside that second keeps the socket open, and the new kept
-// answer's end sets the next deadline's start. An immediately unreachable broker closes with
-// contracts.LiveSocketMaxAgeClose too. A broker that holds the upgrade's own introspection past
-// 2 s holds back the socket's checks, never the upgrade: the first check is armed only once the
-// upgrade's verification has returned, so the upgrade is admitted when the broker answers, and
-// that check falls one check later and reads the answer the upgrade left.
 func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.T) {
 	t.Parallel()
 	const check = time.Second
@@ -1485,14 +1398,6 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 	})
 }
 
-// A request that joins the introspection a broker token's socket check opened gets the broker's
-// answer, not the check's deadline. The check wakes at the verifier's kept answer's end, so it is
-// usually the first caller after that end and opens the single flight, under a context that ends
-// one check later (callerStillResolves). A request on the same token in that second joins the
-// flight. When the broker answers after the check's deadline but inside introspectTimeout, the
-// check closes its socket for a reopen, as it must, and the joined request still waits for the
-// broker and is answered 200: the check's own bound ends the check's wait alone, as the identity
-// cache's joined reads outlive the request that started them (identity.Cache.JoinToken).
 func TestARequestJoinedToASocketChecksIntrospectionGetsTheBrokersAnswer(t *testing.T) {
 	t.Parallel()
 	const check = time.Second

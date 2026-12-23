@@ -1,10 +1,3 @@
-// search_as_of_ask_answer_test.go holds a read at a past time (a cut) of asks that a person
-// answered or resolved after it. It proves that no read at the cut shows a word of an answer or a
-// resolution written after the cut, as the approved rule says a read at a cut "holds nothing made
-// or edited after it, in its results and in their snippets": a search with as_of, by keywords and
-// by meaning, finds no ask by such a word and shows none in a result or a snippet, and each ask
-// read route with as_of answers each ask as it stood at the cut, open, with no answer and no
-// resolution, in a body that holds none of the words.
 package api
 
 import (
@@ -23,27 +16,6 @@ type askChangedAfterTheCut struct {
 	searchedNow               bool
 }
 
-// TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut: three asks are opened before
-// the cut, each with a question word of its own, and the windows of each are embedded before the
-// cut, so the meaning arm can find each of them. After the cut, ask A is answered with text, ask B
-// with an option and text, and ask C is resolved with a reason, each text holding a word of its
-// own. At the cut:
-//
-//   - a keyword search and a meaning search for each word written after the cut answer no result
-//     that holds one of the three words, and the keyword search finds no hit of its ask;
-//   - a keyword search and a meaning search for each question word find its ask, and no result
-//     holds one of the three words;
-//   - a meaning-only query finds ask C, whose text the resolution left alone, and neither A nor
-//     B: their answers changed their text after the cut, so the meaning arm keeps no window of
-//     theirs;
-//   - every ask hit stands as it stood at the cut: open, with no answer and no resolution;
-//   - each ask read route with as_of lists each ask open, with no answer, no answer list and no
-//     resolution, and its whole body holds none of the three words. /api/v2 takes no as_of (it
-//     stands at main's freeze), so no /api/v2 read is among them.
-//
-// The present is the control: a keyword search finds A and B by their words written after the
-// cut, and the read of each ask and the issue's ask list hold all three words. C's reason is in no
-// search text at the present (askChangedAfterTheCut.searchedNow), which the test logs.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeReadHoldsNoAskAnswerOrResolutionWrittenAfterTheCut(t *testing.T) {
 	t.Parallel()

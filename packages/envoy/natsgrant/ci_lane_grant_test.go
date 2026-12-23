@@ -18,15 +18,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// On a real nats-server holding the CI events stream as its topology row declares it, a
-// workflow_job published directly on the CI lane is stored only under the webhook listener's two
-// grants and Dispatch's. A listener's, a listener host's, an edge listener's and a host's shared
-// user, which every session on the host holds, send the same publish and are refused it by name.
-// The refused users publish first, each flushed before the next user publishes, so a stream that
-// holds more than the three accepted messages fails the test before it waits for any refusal. The
-// host's user, subscribed to notifications.> before the publishes, takes the webhook listener's
-// next notification and none of the CI messages, and its own subscription to notifications.ci.>
-// is refused by name.
 func TestOnlyTheWebhookListenersAndDispatchsUsersPublishOnTheCILaneAndAHostSubscribesToNoneOfIt(t *testing.T) {
 	t.Parallel()
 	subject := contracts.GithubCISubject("acme", "widgets", contracts.GithubWorkflowJob)
@@ -162,12 +153,6 @@ func ciEventsConfig(t *testing.T) natsgo.StreamConfig {
 	return natsgo.StreamConfig{}
 }
 
-// On a real nats-server with no CI events stream, the webhook listener's user reads that the
-// stream is absent and creates it from its topology row, and the webhook listener host's user
-// reads it and sends the same create, which the server answers with the stream it holds, as the
-// listener's start does. Each is refused the stream's update by name. A listener's user, the
-// control, is refused the stream's info and create by name. Each request waits for its answer or
-// its refusal, whichever the server sends, so a grant that lacks a call fails at the refusal.
 func TestTheWebhookListenersUsersCreateTheCIEventsStreamAndAreRefusedItsUpdate(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream

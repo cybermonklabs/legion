@@ -1,6 +1,3 @@
-// approve_grant_test.go drives the token exchange's approve grant: a person's sign-in traded for the
-// approve capability's proxy placeholder, never for a token that can approve. The fixture is
-// person_signin_test.go's.
 package oauth_test
 
 import (

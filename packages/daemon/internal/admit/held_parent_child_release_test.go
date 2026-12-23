@@ -16,15 +16,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// A parent whose plan has no acceptance step stands held before its retro while a Dispatch child of
-// it is open (record.HoldForChildren, dispatch://INFRA-3320 R8): here a child its architect filed
-// and never released, which the daemon keeps no record of. Its close in Dispatch changes the
-// daemon's mirror alone and writes no issue of the parent's tree, so no settle of the engine reads
-// it: the admission pass reads the facts of every held parent (childrenWaits, workflow's
-// StartHeldRetro), and the pass after the close starts the retro, with nobody acting. While the
-// child is open each pass leaves the parent held, and its architect is told once which child holds
-// it, however many passes run. The hold itself, which the reviewer's pass enters, is workflow's
-// TestAChildNeverReleasedHoldsAParentBeforeItsRetro.
 func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -63,11 +54,6 @@ func TestAParentHeldForAChildNeverReleasedStartsItsRetroWhenDispatchClosesIt(t *
 	}
 }
 
-// The memory of the reads of held parents (retroHeldReads) holds only the parents the last pass's
-// facts hold before their retro: a pass drops the read of a parent its facts no longer hold so, one
-// whose retro a settle started or one that left the workflow (forgetRetroHeldReads). A pass's hook
-// that runs once a later pass has begun, as the commit watcher runs one late after a lost commit
-// reply, writes nothing (rememberHeldRetro): it would put an older read over the later pass's.
 func TestTheHeldRetroMemoryHoldsOnlyHeldParentsAndNoLateRead(t *testing.T) {
 	t.Parallel()
 	const kept, released, late = "LEGION-310", "LEGION-311", "LEGION-312"

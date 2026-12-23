@@ -1,9 +1,3 @@
-// person_pod_routes_test.go drives the routes that a person's pod reaches, on the real broker
-// (ciphertest.NewRig with ciphertest.WithPersonPod). BROKER_POD_OPERATORS maps the pod's account
-// to a person. The pod logs in with its own token, enrols its own pod, and acts for the person on
-// secrets alone. The pod-session route refuses its account, 403 PERSON_ACCOUNT. Each operator
-// route that acts for an operator refuses its login, 403 PERSON_POD_LOGIN, live or stale, and
-// serves the person's box login.
 package api_test
 
 import (
