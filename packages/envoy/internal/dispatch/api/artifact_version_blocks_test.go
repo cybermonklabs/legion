@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -131,7 +132,7 @@ func TestAVersionReadListsATaskThatMerges(t *testing.T) {
 	if block.ID != "b" {
 		t.Fatalf("version 1 lists task %q, want b", block.ID)
 	}
-	if !slices.ContainsFunc(block.Attributes, func(attribute model.BlockAttributeValue) bool {
+	if !slices.ContainsFunc(block.Attributes, func(attribute blockwire.BlockAttributeValue) bool {
 		return attribute.Name == "merges" && attribute.Value == "true"
 	}) {
 		t.Fatalf("version 1 lists task b with attributes %+v, want merges=\"true\"", block.Attributes)

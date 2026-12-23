@@ -47,8 +47,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -82,7 +82,7 @@ type goingToolRoute struct {
 	WhenArgument string
 	WhenValue    any
 	// Relations are the graph relations this row's write makes, each a structural edge kind
-	// (model.GraphEdgeKinds) or a `block[]` attribute of a typed block (pmdoc.LinkKinds).
+	// (blockwire.GraphEdgeKinds) or a `block[]` attribute of a typed block (pmdoc.LinkKinds).
 	Relations []string
 	// Body is the fixed part of the body a call of this row sends beside the tool's arguments:
 	// the state a /api/v2 state route moves to, such as {"state": "resolved"} on PUT
@@ -660,7 +660,7 @@ type GoingAction struct {
 	// matched against them.
 	Routes []GoingRoute `json:"routes"`
 	// Relations is every graph relation this action's verbs write, over all its rows, each a
-	// structural edge kind (model.GraphEdgeKinds) or a `block[]` attribute of a typed block
+	// structural edge kind (blockwire.GraphEdgeKinds) or a `block[]` attribute of a typed block
 	// (pmdoc.LinkKinds).
 	Relations []string `json:"relations,omitempty"`
 	// Request is the action's arguments: the tool spec's own schema.
@@ -716,7 +716,7 @@ func mutatingRoutes(routes []apiRoute, version apiVersion) map[string]bool {
 // and the `block[]` attributes of the typed blocks, which are the two families of edge the graph
 // holds and the two GET /api/v1/references?kind= accepts (references.go).
 func edgeFamilies() []string {
-	return append(slices.Clone(model.GraphEdgeKinds), pmdoc.LinkKinds()...)
+	return append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...)
 }
 
 // goingPlaceholders is the placeholders of a pattern, in the order it spells them.
@@ -824,7 +824,7 @@ func buildGoingCatalogue(routes []apiRoute, version apiVersion) (GoingCatalogue,
 			for _, relation := range row.Relations {
 				if !slices.Contains(families, relation) {
 					refusals = append(refusals, fmt.Sprintf("%s: relation %q is neither a structural edge kind (%s) nor a block[] attribute (%s)",
-						tool.Name, relation, strings.Join(model.GraphEdgeKinds, ", "), strings.Join(pmdoc.LinkKinds(), ", ")))
+						tool.Name, relation, strings.Join(blockwire.GraphEdgeKinds, ", "), strings.Join(pmdoc.LinkKinds(), ", ")))
 				}
 				if !slices.Contains(entry.Relations, relation) {
 					entry.Relations = append(entry.Relations, relation)

@@ -3,6 +3,8 @@ package model
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
 // A minutes attribute's value travels as the JSON number of the count its producer read (Minutes,
@@ -13,19 +15,19 @@ import (
 // a value that is neither a string nor a number.
 func TestBlockAttributeValueWire(t *testing.T) {
 	for _, tc := range []struct {
-		value BlockAttributeValue
+		value blockwire.BlockAttributeValue
 		wire  string
 		read  string
 	}{
-		{BlockAttributeValue{Name: "size", Value: "90", Kind: "minutes", Minutes: "90"}, `{"name":"size","value":90,"kind":"minutes"}`, "90"},
-		{BlockAttributeValue{Name: "size", Value: "090", Kind: "minutes", Minutes: "90"}, `{"name":"size","value":90,"kind":"minutes"}`, "90"},
-		{BlockAttributeValue{Name: "size", Value: "90m", Kind: "minutes", Minutes: "90"}, `{"name":"size","value":90,"kind":"minutes"}`, "90"},
-		{BlockAttributeValue{Name: "size", Value: "0m", Kind: "minutes", Minutes: "0"}, `{"name":"size","value":0,"kind":"minutes"}`, "0"},
-		{BlockAttributeValue{Name: "size", Value: "12000", Kind: "minutes", Minutes: "12000"}, `{"name":"size","value":12000,"kind":"minutes"}`, "12000"},
-		{BlockAttributeValue{Name: "size", Value: "90", Kind: "minutes"}, `{"name":"size","value":"90","kind":"minutes"}`, "90"},
-		{BlockAttributeValue{Name: "title", Value: "90m", Kind: "string"}, `{"name":"title","value":"90m","kind":"string"}`, "90m"},
-		{BlockAttributeValue{Name: "title", Value: "90", Kind: "string"}, `{"name":"title","value":"90","kind":"string"}`, "90"},
-		{BlockAttributeValue{Name: "serves", Value: "dispatch://CORE-1/spec#b-r1", Kind: "block[]"}, `{"name":"serves","value":"dispatch://CORE-1/spec#b-r1","kind":"block[]"}`, "dispatch://CORE-1/spec#b-r1"},
+		{blockwire.BlockAttributeValue{Name: "size", Value: "90", Kind: "minutes", Minutes: "90"}, `{"name":"size","value":90,"kind":"minutes"}`, "90"},
+		{blockwire.BlockAttributeValue{Name: "size", Value: "090", Kind: "minutes", Minutes: "90"}, `{"name":"size","value":90,"kind":"minutes"}`, "90"},
+		{blockwire.BlockAttributeValue{Name: "size", Value: "90m", Kind: "minutes", Minutes: "90"}, `{"name":"size","value":90,"kind":"minutes"}`, "90"},
+		{blockwire.BlockAttributeValue{Name: "size", Value: "0m", Kind: "minutes", Minutes: "0"}, `{"name":"size","value":0,"kind":"minutes"}`, "0"},
+		{blockwire.BlockAttributeValue{Name: "size", Value: "12000", Kind: "minutes", Minutes: "12000"}, `{"name":"size","value":12000,"kind":"minutes"}`, "12000"},
+		{blockwire.BlockAttributeValue{Name: "size", Value: "90", Kind: "minutes"}, `{"name":"size","value":"90","kind":"minutes"}`, "90"},
+		{blockwire.BlockAttributeValue{Name: "title", Value: "90m", Kind: "string"}, `{"name":"title","value":"90m","kind":"string"}`, "90m"},
+		{blockwire.BlockAttributeValue{Name: "title", Value: "90", Kind: "string"}, `{"name":"title","value":"90","kind":"string"}`, "90"},
+		{blockwire.BlockAttributeValue{Name: "serves", Value: "dispatch://CORE-1/spec#b-r1", Kind: "block[]"}, `{"name":"serves","value":"dispatch://CORE-1/spec#b-r1","kind":"block[]"}`, "dispatch://CORE-1/spec#b-r1"},
 	} {
 		encoded, err := json.Marshal(tc.value)
 		if err != nil {
@@ -35,23 +37,23 @@ func TestBlockAttributeValueWire(t *testing.T) {
 		if string(encoded) != tc.wire {
 			t.Errorf("encode %+v = %s, want %s", tc.value, encoded, tc.wire)
 		}
-		var read BlockAttributeValue
+		var read blockwire.BlockAttributeValue
 		if err := json.Unmarshal(encoded, &read); err != nil {
 			t.Errorf("decode %s: %v", encoded, err)
 			continue
 		}
-		if want := (BlockAttributeValue{Name: tc.value.Name, Value: tc.read, Kind: tc.value.Kind}); read != want {
+		if want := (blockwire.BlockAttributeValue{Name: tc.value.Name, Value: tc.read, Kind: tc.value.Kind}); read != want {
 			t.Errorf("decode %s = %+v, want %+v", encoded, read, want)
 		}
 	}
 	for _, wire := range []string{`{"name":"size","kind":"minutes"}`, `{"name":"size","value":null,"kind":"minutes"}`} {
-		var read BlockAttributeValue
-		if err := json.Unmarshal([]byte(wire), &read); err != nil || read != (BlockAttributeValue{Name: "size", Kind: "minutes"}) {
+		var read blockwire.BlockAttributeValue
+		if err := json.Unmarshal([]byte(wire), &read); err != nil || read != (blockwire.BlockAttributeValue{Name: "size", Kind: "minutes"}) {
 			t.Errorf("decode %s = %+v, %v; want the value held as \"\"", wire, read, err)
 		}
 	}
 	for _, wire := range []string{`{"name":"size","value":true,"kind":"minutes"}`, `{"name":"size","value":[90],"kind":"minutes"}`} {
-		var read BlockAttributeValue
+		var read blockwire.BlockAttributeValue
 		if err := json.Unmarshal([]byte(wire), &read); err == nil {
 			t.Errorf("decode %s = %+v, want a refusal", wire, read)
 		}
