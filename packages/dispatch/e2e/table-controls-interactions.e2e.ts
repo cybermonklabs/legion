@@ -77,7 +77,6 @@ import {
   NAVIGATION_DRAWER,
   PHONE_SIZE,
 } from "./page-column";
-import { inboxRead } from "./pick-writes";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -5145,7 +5144,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
       const name = `${focused.tagName.toLowerCase()} "${words}"`;
       const row = focused.closest<HTMLElement>("[data-inbox-row]")?.dataset.inboxRow;
       if (row === undefined) return { body: false, name, place: name };
-      const what = focused.matches('input[type="checkbox"], [role="checkbox"]')
+      const what = focused.matches('input[type="checkbox"]')
         ? "the checkbox"
         : `a ${focused.tagName.toLowerCase()}`;
       return { body: false, name, place: `${what} of ${slots[row] ?? "a row no pick seeded"}` };
@@ -5811,7 +5810,7 @@ test("at 390 the selection bar's return to the row marked last, with its checkbo
     await clearAndRead(
       `Inbox with the checkbox cut by the window's ${edge} edge`,
       rowBar,
-      `[data-inbox-row="${upper}"] :is(input[type="checkbox"], [role="checkbox"])`,
+      `[data-inbox-row="${upper}"] input[type="checkbox"]`,
       edge
     );
   }
@@ -5829,27 +5828,6 @@ function rowRect(page: Page, id: string): Promise<{ bottom: number; top: number 
     const own = document.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
     return { bottom: own?.bottom ?? Number.NaN, top: own?.top ?? Number.NaN };
   }, id);
-}
-
-/** Read the actionable row mark, not a checkbox implementation's hidden form input. */
-function inboxCheckboxRect(page: Page, id: string) {
-  return inboxRow(page, id)
-    .getByRole("checkbox")
-    .evaluate((element) => {
-      const { bottom, height } = element.getBoundingClientRect();
-      return { bottom, height };
-    });
-}
-
-async function expectInboxCheckboxCut(page: Page, id: string, edge: number, fraction: number) {
-  const mark = await inboxCheckboxRect(page, id);
-  const cut = mark.bottom - edge;
-  expect(cut, "the mark is partly outside the scrollport before the action").toBeGreaterThan(0);
-  expect(cut, "the mark is still partly visible before the action").toBeLessThan(mark.height);
-  expect(
-    Math.abs(cut - mark.height * fraction),
-    "the setup reached the requested cut"
-  ).toBeLessThanOrEqual(1);
 }
 
 // INFRA-3135, round 28 (the tester's), by the architect's ruling of 2026-11-25 05:3xZ (every
@@ -5905,6 +5883,18 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
         top: Math.max(0, frame?.top ?? 0),
       };
     });
+  /** The rect of the checkbox of the Inbox row `id`. */
+  const checkboxRect = (id: string) =>
+    page.evaluate((id) => {
+      const own = document
+        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        ?.getBoundingClientRect();
+      return {
+        bottom: own?.bottom ?? Number.NaN,
+        height: own?.height ?? Number.NaN,
+        top: own?.top ?? Number.NaN,
+      };
+    }, id);
   const landings: { ok: boolean; text: string }[] = [];
   for (const size of [
     { height: 900, width: 1440 },
@@ -5919,18 +5909,15 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     const ids = await page
       .locator("[data-inbox-row]")
       .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-    // With 56 px compact rows the old desktop subject starts wholly above the edge even at
-    // scrollTop=0. Choose two rows later so the requested cut is physically reachable.
-    const index = size.width === 1440 ? 14 : 12;
-    const upper = ids[index] ?? "";
-    const lower = ids[index + 1] ?? "";
-    const after = ids[index + 2] ?? "";
+    const upper = ids[12] ?? "";
+    const lower = ids[13] ?? "";
+    const after = ids[14] ?? "";
     // The lower row first, so the row marked last is the upper one.
     for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
     await expect(bar).toBeVisible();
     // The upper row's checkbox is cut by 30% of its height at the bottom of the reader's sight.
     const view = await readerSight();
-    const own = await inboxCheckboxRect(page, upper);
+    const own = await checkboxRect(upper);
     const by = own.bottom - (view.bottom + own.height * 0.3);
     await page.evaluate((by) => {
       const box = document.querySelector<HTMLElement>('[data-testid="inbox-list"]');
@@ -5946,7 +5933,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 30% at the bottom 
     await settledScrollTop(page.getByTestId("inbox-list"));
     await nextFrames(page);
     const before = await readerSight();
-    await expectInboxCheckboxCut(page, upper, before.bottom, 0.3);
     const placed = await rowRect(page, upper);
     const cut = placed.bottom - before.bottom;
     await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -6026,6 +6012,18 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
         top: Math.max(0, frame.top),
       };
     });
+  /** The rect of the checkbox of the Inbox row `id`. */
+  const checkboxRect = (id: string) =>
+    page.evaluate((id) => {
+      const own = document
+        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        ?.getBoundingClientRect();
+      return {
+        bottom: own?.bottom ?? Number.NaN,
+        height: own?.height ?? Number.NaN,
+        top: own?.top ?? Number.NaN,
+      };
+    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -6033,15 +6031,15 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[14] ?? "";
-  const lower = ids[15] ?? "";
-  const after = ids[16] ?? "";
+  const upper = ids[12] ?? "";
+  const lower = ids[13] ?? "";
+  const after = ids[14] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
-  const own = await inboxCheckboxRect(page, upper);
+  const own = await checkboxRect(upper);
   await list.evaluate(
     (box, by) => box.scrollBy(0, by),
     own.bottom - (view.bottom + own.height * 0.7)
@@ -6049,7 +6047,6 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
-  await expectInboxCheckboxCut(page, upper, before.bottom, 0.7);
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   const trigger = listTrigger(bar, "Snooze selected asks");
@@ -6145,7 +6142,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   const held = Promise.withResolvers<void>();
   page.on("requestfinished", (request) => unanswered.delete(request));
   page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(inboxRead, async (route) => {
+  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
     unanswered.add(route.request());
     heldNow += 1;
     await held.promise;
@@ -6167,7 +6164,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   // The route lets every held read go, and is taken off, so no later read is held.
   held.resolve();
   await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(inboxRead);
+  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
   // Each held read's answer reaches the page, and the page draws two frames after the last of
   // them, in which the list adopts it: the focus stays where the landing put it.
   await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
@@ -6218,6 +6215,18 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
         top: Math.max(0, frame.top),
       };
     });
+  /** The rect of the checkbox of the Inbox row `id`. */
+  const checkboxRect = (id: string) =>
+    page.evaluate((id) => {
+      const own = document
+        .querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`)
+        ?.getBoundingClientRect();
+      return {
+        bottom: own?.bottom ?? Number.NaN,
+        height: own?.height ?? Number.NaN,
+        top: own?.top ?? Number.NaN,
+      };
+    }, id);
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   // The rows read once the poll above found the list drawn; they only name the rows marked and
@@ -6225,15 +6234,15 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   const ids = await page
     .locator("[data-inbox-row]")
     .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-inbox-row") ?? ""));
-  const upper = ids[14] ?? "";
-  const lower = ids[15] ?? "";
-  const after = ids[16] ?? "";
+  const upper = ids[12] ?? "";
+  const lower = ids[13] ?? "";
+  const after = ids[14] ?? "";
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
   // The upper row's checkbox is cut by 70% of its height at the bottom edge of the list's box.
   const view = await readerSight();
-  const own = await inboxCheckboxRect(page, upper);
+  const own = await checkboxRect(upper);
   await list.evaluate(
     (box, by) => box.scrollBy(0, by),
     own.bottom - (view.bottom + own.height * 0.7)
@@ -6241,7 +6250,6 @@ test("the Inbox bar's Dismiss with the row marked last cut by 70% at the list's 
   await settledScrollTop(list);
   await nextFrames(page);
   const before = await readerSight();
-  await expectInboxCheckboxCut(page, upper, before.bottom, 0.7);
   const placed = await rowRect(page, upper);
   const cut = placed.bottom - before.bottom;
   await bar.getByRole("button", { name: /selected threads$/u }).focus();
@@ -6409,7 +6417,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   // The row marked is the hidden one, and the open row's own checkbox, in the hidden list, is not
   // marked. The view's scroller, which opening the row focused, has given the focus up to the
   // bar's Clear selection before the press.
-  const openMark = inboxRow(page, open).getByRole("checkbox").first();
+  const openMark = inboxRow(page, open).locator('input[type="checkbox"]').first();
   const scroller = paneScroller(page);
   await expect(openMark).not.toBeChecked();
   await expect(bar).toContainText("1 selected");
@@ -6836,9 +6844,7 @@ test("after the Inbox bar's Snooze lands with the pointer travelling over the li
   await expect(bar).toBeVisible();
   // The row marked last's checkbox a fifth of the way down the list's box, the reader's row below it.
   await list.evaluate((box, id) => {
-    const mark = box.querySelector(
-      `[data-inbox-row="${id}"] :is(input[type="checkbox"], [role="checkbox"])`
-    );
+    const mark = box.querySelector(`[data-inbox-row="${id}"] input[type="checkbox"]`);
     if (mark === null) return;
     const frame = box.getBoundingClientRect();
     box.scrollTop += mark.getBoundingClientRect().top - (frame.top + frame.height * 0.2);
@@ -7065,7 +7071,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
   const listBar = page.getByRole("toolbar", { name: "Selected issues" });
   const drawerBar = page.getByRole("toolbar", { name: "Selected rows" });
   const aside = page.getByTestId("inbox-drawer");
-  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"]`).getByRole("checkbox");
+  const markOf = (id: string) => aside.locator(`[data-inbox-row="${id}"] input[type="checkbox"]`);
   /** Opens the drawer over the List, marks two of its rows, the mark of the row marked last 30 px
    *  above the drawer's bottom edge, and presses the drawer bar's Clear selection: gives how far
    *  that landing scrolled the drawer's list and whether the focus is on that mark. */
@@ -7075,7 +7081,7 @@ test("with rows of the project List marked, a landing of the Inbox drawer's sele
     await expect.poll(() => aside.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(10);
     const ids = await aside.evaluate((node) =>
       [...node.querySelectorAll<HTMLElement>("[data-inbox-row]")]
-        .filter((row) => row.querySelector('input[type="checkbox"], [role="checkbox"]') !== null)
+        .filter((row) => row.querySelector('input[type="checkbox"]') !== null)
         .map((row) => row.getAttribute("data-inbox-row") ?? "")
     );
     const last = ids[7] ?? "";

@@ -17,47 +17,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// The proof's scratch layout.
 const (
-	// scratchRoot holds each module's scratch claim, scratchRoot/<module>p: no real claim holds it,
-	// and no claim's last element ends in test, so tables.IsTestSupport is false for it.
-	scratchRoot = tables.EnvoyTree + "/internal/dispatch/zzprove"
-	// scratchNotePrefix names the scratch note under each module note that holds its scratch claim.
+	scratchRoot       = tables.EnvoyTree + "/internal/dispatch/zzprove"
 	scratchNotePrefix = "zzprove-"
-	// targetFile is the one file of a fixture package that imports nothing.
-	targetFile = "zzprove.go"
-	// fileOnlyModule is run 2's scratch module note, dispatch-zzfileonly, whose one claim is its
-	// events file: a module whose only source is a claimed file.
-	fileOnlyModule = "zzfileonly"
+	targetFile        = "zzprove.go"
+	fileOnlyModule    = "zzfileonly"
 )
 
-// scratchDir is module m's scratch claim.
 func scratchDir(m string) string { return scratchRoot + "/" + m + "p" }
 
-// proofPlanner plans the proof's rows over the checkout: its notes, its walk and its package
-// clauses.
 type proofPlanner struct {
-	repo      repository
-	fsys      fs.FS
-	set       *tables.Set
-	modules   []string
-	claims    []tables.ModuleClaim
-	dirClaims map[string]string
-	closures  map[string][]string
-	// pkgs are the walk's packages, by directory.
-	pkgs map[string]tables.Package
-	// targets are the real targets, each a package that Go can import (a non-test .go file and a
-	// package clause other than main), with its package name.
-	targets map[string]string
-	// targetDirs are the directories of targets, sorted.
+	repo       repository
+	fsys       fs.FS
+	set        *tables.Set
+	modules    []string
+	claims     []tables.ModuleClaim
+	dirClaims  map[string]string
+	closures   map[string][]string
+	pkgs       map[string]tables.Package
+	targets    map[string]string
 	targetDirs []string
-	// notTargets give the reason that a walked package is no target.
 	notTargets map[string]string
-	// includes caches whether a target holds a non-test file that a build context includes.
-	includes map[string]bool
-	runs     [2]*proofRun
-	leftOut  []leftOut
-	problems []string
+	includes   map[string]bool
+	runs       [2]*proofRun
+	leftOut    []leftOut
+	problems   []string
 }
 
 func newProofPlanner(repo repository) (*proofPlanner, error) {
@@ -100,10 +84,6 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 	return pl, nil
 }
 
-// plan plans every row of both runs, the scratch notes and the fixture targets: run 1's pairs,
-// nests, packages below a claim and paths that start another, then the named rows of both runs,
-// run 2's file claims and its baseline row; then a fixture package with no import for each scratch
-// target, and a zz_prove.go for each real target that a row's build context leaves with no file.
 func (pl *proofPlanner) plan() {
 	for _, run := range pl.runs {
 		for _, m := range pl.modules {
@@ -125,7 +105,6 @@ func (pl *proofPlanner) plan() {
 	pl.fixtureTargets()
 }
 
-// pairs plans run 1's row for each ordered pair of modules: A's fixture imports B's scratch target.
 func (pl *proofPlanner) pairs() {
 	for _, a := range pl.modules {
 		for _, b := range pl.modules {
@@ -136,8 +115,6 @@ func (pl *proofPlanner) pairs() {
 	}
 }
 
-// scratchNote adds module m's scratch claim to a run's notes, as a note under m's note, with any
-// more claims that the run gives m.
 func (pl *proofPlanner) scratchNote(run int, m string, more ...string) {
 	name := scratchNotePrefix + m + ".md"
 	claims := append([]string{scratchDir(m)}, more...)
@@ -147,8 +124,6 @@ func (pl *proofPlanner) scratchNote(run int, m string, more ...string) {
 	pl.runs[run-1].Notes[name] = proofNote("dispatch-"+m, nil, claims)
 }
 
-// proofNote is a note's text with its parent, depends_on and claims, each claim quoted and each
-// depends_on edge a build edge.
 func proofNote(parent string, dependsOn, claims []string) string {
 	text := "---\ntitle: A scratch note of dispatch-modules prove\nparent: " + parent + "\n"
 	if len(dependsOn) > 0 {
@@ -161,7 +136,6 @@ func proofNote(parent string, dependsOn, claims []string) string {
 	return text + "---\nThe proof's scratch claims.\n"
 }
 
-// noteClaims reads back the claims that proofNote wrote.
 func noteClaims(text string) []string {
 	var claims []string
 	for line := range strings.Lines(text) {
@@ -172,7 +146,6 @@ func noteClaims(text string) []string {
 	return claims
 }
 
-// row plans one row, merged into the run's write of its file.
 func (pl *proofPlanner) row(run int, kind, name, file string, imports []string, want map[string][]string) *proofRow {
 	r := &proofRow{Run: run, Kind: kind, Name: name, File: file, Imports: imports, Want: want}
 	r.GOOS, r.GOARCH = tables.FileContext(path.Base(file))
@@ -181,7 +154,6 @@ func (pl *proofPlanner) row(run int, kind, name, file string, imports []string, 
 	return r
 }
 
-// write gives the run's write of file, made with the file's package clause where it is new.
 func (pl *proofPlanner) write(run int, file string) *proofWrite {
 	writes := pl.runs[run-1].Writes
 	if w, ok := writes[file]; ok {
@@ -192,8 +164,6 @@ func (pl *proofPlanner) write(run int, file string) *proofWrite {
 	return w
 }
 
-// target makes a fixture package with no import at dir in a run, where dir is no real target and
-// no write of the run is in it.
 func (pl *proofPlanner) target(run int, dir string) {
 	if _, ok := pl.targets[dir]; ok || pl.writesIn(run, dir) {
 		return
@@ -210,9 +180,6 @@ func (pl *proofPlanner) writesIn(run int, dir string) bool {
 	return false
 }
 
-// packageFor gives the package clause of a file that a run writes: the file's own where it exists,
-// else that of the run's other writes in its directory, else the directory's package, else its last
-// element as an identifier.
 func (pl *proofPlanner) packageFor(run int, file string) string {
 	if name, err := pl.clause(file); err == nil {
 		return name
@@ -234,7 +201,6 @@ func (pl *proofPlanner) packageFor(run int, file string) string {
 	return identifier(path.Base(dir))
 }
 
-// fixture is the one file of module m's fixture package group, under m's scratch claim.
 func (pl *proofPlanner) fixture(m, group string) string {
 	return scratchDir(m) + "/" + group + "/" + group + ".go"
 }
@@ -254,15 +220,12 @@ func (pl *proofPlanner) closure(m string) []string {
 	return closure
 }
 
-// reaches says whether module m may import the packages of module n: n is m or in m's closure.
 func (pl *proofPlanner) reaches(m, n string) bool { return m == n || slices.Contains(pl.closure(m), n) }
 
 func (pl *proofPlanner) problem(format string, args ...any) {
 	pl.problems = append(pl.problems, fmt.Sprintf(format, args...))
 }
 
-// packageName gives the package clause of a walked package's non-test files, preferring a file
-// that build.Default includes, and false where it holds test files only.
 func (pl *proofPlanner) packageName(pkg tables.Package) (string, bool) {
 	first := ""
 	for _, name := range pkg.Files {
@@ -283,12 +246,10 @@ func (pl *proofPlanner) packageName(pkg tables.Package) (string, bool) {
 	return first, first != ""
 }
 
-// clause reads the package clause of a Go file of the checkout.
 func (pl *proofPlanner) clause(file string) (string, error) {
 	return packageClause(pl.fsys, file)
 }
 
-// packageClause reads the package clause of a Go file.
 func packageClause(fsys fs.FS, file string) (string, error) {
 	data, err := fs.ReadFile(fsys, file)
 	if err != nil {
@@ -301,7 +262,6 @@ func packageClause(fsys fs.FS, file string) (string, error) {
 	return parsed.Name.Name, nil
 }
 
-// identifier makes a package name of a directory's last element.
 func identifier(name string) string {
 	var b strings.Builder
 	for _, r := range name {

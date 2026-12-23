@@ -5,9 +5,7 @@
  * (`Network.responseReceivedExtraInfo`'s `statusCode`: `Network.responseReceived` reports a
  * revalidated 304 as the 200 the browser's cache held) and the bytes that crossed the wire
  * (`Network.loadingFinished`'s `encodedDataLength`), and it answers the reads of a pathname
- * recorded after a mark. A read's pathname here is its URL's, with `?shape=<shape>` where its
- * query names one (`routeOf`): the one Inbox read and its count share a URL path and are two
- * reads.
+ * recorded after a mark.
  *
  * It routes nothing. `page.route` and `routeFromHAR` turn the browser's HTTP cache off, and a
  * conditional read is one only through that cache: the browser sends `If-None-Match` with the tag
@@ -28,19 +26,12 @@ import { type CDPSession, expect, type Page } from "@playwright/test";
 export const AGENTS = "/api/v1/agents";
 /** The states read of the sessions and the roles a page draws. */
 export const STATES = "/api/v1/agents/states";
-/** The Inbox's own list, the one Inbox read, which only the Inbox page and its drawer read. */
-export const INBOX = "/api/v2/me/inbox";
+/** The Inbox's own list, which only the Inbox page and its drawer read. */
+export const INBOX = "/api/v1/inbox";
 /** The credential requests that wait on the reader, which the shell polls. */
 export const CREDENTIALS = "/api/v1/credential-requests";
-/** The one Inbox read's counts alone: the Inbox number's read off the Inbox page. */
-export const INBOX_COUNT = "/api/v2/me/inbox?shape=counts";
-
-/** The pathname `sent` and `answers` file `url` under: its path, with `?shape=<shape>` where its
- *  query names one, so a read's form of its own is its own route. */
-export function routeOf(url: URL): string {
-  const shape = url.searchParams.get("shape");
-  return shape === null ? url.pathname : `${url.pathname}?shape=${shape}`;
-}
+/** The count of the asks that wait on the reader: the asks part of the Inbox number. */
+export const WAITING_COUNT = "/api/v1/me/asks/waiting-count";
 
 /** One request the page sent, and what came back for it on the wire. */
 export interface WireRead {
@@ -132,7 +123,7 @@ export class WireReads {
   /** Every request sent on `pathname` after `after`, answered or not, in the order sent. */
   sent(pathname: string, after = 0): readonly WireRead[] {
     return [...this.#reads.values()]
-      .filter((read) => read.seq > after && routeOf(read.url) === pathname)
+      .filter((read) => read.seq > after && read.url.pathname === pathname)
       .map((read) => ({ ...read }));
   }
 

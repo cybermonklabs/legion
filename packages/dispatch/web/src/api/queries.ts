@@ -1,40 +1,27 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
-  hashKey,
   infiniteQueryOptions,
   keepPreviousData,
-  type QueryClient,
   type QueryFunctionContext,
-  type QueryKey,
   queryOptions,
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
-import {
-  INBOX_WAITING_ON_ME,
-  inboxAsksOf,
-  inboxThreadsOf,
-  readsOnePerson,
-  withoutAsks,
-} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   api,
-  apiErrorCodeIn,
   isFinalGitHubProxyError,
-  type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
-import { APP_QUERY_DEFAULTS } from "./query-client";
 import type {
   DeliveryLiveView,
   DeliveryLiveWindow,
@@ -59,186 +46,22 @@ export const whoAmIQuery = () =>
     queryFn: () => api.whoAmI(),
   });
 
-const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
-const inboxRowTimes = new WeakMap<InboxRow, number>();
-
-/** The answer time of the exact row a card draws, including a row held while another read lands. */
-export function inboxRowSnapshotAt(row: InboxRow): number | undefined {
-  return inboxRowTimes.get(row);
-}
-
-/** An Inbox answer is sorted by activity. Compare each row with its previous answer by id,
- *  not position, so a reply that moves one question doesn't redraw the questions it passed. */
-function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]): InboxRow[] {
-  const answeredAt = inboxAnswerTimes.get(incoming);
-  if (previous === undefined) {
-    if (answeredAt !== undefined) {
-      for (const row of incoming) {
-        if (!inboxRowTimes.has(row)) inboxRowTimes.set(row, answeredAt);
-      }
-    }
-    return incoming;
-  }
-  if (previous === incoming) return incoming;
-  let byId: Map<string, InboxRow> | undefined;
-  let unchanged = previous.length === incoming.length;
-  const rows = incoming.map((row, index) => {
-    const atIndex = previous[index];
-    let before: InboxRow | undefined = atIndex;
-    if (atIndex?.id !== row.id) {
-      byId ??= new Map(previous.map((item) => [item.id, item]));
-      before = byId.get(row.id);
-    }
-    const shared = replaceEqualDeep(before, row);
-    if (shared !== before) {
-      // A local patch is not a newer read of the thread. Carry the original snapshot time.
-      const time = answeredAt ?? (before === undefined ? undefined : inboxRowTimes.get(before));
-      if (time !== undefined) inboxRowTimes.set(shared, time);
-    }
-    unchanged &&= shared === atIndex;
-    return shared;
-  });
-  return unchanged ? previous : rows;
-}
-
-/** The prefix of every read of the one Inbox read, `GET /api/v2/me/inbox`, and of its count: an
- *  event that moves an Inbox row or the reader's ask or thread counts refreshes it whole
- *  (`api/event-refresh.ts`). */
-export const myInboxKey = ["me-inbox"] as const;
-
-/** The Inbox number's parts from the one read's counts alone (`shape=counts`): the asks waiting on
- *  the reader, their unread threads, agent conversations among them, and `needs_you`, their sum,
- *  which `useInboxCount` adds the credential requests to. Each list read writes the counts it
- *  answered here as well (`readMyInbox`), so while the Inbox's list is drawn this read is never
- *  made: the number comes from the list. A mount never reads it - an event, or a list read, is
- *  what moves it - so leaving the Inbox sends no count read until one of them does; a focus reads
- *  it again once it is older than every other read's staleness (`APP_QUERY_DEFAULTS`), as the
- *  count reads it replaces were read again, since events missed while the page was hidden would
- *  otherwise leave it behind. */
-export const myInboxCountQuery = () =>
+/** Every ask the viewer can see, as the Inbox lists them. The Inbox page and its drawer read it,
+ *  and nothing else does: a surface that counts asks reads a count read under `myAsksKey`. */
+export const inboxQuery = () =>
   queryOptions({
-    queryKey: [...myInboxKey, "count"],
-    queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
-    // TanStack fetches on focus for `true` only where the query is stale, which this one never is.
-    refetchOnWindowFocus: (query) =>
-      query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime) ? "always" : false,
-    staleTime: Number.POSITIVE_INFINITY,
-  });
-
-/** The reads of the one Inbox read one turn of the event loop asks for, not sent yet: the asks'
- *  and the threads' halves of a list (`inboxQuery`, `inboxThreadsQuery`) start their fetches in
- *  the same commit, and are answered by one request. */
-interface PendingInboxReads {
-  readonly callers: {
-    readonly waitingOn: string | undefined;
-    readonly settle: (read: Promise<MyInboxRead>) => void;
-  }[];
-}
-
-const pendingInboxReads = new WeakMap<QueryClient, PendingInboxReads>();
-
-/** The refusal of a read naming a person nobody has signed in with (`readMyInbox`). */
-const UNKNOWN_PERSON: ReadonlySet<string> = new Set(["ASSIGNEE_NOT_ALLOWED"]);
-
-/**
- * One read of the one Inbox read for each `waitingOn` the reads asked for in this turn of the
- * event loop, sent once the turn ends: so the list's two halves, which fetch together, send one
- * request, and a half fetched alone - a write's refresh of its own key - sends one of its own,
- * read after that write. A threads half names no `waitingOn` (the threads and the
- * counts are always the reader's own) and takes whichever read the turn sends, the reader's own
- * where none other is asked for. A person nobody has signed in with (400
- * `ASSIGNEE_NOT_ALLOWED`: an address naming somebody the people list does not hold) waits on
- * nothing, so their read answers no asks, with the reader's own threads and counts. Each
- * answer's counts are written to the count read (`myInboxCountQuery`), so the Inbox number moves
- * with the list, unless the count read changed after the request left - a write's own optimistic
- * count, or a newer read - which is newer than what the answer knows.
- */
-function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRead> {
-  let pending = pendingInboxReads.get(client);
-  if (pending === undefined) {
-    const batch: PendingInboxReads = { callers: [] };
-    pendingInboxReads.set(client, batch);
-    queueMicrotask(() => {
-      pendingInboxReads.delete(client);
-      const reads = new Map<string, Promise<MyInboxRead>>();
-      const readOf = (who: string): Promise<MyInboxRead> => {
-        const started = reads.get(who);
-        if (started !== undefined) return started;
-        const countKey = myInboxCountQuery().queryKey;
-        const sentAt = Date.now();
-        const sent = api
-          .getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
-          .then((answered) => {
-            if ((client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt) {
-              client.setQueryData(countKey, answered.answer.counts);
-            }
-            return answered;
-          });
-        const read = readsOnePerson(who)
-          ? sent.catch((error: unknown) => {
-              if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
-              return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
-            })
-          : sent;
-        reads.set(who, read);
-        return read;
-      };
-      // A threads half takes the first read an asks half asks for, or the reader's own.
-      const anyWho = batch.callers.find(({ waitingOn: who }) => who !== undefined)?.waitingOn;
-      for (const { settle, waitingOn: who } of batch.callers) {
-        settle(readOf(who ?? anyWho ?? INBOX_WAITING_ON_ME));
-      }
-    });
-    pending = batch;
-  }
-  const { callers } = pending;
-  return new Promise((resolve, reject) => {
-    callers.push({ settle: (read) => read.then(resolve, reject), waitingOn });
-  });
-}
-
-/** The prefix of the Inbox's asks, one read for each `waiting_on` the page has drawn: a write
- *  that moves an ask edits every one of them, and a refresh of the prefix reads each again. The
- *  reader's own list is the prefix itself. */
-export const inboxKey = ["inbox"] as const;
-
-/** The asks the Inbox lists for `waitingOn` (`inboxWaitingOn`: `me` by default, one person, or
- *  `anyone`), each with its thread, from the one read (`readMyInbox`). The reader's own list keeps
- *  the key `["inbox"]` the Inbox's one list always had, and another `waiting_on` reads under
- *  `["inbox", waitingOn]`. The Inbox page and its drawer read it, and nothing else does: a surface
- *  that counts asks reads a count read. */
-export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
-  queryOptions({
-    queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],
+    queryKey: ["inbox"],
     queryFn: async ({ client }) => {
       const fetch = beginInboxFetch(client);
       let asks: InboxRow[] | undefined;
       try {
-        asks = inboxAsksOf((await readMyInbox(client, waitingOn)).answer);
-        inboxAnswerTimes.set(asks, Date.now());
+        asks = await api.getInbox();
         return asks;
       } finally {
         finishInboxFetch(client, fetch, asks);
       }
     },
-    // The event scheduler coalesces this list's visibility reads with event-driven reads.
-    refetchOnWindowFocus: false,
-    meta: { refreshAfterSettle: true, sharesInboxRead: true },
-    structuralSharing: (previous, incoming) =>
-      shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
-
-/** The exact key of every read of the Inbox's asks: the reader's own list, read yet or not, and
- *  each other `waiting_on` the cache holds. A write holds back reads by exact key
- *  (`holdBackReads`), so one that moves an ask names each of them. */
-export function inboxAsksKeys(client: QueryClient): QueryKey[] {
-  const own = inboxQuery().queryKey;
-  const keys = new Map<string, QueryKey>([[hashKey(own), own]]);
-  for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
-    keys.set(query.queryHash, query.queryKey);
-  }
-  return [...keys.values()];
-}
 
 /** The viewer's per-issue read/pin/dismiss state. */
 export const userStateQuery = () =>
@@ -454,14 +277,33 @@ export const askThreadQuery = (threadId: string) =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-/** The prefix the reader's ask counts share: the asks waiting on them over one project, and each
- *  session's counts. They hold no row for a refresh rule to test, so `api/event-refresh.ts`
- *  refreshes this one prefix (`ASK_COUNTS`) on each event that can move one of them. */
+/** The viewer's count of unread threads, from the one-row page's `total`: the sidebar's and the
+ *  compact header's one Inbox number counts it beside the work waiting on them. One request per
+ *  page load, never the unpaged read below. */
+export const myRepliesCountQuery = () =>
+  queryOptions({
+    queryKey: [...myRepliesKey, "count"],
+    queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
+  });
+
+/** The prefix the reader's ask counts share: the asks waiting on them, over the whole Inbox and
+ *  over one project, and each session's counts. They hold no row for a refresh rule to test, so
+ *  `api/event-refresh.ts` refreshes this one prefix (`ASK_COUNTS`) on each event that can
+ *  move one of them. */
 export const myAsksKey = ["me", "asks"] as const;
 
-/** How many open asks of one project wait on the reader
- *  (`GET /api/v1/projects/{key}/asks/waiting-count`), which the project page's Blocked on you
- *  draws. Asked only for a person. */
+/** How many open asks wait on the reader (`GET /api/v1/me/asks/waiting-count`), by the rule
+ *  `waitingOnYou` applies to the Inbox's rows: the asks part of the sidebar's and the compact
+ *  header's Inbox number (`useInboxCount`). The route needs the `person` scope, so a reader asks
+ *  it only for a person (`useIsHuman`), as `myRepliesCountQuery`'s does. */
+export const asksWaitingCountQuery = () =>
+  queryOptions({
+    queryKey: [...myAsksKey, "waiting-count"],
+    queryFn: async () => (await api.getAsksWaitingCount()).count,
+  });
+
+/** The same count over one project's asks (`GET /api/v1/projects/{key}/asks/waiting-count`),
+ *  which the project page's Blocked on you draws. Asked only for a person, as the one above. */
 export const projectAsksWaitingCountQuery = (project: string) =>
   queryOptions({
     queryKey: [...myAsksKey, "waiting-count", project],
@@ -483,17 +325,15 @@ export const sessionAskCountsQuery = () =>
  *  is on (`api/event-refresh.ts`). */
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
-/** Every thread row in the reader's Inbox, from the one read (`readMyInbox`): the Reply and Agent
- *  rows of the list, read or not, less what they have dismissed with Dismiss or by their own
- *  answer, review or decline of an ask. Reading a thread, or replying in it, does not take it
- *  away. The Inbox page and its drawer read this and nothing else does - a surface that wants one
- *  owner's unread set reads `myRepliesOwnerQuery` below. */
+/** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
+ *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
+ *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
+ *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
+ *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
-    queryFn: async ({ client }) => inboxThreadsOf(await readMyInbox(client)),
-    refetchOnWindowFocus: false,
-    meta: { sharesInboxRead: true },
+    queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
   });
 
 /** What the reader has dismissed out of their Inbox, newest dismissal first, Done's first read:
@@ -738,16 +578,13 @@ export const advancesIssuesQuery = (listing: AdvancesListing, open = false) =>
  *  (`GET /api/v1/issues?advances=<id>&limit=…&offset=0`), which a table read in pages draws while
  *  its whole read is out (`listingFirstPageQuery`). The production probe's fixture of this request
  *  is held equal to what it sends (`issue-pages.test.ts`), so the probe sends the request this page
- *  sends, and the lab's check c-paged-page sends it beside `listAll`, as the page sends its first
- *  page beside its whole read (`listall_spans` in `packages/dispatch/e2e/acceptance/lib.sh`). */
+ *  sends. */
 export const advancesIssuePage = (listing: AdvancesListing, open: boolean) =>
   api.listIssuePage({ ...advancesIssuesParams(listing, open), limit: ISSUE_PAGE_ROWS, offset: 0 });
 
 /** Every issue of an advances listing, closed ones included, in one whole read
  *  (`GET /api/v1/issues?advances=<id>`): what an issues table action checks itself against
- *  (`listAll`, `issues-table-actions.ts`). The lab's check c-paged-page imports it to time it
- *  where the app calls it, and holds that it sends exactly that one request (`listall_spans` and
- *  `listall_check` in `e2e/acceptance/lib.sh`). */
+ *  (`listAll`, `issues-table-actions.ts`). */
 export const everyAdvancesIssue = (listing: AdvancesListing) =>
   api.listIssues(advancesIssuesParams(listing));
 

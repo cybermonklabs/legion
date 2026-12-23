@@ -1385,19 +1385,19 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
   const askRead = (id: string) => `${api}/asks/${id}`;
-  // The shell's Inbox badge reads its count (the one Inbox read's counts, or its list on the Inbox
-  // and in the drawer), and drawn agent names read their state chunks. The Agents page under the
-  // drawer still reads the full registry.
+  // The shell's Inbox badge reads its count, and drawn agent names read their state chunks.
+  // The Agents page under the drawer still reads the full registry.
   const shell = new Set([
     `${api}/agents`,
     `${api}/agents/states`,
     `${api}/credential-requests`,
+    `${api}/inbox`,
     `${api}/issues`,
     `${api}/me/agents/state`,
+    `${api}/me/asks/waiting-count`,
     `${api}/priorities`,
     `${api}/projects`,
     `${issue}/subscribers`,
-    "/api/v2/me/inbox",
   ]);
   // These are present even with the Spec tab hidden: today's page keeps its margin mounted.
   const project = data.key.split("-")[0];
@@ -1456,14 +1456,10 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     // Conversation, the Decisions tab - reads the block's question with its writer's marks from
     // the block's document (`useBlockQuestion`), and draws the picture that question holds.
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
-    // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
-    // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {
       return (
-        sent.searchParams.get("issue") === data.key ||
-        (done &&
-          sent.searchParams.get("kind") === "reply,agent" &&
-          sent.searchParams.get("state") === "dismissed")
+        sent.searchParams.get("kind") === "reply,agent" ||
+        sent.searchParams.get("issue") === data.key
       );
     }
     if (inbox) {

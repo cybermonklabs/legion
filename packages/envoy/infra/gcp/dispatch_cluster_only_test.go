@@ -265,6 +265,20 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"azureFederationAudience", func(a *gcp.DispatchArgs) {
 			a.AzureFederationAudience = pulumi.StringRef("api://AzureADTokenExchange")
 		}},
+		{"azureChatEndpoint", func(a *gcp.DispatchArgs) {
+			a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")
+		}},
+		{"azureChatDeployment", func(a *gcp.DispatchArgs) { a.AzureChatDeployment = pulumi.String("example-chat") }},
+		{"azureChatApiVersion", func(a *gcp.DispatchArgs) { a.AzureChatApiVersion = pulumi.StringRef("2024-05-01-preview") }},
+		{"azureChatScope", func(a *gcp.DispatchArgs) {
+			a.AzureChatScope = pulumi.StringRef("https://cognitiveservices.azure.com/.default")
+		}},
+		{"azureChatTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureChatTokensPerMinute = pulumi.IntRef(120000) }},
+		{"chatEndpoint", func(a *gcp.DispatchArgs) { a.ChatEndpoint = pulumi.String("https://example.invalid/v1") }},
+		{"chatModel", func(a *gcp.DispatchArgs) { a.ChatModel = pulumi.StringRef("example-chat-model") }},
+		{"chatTokenSecret", func(a *gcp.DispatchArgs) {
+			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
+		}},
 		{"legionStateTokens", func(a *gcp.DispatchArgs) {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},

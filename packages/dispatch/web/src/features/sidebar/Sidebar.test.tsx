@@ -243,15 +243,19 @@ test("the Agents heading folds its rows and still opens the Agents page", async 
   renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  // The heading carries no count of its own: the Inbox number counts the agents' replies.
-  expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
+  // The heading keeps its unread pill beside its name, so it reads `Agents New replies 2`.
+  expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
+    "/agents"
+  );
   const fold = screen.getByRole("button", { name: "Hide pinned agents" });
   expect(fold.getAttribute("aria-expanded")).toBe("true");
   expect(fold.getAttribute("aria-controls")).toBe("rail-pinned-agents");
 
   await user.click(fold);
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
-  expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
+  expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
+    "/agents"
+  );
 
   await user.click(screen.getByRole("button", { name: "Show pinned agents" }));
   expect(rowTexts()).toHaveLength(3);
@@ -305,8 +309,7 @@ test("the rail's Inbox link is marked while a read of its number is out, and los
     spyOn(api, "listMyReplies").mockReturnValue(unread.promise)
   );
   const commits = recordCommits<null>(drawnInbox);
-  // Off the Inbox's own route, where the list's read brings the number instead.
-  const { queryClient } = renderRail({ commits, entries: ["/settings"] });
+  const { queryClient } = renderRail({ commits });
 
   // The link is drawn once the pinned issues and the projects have answered; the count of the
   // asks waiting on alice and the credential list answer at once, and the unread total is then

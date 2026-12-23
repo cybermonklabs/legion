@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/dispatch/boot_config_features.go
 +++ b/packages/envoy/cmd/dispatch/boot_config_features.go
-@@ -232,8 +232,7 @@
- 	}
+@@ -239,8 +239,7 @@
+ 	collectResultsGitHub(env, &boot, problems)
  	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
  	// leave a deployment that meant to refuse issue creation taking it.
 -	boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE")

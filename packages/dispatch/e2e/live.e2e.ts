@@ -170,9 +170,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
     const url = new URL(request.url());
-    if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
-      countReads += 1;
-    }
+    if (url.pathname === "/api/v1/me/asks/waiting-count") countReads += 1;
     if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
@@ -195,7 +193,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     // and this window in Node is for it to reach Playwright's counter before the counters are
     // cleared, since the page's own clock cannot carry a request across the wire.
     await sleep(100);
-    expect(countReads, "Inbox count reads at the page's load").toBeGreaterThan(0);
+    expect(countReads, "waiting-count reads at the page's load").toBeGreaterThan(0);
     countReads = 0;
     pinnedReads = 0;
 

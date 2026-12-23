@@ -1,10 +1,7 @@
 /** The pages the review layers open, one row per page: the router path it stands for, the URL to
  *  open against `e2e/review-seed.ts`'s corpus, and the locator that says the page is drawn. Two
  *  layers read it - an accessibility pass and a containerised visual review - so the count of
- *  pages each covers is a program's answer rather than a sentence in a plan, and
- *  `e2e/__tests__/review-routes.test.ts` holds every row to the router's route list, `ROUTES` in
- *  `web/src/route-data.ts`, through `e2e/two-builds-routes.ts`: a page the router adds is reviewed
- *  or excluded with a reason, never silently unreviewed.
+ *  pages each covers is a program's answer rather than a sentence in a plan.
  *
  *  This module holds data, locators, the waits built from them (`waitForRouteSettled`, and its
  *  first half, `waitForRouteDrawn`), and the two sources `waitForRouteSettled` reads requests in
@@ -72,8 +69,7 @@ export type ReviewRoute =
       readonly name: string;
       /** The router path this entry stands for, exactly as `ROUTES` (`web/src/route-data.ts`)
        *  writes it: typed as that list's own paths (`WalkRoutePath`), so a pattern no router
-       *  route has is a compile error and `e2e/__tests__/review-routes.test.ts` is left the
-       *  direction no type can express - that every router route is covered. */
+       *  route has is a compile error. */
       readonly pattern: WalkRoutePath;
       readonly path: (seed: ReviewSeed) => string;
       /** Everything whose content has to be on the screen before this page has settled, one
@@ -884,19 +880,19 @@ const INBOX_COUNT_QUIET_MS = 500;
 const INBOX_COUNT_PENDING = "[data-inbox-count-pending]";
 
 /** Whether a request to `url` feeds the shell's one Inbox number
- *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its two parts: the one
- *  Inbox read (`GET /api/v2/me/inbox`: its counts alone off the Inbox, `?shape=counts`, asked once
- *  `/auth/whoami` says the viewer is a person, and its list on the Inbox page and in its drawer,
- *  whose counts the number takes), and the pending credential requests the viewer may still
- *  decide. The writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's
- *  read mark (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
- *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix answer the number's
- *  refresh too. */
+ *  (`web/src/features/inbox/useInboxCount.ts`) or moves it. The reads are its three parts: the
+ *  count of the asks waiting on the viewer (`GET /api/v1/me/asks/waiting-count`, asked once
+ *  `/auth/whoami` says the viewer is a person), the pending credential requests the viewer may
+ *  still decide, and the unread total of `GET /api/v1/me/replies`. No page's number reads the
+ *  Inbox's own list (`GET /api/v1/inbox`), which only the Inbox page and its drawer read. The
+ *  writes are the viewer's own read state under `/api/v1/me/`: the broadcast page's read mark
+ *  (`PUT /api/v1/me/agents/{session}/state`, `useMarkShownRepliesRead` in
+ *  `web/src/features/agents/unread.ts`) is one, and the reads under that prefix, the waiting
+ *  count among them, answer the number too. */
 function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
     pathname === "/api/v1/credential-requests" ||
-    pathname === "/api/v2/me/inbox" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")
   );

@@ -59,27 +59,20 @@ const listedAuthReads: readonly string[] = shotList.auth;
  *  `/auth/logout`), and the OpenAPI document names none of them. */
 const AUTH_PREFIX = "/auth/";
 
-/** The route table's GET routes, as the committed OpenAPI documents name them, /api/v1's and
- *  /api/v2's. Two Go tests hold each version's document to the table:
- *  TestOpenAPIDocumentHasOneOperationPerMountedRoute and
+/** The route table's GET routes, as the committed OpenAPI document names them. Two Go tests hold
+ *  that document to the table: TestOpenAPIDocumentHasOneOperationPerMountedRoute and
  *  TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (packages/envoy/internal/dispatch/api/
  *  openapi_test.go), so a route the server mounts is a route here. */
-const OPENAPI_FILES = [
-  new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url),
-  new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-];
-const getRoutes: readonly (readonly string[])[] = OPENAPI_FILES.flatMap((file) =>
-  Object.entries(plainObject(plainObject(JSON.parse(readFileSync(file, "utf8")))?.paths) ?? {})
-    .filter(([, item]) => plainObject(item)?.get !== undefined)
-    .map(([route]) => route.split("/"))
-);
-for (const file of OPENAPI_FILES) {
-  const prefix = file.pathname.endsWith("-v2.json") ? "/api/v2/" : "/api/v1/";
-  if (!getRoutes.some((route) => route.join("/").startsWith(prefix))) {
-    throw new Error(
-      `${file.pathname} names no GET route under ${prefix}: every read of it would be one of no route`
-    );
-  }
+const OPENAPI_FILE = new URL("../../contracts/schemas/dispatch-openapi.json", import.meta.url);
+const getRoutes: readonly (readonly string[])[] = Object.entries(
+  plainObject(plainObject(JSON.parse(readFileSync(OPENAPI_FILE, "utf8")))?.paths) ?? {}
+)
+  .filter(([, item]) => plainObject(item)?.get !== undefined)
+  .map(([route]) => route.split("/"));
+if (getRoutes.length === 0) {
+  throw new Error(
+    `${OPENAPI_FILE.pathname} names no GET route: every read would be one of no route`
+  );
 }
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
@@ -89,7 +82,7 @@ const isWildcard = (segment: string): boolean => segment.startsWith("{") && segm
  *  the most specific, read segment by segment with a literal over a wildcard - the precedence Go's
  *  ServeMux gives the route table, where `/api/v1/asks/open` serves that path and
  *  `/api/v1/asks/{id}` every other. */
-export function routeOf(path: string): string | undefined {
+function routeOf(path: string): string | undefined {
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {
@@ -127,7 +120,7 @@ export function unlistedShotReads(reads: ReadonlySet<string>): string[] {
 }
 
 /** Whether the list names the live view kind `kind`. */
-export function isShotView(kind: string): boolean {
+function isShotView(kind: string): boolean {
   return listedViews.includes(kind);
 }
 

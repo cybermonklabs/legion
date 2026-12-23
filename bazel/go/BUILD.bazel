@@ -1,9 +1,11 @@
-load("@rules_go//go:def.bzl", _go_test = "go_test")
+load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
+load("//packages/envoy/internal/lint:analyzers.bzl", "CODE_RULES")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 load(":module_proxy.bzl", "go_import_skeleton")
 load(":sdk_command.bzl", "go_sdk_command")
+load(":vet.bzl", "VET_ANALYZERS", "go_vet_suite_test", "nogo_config")
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
@@ -40,6 +42,57 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+alias(
+    name = "nogo",
+    actual = select({
+        ":race": ":nogo_race",
+        "//conditions:default": ":nogo_full",
+    }),
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)
+
+# Race builds omit !race test declarations that Envoy's rules inspect in the non-race vet.
+config_setting(
+    name = "race",
+    flag_values = {"@rules_go//go/config:race": "true"},
+)
+
+_COMMON_VET = ["@org_golang_x_tools//go/analysis/passes/" + name for name in VET_ANALYZERS] + [
+    "//packages/envoy/testwait/analyzer",
+]
+
+nogo(
+    name = "nogo_full",
+    config = ":nogo_settings",
+    deps = _COMMON_VET + ["//packages/envoy/internal/lint/" + name for name in CODE_RULES],
+)
+
+nogo(
+    name = "nogo_race",
+    deps = _COMMON_VET,
+)
+
+nogo_config(
+    name = "nogo_settings",
+    envoy = CODE_RULES,
+)
+
+go_vet_suite_test(
+    name = "vet_suite_test",
+    size = "small",
+    code_rules = "//packages/envoy/cmd/code-rules",
+    data = ["//:bazel_pins"],
+    nogo = ":nogo_full_actual",
+    nogo_race = ":nogo_race_actual",
+    tags = ["block-network"],
+)
+
+exports_files(
+    ["vet-tag-sets.sh"],
+    visibility = ["//packages:__subpackages__"],
+)
+
 # The runner of the public test of a tagged, checked or sharded Go wrapper (defs.bzl), in every
 # package that writes one.
 exports_files(
@@ -51,7 +104,10 @@ exports_files(
 # (packages/envoy/scripts/defs.bzl) runs over a release commit's tree as well.
 exports_files(
     ["module-proxy.sh"],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
+        "//packages/envoy/scripts:__pkg__",
+    ],
 )
 
 # module-proxy.sh's check of the module files around the download, with a stand-in go: in
@@ -86,11 +142,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Check runtime shard assignment; the shell harness also reads this binary's listings.
+# Check runtime shard assignment; the shell harness also reads this binary's listings. It is a
+# plain go_test, so it holds //:bazel_pins (.bazelversion) itself, as the test macros give theirs.
 _go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
+    data = ["//:bazel_pins"],
     shard_count = 3,
 )
 

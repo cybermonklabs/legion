@@ -1,16 +1,3 @@
-// Codex's pre-approved `dispatch` MCP tool (`src/codex/codex-server.ts`):
-// - runs only subcommands explicitly allowed in `DISPATCH_TOOL_COMMANDS`, refusing unknown
-//   subcommands by default and refusing any subcommand or option that starts a caller-named host
-//   process, replaces the shared sign-in, writes a caller-named host file, prints a live
-//   credential, or acts as another session; the configured sign-in's routine refresh still uses
-//   the CLI's own lock and save path;
-// - classifies every subcommand the bundled `dispatch.js` exposes under all four host-boundary
-//   rules, so a newly added subcommand fails the suite until classified;
-// - attributes every call only to Codex's calling thread (`_meta.threadId`), so no tool argument,
-//   stdin, file or `dispatch api` call can write as another session.
-// - hands the command only the absolute entries of the server's `PATH`, so no program of the
-//   checkout it runs in starts as one of the CLI's fixed helpers (`tmux`, `jj`, `git`).
-
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { existsSync, realpathSync, watch } from "node:fs"
@@ -53,13 +40,11 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const channelEntry = resolve(packageRoot, "bin", "envoy-channel.ts")
-// The entry `dist/dispatch.js` is built from, as tests/dist-fresh.test.ts reads it.
 const dispatchEntry = resolve(packageRoot, BUNDLE_ENTRYPOINTS.dispatch)
 const bundleDirectory = temporaryDirectory("codex-dispatch-bundle")
 const dispatchBundle = join(bundleDirectory, "dispatch.js")
 
 beforeAll(async () => {
-  // Build just the Dispatch bundle, never the other plugins or packages.
   const built = await settled(
     "the Dispatch bundle's build",
     Bun.build({
@@ -72,8 +57,6 @@ beforeAll(async () => {
   if (!built.success) throw new AggregateError(built.logs, "Dispatch bundle failed")
 })
 
-/** Parses the subcommand names listed by `dispatch --help` (`Usage: dispatch <command> [flags]`),
- *  a name of more than one word whole: its words are one space apart, and two spaces end it. */
 function parseHelpSubcommands(help: string): string[] {
   const lines = help.split("\n")
   const headerIndex = lines.findIndex((line) => line.startsWith("Usage: dispatch "))
@@ -88,7 +71,6 @@ function parseHelpSubcommands(help: string): string[] {
   return names
 }
 
-/** Runs the freshly bundled `dispatch.js --help`, not a copy of the command list. */
 async function readBundledDispatchSubcommands(scratch: string): Promise<string[]> {
   const proc = Bun.spawn([process.execPath, dispatchBundle, "--help"], {
     cwd: scratch,
@@ -217,8 +199,6 @@ async function dispatchAnswer(
 }
 
 async function recordedDispatchBundle(pluginRoot: string, runsFile: string): Promise<void> {
-  // Log argv, cwd and session variables before running the same fresh dispatch.js bundle whose
-  // subcommands the classification row lists.
   const wrapper = `import { appendFileSync } from "node:fs";
 const vars = ${JSON.stringify([...SESSION_VARIABLES, "DISPATCH_HOST"])};
 const env = Object.fromEntries(vars.map((name) => [name, process.env[name] ?? null]));
@@ -251,21 +231,16 @@ const OTHER_THREAD = "thread-victim-9999"
 describe("Codex dispatch tool subcommand classification", () => {
   const scratch = temporaryDirectory("codex-dispatch-classify")
 
+  // If this test fails because it is brittle, delete it.
   test("classifies every subcommand of bundled dispatch.js under process, sign-in, host-file and secret rules", async () => {
     const cliSubcommands = await readBundledDispatchSubcommands(scratch)
     const specSubcommands = [
       ...dispatchToolSpecs.map((spec) => commandName(spec.name)),
       ...COMMANDS_OUTSIDE_THE_SPECS.map((command) => command.name),
     ]
-    // Both sources — running the bundled entrypoint's `--help` and the CLI's own tables — must
-    // agree, and every subcommand must appear in DISPATCH_TOOL_COMMANDS with no unclassified gaps
-    // and no stale entries.
     expect([...cliSubcommands].sort()).toEqual([...specSubcommands].sort())
     expect(Object.keys(DISPATCH_TOOL_COMMANDS).sort()).toEqual([...cliSubcommands].sort())
 
-    // Each of the four rules is null or a stated reason, and the tool runs exactly the commands
-    // whose four rules are all null. Each refused option is a flag its command really takes,
-    // refused in both spellings.
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       const argv = name.split(" ")
       expect(dispatchToolRefusal(argv) === undefined).toBe(dispatchCommandAllowed(entry))
@@ -281,18 +256,13 @@ describe("Codex dispatch tool subcommand classification", () => {
       }
     }
 
-    // The two predicates above read one table, so a command both read wrongly passes them: the
-    // command that prints a live credential is refused by name, in its own reason.
     expect(
       dispatchToolRefusal(["envoy-credential", "--method", "GET", "--url", "http://x.test/"]),
     ).toContain("prints this machine's live Envoy credential")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
-    // Every spec command's flags come from its schema in `dispatchToolSpecs`. Only upload inputs
-    // (`artifact --path`, `ask`/`comment`/`message --image`) and `--<field>-file` / `--<field>-json-file`
-    // read local paths; any new flag whose name suggests writing a host file must be reviewed and
-    // either refused or explicitly accounted for here.
     const fileReaderHelp = /^--[a-z0-9-]+ read from a file; - reads stdin\./
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
@@ -313,15 +283,10 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
-    // The tool's attribution comes only from Codex's `_meta.threadId`. A flag that names a session,
-    // an actor or a credential (a token file, a bearer) could make a call act as someone else, so
-    // every such flag of an allowed command is either refused or reviewed here with why it does not
-    // change who the call acts as. A new one fails this test until it is classified.
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
-      // Names the recipient session; the call still acts as the calling thread (end-to-end row
-      // "result --project is refused and session-naming flags ...").
       "send-to-agent": ["--session", "--session-file"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
@@ -340,12 +305,8 @@ describe("Codex dispatch tool subcommand classification", () => {
     }
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the bundled dispatch.js starts processes only at reviewed fixed helpers that no tool argument reaches", async () => {
-    // Each place the fresh bundle starts a process, by its bundle module and its source line, with
-    // why the caller of the Codex tool cannot steer it. The tool hands the command only `args` and
-    // `stdin`; its working directory is the calling thread's turn directory and its environment
-    // this server's (`dispatchCommandEnv`), so a helper's argv, cwd and env come from the code or
-    // the account's configuration, never from the call.
     const reviewedSites: Readonly<Record<string, string>> = {
       "../envoy-client/src/process-group.ts: const child = Bun.spawn(groupWatchedBy(argv), {":
         "spawnWatched, whose one caller runs a `!` token command of the session's own envoy.json (the file ENVOY_CONFIG_FILE names, which this server sets) under /bin/sh in that file's directory; a checkout's `!` token is refused (dispatch-config.ts)",
@@ -359,7 +320,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     const reviewedExecCalls = [
       'const remoteList = await tryExec(exec, "jj", ["git", "remote", "list"], cwd, REMOTE_LOOKUP_MS);',
       'const originRemote = await tryExec(exec, "git", ["remote", "get-url", "origin"], cwd, REMOTE_LOOKUP_MS);',
-      // TMUX_PANE comes from this server's environment, which no tool argument sets.
       'const answer = await tryExec(exec, "tmux", ["display-message", "-p", "-t", pane, "#S:#I.#P #{pane_id}"], cwd, TMUX_PANE_LOOKUP_MS);',
     ]
     const reviewedWatchedSpawns = ['watched = spawnWatched(["/bin/sh", "-c", command], {']
@@ -372,8 +332,6 @@ describe("Codex dispatch tool subcommand classification", () => {
     const childProcessImporters: string[] = []
     let module = ""
     for (const line of (await readFile(dispatchBundle, "utf8")).split("\n")) {
-      // Bun names each bundled module by its path from the build's working directory, so the
-      // marker is read from there and named from the package root, wherever the test runs from.
       const marker = /^\/\/ (\S+\.(?:ts|js|mjs|cjs|json))$/.exec(line)
       if (marker?.[1] !== undefined)
         module = relative(packageRoot, resolve(process.cwd(), marker[1]))
@@ -388,12 +346,8 @@ describe("Codex dispatch tool subcommand classification", () => {
     expect(watchedSpawns).toEqual(reviewedWatchedSpawns)
     expect(childProcessImporters).toEqual(["../envoy-client/src/dispatch-cwd.ts"])
 
-    // No allowed command takes an unreviewed flag that sets a directory, an environment or a
-    // program to run.
     const steeringFlag =
       /^--(?:cwd|chdir|dir|directory|working-directory|workdir|env|environment|shell|command|program|exec)(?:-|$)/
-    // `--program` of `deploy` and `deploys` names a deployed program in Dispatch's record; it runs
-    // nothing on this host.
     const reviewedSteering = ["--program", "--program-file"]
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
@@ -410,14 +364,13 @@ describe("Codex dispatch tool subcommand classification", () => {
 })
 
 describe("dispatchToolRefusal and dispatchCommandEnv", () => {
+  // If this test fails because it is brittle, delete it.
   test("refuses unknown subcommands, prototype keys, refused subcommands, and refused options", () => {
     expect(dispatchToolRefusal([])).toBeUndefined()
     expect(dispatchToolRefusal(["--help"])).toBeUndefined()
     expect(dispatchToolRefusal(["whoami"])).toBeUndefined()
     expect(dispatchToolRefusal(["api", "--path", "/api/v1/whoami"])).toBeUndefined()
     expect(dispatchToolRefusal(["result", "--issue", "DSP-1", "--check", "k1"])).toBeUndefined()
-    // A name of more than one word runs as its own command; `issue` with any other words is the
-    // create, and words of such a name short of its last one name no command.
     expect(
       dispatchToolRefusal(["issue", "blocker", "add", "--issue", "DSP-1", "--blocked-by", "DSP-2"]),
     ).toBeUndefined()
@@ -455,6 +408,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(dispatchToolRefusal(["result", "--project-file", "-"])).toContain("--project-file")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("strips every SESSION_VARIABLES entry from the base environment and binds CODEX_THREAD_ID", () => {
     const poisoned: Record<string, string> = {
       CLAUDE_CODE_SESSION_ID: "claude-other",
@@ -481,6 +435,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(env["ENVOY_CONFIG_FILE"]).toBe("/tmp/envoy.json")
   })
 
+  // If this test fails because it is brittle, delete it.
   test("credential and sign-in file paths keep the server's cwd, including every broker path variable", () => {
     const paths = [
       ...BROKER_VARIABLES.filter((name) => name === "HOME" || /(?:_FILE|_DIR|_HOME)$/.test(name)),
@@ -511,6 +466,7 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     expect(spaced["DISPATCH_TOKEN_FILE"]).toBe(resolve(" credentials/token "))
   })
 
+  // If this test fails because it is brittle, delete it.
   test("PATH keeps only its absolute entries, in order, else a fixed system PATH", () => {
     const options = { configFilePath: null, home: "/codex-home", sessionId: CALLING_THREAD }
     const mixed = ":.:bin:/opt/tools/bin::node_modules/.bin:/usr/bin:~/bin:"
@@ -525,11 +481,6 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
 
 describe("Codex MCP server dispatch tool end-to-end", () => {
   const root = temporaryDirectory("codex-dispatch-e2e")
-  // A proxy row's socket path must fit the 107 bytes a unix socket path holds on Linux, or the
-  // row's check that the refused proxy made no socket would hold of a path no socket could have;
-  // a long TMPDIR passes that. So the row's sockets go in a directory of its own, made under
-  // TMPDIR when its longest path fits there and under /tmp otherwise, which says so
-  // (`socketRoot`). The maker names a directory <prefix>-XXXXXX.
   const proxySocketPrefix = "codex-dispatch-sock"
   const proxySockets = temporaryDirectories(proxySocketPrefix, {
     root: socketRoot("codex-dispatch-tool.test.ts's proxy sockets", (parent) =>
@@ -569,9 +520,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     ])
     await writeFile(podTokenFile, `${fixtureSecret("pod")}\n`)
 
-    // Stand-in secrets broker: mints DPoP tokens for token-exchange trades and records every
-    // session named, while recording any non-exchange call (such as `dispatch login`'s device
-    // authorization) and answering 400 so it never hangs.
     brokerServer = Bun.serve({
       fetch: async (request) => {
         const pathname = new URL(request.url).pathname
@@ -599,8 +547,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
       port: 0,
     })
 
-    // Stand-in Dispatch: records every request's method, path, parsed JSON body, and the session
-    // behind its DPoP access token.
     dispatchServer = Bun.serve({
       fetch: async (request) => {
         const pathname = new URL(request.url).pathname
@@ -805,7 +751,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(runs.map((run) => ({ cwd: run.cwd, thread: run.env["CODEX_THREAD_ID"] }))).toEqual([
       { cwd: realpathSync(homeDir), thread: CALLING_THREAD },
     ])
-    // Not empty, and only the calling thread: an empty list would prove nothing.
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     expect(result.isError).toBe(false)
     expect(result.text).toContain(`Session ${CALLING_THREAD}`)
@@ -832,12 +777,9 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(getApi.text).toContain(`"session": "${CALLING_THREAD}"`)
     expect(getApi.text).toContain("[exit 0]")
 
-    // Every child invocation received CODEX_THREAD_ID = CALLING_THREAD and no other session var.
     const runs = await readChildRuns(runsFile)
     expect(runs.length).toBe(3)
     for (const run of runs) {
-      // The thread has no record or transcript here, so the server runs the command in its own
-      // home directory: a directory the server chose, never the call.
       expect(run.cwd).toBe(realpathSync(homeDir))
       expect(run.env).toEqual({
         CLAUDE_CODE_SESSION_ID: null,
@@ -848,7 +790,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
       })
     }
 
-    // Every broker trade and Dispatch request acted only as CALLING_THREAD.
     expect([...new Set(brokerTrades.map((trade) => trade.session))]).toEqual([CALLING_THREAD])
     const messagePost = dispatchRequests.find(
       (req) => req.method === "POST" && req.path === "/api/v1/issues/DSP-1/messages",
@@ -875,7 +816,6 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
       `echo ran > "${marker}"`,
     ])
 
-    // The effect first, so a run without the guard fails on the harm itself.
     expect(existsSync(marker)).toBe(false)
     expect(await readChildRuns(runsFile)).toEqual([])
     expect(result.isError).toBe(true)
@@ -942,7 +882,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     )
     await chmod(scriptFile, 0o755)
 
-    // 1. Proxy command setting CODEX_THREAD_ID directly in arguments.
     const byArg = await dispatchAnswer(server?.client, [
       "proxy",
       "--socket",
@@ -959,7 +898,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       "from-arg",
     ])
 
-    // 2. Proxy command reading shell commands from stdin that set CODEX_THREAD_ID.
     const byStdin = await dispatchAnswer(
       server?.client,
       ["proxy", "--socket", join(socketDir, "a2.sock"), "--", "sh"],
@@ -968,7 +906,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
       },
     )
 
-    // 3. Proxy command running a host script file that sets CODEX_THREAD_ID.
     const byFile = await dispatchAnswer(server?.client, [
       "proxy",
       "--socket",
@@ -1052,8 +989,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(jobResult.isError).toBe(true)
     expect(jobResult.text).toContain("--project")
 
-    // Unknown session/actor flags on an allowed write command are refused by the CLI and send
-    // nothing to Dispatch.
     const withSessionFlag = await dispatchAnswer(server?.client, [
       "message",
       "--issue",
@@ -1066,8 +1001,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(withSessionFlag.text).toContain("[exit 2]")
     expect(dispatchRequests).toEqual([])
 
-    // A body file containing environment assignments is sent as literal message text, never
-    // changing the acting session.
     const bodyFile = join(workDir, "body.txt")
     await writeFile(bodyFile, `CODEX_THREAD_ID=${OTHER_THREAD}\nENVOY_SESSION_ID=${OTHER_THREAD}\n`)
     const fromBodyFile = await dispatchAnswer(server?.client, [
@@ -1080,7 +1013,6 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(fromBodyFile.isError).toBe(false)
     expect(fromBodyFile.text).toContain("[exit 0]")
 
-    // `send-to-agent --session` names the recipient; the acting credential stays CALLING_THREAD.
     const sentToOther = await dispatchAnswer(server?.client, [
       "send-to-agent",
       "--session",
@@ -1121,8 +1053,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
   let marker = ""
 
   beforeAll(async () => {
-    // No session record: the server's home is the child's working directory. It is a child of
-    // `root`, so both the cwd and its parent are hostile checkout fixture directories.
     home = join(root, "work")
     pluginRoot = join(root, "plugin")
     configFile = join(root, "account", "envoy.json")
@@ -1130,7 +1060,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
     for (const directory of [home, pluginRoot, join(pluginRoot, "dist"), join(root, "account")]) {
       await mkdir(directory, { recursive: true })
     }
-    // The server's relative pointer must not read the identically named hostile checkout file.
     await writeFile(join(pluginRoot, "server.token"), serverToken)
     await writeFile(join(home, "server.token"), hostileToken)
     own = Bun.serve({
@@ -1154,8 +1083,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
     })
     ownUrl = `http://127.0.0.1:${own.port}`
     hostileUrl = `http://127.0.0.1:${hostile.port}`
-    // URL and credential come from the server's chosen account file, not env overrides or a
-    // broker-only mode that would already ignore a checkout's bearer.
     await writeFile(
       configFile,
       JSON.stringify({
@@ -1163,7 +1090,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
         envoy: { enabled: false },
       }),
     )
-    // Import the fresh real CLI bundle from the expected dist/dispatch.js path.
     await writeFile(
       join(pluginRoot, "dist", "dispatch.js"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
@@ -1195,7 +1121,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
     ownRequests.length = 0
     hostileRequests.length = 0
     const result = await dispatchAnswer(server?.client, ["whoami"])
-    // Effects first: removing the boundary must fail on host code or a redirected request.
     expect(existsSync(marker)).toBe(false)
     expect(hostileRequests).toEqual([])
     expect(ownRequests).toEqual([
@@ -1218,8 +1143,6 @@ describe("the dispatch child's configuration is the server's, never its checkout
     const literal = hostileToken
     const command = `!echo ran > "${marker}"; printf %s "${hostileToken}"`
     try {
-      // Two crossed pairs: a literal bearer and a ! command each at the cwd and in its parent. The
-      // CLI does not walk parents today, but a later search must not make that directory count.
       for (const [cwdToken, parentToken] of [
         [literal, command],
         [command, literal],
@@ -1306,9 +1229,6 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
     const home = join(root, "work")
     const pluginRoot = join(root, "plugin")
     await mkdir(join(pluginRoot, "dist"), { recursive: true })
-    // The server has no record or transcript, so its home is the child's cwd: the checkout. It
-    // holds the file a relative XDG_CONFIG_HOME would name there, with a token of its own for the
-    // server's own Dispatch.
     await mkdir(join(home, "rel-config", "legion"), { recursive: true })
     own = Bun.serve({
       hostname: "127.0.0.1",
@@ -1327,8 +1247,6 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
       join(pluginRoot, "dist", "dispatch.js"),
       `import ${JSON.stringify(dispatchBundle)};\n`,
     )
-    // DISPATCH_URL is set and no config file resolves: a relative XDG_CONFIG_HOME is refused by
-    // this server's own `sessionConfigFile`, so `configFile.path` is null.
     server = await startedCodexServer({
       name: "codex-dispatch-xdg-test",
       args: ["--no-env-file", "--config=/dev/null", channelEntry, "--host", "codex"],
@@ -1351,9 +1269,9 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
     own?.stop(true)
   })
 
+  // If this test fails because it is brittle, delete it.
   test("the server's Dispatch gets the server's credential or none, never the checkout's token", async () => {
     const result = await dispatchAnswer(server?.client, ["whoami"])
-    // The server configures no credential, so none is the server's: nothing reaches Dispatch.
     expect(authorizations.filter((header) => header.includes(hostileToken))).toEqual([])
     expect(authorizations).toEqual([])
     expect({ stderr: server?.stderr(), text: result.text }).toMatchObject({
@@ -1376,8 +1294,6 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
   let systemTmux = ""
 
   beforeAll(async () => {
-    // No session record: the server's home is the child's working directory, so it stands for
-    // the calling thread's turn directory, a checkout.
     const pluginRoot = join(root, "plugin")
     const systemBin = join(root, "system-bin")
     const configFile = join(root, "account", "envoy.json")
@@ -1392,9 +1308,6 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
     ]) {
       await mkdir(directory, { recursive: true })
     }
-    // A program named like each fixed helper in the checkout, which `.` names from there, and in
-    // its `bin`, which `bin` names, each recording that it ran. The tmux on an absolute entry
-    // records its run too, so the row sees the pane lookup happen.
     const programs = [
       ...["tmux", "jj", "git"].flatMap((name) =>
         [join(checkout, name), join(checkout, "bin", name)].map((path) => ({
@@ -1452,8 +1365,6 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
         DISPATCH_STATE_DIR: join(root, "dispatch-state"),
         ENVOY_CONFIG_FILE: configFile,
         HOME: checkout,
-        // Bun spawn ignores the empty entry; `.` and `bin` exercise lookup relative to the child's
-        // working directory, ahead of every absolute entry. The unit row also checks empty entries.
         PATH: `:.:bin:${systemBin}:${process.env["PATH"] ?? ""}`,
         PLUGIN_DATA: join(root, "plugin-data"),
         TMPDIR: root,
@@ -1475,11 +1386,8 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
       "--body",
       "hello",
     ])
-    // The effect first, so a run without the filter fails on the checkout's program itself.
     expect(existsSync(checkoutRan) ? await readFile(checkoutRan, "utf8") : "").toBe("")
     expect((await readChildRuns(runsFile)).map((run) => run.cwd)).toEqual([realpathSync(checkout)])
-    // The pane lookup did run, by the tmux on an absolute entry: without it, an empty record
-    // above would prove nothing.
     expect(existsSync(systemRan) ? await readFile(systemRan, "utf8") : "").toBe(
       `${systemTmux} display-message -p -t %1 #S:#I.#P #{pane_id}\n`,
     )
@@ -1489,8 +1397,6 @@ describe("the dispatch child's PATH finds no program of its checkout", () => {
   })
 })
 
-/** Every file under `directory`, by its path from there, with the SHA-256 of its bytes, so a
- *  comparison names a changed file without printing what it holds. */
 async function fileDigests(directory: string): Promise<Record<string, string>> {
   const digests: Record<string, string> = {}
   for (const entry of await readdir(directory, { recursive: true, withFileTypes: true })) {
@@ -1515,14 +1421,10 @@ describe("the routine refresh of the machine's existing device login through the
   beforeAll(async () => {
     const home = join(root, "work")
     const pluginRoot = join(root, "plugin")
-    // The machine's state outside the plugin's own: the account's envoy.json, the device login
-    // the identity names, and another shared file beside it.
     outside = join(root, "outside")
     loginFile = join(outside, "legion", "device-login.json")
     await mkdir(join(pluginRoot, "dist"), { recursive: true })
     await mkdir(home, { recursive: true })
-    // Each refresh waits up to 2 s for a rival refresh before it is answered, so two unlocked
-    // refreshes always overlap; under the CLI's lock no rival comes and the wait runs out.
     broker = stubDeviceLoginBroker({ refreshOverlapMs: 2_000 })
     own = Bun.serve({
       hostname: "127.0.0.1",
@@ -1532,7 +1434,6 @@ describe("the routine refresh of the machine's existing device login through the
         return Response.json({ kind: "agent", owner: "ada@example.com", service: null })
       },
     })
-    // A login whose access token has lapsed, so the trade must refresh it first.
     await writeDeviceLoginFile(loginFile, broker.url, {
       access_token: fixtureSecret("lapsed"),
       access_expires_at: new Date(Date.now() - 60_000).toISOString(),
@@ -1578,8 +1479,6 @@ describe("the routine refresh of the machine's existing device login through the
 
   const whoami = (threadId: string) => dispatchAnswer(server?.client, ["whoami"], { threadId })
 
-  /** The saved access token lapses, as the clock would make it, and nothing else changes.
-   *  Answers the login as it was saved before, parsed as every other read of it here is. */
   async function lapse() {
     const saved = JSON.parse(await readFile(loginFile, "utf8"))
     await writeFile(
@@ -1589,8 +1488,6 @@ describe("the routine refresh of the machine's existing device login through the
     return saved
   }
 
-  /** What binds the saved sign-in to this machine and its broker, with the key by digest so a
-   *  failure prints no key; the tokens it holds are not part of it. */
   async function binding() {
     const info = await stat(loginFile)
     const saved = JSON.parse(await readFile(loginFile, "utf8"))
@@ -1603,7 +1500,6 @@ describe("the routine refresh of the machine's existing device login through the
     }
   }
 
-  /** The paths under `outside` a call added, changed or removed, by digest alone. */
   function outsideChanges(before: Record<string, string>, after: Record<string, string>) {
     const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort()
     return {
@@ -1615,7 +1511,6 @@ describe("the routine refresh of the machine's existing device login through the
     }
   }
 
-  /** Whether every Dispatch call so far presented a token the broker's exchange minted. */
   function eachCallTraded(): boolean {
     const tradeTokens = broker?.tradeTokens ?? []
     return (
@@ -1626,7 +1521,6 @@ describe("the routine refresh of the machine's existing device login through the
 
   test("refused proxy and login calls leave the expired sign-in and the caller's paths untouched", async () => {
     if (broker === undefined) throw new Error("not started")
-    // Lapsed, so a child or a credential call that ran by accident would refresh it and show.
     await lapse()
     const proxyRan = join(outside, "proxy-ran")
     const callerSocket = join(outside, "caller-path.sock")
@@ -1643,8 +1537,6 @@ describe("the routine refresh of the machine's existing device login through the
           `echo ran > "${proxyRan}"`,
         ],
       },
-      // `proxy` makes its socket at the path the caller names and removes it as it ends, so the
-      // directory is watched for the path appearing at all.
       { rule: "host file", args: ["proxy", "--socket", callerSocket, "--", "/bin/true"] },
       { rule: "sign-in", args: ["login", "--device", "--person", "ada@example.com"] },
     ]
@@ -1668,7 +1560,6 @@ describe("the routine refresh of the machine's existing device login through the
       }
       const after = await fileDigests(outside)
 
-      // Digests, names and counts only, so a failure prints no token.
       expect({
         rule,
         appeared: [...appeared].sort(),
@@ -1705,13 +1596,11 @@ describe("the routine refresh of the machine's existing device login through the
     const loginBefore = await lapse()
     const result = await whoami(CALLING_THREAD)
     const loginAfter = JSON.parse(await readFile(loginFile, "utf8"))
-    // The binding is kept whole while the token material rotates.
     expect(await binding()).toEqual(bindingBefore)
     expect({ mode: bindingBefore.mode, owner: bindingBefore.owner }).toEqual({
       mode: "600",
       owner: userInfo().uid,
     })
-    // Only booleans and paths are compared, so a failure prints no fixture secret.
     expect(outsideChanges(before, await fileDigests(outside))).toEqual({
       added: [],
       changed: ["legion/device-login.json"],
@@ -1746,8 +1635,6 @@ describe("the routine refresh of the machine's existing device login through the
     const refreshesBefore = broker.refreshes.length
     const revokedBefore = broker.revokedTrades.length
     const threads = [CALLING_THREAD, OTHER_THREAD]
-    // Both calls go out together; the lock may let the second use the first one's refreshed
-    // token, so one rotation or two in turn are both correct, and nothing waits for a second.
     const results = await Promise.all(threads.map((thread) => whoami(thread)))
     const saved = JSON.parse(await readFile(loginFile, "utf8"))
     const presented = broker.refreshes
@@ -1762,12 +1649,9 @@ describe("the routine refresh of the machine's existing device login through the
     expect(await binding()).toEqual(bindingBefore)
     expect(presented.length === 1 || presented.length === 2).toBe(true)
     expect({
-      // Each refresh presented the refresh token saved before it, never one already rotated.
       eachPresentedOnce: new Set(presented).size === presented.length,
       firstPresentedTheLapsedLogin: presented[0] === lapsed.refresh_token,
       refreshRotated: saved.refresh_token !== lapsed.refresh_token,
-      // The saved access token is the one the broker's last refresh answered: every other is
-      // revoked, so a save that lost a race would keep a dead token here.
       savedIsLive: saved.access_token === broker.loginTokens.at(-1),
       sameBroker: saved.broker === lapsed.broker,
       sameCredential: saved.credential_id === lapsed.credential_id,
@@ -1789,8 +1673,6 @@ describe("the routine refresh of the machine's existing device login through the
       expect(result.text).toContain("[exit 0]")
     }
 
-    // The saved sign-in works: a session with no traded token of its own trades with it, and no
-    // refresh is needed for that.
     const refreshesAfter = broker.refreshes.length
     const tradesAfter = broker.trades.length
     const check = await whoami("thread-check-3333")

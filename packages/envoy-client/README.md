@@ -49,15 +49,13 @@ same value with `useRowGuard` (`@legion/test-fixtures/deadline`), so the wait en
 guard instead.
 A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from
 `@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
-read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
-readings each guard was sized on and names every row that keeps a guard of its own, including rows
-that take a guard sized from their readings.
+read in real time while the fake clock stands still.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
-The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, their file's `HANG_GUARD_MS`, or one sized on their readings, which package.json's notes give, each through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
+For the whole local suite, run `bun run test`.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -435,14 +433,14 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
 (`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
-target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
-`:bun_test_newer_subject_delivery`), which the `test-arm64` leg runs, with the one guard of that
-command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload.
-`bun run test` is not that
-command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
-its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
-to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. In Bazel, run
+`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`, or
+`:bun_test_newer_subject_delivery` without setting that variable. Each target sets it
+and starts the toolchain it declares. `:bun_test_nats_auth` also starts a declared
+NATS binary for the session authentication and reply grant tests.
+
+Run `bazel test //packages/envoy-client:bun_test_delivery` for the delivery and
+card-rendering tests, including the deeply nested payload cases.
 
 `LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
 start, each built from this checkout as a regular file named as `go build` names it, but
@@ -462,18 +460,8 @@ go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/test
 go build -o <dir>/agent-secrets ./cmd/cipher
 ```
 
-A CI leg whose part holds a test that inherits the variable builds
-`//packages/envoy:envoy_stack_binaries`, all of the commands above, through Bazel, copies it into
-the leg's runtime directory before testing, and exports `LEGION_ENVOY_STACK_BIN`. Each consumer
-declares that bundle as data, for its test's key, and keeps it out of its own copy of the tree
-with a `BUN_RUNNER_RUNFILE_ONLY_` entry (`bazel/bun/runner.sh`), since it reads the binaries in
-`LEGION_ENVOY_STACK_BIN` and never in that copy. The commands the TypeScript stack helpers start
-are `STACK_COMMANDS` in `test/envoy-stack.ts`: a helper asked for a command the list does not name
-fails at once, set or not (`packages/pi-envoy/scripts/smoke-role-takeover.sh` reads the directory
-itself, for `natsd`, `fixturebuckets` and `listener`), and
-`//packages/envoy-client:stack_commands_bundle` fails when the bundle lacks a command the list
-names or holds one it does not. Without the variable, each stack builds its own binaries in its
-scratch directory, which can take longer under load than the guard allows.
+The Bazel targets start their own `//packages/envoy:envoy_stack_binaries` runfile.
+They do not inherit a path from the CI job or build binaries during the test.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY_STACK_BIN` names,
@@ -516,8 +504,8 @@ The launcher's default is trusted `X-Dispatch-User` header identity.
 Use its `readDatabase` method to read the isolated database without exposing its DSN.
 `binary` runs an existing Dispatch binary instead of building this checkout, for a negative control; the launcher still owns its database, port, readiness and cleanup.
 
-CI runs each as its own Bazel target (`//packages/envoy-client:bun_test_<lane>`) in `ci.yaml`'s
-`test-arm64` leg, which has both a PostgreSQL service and a Go.
+Each Bazel Dispatch test starts a declared PostgreSQL server, then creates and
+drops its database on that server. It does not use the CI job's database.
 
 The manual real-Actions probe uses the same Dispatch process and database lifecycle without starting brokers.
 Its driver and candidate checkouts are pinned separately.

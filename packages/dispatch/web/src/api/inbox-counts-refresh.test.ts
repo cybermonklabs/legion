@@ -5,17 +5,21 @@ import { appQueryClient } from "../__tests__/app-query-client";
 import { settle } from "../__tests__/fake-clock";
 import { api } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
-import { myRepliesKey, projectAsksWaitingCountQuery, sessionAskCountsQuery } from "./queries";
+import {
+  asksWaitingCountQuery,
+  myRepliesKey,
+  projectAsksWaitingCountQuery,
+  sessionAskCountsQuery,
+} from "./queries";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
 // Counts hold no rows, so cached-Inbox predicates cannot decide whether they need refreshing.
 // Unknown event types cannot be constructed through this build's typed refresh entry point;
 // unreadable events use unknownEventTargets, which refreshes neither Inbox nor count reads.
-// The Inbox number's own count read (`myInboxCountQuery`) moves with the reader's ask counts and
-// thread reads (`api/event-refresh.test.ts`); these are the ask counts beside it.
 
 const COUNT_KEYS = [
+  asksWaitingCountQuery().queryKey,
   projectAsksWaitingCountQuery("CORE").queryKey,
   sessionAskCountsQuery().queryKey,
 ];
@@ -230,38 +234,41 @@ test("a focus after 30 s and the feed's start after a gap read the count reads a
   // Mounted, as `QueryClientProvider` mounts the page's: focus reaches only a mounted client.
   client.mount();
   const now = spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-06T12:00:00Z"));
+  const waiting = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const project = spyOn(api, "getProjectAsksWaitingCount").mockResolvedValue({ count: 1 });
   const sessions = spyOn(api, "getSessionAskCounts").mockResolvedValue({ sessions: [] });
   const observers = [
+    new QueryObserver(client, asksWaitingCountQuery()),
     new QueryObserver(client, projectAsksWaitingCountQuery("CORE")),
     new QueryObserver(client, sessionAskCountsQuery()),
   ];
   const unsubscribes = observers.map((observer) => observer.subscribe(() => {}));
-  const reads = () => [project, sessions].map((read) => read.mock.calls.length);
+  const reads = () => [waiting, project, sessions].map((read) => read.mock.calls.length);
   try {
     await settle();
-    expect(reads()).toEqual([1, 1]);
+    expect(reads()).toEqual([1, 1, 1]);
 
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await settle();
-    expect(reads()).toEqual([1, 1]);
+    expect(reads()).toEqual([1, 1, 1]);
     now.mockReturnValue(Date.parse("2026-12-06T12:00:31Z"));
     focusManager.setFocused(false);
     focusManager.setFocused(true);
     await settle();
-    expect(reads()).toEqual([2, 2]);
+    expect(reads()).toEqual([2, 2, 2]);
 
     now.mockReturnValue(Date.parse("2026-12-06T12:00:40Z"));
     refreshQueries(client);
     await settle();
-    expect(reads()).toEqual([3, 3]);
+    expect(reads()).toEqual([3, 3, 3]);
   } finally {
     for (const unsubscribe of unsubscribes) unsubscribe();
     focusManager.setFocused(undefined);
     client.unmount();
     client.clear();
     now.mockRestore();
+    waiting.mockRestore();
     project.mockRestore();
     sessions.mockRestore();
   }

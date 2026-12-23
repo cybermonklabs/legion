@@ -490,6 +490,153 @@ check "and the job that names no permissions, nor its workflow" \
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
+echo "case: calls that pass each secret their callee reads, by name or by inherit, and a call of a callee that reads none"
+root=$(fixture call-secrets-held)
+# A secret named in a quoted string or outside an expression is text, GITHUB_TOKEN is every job's,
+# and a secret declared without required: true is one the workflow runs without.
+cat > "$root/.github/workflows/called.yaml" <<'YAML'
+name: Called
+on:
+  workflow_call:
+    secrets:
+      DEPLOY_KEY:
+        required: true
+      OTHER_KEY:
+        required: true
+      WORKFLOW_ENV_KEY:
+        required: true
+      CACHE_KEY:
+        required: false
+env:
+  FROM_WORKFLOW: ${{ secrets.Workflow_Env_Key }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CACHE: ${{ secrets.CACHE_KEY }}
+          OTHER: ${{ secrets['other_key'] }}
+          TEXT: ${{ format('{0}', 'secrets.QUOTED_KEY') }}
+        run: echo secrets.UNEXPANDED_KEY
+YAML
+cat > "$root/.github/workflows/quiet.yaml" <<'YAML'
+name: Quiet
+on: workflow_call
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PAYLOAD: ${{ fromJSON(inputs.payload). secrets.PROPERTY_KEY }}
+        run: echo work
+YAML
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Caller
+on: push
+permissions: {}
+jobs:
+  named:
+    uses: ./.github/workflows/called.yaml
+    secrets:
+      deploy_key: ${{ secrets.DEPLOY_KEY }}
+      OTHER_KEY: ${{ secrets.OTHER_KEY }}
+      WORKFLOW_ENV_KEY: ${{ secrets.WORKFLOW_ENV_KEY }}
+  inherited:
+    uses: ./.github/workflows/called.yaml
+    secrets: inherit
+  quiet:
+    uses: ./.github/workflows/quiet.yaml
+YAML
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and says every call passes what its callee reads" "$(contains "$out" 'pass it every secret it reads')"
+
+echo "case: calls that pass neither by name nor by inherit a secret their callee reads"
+root=$(fixture call-secrets-short)
+# called.yaml declares no secret. Each of its jobs names the Environment that holds the secret it
+# reads, and that does not pass the secret: the call must.
+cat > "$root/.github/workflows/called.yaml" <<'YAML'
+name: Called
+on: workflow_call
+jobs:
+  names:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - env:
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+        run: echo check
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - env:
+          DEPLOY_KEY: ${{ Secrets.Deploy_Key }}
+        run: echo push
+YAML
+cat > "$root/.github/workflows/partly.yaml" <<'YAML'
+name: Partly
+on:
+  workflow_call:
+    secrets:
+      DEPLOY_KEY:
+        required: true
+      CACHE_KEY:
+        required: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
+          CACHE: ${{ secrets.CACHE_KEY }}
+        run: echo push
+YAML
+cat > "$root/.github/workflows/dynamic.yaml" <<'YAML'
+name: Dynamic
+on: workflow_call
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          ALL: ${{ toJSON(secrets) }}
+        run: echo dump
+YAML
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Caller
+on: push
+permissions: {}
+jobs:
+  bare:
+    uses: ./.github/workflows/called.yaml
+  partial:
+    uses: ./.github/workflows/partly.yaml
+    secrets:
+      DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+  dynamic:
+    uses: ./.github/workflows/dynamic.yaml
+  dynamic-inherited:
+    uses: ./.github/workflows/dynamic.yaml
+    secrets: inherit
+YAML
+run_check "$root"
+check "exits 1" "$(is "$status" 1)"
+check "names the job, the callee and each secret it reads that the call does not pass, as written" \
+  "$(contains "$out" "^::error file=.github/workflows/ci.yaml::.github/workflows/ci.yaml: job 'bare' calls .github/workflows/called.yaml, which reads secrets.Deploy_Key, secrets.PRIVATE_NAME_TERMS, and passes them neither by name nor by \`secrets: inherit\`")"
+check "names only the secret a partial call leaves out, not the one it passes or the optional one" \
+  "$(contains "$out" "job 'partial' calls .github/workflows/partly.yaml, which reads secrets.PRIVATE_NAME_TERMS, and passes it neither")"
+check "refuses a read that names no secret where the call does not inherit" \
+  "$(contains "$out" "job 'dynamic' calls .github/workflows/dynamic.yaml, which reads the secrets context in a form that names no secret")"
+check "not the call that inherits" "$(is "$(contains "$out" "job 'dynamic-inherited'")" false)"
+check "refuses those three and nothing else" "$(contains "$out" '^3 problem(s) across the 4 workflow file(s) under .github/workflows$')"
+
 echo "case: a check posted on a merge group alone sets no condition for the other jobs of its file"
 # The private-name guard's check must not be supplied by a job with different conditions.
 # The file holds no job named `targets`, which would make it the CI router.

@@ -2414,10 +2414,9 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
 });
 
 // An agent answering a human's direct message is news the human did not go looking for: the
-// count shows on the agent's row until the conversation is opened, and opening it records how far
-// it was read, so the count stays gone on every device. The navigation draws no count of its own:
-// the Inbox number counts the reply with the rest.
-test("an agent's unread reply shows on its row until its conversation is opened, and in no second count of the navigation", async () => {
+// count shows in the navigation and on the agent's row until the conversation is opened, and
+// opening it records how far it was read, so the count stays gone on every device.
+test("an agent's unread reply shows on its row and in the navigation until its conversation is opened", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     agentState: { "planner-session": { unread_replies: 1 } },
@@ -2431,12 +2430,11 @@ test("an agent's unread reply shows on its row until its conversation is opened,
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
+    // The test viewport is compact, so the shell's header carries the badge the rail would.
+    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
-    // The test viewport is compact: the shell's header draws the Inbox link and no second count.
-    expect(screen.getByRole("link", { name: /^Inbox/ })).toBeTruthy();
-    expect(screen.queryByRole("link", { name: /^New repl/ })).not.toBeInTheDocument();
     const releaseReads = page.holdAgentStateReads();
     // The reads that follow the write wait, so what the row sees is what the page stored of
     // the write's own answer, not what a later read brought.
@@ -2514,9 +2512,9 @@ test("the New replies pill is held while its row is open, and a press on it then
   }
 });
 
-// A session often answers and then exits. A reply from a session no longer in the live list still
-// has a row, whose name links to its live view where the reply is read, so the row's count is
-// always one the viewer can clear.
+// The count sums every session that answered the viewer, and a session often answers and then
+// exits. A reply from a session no longer in the live list still has a row, whose name links to
+// its live view where the reply is read, so the badge is always one the viewer can clear.
 test("a reply from a session that has ended keeps a row that opens its conversation", async () => {
   const ended = "01a0e52e-0000-7000-8000-00000000abcd";
   const page = renderAgents({
@@ -2525,6 +2523,7 @@ test("a reply from a session that has ended keeps a row that opens its conversat
   });
 
   try {
+    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     const region = await screen.findByRole("region", { name: "Replied, no longer connected" });
     const open = within(region).getByRole("link", { name: "session:01a0e52e…" });
     expect(open).toHaveAttribute("href", `/agents/${ended}/live`);
@@ -4775,8 +4774,8 @@ test("a refused send's row shows its message formatted on one line, with its who
 });
 
 // A collapsed group keeps its rows mounted, hidden, so a row the reader had open is still
-// expanded in there. Nobody can see it, so a reply that arrives then must stay unread on the row
-// until the group opens and puts the conversation back on screen.
+// expanded in there. Nobody can see it, so a reply that arrives then must stay unread - in the
+// navigation and on the row - until the group opens and puts the conversation back on screen.
 test("an open row a collapsed group hides marks nothing read, and opening the group reads it", async () => {
   // A body is Markdown (`MarkdownBody`), empty until the lazy Markdown engine loads in real time.
   await warmMarkdownRenderer();
@@ -4823,9 +4822,7 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
     // task, so the assertion below is not merely early.
     await tick(20);
     expect(page.putAgentState).not.toHaveBeenCalled();
-    expect(
-      within(staleCard).getByRole("button", { hidden: true, name: "New reply 1 from Stale" })
-    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "New reply 1" })).toBeTruthy();
 
     await user.click(fold);
     await waitFor(() =>

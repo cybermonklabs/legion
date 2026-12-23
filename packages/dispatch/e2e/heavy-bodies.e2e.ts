@@ -6,7 +6,7 @@
 // heavy-document-write test over `pmdoc/heavybodies`, which spells those six as the very bytes
 // `heavy-bodies.ts` does - the seventh, `nestedThenTextLines`, no Go shape spells. What records
 // the bytes both spellings must be is the digest table
-// `pmdoc/heavybodies/testdata/shared-bodies.json`, which `e2e/__tests__/heavy-bodies-digests.test.ts`
+// `pmdoc/heavybodies/testdata/shared-bodies.json`, which `e2e/heavy-bodies-digests.test.ts`
 // holds this side to; no Go test reads it.
 // The one surface where a body grows under a paint - the live view, where a streaming turn
 // arrives whole with every frame - is `heavy-streamed-turn.e2e.ts`, which reads a drawn body
@@ -371,8 +371,7 @@ test("the Inbox's ask card draws a reply of 8,000 list items without holding the
         await page.goto("/");
         await expect(card).toBeVisible();
       },
-      // The one Inbox read in its list form, never its counts alone.
-      reset: /\/api\/v2\/me\/inbox(?![^#]*shape=counts)(\?.*)?$/,
+      reset: /\/api\/v1\/inbox(\?.*)?$/,
     });
     await expectSettled(card);
     record(measured);

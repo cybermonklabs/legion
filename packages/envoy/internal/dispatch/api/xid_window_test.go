@@ -38,7 +38,7 @@ import (
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
 // detector (`//go:build !race`). Under it the rig judges no gap (xidwindowtest.XidJudgesGaps) and the
 // shape is the same rule in either build, so a race run of these tests proved nothing the plain
-// run does not, at about four times the plain run's cost: this package's api_alone_test and
+// run does not, at about four times the plain run's cost: this package's api_xid_window_test and
 // delivery's delivery_alone_test, each by the prefix TestXidWindow, run them alone in the plain
 // build, judging shape and gaps both.
 //

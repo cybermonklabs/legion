@@ -2442,16 +2442,16 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on every renewal. Those three variables are the embedder's keyless sign-in, so
-`azureEmbedEndpoint` accepts `azureTenantId`, `azureClientId` and `azureFederationAudience`, and
-without it each is refused. The endpoint, the
-deployment, the key secret's path and the two ids
-are Pulumi inputs and may be another resource's outputs (an Azure program's, for the endpoint and
-the identity). Every replica gets the same values, which Dispatch requires: one deployment runs
-one embedder configuration, and a model change on Azure takes a new `azureEmbedDeployment`, since
-the vectors' identity names the deployment, not the model (`docs/site/src/content/docs/dispatch/server/search.md`,
-"Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
-of the embedder's own inputs renders.
+access token on renewal. Either `azureEmbedEndpoint` or `azureChatEndpoint` can use that sign-in.
+Without `azureEmbedEndpoint`, the embedder stays on Bedrock. The endpoint, deployment name,
+key secret path and Azure IDs can come from other resources. Use a new `azureEmbedDeployment`
+when changing the embedding model, because the vectors identify the deployment, not the model
+([Search](../../../docs/site/src/content/docs/dispatch/server/search.md)).
+
+For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
+`azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
+`azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
+for an OpenAI-shaped endpoint. The latter mounts the token from Secret Manager for the app alone.
 
 `legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
 reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
@@ -2548,7 +2548,7 @@ and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint`.
+empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:
@@ -6137,20 +6137,6 @@ The command lives in package `roles`, beside `seed`, `render`, `buckets`, `route
 Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
 They check the usage errors of a missing or malformed flag, made before any request; that `show` prints its six keys with an `object_generation` above 2^53 exactly, and that `advance` stores no `object_generation`; that `go list -deps` of package `roles` names no `github.com/nats-io/` package, so neither command can open a NATS connection, and that the built binary creates, advances and shows the object with no `NATS_URL` or `NATS_URLS`; and that both commands exit 1 on a credentials file the client cannot use, naming its type and printing no part of it, and exit 2 on an `--object` that is not `gs://<bucket>/<name>` before the client reads that file.
 
-`TestGenerationObjectOnARealBucket` runs the package against real Cloud Storage.
-It skips unless `GENERATION_TEST_OBJECT` names an object, so it skips in CI.
-Run it alone, in a Kubernetes Job in namespace `builds`, with that Job's Application Default Credentials and `GENERATION_TEST_OBJECT` naming a new rehearsal object, which must not exist yet; the test leaves it in place.
-`-v` prints its log:
-
-```sh
-GENERATION_TEST_OBJECT=gs://<bucket>/<name> go -C packages/envoy test -count=1 -v -run '^TestGenerationObjectOnARealBucket$' ./rolegeneration
-```
-
-It creates the object at generation 1 with `CreateAt`, then lands another writer's update between `Advance`'s read and its write.
-It checks that `Advance` made exactly a read, an upload with `ifGenerationMatch` set to the created object generation that Cloud Storage answered 412, a second read, and an upload matching the other writer's object generation answered 200, and that the object then holds generation 3, which the package and an independent client read alike.
-Then it writes a `serving` body at generation 7 with the independent client, and checks that `Create` on it sends one upload with `ifGenerationMatch=0`, which Cloud Storage answers 412, and fails with that 412; that `CreateAt` sends one upload with `ifGenerationMatch=0`, answered 412, and one read, and answers 7; and that neither changed the object's bytes or object generation.
-It logs the object, the bytes and object generation it ends with, and any answer the client retried by itself.
-
 ### The released command
 
 `scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
@@ -8397,10 +8383,15 @@ whose fixture writes such a path goes into that test's list, or, for a test insi
 into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
-exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
-`.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
-reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the helm, nats-server, config reloader and exporter
+that `gcp_natslive_test` declares (`bazel/tools/defs.bzl`'s `clustered_hub` tool, whose variables
+name each program), so under Bazel they fetch and build nothing and run in the sandbox.
+The pod listener tests dial `127.0.0.2`, which a wildcard bind serves and a bind to `127.0.0.1`
+does not. They need no non-loopback interface. Run by hand with `go test`, the `gcp` tests put
+the same releases in place first: helm and the exporter fetched with the repository's
+`.github/scripts/fetch-ci-tool.sh` (the releases `.github/ci-tools.yaml` pins), nats-server built
+from `packages/envoy`'s module and the config reloader from
+`tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

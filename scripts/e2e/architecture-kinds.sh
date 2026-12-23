@@ -83,8 +83,8 @@ github_port=${ARCHITECTURE_KINDS_E2E_GITHUB_PORT:-19095}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
-# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: require_loopback_dsn in
-# scripts/e2e/lib/loopback-dsn.sh says why a caller of the loopback guard clears the three.
+# PGHOSTADDR, PGSERVICE and PGSERVICEFILE go with them: scripts/e2e/docs/lib/loopback-dsn.md
+# says why a caller of the loopback guard clears the three.
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -178,8 +178,8 @@ pass
 
 begin reset-database
 # Empty, migrations included: the server migrates the new schema at boot, so a base binary and this
-# checkout's each start from a database of their own migrations. empty_public_schema
-# (lib/loopback-dsn.sh) says what goes and why the schema's extensions stay.
+# checkout's each start from a database of their own migrations. empty_public_schema's document
+# (scripts/e2e/docs/lib/loopback-dsn.md) says what goes and why the schema's extensions stay.
 empty_public_schema "$database_url" || fail "could not empty the database's public schema"
 pass
 

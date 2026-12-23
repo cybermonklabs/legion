@@ -154,11 +154,11 @@ test("one click marks six hundred and twenty-one threads read, leaves every row 
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${ASKS}`);
     await page.setViewportSize({ height: 720, width: 1280 });
 
-    // Mark all read also cleared the accepted Send's unread marker without hiding its agent.
+    // Mark all read also cleared the accepted Send's reply from the Agents page.
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await expect(agentRow(page, THREAD_SESSION.session_id)).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^New repl/ })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /^New repl/ })).toHaveCount(0);
 
     // A reply written after the list loaded comes in unread, and a second click marks it.
     await page.goto("/");

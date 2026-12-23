@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "githubrate_test",
+    size = "small",
     srcs = [
         "counting_test.go",
         "events_test.go",
@@ -38,5 +39,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
     ],
 )

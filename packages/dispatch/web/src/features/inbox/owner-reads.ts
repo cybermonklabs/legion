@@ -1,6 +1,6 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
-import { inboxKey, projectsQuery } from "../../api/queries";
+import { inboxQuery, projectsQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { askArtifactId } from "./ask-comment";
 
@@ -17,7 +17,7 @@ export function ownerListKeys(ask: Ask): QueryKey[] {
  * it - its issue, or the project document it is written on.
  */
 export function ownerReadKeys(ask: Ask): QueryKey[] {
-  return [inboxKey, ...ownerListKeys(ask)];
+  return [inboxQuery().queryKey, ...ownerListKeys(ask)];
 }
 
 /**

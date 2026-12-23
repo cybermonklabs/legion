@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Real receiver proof and seven independent source controls. Run only on a build runner:
-#   LEGION_TEST_PG_DSN=... TMPDIR=<private scratch> bash scripts/e2e/issue-create-receiver.sh
-# The loopback PostgreSQL role must create/drop databases; the server needs pgvector.
-# BASE_BIN, DISPATCH_BIN and BROKER_BIN may name already-built binaries. Otherwise BASE_COMMIT
-# selects the compatible pre-migration producer below. --baseline-only omits controls and is
-# NOT the complete approved check. Credentials and keys never enter the evidence directory.
 set -eu
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -60,7 +54,6 @@ evidence=$(cd "$evidence" && pwd)
 case "$evidence/" in "$work/"*) fail 'evidence must be outside private scratch' ;; esac
 printf 'PostgreSQL host: %s; evidence: %s\n' "$host" "$evidence"
 
-# No production Dispatch, broker, listener, proxy or OIDC environment reaches the driver.
 mapfile -t inherited < <(compgen -e)
 dispatch_bin=${DISPATCH_BIN:-}
 base_bin=${BASE_BIN:-}
@@ -87,8 +80,6 @@ stage=build
 if [ "$scope" = true ]; then
   base_bin=''
 elif [ -z "$base_bin" ]; then
-  # A fetch with a depth only into a shallow checkout (lib/merge-base.sh): one into a developer's
-  # whole clone would make it, and every worktree that shares it, shallow.
   fetch_base_commit "$root" "$base_commit" || fail 'cannot fetch the compatible pre-migration producer'
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
@@ -103,7 +94,6 @@ if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
-# Compile the driver once. Controls replace only the real binary their patch mutates.
 go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
@@ -219,18 +209,15 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     unknown-off) assertion='ASSERT yes-refuses-before-serving: startup did not terminate within 15s' ;;
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
     backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
-    # Require the controller's create in the other project to have succeeded, not failed otherwise.
     other-project)
       assertion='ASSERT on-controller-other-project-v1-root FAIL'
       cause='ASSERT on-controller-other-project-v1-root ok=false {"status":201'
       ;;
-    # Require the broker to have granted the issue pod issue-create, besides the failed create.
     pod-name)
       assertion='ASSERT on-issue-pod-v1-root FAIL'
       cause='ASSERT issue-pod-real-credential-scopes ok=false {"status":200,"scopes":["issue-create"]'
       ;;
   esac
-  # Read fixed assertions, not an arbitrary nonzero exit, skip, build error or harness failure.
   grep -F -- "$assertion" "$evidence/$control.log" || fail 'mutation missed its intended assertion'
   [ -z "$cause" ] || grep -F -- "$cause" "$evidence/$control.log" >/dev/null || fail 'mutation failed its assertion for another cause'
   grep -F -- 'ASSERT unrelated-public-project-read ok=true' "$evidence/$control.log" >/dev/null || fail 'unrelated passing assertion is missing'

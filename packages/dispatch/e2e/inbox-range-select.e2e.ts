@@ -111,11 +111,7 @@ function mark(page: Page, id: string): Locator {
 function markedIds(within: Page | Locator): Promise<string[]> {
   return rows(within).evaluateAll((nodes) =>
     nodes
-      .filter((node) =>
-        node.querySelector(
-          'input[type="checkbox"]:not([aria-hidden="true"]):checked, button[role="checkbox"][aria-checked="true"]'
-        )
-      )
+      .filter((node) => node.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked)
       .map((node) => node.getAttribute("data-inbox-row") ?? "")
   );
 }
@@ -186,9 +182,7 @@ function firstMarkInSight(page: Page): Promise<string | undefined> {
   return inboxList(page).evaluate((list) => {
     const seen = list.getBoundingClientRect();
     return [...list.querySelectorAll<HTMLElement>("[data-inbox-row]")].find((node) => {
-      const box = node
-        .querySelector('input[type="checkbox"]:not([aria-hidden="true"]), button[role="checkbox"]')
-        ?.getBoundingClientRect();
+      const box = node.querySelector('input[type="checkbox"]')?.getBoundingClientRect();
       return box !== undefined && box.top >= seen.top && box.bottom <= seen.bottom;
     })?.dataset.inboxRow;
   });
@@ -329,7 +323,7 @@ async function focusWords(page: Page, order: readonly string[] = []): Promise<st
       return { inRow, kind: "body" };
     }
     if (active.hasAttribute("data-inbox-row")) return { inRow, kind: "row" };
-    if (inRow !== null && active.matches('input[type="checkbox"], [role="checkbox"]')) {
+    if (inRow !== null && active instanceof HTMLInputElement && active.type === "checkbox") {
       return { inRow, kind: "checkbox" };
     }
     if (active.hasAttribute("data-inbox-empty")) return { inRow, kind: "empty" };
@@ -670,11 +664,7 @@ test("the anchor of a range is the row marked last without the shift key", async
     await expectCount(page, 3);
     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
-    await openFilterPanel(page);
-    const clearingPanel = page.getByRole("dialog", { name: "Filter" });
-    await clearingPanel.getByRole("button", { name: "Clear filters" }).click();
-    await page.keyboard.press("Escape");
-    await expect(clearingPanel).toHaveCount(0);
+    await page.getByRole("button", { name: "Clear filters" }).click();
     await expect(rows(page)).toHaveCount(drawn.length);
     await clear();
 

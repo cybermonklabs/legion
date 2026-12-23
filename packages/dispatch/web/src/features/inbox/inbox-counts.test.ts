@@ -68,10 +68,7 @@ for (const row of INBOX_COUNT_CASES) {
       expect(needsYou(asks, row.credential_requests, row.viewer).count + row.unread).toBe(
         row.sidebar
       );
-      // The one read's `needs_you` is the asks waiting on the reader plus their unread threads.
-      expect(inboxNumber(row.waiting_count + row.unread, row.credential_requests)).toBe(
-        row.sidebar
-      );
+      expect(inboxNumber(row.waiting_count, row.credential_requests, row.unread)).toBe(row.sidebar);
 
       // Include sessions named by either side so an omitted session cannot pass unnoticed.
       const waitingOnYouBySession = tallyBySession(waitingOnYou(asks, row.viewer));

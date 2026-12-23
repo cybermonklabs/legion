@@ -15,18 +15,15 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { inboxRead } from "./pick-writes";
 import { READING_PANE_WIDTH } from "./reading-pane";
 import { answeredPost, refusePosts, WRITE_REFUSED } from "./sends";
 import { expect, type Page, test } from "./test";
 
 /**
- * In each Inbox view whose rows include threads, a read of the reader's threads that the server
- * refuses after its retries makes the list say that the replies could not be loaded, over the rows
- * it drew before, and never draw the empty state. Once a later read answers, the line goes. The
- * threads come in the one Inbox read (`GET /api/v2/me/inbox`) with the asks; a read of the threads
- * alone is the one a live event of a new reply in a thread of the reader's starts
- * (`movesInboxThreads`, web/src/api/event-refresh.ts), which leaves the asks as they were.
+ * In each Inbox view whose rows include threads, a thread read
+ * (`GET /api/v1/me/replies?state=inbox`) that the server refuses after its retries makes the list
+ * say that the replies could not be loaded, never draw the empty state, and keep the ask rows the
+ * asks read gave. Once a later thread read answers, the thread rows draw and the line goes.
  *
  * Run it alone from `packages/dispatch`:
  *
@@ -39,9 +36,9 @@ import { expect, type Page, test } from "./test";
 /** What the list says where the thread read was refused (`THREADS_REFUSED_TEXT`, Inbox.tsx). */
 const REFUSED_TEXT = "Could not load your replies.";
 
-/** The views of the Inbox whose rows include threads: the whole list, a saved address naming
- *  `type=reply`, which reads as Comment and Message, the Agent rows alone, and the old Replies
- *  address, which lands on Comment and Message (`/?type=comment%2Cmessage`). */
+/** The views of the Inbox read (`state=inbox`) whose rows include threads: the whole list, a
+ *  saved address naming `type=reply`, which reads as Comment and Message, the Agent rows alone, and
+ *  the old Replies address, which lands on Comment and Message (`/?type=comment%2Cmessage`). */
 const VIEWS = ["/", "/?type=reply", "/?type=agent", "/replies"] as const;
 type View = (typeof VIEWS)[number];
 
@@ -100,25 +97,23 @@ async function seed(): Promise<Seeded> {
   };
 }
 
-/** The rows `view` lists of the seed, sorted. */
-function listedRows(view: View, seeded: Seeded): string[] {
+/** The rows `view` lists of the seed, sorted: while the thread read is refused, and once a read
+ *  answers. A Type narrowed to a thread kind lists no ask, so only `/` keeps rows through the
+ *  refusal. */
+function listedRows(view: View, seeded: Seeded): { refused: string[]; answered: string[] } {
   switch (view) {
     case "/":
-      return [...seeded.asks, ...seeded.replies, ...seeded.agents].sort();
+      return {
+        answered: [...seeded.asks, ...seeded.replies, ...seeded.agents].sort(),
+        refused: [...seeded.asks].sort(),
+      };
     case "/?type=agent":
-      return [...seeded.agents].sort();
+      return { answered: [...seeded.agents].sort(), refused: [] };
     case "/?type=reply":
     case "/replies":
-      return [...seeded.replies].sort();
+      return { answered: [...seeded.replies].sort(), refused: [] };
   }
 }
-
-/** A refusal of the server's, the answer the routes below give a read they refuse. */
-const REFUSAL = {
-  body: '{"code":"TEST_REFUSED","error":"test refusal"}',
-  contentType: "application/json",
-  status: 500,
-} as const;
 
 /** What the Inbox shows, read for a poll that compares all three at once: whether its list holds
  *  the alert that the replies could not be loaded, the empty state's text anywhere on the page
@@ -136,23 +131,41 @@ async function listState(page: Page) {
 
 for (const view of VIEWS) {
   // SLOW(>=2s): seeds three asks and four threads, then waits out the refused read's two retries
-  // and the read the live event of a second reply starts.
-  test(`a refused thread read on ${view} says the replies could not load over its rows, and a later read draws them`, async ({
+  // and the read the live event of a new reply starts.
+  test(`a refused thread read on ${view} says the replies could not load, and a later read draws them`, async ({
     page,
   }) => {
     const seeded = await seed();
     const rows = listedRows(view, seeded);
+    // Every request for the reader's threads is answered 500, so each read of them fails after
+    // its retries; the reads of the Inbox list itself are counted.
     let inboxReads = 0;
     try {
+      await page.route(
+        (url) => url.pathname === "/api/v1/me/replies",
+        async (route) => {
+          const url = new URL(route.request().url());
+          if (url.searchParams.get("state") === "inbox") inboxReads += 1;
+          await route.fulfill({
+            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
+            contentType: "application/json",
+            status: 500,
+          });
+        }
+      );
       await page.goto(view);
-      await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows });
-      // From here every Inbox read is answered 500. The session writes in the reader's first
-      // Reply thread: the live event of that reply names the reader (`thread_logins`), so the page
-      // reads its threads again, and that read fails after its retries.
-      await page.route(inboxRead, async (route) => {
-        inboxReads += 1;
-        await route.fulfill(REFUSAL);
-      });
+      await expect
+        .poll(() => listState(page), {
+          message: `${view}: a refused thread read says so, draws no empty state, keeps the asks`,
+        })
+        .toEqual({ empty: [], refused: true, rows: rows.refused });
+      // The first read and `queryRetry`'s two retries: the line came after the retries ran.
+      expect(inboxReads, "the refused thread reads").toBeGreaterThanOrEqual(3);
+
+      // The server answers again, and the session writes in the reader's first Reply thread:
+      // the live event of that reply names the reader (`thread_logins`), so the page reads its
+      // threads again (`movesInboxThreads`, web/src/api/event-refresh.ts).
+      await page.unrouteAll({ behavior: "ignoreErrors" });
       await createComment(
         seeded.thread.issueKey,
         { body: "The clock test stayed green overnight.", reply_to: seeded.thread.rootId },
@@ -160,24 +173,9 @@ for (const view of VIEWS) {
       );
       await expect
         .poll(() => listState(page), {
-          message: `${view}: a refused thread read says so over its rows and draws no empty state`,
+          message: `${view}: a thread read that answers draws the threads and takes the line away`,
         })
-        .toEqual({ empty: [], refused: true, rows });
-      // The first read and `queryRetry`'s two retries: the line came after the retries ran.
-      expect(inboxReads, "the refused thread reads").toBeGreaterThanOrEqual(3);
-
-      // The server answers again, and the session's next reply starts a read that answers.
-      await page.unrouteAll({ behavior: "ignoreErrors" });
-      await createComment(
-        seeded.thread.issueKey,
-        { body: "The clock test also passed on the slow runner.", reply_to: seeded.thread.rootId },
-        asSession()
-      );
-      await expect
-        .poll(() => listState(page), {
-          message: `${view}: a thread read that answers takes the line away`,
-        })
-        .toEqual({ empty: [], refused: false, rows });
+        .toEqual({ empty: [], refused: false, rows: rows.answered });
     } finally {
       await page.unrouteAll({ behavior: "ignoreErrors" });
     }
@@ -201,14 +199,27 @@ test("a refused thread read keeps its line through a refused dismiss whose rollb
     await holdReadMarks(page);
     await page.goto("/?type=reply");
     await expect.poll(() => listState(page)).toEqual({ empty: [], refused: false, rows: both });
-    // Each Inbox read is refused; while `holding` is set, it waits at the route first, until
-    // `held` is resolved, so a read that reaches it stays out.
-    await page.route(inboxRead, async (route) => {
-      inboxReads += 1;
-      if (holding) await held.promise;
-      // A read the page gave up meanwhile has no request left to answer.
-      await route.fulfill(REFUSAL).catch(() => undefined);
-    });
+    // Each Inbox thread read is refused; while `holding` is set, it waits at the route first,
+    // until `held` is resolved, so a read that reaches it stays out.
+    await page.route(
+      (url) => url.pathname === "/api/v1/me/replies",
+      async (route) => {
+        if (new URL(route.request().url()).searchParams.get("state") !== "inbox") {
+          await route.fallback();
+          return;
+        }
+        inboxReads += 1;
+        if (holding) await held.promise;
+        // A read the page gave up meanwhile has no request left to answer.
+        await route
+          .fulfill({
+            body: '{"code":"TEST_REFUSED","error":"test refusal"}',
+            contentType: "application/json",
+            status: 500,
+          })
+          .catch(() => undefined);
+      }
+    );
     // Each dismiss waits at the route until `refuseDismisses` is called, and is refused; one sent
     // after that call is refused at once.
     const refuseDismisses = await refusePosts(page, "**/api/v1/me/inbox/dismiss");
