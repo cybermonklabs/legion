@@ -46,6 +46,9 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create trigger y after truncate or insert on t for each statement execute function f();":                                   {"t"},
 		"truncate orders, o, on_hold;":                                                                                              {"o", "on_hold", "orders"},
 		"alter table public . asks add column x integer;":                                                                           {"asks"},
+		"truncate only (t1), only t2;":                                                                                              {"t1", "t2"},
+		"create index on only (public . events) (id);":                                                                              {"events"},
+		"lock table only(asks), onlyx in access exclusive mode;":                                                                    {"asks", "onlyx"},
 	} {
 		if got := TouchedTables(sql); !slices.Equal(got, want) {
 			t.Errorf("TouchedTables(%q) = %v, want %v", sql, got, want)
@@ -89,9 +92,10 @@ func TestFirstLockNamesRestrictsOnlyToEnablingRowLevelSecurity(t *testing.T) {
 	}
 }
 
-// RowWrittenTables names the tables whose rows a statement writes, by any form a migration could
-// write them with, and none a statement only locks or indexes, or names where readMigration reads
-// no statement.
+// RowWrittenTables names the tables whose rows a statement writes, by each form it reads (insert
+// into, update, delete from, merge into, copy … from, create table … as, select … into) in the
+// statements readMigration gives, and none a statement only locks or indexes, or names where
+// readMigration reads no statement.
 func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.T) {
 	t.Parallel()
 	for sql, want := range map[string][]string{
@@ -117,9 +121,24 @@ func TestRowWrittenTablesNamesOnlyTheTablesWhoseRowsAStatementWrites(t *testing.
 		"update public.issues_history * set event_seq = 0;":                                                                                     {"issues_history"},
 		"update public.issues_history *set event_seq = 0;":                                                                                      {"issues_history"},
 		"create table public.snapshot_history using \"heap\" as table public.events;":                                                           {"snapshot_history"},
+		"create table public.\"Snapshot_history\" as table public.events;":                                                                      {`"Snapshot_history"`},
+		"update only (public.\"issues_history\") set event_seq = 0;":                                                                            {"issues_history"},
+		"delete from only (issues_history) where true;":                                                                                         {"issues_history"},
+		"merge into only ( tester_history ) h using events e on false when not matched then do nothing;":                                        {"tester_history"},
 	} {
 		if got := RowWrittenTables(sql); !slices.Equal(got, want) {
 			t.Errorf("RowWrittenTables(%q) = %v, want %v", sql, got, want)
 		}
+	}
+}
+
+// A dot joins the parts of a qualified name with the space PostgreSQL allows around it, and never the
+// text of a quoted part: "a . b" and "a.b" name two indexes, and the capture of the first is only part
+// of its name, which names none.
+func TestIndexMatchesJoinsOnlyTheDotsBetweenNameParts(t *testing.T) {
+	t.Parallel()
+	code, _ := matchedTouches(`drop index if exists "a . b"; drop index public . "a.b"; alter index private /* x */ . i rename to j;`)
+	if got, want := indexMatches(code), []string{`"a.b"`, "private.i"}; !slices.Equal(got, want) {
+		t.Errorf("indexMatches = %q, want %q", got, want)
 	}
 }

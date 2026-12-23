@@ -85,9 +85,29 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 	}
 }
 
-// historyCreated finds the *_history table a create table statement names, read as pgmigratetest
-// reads the tables a migration set creates.
-var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*_history)\b`)
+// historyCreated finds the table a create table statement names, read as pgmigratetest reads the
+// tables a migration set creates, and also a quoted name.
+var historyCreated = regexp.MustCompile(`(?is)\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?("(?:[^"]|"")+"|[a-z_][a-z0-9_]*)`)
+
+// createdName is a name historyCreated finds, as pgmigrate names a table: an unquoted name folded to
+// lower case, and a quoted one decoded where PostgreSQL needs no quotes for it.
+func createdName(raw string) string {
+	if !strings.HasPrefix(raw, `"`) {
+		return strings.ToLower(raw)
+	}
+	if name := strings.ReplaceAll(raw[1:len(raw)-1], `""`, `"`); plainTableName.MatchString(name) {
+		return name
+	}
+	return raw
+}
+
+var plainTableName = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
+
+// isHistory reports whether table, as pgmigrate names it, is a *_history table: its name without the
+// quotes pgmigrate keeps ends in _history, so "Snapshot_history" is one.
+func isHistory(table string) bool {
+	return strings.HasSuffix(strings.TrimSuffix(table, `"`), "_history")
+}
 
 // A history's rows come from its trigger and from its fill, which runs in the background and never
 // in a migration, so no deploy waits on a copy of the event log. So no migration writes a row of a
@@ -108,7 +128,7 @@ func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	}
 	for _, migration := range migrations {
 		for _, table := range pgmigrate.RowWrittenTables(migration.SQL) {
-			if strings.HasSuffix(table, "_history") {
+			if isHistory(table) {
 				t.Errorf("%s writes rows of %s: a history's rows come from its trigger and its background fill, never from a migration",
 					migration.Name, table)
 			}
@@ -118,7 +138,10 @@ func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	creators := map[string]string{}
 	for _, migration := range migrations {
 		for _, match := range historyCreated.FindAllStringSubmatch(pgmigrate.WithoutComments(migration.SQL), -1) {
-			table := strings.ToLower(match[1])
+			table := createdName(match[1])
+			if !isHistory(table) {
+				continue
+			}
 			if creator, created := creators[table]; created {
 				t.Errorf("%s creates %s, which %s already creates: one migration creates each history", migration.Name, table, creator)
 				continue
@@ -133,7 +156,7 @@ func TestNoMigrationWritesAHistoryTable(t *testing.T) {
 	}
 	for _, migration := range migrations {
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
-			if !strings.HasSuffix(table, "_history") {
+			if !isHistory(table) {
 				continue
 			}
 			if creator := creators[table]; creator != migration.Name {
