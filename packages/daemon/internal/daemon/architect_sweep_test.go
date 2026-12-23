@@ -374,7 +374,9 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 			publisher.setAbsent()
 			publisher.holdBy(func() string { return "ses" })
 			now = next.Add(time.Second)
-			if err := runner.RunOnce(ctx); err != nil {
+			if scenario == "root waits for a person" {
+				drainDesignGateReminderBehindBarrier(t, ctx, runner, root)
+			} else if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("drain after the architect acquired its role: %v", err)
 			}
 			tried, got := publisher.snapshot()
@@ -431,6 +433,67 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				t.Fatalf("after the resumed root became overdue: %+v after %d publish attempts, want one reminder to %s", got, tried, topic)
 			}
 		})
+	}
+}
+
+func drainDesignGateReminderBehindBarrier(t *testing.T, ctx context.Context, runner *outbox, root record.Issue) {
+	t.Helper()
+	// Bypass the pool's fact gate as a second process would, to observe the database barrier itself.
+	holderCtx := pg.Worker(ctx, pg.ClassFacts)
+	barrier, err := runner.pool.BeginTx(holderCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		t.Fatalf("begin the barrier holder's transaction: %v", err)
+	}
+	defer func() { _ = barrier.Rollback(holderCtx) }()
+	if err := testpg.TakeExclusive(holderCtx, barrier); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
+	}
+	var pid int32
+	if err := barrier.QueryRow(holderCtx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the barrier holder's backend: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- runner.RunOnce(ctx) }()
+	finished := false
+	testwait.Eventually(t, "the reminder settlement to wait for the project barrier or finish", func() bool {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("drain the obsolete reminder: %v", err)
+			}
+			finished = true
+			return true
+		default:
+		}
+		var waiting bool
+		if err := barrier.QueryRow(holderCtx, `select exists (select 1 from pg_locks
+			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid)))`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("read whether settlement waits on the barrier holder: %v", err)
+		}
+		return waiting
+	})
+
+	const standing = `select
+		exists (select from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'design-gate-overdue'),
+		exists (select from architect_stalled_notices where issue = $1 and tree = $1 and generation = $2 and arm = 'slow-before-gate')`
+	var queued, marked bool
+	if err := barrier.QueryRow(holderCtx, standing, root.Key, int64(root.TreeRun())).Scan(&queued, &marked); err != nil {
+		t.Fatalf("read the reminder and mark while holding the barrier: %v", err)
+	}
+	if !queued || !marked || finished {
+		t.Fatalf("while the barrier was held: reminder queued = %t, admission marked = %t, drain finished = %t; want both rows to remain and settlement to wait", queued, marked, finished)
+	}
+	if err := barrier.Rollback(holderCtx); err != nil {
+		t.Fatalf("release the project barrier: %v", err)
+	}
+	if err := testwait.Receive(t, "the obsolete reminder to finish after release", done); err != nil {
+		t.Fatalf("drain the obsolete reminder: %v", err)
+	}
+	if err := runner.pool.QueryRow(ctx, standing, root.Key, int64(root.TreeRun())).Scan(&queued, &marked); err != nil {
+		t.Fatalf("read the reminder and mark after release: %v", err)
+	}
+	if queued || marked {
+		t.Fatalf("after release: reminder queued = %t, admission marked = %t; want both rows removed", queued, marked)
 	}
 }
 

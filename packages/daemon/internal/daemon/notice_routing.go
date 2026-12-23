@@ -87,7 +87,7 @@ func (designGateReminderLeftAdmitted) Error() string {
 }
 
 func (r *outbox) dropDesignGateReminder(ctx context.Context, row record.OutboxRow, generation uint64) {
-	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := r.settleUnderFacts(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.DropDesignGateReminder(ctx, tx, row, generation)
 	})
 	if errors.Is(err, record.ErrOutboxLeaseLost) {
