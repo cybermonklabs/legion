@@ -74,9 +74,9 @@ import (
 
 const modulePath = routegraph.ModulePath
 
-// serverTags are the build tags the harness builds every Dispatch server it starts with
-// (scripts/e2e/dispatch-identifier-refusals.sh:725, cmd/dispatch's serverTag), so the census
-// loads the files of the program the harness runs.
+// serverTags are the build tags the harness builds every Dispatch server it starts with (the tags
+// each build_dispatch_bin call passes in scripts/e2e/dispatch-identifier-refusals.sh, and
+// cmd/dispatch's serverTag), so the census loads the files of the program the harness runs.
 const serverTags = "testhooks"
 
 // serverPath is the Dispatch command, the server the harness runs.
@@ -707,7 +707,13 @@ func main() {
 	layerIDs := siteIDs(layers)
 	atCut, err := routesAtCut(apiPkg)
 	fail(err)
-	muxes, err := routeMuxes(apiPkg)
+	var names []string
+	for _, r := range routes {
+		for _, p := range r.FullPatterns() {
+			names = append(names, r.Method+" "+p)
+		}
+	}
+	muxes, err := routeMuxes(apiPkg, names)
 	fail(err)
 	cut := newCutReads(list, func(st site) ([]site, string, error) { return shadowSites(st, columns) })
 	sitesOf := func(reached []*ssa.Function) []int {
@@ -895,17 +901,20 @@ func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool
 }
 
 // routeMuxes is, for each field of api's server that holds a mux of other routes, the routes it
-// serves ("<method> <pattern>"). A function of api that uses the server's routeLayers or
-// routeHandler builds such a mux, but routeHandler itself and the router: a mount of routeHandler
-// in a mux the function's caller gives it, of each row of a range over the server's route table
-// (routes), called in the range or given to a variable the function writes nowhere else
-// (writes), that stands in the function's body, the mount a statement of the range's body that no
-// condition holds and no statement before it can skip (routerMounts). A builder ranges over one
-// package variable that lists the routes it mounts, and its result is stored in one field of the
-// server. A route whose walk reads that field serves those routes (readsField), each through its
-// own layers, so it reads what they read. It fails naming a builder it cannot read so, and where
-// api declares no server, or the server no routeLayers or routeHandler.
-func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
+// serves ("<method> <pattern>"), of names, the routes the census holds. A function of api that uses
+// the server's routeLayers or routeHandler builds such a mux, but routeHandler itself and the
+// router: a mount of routeHandler in a mux the function's caller gives it, of each row of a range
+// over the server's route table (routes), called in the range or given to a variable the function
+// writes nowhere else (writes), that stands in the function's body, the mount a statement of the
+// range's body that no condition holds and no statement before it can skip (routerMounts). A
+// builder ranges over one package variable that lists the routes it mounts, and its result is
+// stored in one field of the server. The router may also mount the row's handler, given to a
+// variable once, in a mux a local variable holds, stored in one field of the server, under a
+// condition on the row the census reads (rowFilter): that field serves each route of names the
+// condition admits. A route whose walk reads such a field serves those routes (readsField), each
+// through its own layers, so it reads what they read. It fails naming a builder or a mount it
+// cannot read so, and where api declares no server, or the server no routeLayers or routeHandler.
+func routeMuxes(api *packages.Package, names []string) (map[*types.Var][]string, error) {
 	out := map[*types.Var][]string{}
 	server, ok := api.Types.Scope().Lookup("server").(*types.TypeName)
 	if !ok {
@@ -935,11 +944,13 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 	info := api.TypesInfo
 	lists := map[types.Object][]string{}
 	var decls []*ast.FuncDecl
+	funcs := map[types.Object]*ast.FuncDecl{}
 	for _, f := range api.Syntax {
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
 				decls = append(decls, d)
+				funcs[info.Defs[d.Name]] = d
 			case *ast.GenDecl:
 				for _, spec := range d.Specs {
 					vs, ok := spec.(*ast.ValueSpec)
@@ -979,6 +990,7 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 		tables := map[types.Object]bool{}
 		written := writes(info, fd.Body)
 		router := map[*ast.SelectorExpr]bool{}
+		var conditional []conditionalMount
 		for _, stmt := range fd.Body.List {
 			switch v := stmt.(type) {
 			case *ast.AssignStmt:
@@ -988,9 +1000,38 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 			case *ast.RangeStmt:
 				id, isIdent := ast.Unparen(v.X).(*ast.Ident)
 				if row, ok := v.Value.(*ast.Ident); ok && (isTable(v.X) || isIdent && tables[info.Uses[id]]) {
-					for _, mount := range routerMounts(info, v.Body.List, info.ObjectOf(row), params, mounts) {
+					mounted, under := routerMounts(info, v.Body.List, info.ObjectOf(row), params, mounts)
+					for _, mount := range mounted {
 						router[mount] = true
 					}
+					conditional = append(conditional, under...)
+				}
+			}
+		}
+		for _, cm := range conditional {
+			var fields []*types.Var
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				as, ok := n.(*ast.AssignStmt)
+				if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+					return true
+				}
+				target, isSel := as.Lhs[0].(*ast.SelectorExpr)
+				if id, ok := ast.Unparen(as.Rhs[0]).(*ast.Ident); ok && isSel && info.Uses[id] == cm.mux {
+					if s := info.Selections[target]; s != nil && s.Kind() == types.FieldVal {
+						fields = append(fields, s.Obj().(*types.Var))
+					}
+				}
+				return true
+			})
+			admits, err := rowFilter(info, cm.cond, cm.row, funcs)
+			if err != nil || len(fields) != 1 {
+				failed = append(failed, fmt.Sprintf("%s at %s: its mount in %s, stored in %d fields of the server, under a condition the census reads as %v", fd.Name.Name, api.Fset.Position(cm.at), cm.mux.Name(), len(fields), err))
+				continue
+			}
+			for _, name := range names {
+				method, pattern, _ := strings.Cut(name, " ")
+				if admits(method, pattern) {
+					out[fields[0]] = append(out[fields[0]], name)
 				}
 			}
 		}
@@ -1043,7 +1084,7 @@ func routeMuxes(api *packages.Package) (map[*types.Var][]string, error) {
 		out[fields[0]] = listed[0]
 	}
 	if len(failed) > 0 {
-		return nil, fmt.Errorf("the census cannot tell which routes these functions serve through a mux of their layers (routeLayers), so it cannot hold their reads for the routes that serve them: mount the routes of one package list of names, and store the mux in one field of the server (routeMuxes):\n\t%s", strings.Join(failed, "\n\t"))
+		return nil, fmt.Errorf("the census cannot tell which routes these functions serve through a mux of their layers (routeLayers), so it cannot hold their reads for the routes that serve them: mount the routes of one package list of names, or the router's rows under a condition on the row it reads, and store the mux in one field of the server (routeMuxes):\n\t%s", strings.Join(failed, "\n\t"))
 	}
 	return out, nil
 }
@@ -1103,36 +1144,97 @@ func writes(info *types.Info, body ast.Node) map[types.Object]int {
 	return out
 }
 
+// conditionalMount is a mount of the row of a range over the route table, in a mux a local variable
+// of the function holds (mux), under a condition on the row (cond) (routerMounts).
+type conditionalMount struct {
+	mux, row types.Object
+	cond     ast.Expr
+	at       token.Pos
+}
+
 // routerMounts is the routeHandler selector of each statement of body, a range's body over the
 // route table whose row is row, that mounts that row in a mux a parameter of the function holds
-// (params): a call on the parameter one argument of which is routeHandler(row), standing as a
-// statement of body itself, with no statement before it that can leave the iteration (a break, a
-// continue, a goto or a return), and none in body that writes row, so it mounts every row.
-func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, mounts map[types.Object]bool) []*ast.SelectorExpr {
+// (params): a call on the parameter one argument of which is routeHandler(row), or a variable a
+// statement of body gives it once, standing as a statement of body itself, with no statement
+// before it that can leave the iteration (a break, a continue, a goto or a return), and none in
+// body that writes row, so it mounts every row; and each mount of that variable, in an if
+// statement of body alone, in a mux a local variable holds, under the if's condition. A variable
+// used otherwise mounts nothing the census reads.
+func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, mounts map[types.Object]bool) ([]*ast.SelectorExpr, []conditionalMount) {
 	for _, stmt := range body {
 		if writes(info, stmt)[row] > 0 {
-			return nil
+			return nil, nil
 		}
 	}
-	var out []*ast.SelectorExpr
+	handler := func(e ast.Expr) *ast.SelectorExpr {
+		inner, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok || len(inner.Args) != 1 {
+			return nil
+		}
+		id, isIdent := ast.Unparen(inner.Args[0]).(*ast.Ident)
+		mount, ok := ast.Unparen(inner.Fun).(*ast.SelectorExpr)
+		if ok && isIdent && info.Uses[id] == row && info.Uses[mount.Sel] != nil && info.Uses[mount.Sel].Name() == "routeHandler" && mounts[info.Uses[mount.Sel]] {
+			return mount
+		}
+		return nil
+	}
+	written := writes(info, &ast.BlockStmt{List: body})
+	bound := map[types.Object]*ast.SelectorExpr{}
+	// mountIn is the variable whose value a call statement mounts the row's handler on, the
+	// handler's selector, and the variable the handler is given to, nil where it is the call.
+	mountIn := func(stmt ast.Stmt) (types.Object, *ast.SelectorExpr, types.Object) {
+		es, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			return nil, nil, nil
+		}
+		call, ok := ast.Unparen(es.X).(*ast.CallExpr)
+		if !ok {
+			return nil, nil, nil
+		}
+		on, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+		if !ok {
+			return nil, nil, nil
+		}
+		recv, ok := ast.Unparen(on.X).(*ast.Ident)
+		if !ok {
+			return nil, nil, nil
+		}
+		for _, arg := range call.Args {
+			if mount := handler(arg); mount != nil {
+				return info.Uses[recv], mount, nil
+			}
+			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && bound[info.Uses[id]] != nil {
+				return info.Uses[recv], bound[info.Uses[id]], info.Uses[id]
+			}
+		}
+		return nil, nil, nil
+	}
+	type mounted struct {
+		mount *ast.SelectorExpr
+		via   types.Object
+	}
+	var out []mounted
+	var under []conditionalMount
+	var underVia []types.Object
+	mountedVia := map[types.Object]int{}
 	for _, stmt := range body {
-		if es, ok := stmt.(*ast.ExprStmt); ok {
-			if call, ok := ast.Unparen(es.X).(*ast.CallExpr); ok {
-				if on, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
-					if recv, ok := ast.Unparen(on.X).(*ast.Ident); ok && params[info.Uses[recv]] {
-						for _, arg := range call.Args {
-							inner, ok := ast.Unparen(arg).(*ast.CallExpr)
-							if !ok || len(inner.Args) != 1 {
-								continue
-							}
-							id, isIdent := ast.Unparen(inner.Args[0]).(*ast.Ident)
-							mount, ok := ast.Unparen(inner.Fun).(*ast.SelectorExpr)
-							if ok && isIdent && info.Uses[id] == row && info.Uses[mount.Sel] != nil && info.Uses[mount.Sel].Name() == "routeHandler" && mounts[info.Uses[mount.Sel]] {
-								out = append(out, mount)
-							}
-						}
-					}
+		if as, ok := stmt.(*ast.AssignStmt); ok && as.Tok == token.DEFINE && len(as.Lhs) == 1 && len(as.Rhs) == 1 {
+			if id, ok := as.Lhs[0].(*ast.Ident); ok && written[info.Defs[id]] == 1 {
+				if mount := handler(as.Rhs[0]); mount != nil {
+					bound[info.Defs[id]] = mount
+					continue
 				}
+			}
+		}
+		if recv, mount, via := mountIn(stmt); mount != nil && params[recv] {
+			out = append(out, mounted{mount, via})
+			mountedVia[via]++
+		} else if ifs, ok := stmt.(*ast.IfStmt); ok && ifs.Init == nil && ifs.Else == nil && len(ifs.Body.List) == 1 {
+			if recv, _, via := mountIn(ifs.Body.List[0]); via != nil && recv != nil && !params[recv] {
+				under = append(under, conditionalMount{recv, row, ifs.Cond, ifs.Pos()})
+				underVia = append(underVia, via)
+				mountedVia[via]++
+				continue
 			}
 		}
 		leaves := false
@@ -1149,7 +1251,189 @@ func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, m
 			break
 		}
 	}
-	return out
+	uses := map[types.Object]int{}
+	ast.Inspect(&ast.BlockStmt{List: body}, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok && bound[info.Uses[id]] != nil {
+			uses[info.Uses[id]]++
+		}
+		return true
+	})
+	kept := func(via types.Object) bool { return via == nil || uses[via] == mountedVia[via] }
+	var routers []*ast.SelectorExpr
+	routed := map[types.Object]bool{}
+	for _, m := range out {
+		if kept(m.via) {
+			routers = append(routers, m.mount)
+			routed[m.via] = true
+		}
+	}
+	var conditional []conditionalMount
+	for i, cm := range under {
+		if kept(underVia[i]) && routed[underVia[i]] {
+			conditional = append(conditional, cm)
+		}
+	}
+	return routers, conditional
+}
+
+// rowFilter is the condition cond on row, a row of the route table, as a test of a route's method
+// and pattern: conjunctions, disjunctions and negations of a comparison of the row's Method or
+// Pattern with a constant, and of a call, on one of them, of a function of api (funcs) that
+// answers a constant by a switch over its parameter's constant cases. It fails naming any other
+// condition.
+func rowFilter(info *types.Info, cond ast.Expr, row types.Object, funcs map[types.Object]*ast.FuncDecl) (func(method, pattern string) bool, error) {
+	field := func(e ast.Expr) (func(method, pattern string) string, bool) {
+		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+		if !ok {
+			return nil, false
+		}
+		if id, ok := ast.Unparen(sel.X).(*ast.Ident); !ok || info.Uses[id] != row {
+			return nil, false
+		}
+		switch sel.Sel.Name {
+		case "Method":
+			return func(method, _ string) string { return method }, true
+		case "Pattern":
+			return func(_, pattern string) string { return pattern }, true
+		}
+		return nil, false
+	}
+	constString := func(e ast.Expr) (string, bool) {
+		if tv := info.Types[e]; tv.Value != nil && tv.Value.Kind() == constant.String {
+			return constant.StringVal(tv.Value), true
+		}
+		return "", false
+	}
+	unread := fmt.Errorf("a condition the census cannot read: %s", types.ExprString(cond))
+	switch e := ast.Unparen(cond).(type) {
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND, token.LOR:
+			x, err := rowFilter(info, e.X, row, funcs)
+			if err != nil {
+				return nil, err
+			}
+			y, err := rowFilter(info, e.Y, row, funcs)
+			if err != nil {
+				return nil, err
+			}
+			if e.Op == token.LAND {
+				return func(m, p string) bool { return x(m, p) && y(m, p) }, nil
+			}
+			return func(m, p string) bool { return x(m, p) || y(m, p) }, nil
+		case token.EQL, token.NEQ:
+			for _, side := range [2][2]ast.Expr{{e.X, e.Y}, {e.Y, e.X}} {
+				of, ok := field(side[0])
+				value, isConst := constString(side[1])
+				if ok && isConst {
+					equal := e.Op == token.EQL
+					return func(m, p string) bool { return (of(m, p) == value) == equal }, nil
+				}
+			}
+		}
+	case *ast.UnaryExpr:
+		if e.Op == token.NOT {
+			x, err := rowFilter(info, e.X, row, funcs)
+			if err != nil {
+				return nil, err
+			}
+			return func(m, p string) bool { return !x(m, p) }, nil
+		}
+	case *ast.CallExpr:
+		id, ok := ast.Unparen(e.Fun).(*ast.Ident)
+		if !ok || len(e.Args) != 1 {
+			break
+		}
+		of, ok := field(e.Args[0])
+		answer, err := switchAnswer(info, funcs[info.Uses[id]])
+		if ok && err == nil {
+			return func(m, p string) bool { return answer(of(m, p)) }, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, unread
+}
+
+// switchAnswer is what fd, a function of one string parameter, answers for each value of it: the
+// constant its body returns, by a switch over the parameter whose cases are constants and whose
+// clauses each return a constant, and a constant return after the switch or a default clause. It
+// fails naming any other function.
+func switchAnswer(info *types.Info, fd *ast.FuncDecl) (func(string) bool, error) {
+	if fd == nil || fd.Body == nil || fd.Recv != nil || len(fd.Type.Params.List) != 1 || len(fd.Type.Params.List[0].Names) != 1 {
+		return nil, fmt.Errorf("a call of a function the census cannot read as a switch over its one parameter")
+	}
+	param := info.Defs[fd.Type.Params.List[0].Names[0]]
+	refused := fmt.Errorf("%s, a function the census cannot read as a switch over its one parameter whose clauses return constants", fd.Name.Name)
+	returned := func(stmts []ast.Stmt) (bool, bool) {
+		if len(stmts) != 1 {
+			return false, false
+		}
+		ret, ok := stmts[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return false, false
+		}
+		tv := info.Types[ret.Results[0]]
+		if tv.Value == nil || tv.Value.Kind() != constant.Bool {
+			return false, false
+		}
+		return constant.BoolVal(tv.Value), true
+	}
+	type clause struct {
+		cases  []string
+		answer bool
+	}
+	var clauses []clause
+	var otherwise *bool
+	for i, stmt := range fd.Body.List {
+		switch s := stmt.(type) {
+		case *ast.SwitchStmt:
+			tag, ok := ast.Unparen(s.Tag).(*ast.Ident)
+			if !ok || s.Init != nil || info.Uses[tag] != param || i != 0 {
+				return nil, refused
+			}
+			for _, c := range s.Body.List {
+				cc := c.(*ast.CaseClause)
+				answer, ok := returned(cc.Body)
+				if !ok {
+					return nil, refused
+				}
+				if cc.List == nil {
+					otherwise = &answer
+					continue
+				}
+				var cases []string
+				for _, e := range cc.List {
+					tv := info.Types[e]
+					if tv.Value == nil || tv.Value.Kind() != constant.String {
+						return nil, refused
+					}
+					cases = append(cases, constant.StringVal(tv.Value))
+				}
+				clauses = append(clauses, clause{cases, answer})
+			}
+		case *ast.ReturnStmt:
+			answer, ok := returned([]ast.Stmt{s})
+			if !ok || i != len(fd.Body.List)-1 || otherwise != nil {
+				return nil, refused
+			}
+			otherwise = &answer
+		default:
+			return nil, refused
+		}
+	}
+	if otherwise == nil {
+		return nil, refused
+	}
+	return func(value string) bool {
+		for _, c := range clauses {
+			if slices.Contains(c.cases, value) {
+				return c.answer
+			}
+		}
+		return *otherwise
+	}, nil
 }
 
 // walkRoute is each function a route reaches from roots, its handler, the functions its
@@ -1649,25 +1933,45 @@ type flows struct {
 	byMethod map[string][]types.Type
 	impls    map[string][]*ssa.Function
 	perRoute map[ssa.Instruction]bool
-	// calls, closures, asValue, dynamic, ranges, stdlib and boxed are where a function's parameters
-	// and free variables come from: each call that names it (StaticCallee), each MakeClosure of it,
-	// whether the program also uses it as a value, each call through a value by its signature
-	// (signatureKey), each sync.Map Range it is handed to, each call of the standard library it is
-	// handed to (the call of a standard-library function, or the call that gave the iterator it is
-	// handed to), and each value of a function type with methods the program converts to an
-	// interface, by its type, a receiver an invoke passes; invokes is every interface method call,
-	// and invokers each one a method runs for.
-	calls    map[*ssa.Function][]*ssa.CallCommon
-	closures map[*ssa.Function][]*ssa.MakeClosure
-	asValue  map[*ssa.Function]bool
-	dynamic  map[string][]*ssa.CallCommon
-	ranges   map[*ssa.Function][]*ssa.CallCommon
-	stdlib   map[*ssa.Function][]*ssa.CallCommon
-	boxed    map[string][]ssa.Value
+	// calls, closures, asValue, dynamic, ranges, stdlib, thirdlib and boxed are where a function's
+	// parameters and free variables come from: each call that names it (StaticCallee), each
+	// MakeClosure of it, whether the program also uses it as a value, each call through a value by
+	// its signature (signatureKey), each sync.Map Range it is handed to, each call of the standard
+	// library it is handed to (the call of a standard-library function, or the call that gave the
+	// function value it is handed to), each call of a third-party package it is handed to (handOn),
+	// and each value of a function type with methods the program converts to an interface, by its
+	// type, a receiver an invoke passes, foreignBoxed naming those of another module's types in
+	// order; invokes is every interface method call, and invokers each one a method runs for.
+	calls        map[*ssa.Function][]*ssa.CallCommon
+	closures     map[*ssa.Function][]*ssa.MakeClosure
+	asValue      map[*ssa.Function]bool
+	dynamic      map[string][]*ssa.CallCommon
+	ranges       map[*ssa.Function][]*ssa.CallCommon
+	stdlib       map[*ssa.Function][]*ssa.CallCommon
+	thirdlib     map[*ssa.Function][]thirdCall
+	boxed        map[string][]ssa.Value
+	foreignBoxed []string
 	// handed is, for each third-party package (thirdParty), each value that can carry a function
-	// (handsFunc) the program hands it: an argument of a call of its function or of an invoke of its
-	// interface, a receiver among them, whose type's slots hold what the program stores into it.
-	handed   map[string][]handedValue
+	// (handsFunc), or whose methods its code can call, the program hands it: an argument of a call
+	// of its function, of a function it returns or of an invoke of its interface, a receiver among
+	// them, or a value stored into a field of its type, whose type's slots hold what the program
+	// stores into it. global is those it hands the package's own state, not a value's: an argument
+	// of a call of a function that is no method, of a function such a call returns, and a value
+	// stored into a field of a global of the package; held is, for each interface the package
+	// declares, the arguments of the program's invokes of it. exchanged is each type of the values
+	// that can carry a function that a function of the package that is no method takes or gives
+	// (fillers).
+	handed    map[string][]handedValue
+	global    map[string][]handedValue
+	held      map[string][]handedValue
+	exchanged map[string][]types.Type
+	filled    map[string][]string
+	// standard is each call of a standard-library function that hands it a function, third each
+	// call of a third-party package that hands it one, and through each call through a value that
+	// hands it a value that can carry one (handOn).
+	standard []*ssa.CallCommon
+	third    []*ssa.CallCommon
+	through  []*ssa.CallCommon
 	invokes  []*ssa.CallCommon
 	invokers map[*ssa.Function][]*ssa.CallCommon
 	unplaced []unplacedStore
@@ -1685,10 +1989,21 @@ type flows struct {
 }
 
 // resolveKey is one resolution: of v, leaving out the writers that give their routes alone (skip),
-// as a value a store writes (stored).
+// as a value a store writes (stored), without what a closure's bindings can be (bare), or as what
+// a value handed to a third-party package can carry (inside); or, where global is set, of each
+// function the program hands the third-party package global's own state (globalFuncs).
 type resolveKey struct {
-	v            ssa.Value
-	skip, stored bool
+	v                          ssa.Value
+	skip, stored, bare, inside bool
+	global                     string
+}
+
+// thirdCall is a call of a third-party package's code a function is handed to: the call, the
+// package, and whether the call is of a function that is no method (thirdPartyCall).
+type thirdCall struct {
+	call   *ssa.CallCommon
+	pkg    string
+	global bool
 }
 
 // unplacedStore is a store the census cannot place in a slot: of a value of typ through an address,
@@ -1706,29 +2021,42 @@ type writer struct {
 	value ssa.Value
 }
 
-// handedValue is a value the program hands a third-party package, and where.
+// handedValue is a value the program hands a third-party package, and where; methods is set where
+// the package's code can call the value's methods, as a type parameter's constraint names them.
 type handedValue struct {
-	v  ssa.Value
-	at token.Pos
+	v       ssa.Value
+	at      token.Pos
+	methods bool
 }
 
-// valueFuncs is the functions a value can be, and why the census cannot name the rest.
+// valueFuncs is the functions a value can be, why the census cannot name the rest, and each call
+// of another module's function, one with no body, whose result it can be (made).
 type valueFuncs struct {
-	fns []*ssa.Function
-	why []string
+	fns  []*ssa.Function
+	why  []string
+	made []madeCall
+}
+
+// madeCall is a call of a function with no body, and that function.
+type madeCall struct {
+	call   *ssa.CallCommon
+	callee *ssa.Function
 }
 
 // newFlows indexes every function of the module in prog: each package member, each method of a
 // module type and of each instance of a generic one that the program converts to an interface, and
 // each function one of them calls, names or declares. A store through an address other than a
-// field, an element, a global or a local variable is placed once every writer is indexed (placed).
+// field, an element, a global or a local variable is placed once every writer is indexed (placed),
+// and so is each function another module's code is handed through a value (handOn).
 func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string) *flows {
 	f := &flows{
 		prog: prog, complete: complete, position: position, bySlot: map[string][]int{}, byMethod: map[string][]types.Type{},
 		impls: map[string][]*ssa.Function{}, perRoute: map[ssa.Instruction]bool{},
 		calls: map[*ssa.Function][]*ssa.CallCommon{}, closures: map[*ssa.Function][]*ssa.MakeClosure{},
 		asValue: map[*ssa.Function]bool{}, dynamic: map[string][]*ssa.CallCommon{}, ranges: map[*ssa.Function][]*ssa.CallCommon{},
-		stdlib: map[*ssa.Function][]*ssa.CallCommon{}, boxed: map[string][]ssa.Value{}, handed: map[string][]handedValue{},
+		stdlib: map[*ssa.Function][]*ssa.CallCommon{}, thirdlib: map[*ssa.Function][]thirdCall{}, boxed: map[string][]ssa.Value{},
+		handed: map[string][]handedValue{}, global: map[string][]handedValue{}, held: map[string][]handedValue{},
+		exchanged: map[string][]types.Type{}, filled: map[string][]string{},
 		invokers: map[*ssa.Function][]*ssa.CallCommon{},
 		memo:     map[resolveKey]valueFuncs{}, active: map[resolveKey]int{}, partial: map[resolveKey]valueFuncs{},
 		lowest: math.MaxInt, unresolved: map[string][]string{},
@@ -1800,7 +2128,7 @@ func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string)
 				f.uses(instr, visit)
 				switch v := instr.(type) {
 				case *ssa.Store:
-					if (carriesFunc(v.Val.Type()) || holderAddress(v.Val.Type())) && !simpleAddress(v.Addr) {
+					if writable(v.Val) && !simpleAddress(v.Addr) {
 						through = append(through, v)
 						continue
 					}
@@ -1843,7 +2171,109 @@ func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string)
 			f.add(key, call, call.Common().Args[2])
 		}
 	}
+	for _, key := range slices.Sorted(maps.Keys(f.boxed)) {
+		if !declaredInModule(f.boxed[key][0].Type()) {
+			f.foreignBoxed = append(f.foreignBoxed, key)
+		}
+	}
+	f.handOn()
 	return f
+}
+
+// handOn records each function another module's code is handed, once every writer is indexed: for
+// each call of a standard-library function (standard) or of a third-party package's code (third),
+// each function of the argument's type an argument can be; for each call through a value a call of
+// another module's function of the value's type gave (through), each function of the argument's
+// type an argument can be, and, where that function is a third-party package's, each value an
+// argument is, as one handed to the package, and to its own state where that function is no
+// method. What it records widens what the census resolves, so it records again, from no
+// resolution, until nothing grows, and the walk resolves afresh.
+func (f *flows) handOn() {
+	for grew := true; grew; {
+		grew = false
+		f.memo = map[resolveKey]valueFuncs{}
+		passTo := func(arg ssa.Value, record func(*ssa.Function) bool) {
+			sig, ok := pointee(arg.Type()).Underlying().(*types.Signature)
+			if !ok {
+				return
+			}
+			for _, fn := range f.resolution(resolveKey{v: arg, stored: true, bare: true}).fns {
+				if types.Identical(fn.Signature, sig) && record(fn) {
+					grew = true
+				}
+			}
+		}
+		standard := func(c *ssa.CallCommon) func(*ssa.Function) bool {
+			return func(fn *ssa.Function) bool {
+				if slices.Contains(f.stdlib[fn], c) {
+					return false
+				}
+				f.stdlib[fn] = append(f.stdlib[fn], c)
+				return true
+			}
+		}
+		third := func(tc thirdCall) func(*ssa.Function) bool {
+			return func(fn *ssa.Function) bool {
+				if slices.Contains(f.thirdlib[fn], tc) {
+					return false
+				}
+				f.thirdlib[fn] = append(f.thirdlib[fn], tc)
+				return true
+			}
+		}
+		hand := func(to map[string][]handedValue, pkg string, h handedValue) {
+			if !slices.Contains(to[pkg], h) {
+				to[pkg] = append(to[pkg], h)
+				grew = true
+			}
+		}
+		for _, c := range f.standard {
+			for _, arg := range c.Args {
+				passTo(arg, standard(c))
+			}
+		}
+		for _, c := range f.third {
+			pkg, global := thirdPartyCall(c)
+			for _, arg := range c.Args {
+				passTo(arg, third(thirdCall{c, pkg, global}))
+			}
+		}
+		for _, c := range f.through {
+			for _, m := range f.resolution(resolveKey{v: c.Value, stored: true}).made {
+				if !gives(m.call, c.Value.Type()) {
+					continue
+				}
+				pkg, global := thirdPartyCall(m.call)
+				for _, arg := range c.Args {
+					switch {
+					case pkg != "":
+						passTo(arg, third(thirdCall{c, pkg, global}))
+						if h := (handedValue{v: arg, at: c.Pos()}); handsFunc(arg.Type()) {
+							hand(f.handed, pkg, h)
+							if global {
+								hand(f.global, pkg, h)
+							}
+						}
+					case inStandardLibrary(m.callee):
+						passTo(arg, standard(m.call))
+					}
+				}
+			}
+		}
+	}
+	f.memo = map[resolveKey]valueFuncs{}
+}
+
+// gives reports whether a result of the call c is of a function type with t's underlying type,
+// so that a value of type t can be what c returns.
+func gives(c *ssa.CallCommon, t types.Type) bool {
+	results := c.Signature().Results()
+	for i := range results.Len() {
+		if types.Identical(results.At(i).Type().Underlying(), t.Underlying()) {
+			return true
+		}
+	}
+	return false
 }
 
 // serverPackages is, where complete and prog holds the Dispatch command (serverPath), the path of
@@ -1870,17 +2300,32 @@ func serverPackages(prog *ssa.Program, complete bool) map[string]bool {
 }
 
 // uses records where instr uses each function it calls or names, and visits each: a call that
-// names it, a MakeClosure of it, a sync.Map Range or another call of the standard library it is
-// handed to, and any other use as a value; each call through a value, each value of a function
-// type with methods it converts to an interface, and each value that can carry a function
-// (handsFunc) it hands a third-party package.
+// names it, a MakeClosure of it, a sync.Map Range it is handed to, and any other use as a value;
+// each call through a value, each call of the standard library or of a third-party package that
+// hands it a function, each value of a function type with methods it converts to an interface,
+// and each value it hands a third-party package that can carry a function (handsFunc) or whose
+// methods the package's code can call (constrained): an argument of a call of its function or of
+// an invoke of its interface, or a value stored into a field of its type; the package's own state
+// among them where the function is no method or the field is a global's (global), and the
+// interface's where it is an invoke (held); and the types of the values a function of such a
+// package that is no method takes or gives (exchange).
 func (f *flows) uses(instr ssa.Instruction, visit func(*ssa.Function)) {
-	hand := func(pkg string, at token.Pos, vs ...ssa.Value) {
-		for _, v := range vs {
-			if pkg != "" && handsFunc(v.Type()) {
-				f.handed[pkg] = append(f.handed[pkg], handedValue{v, at})
+	hand := func(pkg string, at token.Pos, callee *ssa.Function, to []map[string][]handedValue, key string, vs ...ssa.Value) {
+		if pkg == "" {
+			return
+		}
+		for i, v := range vs {
+			methods := callee != nil && constrained(callee, i) && declaredInModule(pointee(v.Type()))
+			if handsFunc(v.Type()) || methods {
+				f.handed[pkg] = append(f.handed[pkg], handedValue{v, at, methods})
+				for _, m := range to {
+					m[key] = append(m[key], handedValue{v, at, methods})
+				}
 			}
 		}
+	}
+	passing := func(args []ssa.Value, can func(types.Type) bool) bool {
+		return slices.ContainsFunc(args, func(arg ssa.Value) bool { return can(arg.Type()) })
 	}
 	call, isCall := instr.(ssa.CallInstruction)
 	if isCall {
@@ -1891,32 +2336,53 @@ func (f *flows) uses(instr ssa.Instruction, visit func(*ssa.Function)) {
 			visit(callee)
 			f.calls[callee] = append(f.calls[callee], c)
 			if callee.Blocks == nil {
-				hand(thirdParty(callee), c.Pos(), c.Args...)
+				pkg, global := thirdPartyCall(c)
+				var to []map[string][]handedValue
+				if global {
+					to = append(to, f.global)
+					f.exchange(pkg, callee.Signature)
+				}
+				hand(pkg, c.Pos(), callee, to, pkg, c.Args...)
+				if holder, _ := heldMethod(c); holder == "" && inStandardLibrary(callee) && passing(c.Args, passes) {
+					f.standard = append(f.standard, c)
+				}
+				if pkg != "" && passing(c.Args, passes) {
+					f.third = append(f.third, c)
+				}
 			}
 		case c.IsInvoke():
 			f.invokes = append(f.invokes, c)
-			if named, ok := types.Unalias(c.Value.Type()).(*types.Named); ok && named.Obj().Pkg() != nil {
-				hand(thirdPartyPath(named.Obj().Pkg().Path()), c.Pos(), c.Args...)
+			if pkg, _ := thirdPartyCall(c); pkg != "" {
+				hand(pkg, c.Pos(), nil, []map[string][]handedValue{f.held}, types.TypeString(c.Value.Type(), nil), c.Args...)
+				if passing(c.Args, passes) {
+					f.third = append(f.third, c)
+				}
 			}
 		case !builtin:
 			key := signatureKey(c.Signature())
 			f.dynamic[key] = append(f.dynamic[key], c)
-		}
-		if std := standardCall(c); std != nil {
-			for _, arg := range c.Args {
-				switch arg := arg.(type) {
-				case *ssa.Function:
-					f.stdlib[arg] = append(f.stdlib[arg], std)
-				case *ssa.MakeClosure:
-					fn := arg.Fn.(*ssa.Function)
-					f.stdlib[fn] = append(f.stdlib[fn], std)
-				}
+			if passing(c.Args, handsFunc) {
+				f.through = append(f.through, c)
 			}
 		}
 	}
-	if v, ok := instr.(*ssa.MakeInterface); ok && passes(v.X.Type()) {
-		key := types.TypeString(v.X.Type(), nil)
-		f.boxed[key] = append(f.boxed[key], v.X)
+	switch v := instr.(type) {
+	case *ssa.MakeInterface:
+		if passes(v.X.Type()) {
+			key := types.TypeString(v.X.Type(), nil)
+			f.boxed[key] = append(f.boxed[key], v.X)
+		}
+	case *ssa.Store:
+		if a, ok := v.Addr.(*ssa.FieldAddr); ok {
+			if named, ok := types.Unalias(pointee(a.X.Type())).(*types.Named); ok && named.Obj().Pkg() != nil {
+				pkg := thirdPartyPath(named.Obj().Pkg().Path())
+				var to []map[string][]handedValue
+				if _, global := a.X.(*ssa.Global); global {
+					to = append(to, f.global)
+				}
+				hand(pkg, v.Pos(), nil, to, pkg, v.Val)
+			}
+		}
 	}
 	for _, op := range instr.Operands(nil) {
 		if op == nil {
@@ -1960,25 +2426,82 @@ func rangeArgument(c *ssa.CallCommon, op *ssa.Value) bool {
 	return holder == "syncmap" && name == "Range" && len(c.Args) == 2 && op == &c.Args[1]
 }
 
-// standardCall is the call of the standard library c's function arguments are handed to: c, where
-// it calls a standard-library function but a sync/atomic or sync.Map method (heldMethod), or the
-// call that gave c's value, where that is a standard-library function's iterator; nil otherwise.
-func standardCall(c *ssa.CallCommon) *ssa.CallCommon {
-	if holder, _ := heldMethod(c); holder != "" {
-		return nil
+// constrained reports whether argument i of a call of fn is of a type parameter of the generic
+// function fn instantiates whose constraint names methods, which fn's code can call on the value.
+func constrained(fn *ssa.Function, i int) bool {
+	o := fn.Origin()
+	if o == nil {
+		return false
 	}
-	if callee := c.StaticCallee(); callee != nil {
-		if callee.Blocks == nil && inStandardLibrary(callee) {
-			return c
+	if o.Signature.Recv() != nil {
+		i--
+	}
+	if i < 0 || i >= o.Signature.Params().Len() {
+		return false
+	}
+	tp, ok := o.Signature.Params().At(i).Type().(*types.TypeParam)
+	if !ok {
+		return false
+	}
+	iface, ok := tp.Constraint().Underlying().(*types.Interface)
+	return ok && iface.NumMethods() > 0
+}
+
+// exchange records the type of each parameter and result of sig, a function of the third-party
+// package pkg the program calls, whose values can carry a function (fillers).
+func (f *flows) exchange(pkg string, sig *types.Signature) {
+	if pkg == "" {
+		return
+	}
+	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
+		for i := range tuple.Len() {
+			t := tuple.At(i).Type()
+			if handsFunc(t) && !slices.ContainsFunc(f.exchanged[pkg], func(u types.Type) bool { return types.Identical(t, u) }) {
+				f.exchanged[pkg] = append(f.exchanged[pkg], t)
+			}
 		}
-		return nil
 	}
-	if gave, ok := c.Value.(*ssa.Call); ok {
-		if callee := gave.Call.StaticCallee(); callee != nil && callee.Blocks == nil && inStandardLibrary(callee) {
-			return &gave.Call
+}
+
+// fillers is each third-party package the program exchanges a value with whose type holds a list
+// of elements of type elem (holdsElems): that package's code can fill such a list with what the
+// program hands it.
+func (f *flows) fillers(elem types.Type) []string {
+	key := types.TypeString(elem, nil)
+	if out, ok := f.filled[key]; ok {
+		return out
+	}
+	var out []string
+	for _, pkg := range slices.Sorted(maps.Keys(f.exchanged)) {
+		if slices.ContainsFunc(f.exchanged[pkg], func(t types.Type) bool { return holdsElems(t, elem, map[types.Type]bool{}) }) {
+			out = append(out, pkg)
 		}
 	}
-	return nil
+	f.filled[key] = out
+	return out
+}
+
+// holdsElems reports whether a value of t holds a map, slice, array or channel of elements of type
+// elem: t is one, or a pointer to, a list of, or a struct with an exported field that holds, one.
+func holdsElems(t, elem types.Type, seen map[types.Type]bool) bool {
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		return holdsElems(u.Elem(), elem, seen)
+	case *types.Slice, *types.Array, *types.Map, *types.Chan:
+		e := elemType(t)
+		return types.Identical(e, elem) || holdsElems(e, elem, seen)
+	case *types.Struct:
+		for i := range u.NumFields() {
+			if u.Field(i).Exported() && holdsElems(u.Field(i).Type(), elem, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // simpleAddress reports whether a is a field, an element, a global or a local variable, which
@@ -2048,36 +2571,175 @@ func (f *flows) placed(a ssa.Value, seen map[ssa.Value]bool) (slots []string, ok
 	return nil, false
 }
 
-// index records instr as a writer where it stores a function, an interface value or the address of
-// a value heldMethod reads (holderAddress) into a field, an element, a global or a local variable.
-// newFlows places the rest once it has indexed these: a store through any other address, into a
-// sync/atomic Pointer or Value or a sync.Map, or as a context's value (context.WithValue) under its
-// key's type.
+// ownElements is each value the program stores into an element of the list v, where v is the
+// slice of a local array, as a variadic call's list or a literal is, a nil list, as a variadic
+// call's with no argument in the list is, which holds none, or a parameter each call of whose
+// function passes such a list (arguments): the array is used for nothing but stores into its
+// elements, loads of them and that one slice, and the list itself only for loads of its elements
+// and calls that write none (onlyRead), so nothing else can be an element. ok is false for any
+// other list, whose elements are read by their type (typed).
+func (f *flows) ownElements(v ssa.Value, seen map[ssa.Value]bool) (elems []ssa.Value, ok bool) {
+	if seen[v] {
+		return nil, true
+	}
+	seen[v] = true
+	switch v := v.(type) {
+	case *ssa.Const:
+		return nil, true
+	case *ssa.Slice:
+		arr, isLocal := v.X.(*ssa.Alloc)
+		if !isLocal || !f.onlyRead(v, map[ssa.Value]bool{}) {
+			return nil, false
+		}
+		for _, ref := range *arr.Referrers() {
+			switch ref := ref.(type) {
+			case *ssa.Slice:
+				if ref != v {
+					return nil, false
+				}
+			case *ssa.IndexAddr:
+				for _, use := range *ref.Referrers() {
+					switch use := use.(type) {
+					case *ssa.Store:
+						if use.Addr != ref {
+							return nil, false
+						}
+						elems = append(elems, use.Val)
+					case *ssa.UnOp:
+						if use.Op != token.MUL {
+							return nil, false
+						}
+					default:
+						return nil, false
+					}
+				}
+			default:
+				return nil, false
+			}
+		}
+		return elems, true
+	case *ssa.Parameter:
+		args := f.arguments(v)
+		if len(args) == 0 || !f.onlyRead(v, map[ssa.Value]bool{}) {
+			return nil, false
+		}
+		for _, arg := range args {
+			own, ok := f.ownElements(arg, seen)
+			if !ok {
+				return nil, false
+			}
+			elems = append(elems, own...)
+		}
+		return elems, true
+	}
+	return nil, false
+}
+
+// onlyRead reports whether every use of the list v reads its elements and writes none: a load of
+// an element, len or cap, a call of another module's code, which holds no module function it was
+// not handed, and a call of each module function it can run whose parameter it is passed as is
+// itself only read.
+func (f *flows) onlyRead(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true
+	}
+	seen[v] = true
+	for _, ref := range *v.Referrers() {
+		switch ref := ref.(type) {
+		case *ssa.DebugRef:
+		case *ssa.IndexAddr:
+			for _, use := range *ref.Referrers() {
+				if load, ok := use.(*ssa.UnOp); !ok || load.Op != token.MUL {
+					return false
+				}
+			}
+		case ssa.CallInstruction:
+			c := ref.Common()
+			if b, ok := c.Value.(*ssa.Builtin); ok {
+				if b.Name() != "len" && b.Name() != "cap" {
+					return false
+				}
+				continue
+			}
+			callees, why := f.callees(c)
+			if len(why) > 0 {
+				return false
+			}
+			for i, arg := range c.Args {
+				if arg != v {
+					continue
+				}
+				if c.IsInvoke() {
+					i++
+				}
+				for _, callee := range callees {
+					if callee.Blocks != nil && (i >= len(callee.Params) || !f.onlyRead(callee.Params[i], seen)) {
+						return false
+					}
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// index records instr as a writer where it stores a function, an interface value, the address of
+// a variable that holds one, or the address of a value heldMethod reads (holderAddress) into a
+// field, an element, a key of a map, a global or a local variable, a channel's element a send or a
+// select's send writes among them. newFlows places the rest once it has indexed these: a store
+// through any other address, into a sync/atomic Pointer or Value or a sync.Map, or as a context's
+// value (context.WithValue) under its key's type.
 func (f *flows) index(instr ssa.Instruction) {
-	var slot string
-	var value ssa.Value
 	switch v := instr.(type) {
 	case *ssa.Store:
-		value = v.Val
+		if !writable(v.Val) {
+			return
+		}
 		switch a := v.Addr.(type) {
 		case *ssa.FieldAddr:
-			slot = fieldSlot(pointee(a.X.Type()), a.Field)
+			f.add(fieldSlot(pointee(a.X.Type()), a.Field), instr, v.Val)
 		case *ssa.IndexAddr:
-			slot = elemSlot(a.X.Type())
+			if slot := elemSlot(a.X.Type()); slot != "" {
+				f.add(slot, instr, v.Val)
+			}
 		case *ssa.Global:
-			slot = globalSlot(a)
+			f.add(globalSlot(a), instr, v.Val)
 		case *ssa.Alloc:
-			slot = allocSlot(a)
+			f.add(allocSlot(a), instr, v.Val)
 		}
 	case *ssa.MapUpdate:
-		slot, value = elemSlot(v.Map.Type()), v.Value
+		if writable(v.Value) {
+			f.add(elemSlot(v.Map.Type()), instr, v.Value)
+		}
+		if writable(v.Key) {
+			f.add(keySlot(v.Map.Type()), instr, v.Key)
+		}
 	case *ssa.Send:
-		slot, value = elemSlot(v.Chan.Type()), v.X
+		if writable(v.X) {
+			f.add(elemSlot(v.Chan.Type()), instr, v.X)
+		}
+	case *ssa.Select:
+		for _, state := range v.States {
+			if state.Dir == types.SendOnly && writable(state.Send) {
+				f.add(elemSlot(state.Chan.Type()), instr, state.Send)
+			}
+		}
 	}
-	if slot == "" || !carriesFunc(value.Type()) && !holderAddress(value.Type()) {
-		return
-	}
-	f.add(slot, instr, value)
+}
+
+// writable reports whether a store of v is one index records: v can be a function, an interface
+// value, the address of a variable that holds an interface value, or the address of a value
+// heldMethod reads.
+func writable(v ssa.Value) bool {
+	return carriesFunc(v.Type()) || addressOfInterface(v.Type()) || holderAddress(v.Type())
+}
+
+// addressOfInterface reports whether t is a pointer to an interface type.
+func addressOfInterface(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Pointer)
+	return ok && types.IsInterface(pointee(t))
 }
 
 func (f *flows) add(slot string, instr ssa.Instruction, value ssa.Value) {
@@ -2172,8 +2834,9 @@ func inStandardLibrary(fn *ssa.Function) bool {
 }
 
 // thirdParty is the path of fn's package where it is neither the module's nor the standard
-// library's (thirdPartyPath), and "" otherwise. Such a package's function result runs its own
-// code, and any module function or interface value the program hands that package (handed).
+// library's (thirdPartyPath), and "" otherwise. Such a package's code, in a call of its function
+// and in a function it returns, runs its own code and what the program hands that package
+// (handed).
 func thirdParty(fn *ssa.Function) string {
 	return thirdPartyPath(packagePath(fn))
 }
@@ -2251,8 +2914,7 @@ func declaredInModule(t types.Type) bool {
 // such an invoke being each value of its function type the program converts to an interface
 // (boxed), and, where the program also uses the function as a value, at each call through a value
 // of its signature (dynamic). Another module's code calls a function only where the module handed
-// it one, and passes it its own values or functions the module handed it, each entered where it
-// was handed.
+// it one, and passes it what passed reads.
 func (f *flows) arguments(p *ssa.Parameter) []ssa.Value {
 	fn := p.Parent()
 	i := slices.Index(fn.Params, p)
@@ -2349,6 +3011,11 @@ func elemSlot(container types.Type) string {
 		return "elem " + types.TypeString(elem, nil)
 	}
 	return ""
+}
+
+// keySlot is the slot of every key of every map whose keys are of the key type of m.
+func keySlot(m types.Type) string {
+	return "key " + types.TypeString(pointee(m).Underlying().(*types.Map).Key(), nil)
 }
 
 // elemType is the type of the elements of container, a map, a slice, an array, a pointer to one
@@ -2536,27 +3203,43 @@ func (f *flows) implementers(iface types.Type, method *types.Func) []*ssa.Functi
 // method's receiver, is each value the program's calls pass for it (arguments) or its closures
 // bind, and a closure a store writes is also each function its bindings can be. A parameter of a
 // function the program hands the standard library is also each element of each slice, array, map
-// or channel that call is handed (passed), as an iterator's yield takes one. A function a call of
-// a standard-library function returns (inStandardLibrary) is each function the call hands it, as
-// sync.OnceFunc's, OnceValue's and OnceValues's is, and that library's own code; one a third-party
-// package's function returns (thirdParty) is that package's own code and each function any value
-// the program hands the package can carry (handed, inside). A context's Value is each value
-// context.WithValue stores under its key's type, and a sync.Map's what its stores give. why names
-// each slot no code of the program writes, each store into a slot of its type the census cannot
-// place, and each value it cannot trace: any other function another module's function gives, a
-// parameter the standard library passes from no list it was handed, a value handed to a
-// third-party package that the census cannot follow, and any interface another module's code
-// gives, among them. A value it re-enters while still resolving it reads what it has so far, and
-// it resolves again until that stops growing.
+// or channel that call is handed, as an iterator's yield takes one, and one of a function the
+// program hands a third-party package's call what that call's receiver and arguments carry and,
+// where it calls a function that is no method, what the program hands the package's own state
+// (passed). A function a call of a standard-library function returns (inStandardLibrary) is each
+// function the call hands it, as sync.OnceFunc's, OnceValue's and OnceValues's is, and that
+// library's own code; one a third-party package's function returns (thirdParty) is that package's
+// own code and each function any value the program hands the package can carry (handed, inside),
+// and one a field of the package's type or a list it can fill (fillers) holds is what the program
+// hands the package's own state. A context's Value is each value context.WithValue stores under
+// its key's type, and a sync.Map's what its stores give. why names each slot no code of the
+// program writes, each store into a slot of its type the census cannot place, and each value it
+// cannot trace: any other function another module's function gives, a parameter the standard
+// library passes from no list it was handed, a field of a standard-library type only that library
+// writes, a value handed to a third-party package that the census cannot follow, and any
+// interface another module's code gives, among them.
 func (f *flows) resolve(v ssa.Value, skip, stored bool) ([]*ssa.Function, []string) {
-	key := resolveKey{v, skip, stored}
+	r := f.resolution(resolveKey{v: v, skip: skip, stored: stored})
+	return r.fns, r.why
+}
+
+// globalFuncs is each function the third-party package pkg's own state can run of the module's:
+// each one a value the program hands that state can carry (global, inside), with why the census
+// cannot name the rest; skip as for resolve.
+func (f *flows) globalFuncs(pkg string, skip bool) ([]*ssa.Function, []string) {
+	r := f.resolution(resolveKey{skip: skip, global: pkg})
+	return r.fns, r.why
+}
+
+// resolution is the resolution key names (values). One it re-enters while still resolving it
+// reads what it has so far, and it resolves again until that stops growing.
+func (f *flows) resolution(key resolveKey) valueFuncs {
 	if r, ok := f.memo[key]; ok {
-		return r.fns, r.why
+		return r
 	}
 	if d, ok := f.active[key]; ok {
 		f.lowest = min(f.lowest, d)
-		r := f.partial[key]
-		return r.fns, r.why
+		return f.partial[key]
 	}
 	d := f.depth
 	f.depth++
@@ -2565,10 +3248,10 @@ func (f *flows) resolve(v ssa.Value, skip, stored bool) ([]*ssa.Function, []stri
 	var r valueFuncs
 	for {
 		f.lowest = math.MaxInt
-		r = f.values(v, skip, stored)
+		r = f.values(key)
 		before := f.partial[key]
 		f.partial[key] = r
-		if f.lowest != d || len(r.fns) == len(before.fns) && len(r.why) == len(before.why) {
+		if f.lowest != d || len(r.fns) == len(before.fns) && len(r.why) == len(before.why) && len(r.made) == len(before.made) {
 			break
 		}
 	}
@@ -2581,7 +3264,7 @@ func (f *flows) resolve(v ssa.Value, skip, stored bool) ([]*ssa.Function, []stri
 	} else {
 		f.lowest = min(outer, f.lowest)
 	}
-	return r.fns, r.why
+	return r
 }
 
 // addressOf keys the resolution of a value as an address in values' seen, apart from its
@@ -2595,12 +3278,13 @@ type (
 	typedOf      struct{ string }
 )
 
-// values is one pass of resolve over v.
-func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
+// values is one pass of resolution over key.
+func (f *flows) values(key resolveKey) valueFuncs {
+	skip, bare := key.skip, key.bare
 	var r valueFuncs
 	seen := map[any]bool{}
 	written := 0
-	if stored {
+	if key.stored {
 		written = 1
 	}
 	var value, address func(ssa.Value)
@@ -2610,11 +3294,14 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 	// (implemented); for any other empty interface value, what the conversion, parameter, free
 	// variable, call, holder or slot that gives it gives, why naming any other; for a pointer
 	// to a variable that holds a function or an interface value, what that variable holds (placed);
+	// for a list the program builds and only reads, what it stores into that list (ownElements);
 	// and for any other value, what its type's slots hold (typed).
 	var inside func(ssa.Value, token.Pos)
 	// typed is each function a value of a type can hold, through the slots the program writes into:
 	// each field of a struct the module can write, each element of a slice, array, map or channel,
-	// and what a pointer points to; why names a slot of a type the census cannot name.
+	// each key of a map, what a pointer points to, and, for a pointer to an interface variable, what
+	// each variable the program stores such a pointer as holds; why names a pointer to such a
+	// pointer, whose variable the census cannot name.
 	var typed func(types.Type, token.Pos)
 	// A value the census cannot trace fails it where the value is a function, or an interface, whose
 	// functions the census resolves where a type assertion asks for one or where the program hands
@@ -2669,6 +3356,59 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		}
 		slots(keys, false)
 	}
+	// methods is each method of a value of the module type t, or a pointer to one, which another
+	// module's code can call once it holds the value.
+	methods := func(t types.Type) {
+		if !declaredInModule(pointee(t)) {
+			return
+		}
+		set := f.prog.MethodSets.MethodSet(t)
+		for i := range set.Len() {
+			value(f.prog.MethodValue(set.At(i)))
+		}
+	}
+	// carried is each function the values hs a third-party package is handed can carry, each read
+	// for the functions it can carry (inside), and for its methods where the package's code can
+	// call them: handedTo of those the program hands the package pkg (handed), and globalTo of
+	// those it hands the package's own state (global).
+	carried := func(hs []handedValue) {
+		written++
+		for _, h := range hs {
+			if h.methods {
+				methods(h.v.Type())
+			}
+			inside(h.v, h.at)
+		}
+		written--
+	}
+	handedTo := func(pkg string) { carried(f.handed[pkg]) }
+	globalTo := func(pkg string) { carried(f.global[pkg]) }
+	// callCarries is what the receiver and the arguments of the call c of a third-party package's
+	// code carry but the functions it is handed, which the walk enters at the call; madeBy is what
+	// a value such a call gives can carry: that, and, where it calls a function that is no method,
+	// what the program hands the package's own state.
+	callCarries := func(c *ssa.CallCommon, at token.Pos) {
+		written++
+		if c.IsInvoke() {
+			inside(c.Value, at)
+		}
+		for _, arg := range c.Args {
+			if handsFunc(arg.Type()) && !passes(arg.Type()) {
+				inside(arg, at)
+			}
+		}
+		written--
+	}
+	madeBy := func(c *ssa.CallCommon, at token.Pos) {
+		callCarries(c, at)
+		if pkg, global := thirdPartyCall(c); global {
+			globalTo(pkg)
+		}
+	}
+	// field is what field i of structType holds: what the program writes there, and, for a type
+	// of a third-party package, what that package's own state can write, each function the program
+	// hands it; why names a field of a standard-library type no code of the program writes, which
+	// only that library's code fills.
 	field := func(structType types.Type, i int) {
 		st, ok := structType.Underlying().(*types.Struct)
 		if !ok || isShadowDefinition(structType, i) {
@@ -2678,9 +3418,20 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		if named, ok := types.Unalias(structType).(*types.Named); ok {
 			pkg = named.Obj().Pkg()
 		}
+		key := fieldSlot(structType, i)
 		unplaced(st.Field(i).Type(), "")
-		slots([]string{fieldSlot(structType, i)}, !f.complete && owned(pkg, st.Field(i).Type()))
+		slots([]string{key}, !f.complete && owned(pkg, st.Field(i).Type()))
+		switch {
+		case pkg == nil || strings.HasPrefix(pkg.Path(), routegraph.ModulePath):
+		case thirdPartyPath(pkg.Path()) != "":
+			globalTo(pkg.Path())
+		case len(f.bySlot[key]) == 0:
+			untraced(fmt.Sprintf("%s, a field of a standard-library type no code of the program writes, which only that library's code fills", key), st.Field(i).Type())
+		}
 	}
+	// elem is what an element of container holds: what the program writes into an element of its
+	// type, and what the own state of each third-party package that can fill such a list (fillers)
+	// is handed.
 	elem := func(container types.Type) {
 		key := elemSlot(container)
 		if key == "" {
@@ -2689,6 +3440,15 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		}
 		unplaced(elemType(container), "")
 		slots([]string{key}, !f.complete && owned(nil, elemType(container)))
+		for _, pkg := range f.fillers(elemType(container)) {
+			globalTo(pkg)
+		}
+	}
+	// mapKey is what a key of the map m holds: what the program writes as a key of a map of its
+	// type.
+	mapKey := func(m types.Type) {
+		unplaced(pointee(m).Underlying().(*types.Map).Key(), "")
+		slots([]string{keySlot(m)}, false)
 	}
 	param := func(p *ssa.Parameter, each func(ssa.Value)) {
 		for _, arg := range f.arguments(p) {
@@ -2707,31 +3467,38 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 			each(mc.Bindings[i])
 		}
 	}
-	// passed is each value the standard library passes for p, where the program hands p's function
-	// to it (stdlib): an element of each slice, array, map or channel that call of the standard
-	// library is handed, as an iterator's yield and a sort's comparison take theirs.
+	// passed is each value another module's code passes for p, where the program hands p's
+	// function to it: for the standard library (stdlib), an element of each slice, array, map or
+	// channel that call of the standard library is handed, a key of each map among them, as an
+	// iterator's yield and a sort's comparison take theirs, while an iterator it is handed takes
+	// the library's own yield; for a call of a third-party package's code (thirdlib), what that
+	// call's receiver and arguments carry, and, where it calls a function that is no method, what
+	// the program hands the package's own state.
 	passed := func(p *ssa.Parameter) {
 		for _, c := range f.stdlib[p.Parent()] {
+			if isYield(p) {
+				break
+			}
 			read := false
 			for _, arg := range c.Args {
 				if elemType(arg.Type()) != nil {
 					read = true
 					elem(arg.Type())
 				}
+				if _, ok := pointee(arg.Type()).Underlying().(*types.Map); ok {
+					mapKey(arg.Type())
+				}
 			}
 			if !read {
 				untraced(fmt.Sprintf("parameter %s of %s, which the standard library passes from the call at %s, which hands it no slice, array, map or channel", p.Name(), p.Parent().Name(), f.position(c.Pos())), p.Type())
 			}
 		}
-	}
-	// handedTo is each function the program hands the third-party package pkg (handed), each
-	// value it hands it read for the functions it can carry (inside).
-	handedTo := func(pkg string) {
-		written++
-		for _, h := range f.handed[pkg] {
-			inside(h.v, h.at)
+		for _, tc := range f.thirdlib[p.Parent()] {
+			callCarries(tc.call, tc.call.Pos())
+			if tc.global {
+				globalTo(tc.pkg)
+			}
 		}
-		written--
 	}
 	returns := func(c *ssa.CallCommon, index int) {
 		switch holder, name := heldMethod(c); {
@@ -2755,6 +3522,9 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		r.why = append(r.why, why...)
 		for _, callee := range callees {
 			if callee.Blocks == nil {
+				if m := (madeCall{c, callee}); !slices.Contains(r.made, m) {
+					r.made = append(r.made, m)
+				}
 				handed := false
 				for _, arg := range c.Args {
 					if passes(arg.Type()) {
@@ -2846,7 +3616,7 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 			value(v.Fn)
 			// A closure a store writes runs where the code that made it does not, so what its
 			// bindings can be is resolved with it.
-			if written > 0 {
+			if written > 0 && !bare {
 				for _, b := range v.Bindings {
 					if passes(b.Type()) {
 						value(b)
@@ -2880,10 +3650,10 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 			case *ssa.Call:
 				returns(t.Common(), v.Index)
 			case *ssa.Next:
-				if r, ok := t.Iter.(*ssa.Range); ok && v.Index == 2 {
+				if r := t.Iter.(*ssa.Range); v.Index == 2 {
 					elem(r.X.Type())
 				} else {
-					untraced(fmt.Sprintf("%s, a key of a range the census cannot read", v.Name()), v.Type())
+					mapKey(r.X.Type())
 				}
 			case *ssa.Select:
 				received := v.Index - 2
@@ -2897,22 +3667,17 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 					received--
 				}
 			default:
-				if v.Index == 0 {
-					value(t)
-				} else {
-					untraced(fmt.Sprintf("%s, value %d of a %T the census cannot trace", v.Name(), v.Index, t), v.Type())
-				}
+				// The other tuples are comma-ok forms, whose second value is a bool.
+				value(t)
 			}
 		case *ssa.Call:
 			returns(v.Common(), 0)
 		case *ssa.UnOp:
-			switch v.Op {
-			case token.MUL:
-				address(v.X)
-			case token.ARROW:
+			// A load and a receive are the only operators whose value can be a function.
+			if v.Op == token.ARROW {
 				elem(v.X.Type())
-			default:
-				untraced(fmt.Sprintf("%s, a %s the census cannot trace", v.Name(), v.Op), v.Type())
+			} else {
+				address(v.X)
 			}
 		case *ssa.Field:
 			field(v.X.Type(), v.Field)
@@ -2941,7 +3706,7 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		}
 		seen[key] = true
 		hold := func(slot string, held types.Type) {
-			if carriesFunc(held) {
+			if carriesFunc(held) || addressOfInterface(held) {
 				read(slot, held, at)
 			} else {
 				typed(held, at)
@@ -2949,7 +3714,7 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		}
 		switch u := t.Underlying().(type) {
 		case *types.Pointer:
-			if carriesFunc(u.Elem()) {
+			if carriesFunc(u.Elem()) || addressOfInterface(u.Elem()) {
 				r.why = append(r.why, fmt.Sprintf("a %s, handed to a third-party package at %s, whose variable the census cannot name", types.TypeString(t, nil), f.position(at)))
 				return
 			}
@@ -2957,9 +3722,7 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		case *types.Slice, *types.Array, *types.Chan:
 			hold(elemSlot(t), elemType(t))
 		case *types.Map:
-			if carriesFunc(u.Key()) {
-				r.why = append(r.why, fmt.Sprintf("the keys of a %s, handed to a third-party package at %s, which the census does not read", types.TypeString(t, nil), f.position(at)))
-			}
+			hold(keySlot(t), u.Key())
 			hold(elemSlot(t), elemType(t))
 		case *types.Struct:
 			named, isNamed := types.Unalias(t).(*types.Named)
@@ -2971,13 +3734,22 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 			}
 		}
 	}
-	// implemented is the method of each module type that implements the interface t, for each of
-	// its methods: what a value of t another module's code is handed can run.
+	// implemented is what a value of the interface t another module's code is handed can run, for
+	// each of its methods: the method of each module type that implements t, and each function a
+	// value of another module's function type that implements t can be, of those the program
+	// converts to an interface (boxed).
 	implemented := func(t types.Type) {
 		iface := t.Underlying().(*types.Interface)
 		for i := range iface.NumMethods() {
 			for _, fn := range f.implementers(t, iface.Method(i)) {
 				value(fn)
+			}
+		}
+		for _, key := range f.foreignBoxed {
+			if vs := f.boxed[key]; types.Implements(vs[0].Type(), iface) {
+				for _, v := range vs {
+					value(v)
+				}
 			}
 		}
 	}
@@ -3020,16 +3792,19 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 				}
 				return
 			}
+			if _, list := t.Underlying().(*types.Slice); list {
+				if elems, own := f.ownElements(v, map[ssa.Value]bool{}); own {
+					for _, e := range elems {
+						inside(e, at)
+					}
+					return
+				}
+			}
 			typed(t, at)
 			return
 		}
 		if mi, ok := v.(*ssa.MakeInterface); ok {
-			if declaredInModule(pointee(mi.X.Type())) {
-				set := f.prog.MethodSets.MethodSet(mi.X.Type())
-				for i := range set.Len() {
-					value(f.prog.MethodValue(set.At(i)))
-				}
-			}
+			methods(mi.X.Type())
 			inside(mi.X, at)
 			return
 		}
@@ -3042,8 +3817,9 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 		}
 		// result is the empty interface value at index of what c returns: what the callee's return
 		// statements give, what a standard-library function is handed, what a sync/atomic or
-		// sync.Map value or a context holds, and, for a third-party function, what the program
-		// hands its package.
+		// sync.Map value or a context holds, and, for a third-party function, or an interface
+		// another module declares whose value a third-party package's function gave, what the
+		// program hands that package.
 		result := func(c *ssa.CallCommon, index int) {
 			if holder, _ := heldMethod(c); holder != "" {
 				readHeld(holder, c, t, at)
@@ -3064,7 +3840,7 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 						}
 					}
 				case pkg != "":
-					handedTo(pkg)
+					madeBy(c, at)
 				case inStandardLibrary(callee):
 					for _, arg := range c.Args {
 						inside(arg, at)
@@ -3074,7 +3850,18 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 				}
 			}
 			if c.IsInvoke() && !declaredInModule(c.Value.Type()) {
-				unread(fmt.Sprintf("result %d of %s's %s, an interface another module declares, whose implementations", index, types.TypeString(c.Value.Type(), nil), c.Method.Name()))
+				gave := false
+				for _, m := range f.resolution(resolveKey{v: c.Value, skip: skip}).made {
+					if pkg, _ := thirdPartyCall(m.call); pkg != "" {
+						gave = true
+						madeBy(m.call, at)
+					}
+				}
+				if gave {
+					carried(f.held[types.TypeString(c.Value.Type(), nil)])
+				} else {
+					unread(fmt.Sprintf("result %d of %s's %s, an interface another module declares, whose implementations", index, types.TypeString(c.Value.Type(), nil), c.Method.Name()))
+				}
 			}
 		}
 		switch v := v.(type) {
@@ -3101,13 +3888,11 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 				inside(e, at)
 			}
 		case *ssa.UnOp:
-			switch v.Op {
-			case token.MUL:
-				inside(v.X, at)
-			case token.ARROW:
+			// A load and a receive are the only operators whose value can be an interface value.
+			if v.Op == token.ARROW {
 				read(elemSlot(v.X.Type()), t, at)
-			default:
-				unread("a " + v.Op.String() + " that")
+			} else {
+				inside(v.X, at)
 			}
 		case *ssa.Field:
 			read(fieldSlot(v.X.Type(), v.Field), t, at)
@@ -3122,10 +3907,10 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 			case *ssa.Call:
 				result(tuple.Common(), v.Index)
 			case *ssa.Next:
-				if rng, ok := tuple.Iter.(*ssa.Range); ok && v.Index == 2 {
+				if rng := tuple.Iter.(*ssa.Range); v.Index == 2 {
 					read(elemSlot(rng.X.Type()), t, at)
 				} else {
-					unread("a key of a range that")
+					read(keySlot(rng.X.Type()), t, at)
 				}
 			case *ssa.Select:
 				received := v.Index - 2
@@ -3144,14 +3929,21 @@ func (f *flows) values(v ssa.Value, skip, stored bool) valueFuncs {
 				read(elemSlot(tuple.X.Type()), t, at)
 			case *ssa.UnOp:
 				read(elemSlot(tuple.X.Type()), t, at)
-			default:
-				unread(fmt.Sprintf("a %T that", tuple))
 			}
 		default:
 			unread(fmt.Sprintf("a %T that", v))
 		}
 	}
-	value(v)
+	switch {
+	case key.global != "":
+		globalTo(key.global)
+	case key.inside:
+		written++
+		inside(key.v, key.v.Pos())
+		written--
+	default:
+		value(key.v)
+	}
 	slices.Sort(r.why)
 	r.why = slices.Compact(r.why)
 	return r
@@ -3170,11 +3962,30 @@ func passes(t types.Type) bool {
 	return false
 }
 
+// isYield reports whether p is the yield of an iterator, a function whose one parameter p is a
+// function that returns a bool and which returns nothing, as iter.Seq and iter.Seq2 are: the
+// standard library that is handed the iterator passes its own yield, which runs no module code.
+func isYield(p *ssa.Parameter) bool {
+	sig := p.Parent().Signature
+	if sig.Recv() != nil || sig.Params().Len() != 1 || sig.Results().Len() != 0 || p.Parent().Params[len(p.Parent().Params)-1] != p {
+		return false
+	}
+	yield, ok := p.Type().Underlying().(*types.Signature)
+	if !ok || yield.Results().Len() != 1 {
+		return false
+	}
+	b, ok := yield.Results().At(0).Type().Underlying().(*types.Basic)
+	return ok && b.Kind() == types.Bool
+}
+
 // successors is each function fn's code can run: each function a call can run (callees), each
 // function a call's argument or a closure's binding can be (resolve), so that a function's call of
-// its own parameter or free variable runs what each caller in the walk passes, each function fn
-// names and each closure it declares. It records each call site whose functions the census cannot
-// account for in unresolved.
+// its own parameter or free variable runs what each caller in the walk passes, each function a
+// call of a third-party package's code can run (thirdPartyCall): what its receiver and arguments
+// carry (inside), as the hooks the program stores into an exported field of a value whose method
+// it calls, and, where it calls a function that is no method, what the program hands the
+// package's own state (globalFuncs); and each function fn names and each closure it declares. It
+// records each call site whose functions the census cannot account for in unresolved.
 func (f *flows) successors(fn *ssa.Function) []*ssa.Function {
 	var next []*ssa.Function
 	record := func(pos token.Pos, why []string) {
@@ -3199,6 +4010,24 @@ func (f *flows) successors(fn *ssa.Function) []*ssa.Function {
 				callees, why := f.callees(c)
 				next = append(next, callees...)
 				record(c.Pos(), why)
+				if pkg, global := thirdPartyCall(c); pkg != "" {
+					carried := slices.Clone(c.Args)
+					if c.IsInvoke() {
+						carried = append(carried, c.Value)
+					}
+					for _, v := range carried {
+						if handsFunc(v.Type()) {
+							r := f.resolution(resolveKey{v: v, skip: true, inside: true})
+							next = append(next, r.fns...)
+							record(c.Pos(), r.why)
+						}
+					}
+					if global {
+						fns, why := f.globalFuncs(pkg, true)
+						next = append(next, fns...)
+						record(c.Pos(), why)
+					}
+				}
 				for _, arg := range c.Args {
 					if passes(arg.Type()) {
 						fns, why := f.resolve(arg, true, false)
@@ -3225,6 +4054,22 @@ func (f *flows) successors(fn *ssa.Function) []*ssa.Function {
 		}
 	}
 	return append(next, fn.AnonFuncs...)
+}
+
+// thirdPartyCall is the third-party package whose code c runs where it calls a function of that
+// package or invokes an interface it declares, and "" otherwise; global is whether it calls a
+// function that is no method, which can run what the package's own state holds.
+func thirdPartyCall(c *ssa.CallCommon) (pkg string, global bool) {
+	if callee := c.StaticCallee(); callee != nil {
+		if callee.Blocks != nil {
+			return "", false
+		}
+		return thirdParty(callee), callee.Signature.Recv() == nil
+	}
+	if named, ok := types.Unalias(c.Value.Type()).(*types.Named); c.IsInvoke() && ok && named.Obj().Pkg() != nil {
+		return thirdPartyPath(named.Obj().Pkg().Path()), false
+	}
+	return "", false
 }
 
 // err is the census's failure naming each call site in unresolved.
@@ -4726,7 +5571,7 @@ func (r *renderer) bindParams(key boundKey, name string, info *types.Info, param
 		for _, env := range callers {
 			sc := renderScope{info: site.info, body: site.body, env: env, visiting: map[types.Object]bool{}}
 			for _, choice := range r.structChoices(sc) {
-				path := map[types.Object][]string{}
+				path, runs := map[types.Object][]string{}, true
 				for _, p := range strs {
 					if why[p.obj] != "" {
 						continue
@@ -4738,6 +5583,7 @@ func (r *renderer) bindParams(key boundKey, name string, info *types.Info, param
 					given := r.alts(choice, site.call.Args[p.index])
 					if unread := slices.IndexFunc(given, opensTable); unread >= 0 {
 						if r.neverRuns(site.in) {
+							runs = false
 							continue
 						}
 						why[p.obj] = fmt.Sprintf("the call at %s passes %q", r.at(site.call.Pos()), given[unread]) + r.callerWhy(site.in, given[unread], depth-1)
@@ -4745,7 +5591,9 @@ func (r *renderer) bindParams(key boundKey, name string, info *types.Info, param
 					}
 					path[p.obj] = slices.Compact(slices.Sorted(slices.Values(given)))
 				}
-				paths = append(paths, path)
+				if runs {
+					paths = append(paths, path)
+				}
 			}
 		}
 	}
@@ -4791,7 +5639,8 @@ func (r *renderer) bindParams(key boundKey, name string, info *types.Info, param
 
 // neverRuns reports whether fn is a module function, no method and neither main nor init, that
 // nothing in the module calls or names, so no call written in it runs: bindParams leaves out a
-// text such a call passes that it cannot read, where any other would leave the parameter unread.
+// text such a call passes that it cannot read, and the call's path with it, where any other would
+// leave the parameter unread.
 func (r *renderer) neverRuns(fn *types.Func) bool {
 	if fn == nil || fn.Name() == "main" || fn.Name() == "init" {
 		return false
@@ -5544,12 +6393,19 @@ type choiceKey struct {
 	lits []structLiteral
 }
 
-// call is each text a call can give: fmt.Sprintf's and strings.Join's of a literal list, and a
-// module function's or method's, or a function literal's that a local variable of sc.body is
-// given once, each value its return statements give with its parameters and receiver bound to the
-// call's; nil for any other call, or past maxVariants.
+// call is each text a call can give: fmt.Sprintf's and strings.Join's of a literal list, pgx's
+// Identifier.Sanitize of a literal whose every part it reads (sanitized), and a module function's
+// or method's, or a function literal's that a local variable of sc.body is given once, each value
+// its return statements give with its parameters and receiver bound to the call's; nil for any
+// other call, or past maxVariants.
 func (r *renderer) call(sc renderScope, v *ast.CallExpr) []string {
 	return r.callResult(sc, v, 0)
+}
+
+// sanitized is part as pgx's Identifier.Sanitize writes one part of a name (pgx/v5 conn.go,
+// Identifier.Sanitize): its NUL bytes dropped, each double quote doubled, within double quotes.
+func sanitized(part string) string {
+	return `"` + strings.ReplaceAll(strings.ReplaceAll(part, "\x00", ""), `"`, `""`) + `"`
 }
 
 // callResult is call's reading of the result at index result, for a call that gives several.
@@ -5619,6 +6475,28 @@ func (r *renderer) callResult(sc renderScope, v *ast.CallExpr, result int) []str
 			part := r.alts(sc, elt)
 			if i > 0 {
 				part, _ = product([]string{seps[0]}, part)
+			}
+			if texts, ok = product(texts, part); !ok {
+				return nil
+			}
+		}
+		return texts
+	case "github.com/jackc/pgx/v5.Sanitize":
+		lit, ok := ast.Unparen(recv).(*ast.CompositeLit)
+		if !ok {
+			return nil
+		}
+		texts := []string{""}
+		for i, elt := range lit.Elts {
+			var part []string
+			for _, text := range r.alts(sc, elt) {
+				if strings.Contains(text, "⟨") {
+					return nil
+				}
+				part = append(part, sanitized(text))
+			}
+			if i > 0 {
+				part, _ = product([]string{"."}, part)
 			}
 			if texts, ok = product(texts, part); !ok {
 				return nil
@@ -6388,7 +7266,8 @@ var operandBefore = map[string]bool{
 var unreadTablePart = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
 
 // unreadTableParts is the source of each part of text the census could not read where a table is
-// named, but of a name text itself defines as a common table expression, which reads no table.
+// named, but of a name text itself defines as a common table expression, and of the target of an
+// INSERT with no ON CONFLICT (plainInsertTarget), which read no table.
 func unreadTableParts(text string) []string {
 	var out []string
 	for _, loc := range unreadTablePart.FindAllStringSubmatchIndex(text, -1) {
@@ -6397,12 +7276,49 @@ func unreadTableParts(text string) []string {
 		}
 		named := text[loc[4]:loc[5]]
 		defines := regexp.MustCompile(`(?i)(?:^|[\s,(])` + regexp.QuoteMeta(named) + `\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
-		if !defines.MatchString(text) {
+		if !defines.MatchString(text) && !plainInsertTarget(text, loc[2], loc[1]) {
 			out = append(out, text[loc[6]:loc[7]])
 		}
 	}
 	return out
 }
+
+// plainInsertTarget reports whether the table part of text that ends at end, after the INTO that
+// starts at into, is the target of an INSERT with no ON CONFLICT, which reads none of its target's
+// rows, as a plain INSERT reads no row (classifier.insert): the word before INTO is INSERT, and no
+// ON CONFLICT follows at the INSERT's own depth of parentheses before its statement ends, past
+// each quoted literal and unread part.
+func plainInsertTarget(text string, into, end int) bool {
+	if !insertBefore.MatchString(text[:into]) {
+		return false
+	}
+	s := strings.ToLower(placeholder.ReplaceAllString(text[end:], " "))
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == '\'':
+			closing := strings.IndexByte(s[i+1:], '\'')
+			if closing < 0 {
+				return false
+			}
+			i += closing + 1
+		case c == '(':
+			depth++
+		case c == ')' && depth == 0, c == ';' && depth == 0:
+			return true
+		case c == ')':
+			depth--
+		case depth == 0 && (i == 0 || !isWordByte(s[i-1])) && onConflict.MatchString(s[i:]):
+			return false
+		}
+	}
+	return true
+}
+
+var (
+	insertBefore = regexp.MustCompile(`(?i)\binsert\s+$`)
+	onConflict   = regexp.MustCompile(`^on\s+conflict\b`)
+)
 
 // fromListComma reports whether a comma that follows before continues a FROM list or the USING
 // list of a DELETE or a MERGE: read back over the comma's own depth of parentheses and past each
@@ -7815,7 +8731,11 @@ func siteID(st site) string {
 }
 
 // schemaColumns is each table's columns as the migrations leave them, read in file order: created,
-// added, renamed and dropped, and tables renamed and dropped.
+// added, renamed and dropped, and tables renamed and dropped. A baseline (pgmigrate's, a file whose
+// first line is baselineMarker) builds for an empty database what the files it covers build, which
+// stay beside it, so the census reads those files and not the baseline, whose tables would put back
+// the columns of its cut over what the files that sort before it and it does not cover add; it
+// fails naming a covered file the directory does not hold.
 func schemaColumns(dir string) (map[string]map[string]bool, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
 	if err != nil {
@@ -7827,6 +8747,14 @@ func schemaColumns(dir string) (map[string]map[string]bool, error) {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			return nil, err
+		}
+		if covers, ok := baselineCovers(string(raw)); ok {
+			for _, name := range covers {
+				if !slices.Contains(files, filepath.Join(dir, name)) {
+					return nil, fmt.Errorf("the baseline %s covers %s, which the migrations do not hold, so the census cannot read the columns it builds (schemaColumns)", filepath.Base(f), name)
+				}
+			}
+			continue
 		}
 		tree, err := parseJSON(string(raw))
 		if err != nil {
@@ -7908,6 +8836,30 @@ func schemaColumns(dir string) (map[string]map[string]bool, error) {
 		}
 	}
 	return tables, nil
+}
+
+// baselineMarker is the first line of a baseline, and coversRE a line of its header that names a
+// file it covers (pgmigrate's baselineMarker and coversForm).
+const baselineMarker = "-- pgmigrate:baseline"
+
+var coversRE = regexp.MustCompile(`^-- pgmigrate:covers (\S+\.up\.sql) `)
+
+// baselineCovers is each file the baseline sql covers, and whether sql is a baseline.
+func baselineCovers(sql string) ([]string, bool) {
+	lines := strings.Split(sql, "\n")
+	if strings.TrimSuffix(lines[0], "\r") != baselineMarker {
+		return nil, false
+	}
+	var covers []string
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(line, "-- pgmigrate:") {
+			break
+		}
+		if m := coversRE.FindStringSubmatch(strings.TrimSuffix(line, "\r")); m != nil {
+			covers = append(covers, m[1])
+		}
+	}
+	return covers, true
 }
 
 func fail(err error) {
