@@ -56,7 +56,6 @@ def _chunks(requests):
             groups.append((digest.hexdigest(), group))
             group, size, digest = {}, _BODY_OVERHEAD, sha256()
             added = len(encoded)
-        # No literal newline occurs in an encoded JSON value.
         digest.update(encoded)
         digest.update(b'\n')
         group[ident] = encoded
@@ -170,7 +169,6 @@ class OwnedBatches:
         try:
             with self._batches(('POST', _BATCHES)) as batches:
                 _remaining(deadline)
-                # Only the first writer may send a create; a failed submit leaves the claim in place.
                 claimed = self._create(name + '/submitting', b'submitting\n')
                 if not claimed:
                     return None
@@ -184,9 +182,7 @@ class OwnedBatches:
             if not claimed or batch_id is not None:
                 raise
             if stop.http_status in _DEFINITE_REJECTIONS:
-                # A definitive HTTP refusal did not create a provider job.
-                # Close this claim without deleting it. Only a later run may
-                # acquire a new claim; ambiguous failures remain fenced.
+                # A rejected request cannot have created a job; an ambiguous one can.
                 self._create(name + '/rejected.json', _json_bytes(
                     {'http_status': stop.http_status}, 'invalid_batch_receipt'))
                 raise

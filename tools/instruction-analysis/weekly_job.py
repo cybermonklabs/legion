@@ -17,8 +17,7 @@ from weekly_store import Store, encode
 
 
 def _transcript_status(path):
-    # The writer must deny a valid weekly token. This test cannot insert even
-    # if the gate is misconfigured: both requests contain only a constant SELECT.
+    # A SELECT cannot insert a passage even if the write gate is broken.
     token = Path(os.environ['TRANSCRIPT_STORE_TOKEN_FILE']).read_text().strip()
     if not token:
         raise SourceError('transcript probe token is empty')

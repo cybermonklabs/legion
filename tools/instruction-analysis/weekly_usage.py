@@ -7,8 +7,7 @@ from sources import read_rows
 
 JEV_PRICE_SOURCE = 'https://docs.typesafe.ai/models.md'
 CLAUDE_PRICE_SOURCE = 'https://platform.claude.com/docs/en/about-claude/pricing'
-# The selected routes do not request prompt caching. If a route reports any
-# cache tokens, leave cost unknown instead of billing them at the base rate.
+# Base list prices do not cover cached tokens.
 PRICES = {
     ('jev-1.14.0', 'live'): (.042, 0, JEV_PRICE_SOURCE),
     ('claude-opus-5-5', 'batch'): (2, 10, CLAUDE_PRICE_SOURCE + '#batch-processing'),

@@ -1,8 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test")
 
-# Retain the package-wide entry point, with independent deadlines for suites
-# that exercise different code paths rather than one deadline for all of them.
 test_suite(
     name = "unittest_test",
     tests = [

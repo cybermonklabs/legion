@@ -65,8 +65,7 @@ def _episodes(rows, start, end):
         if ident in selected or not instant(start) <= instant(row['message']['ts']) < instant(end):
             raise SourceError('duplicate or out-of-week correction in the weekly corpus')
         selected[ident] = row
-    # Model output never changes the denominator. In particular, a correction
-    # with unavailable evidence must still contribute unknown cells.
+    # Missing evidence must not shrink the population used in the audit.
     return selected
 
 
@@ -132,8 +131,7 @@ def _review_draw(episodes, rows, kinds, seed, dataset, scope):
             definition = kinds[kind]
             case_id = 'weekly-' + digest(encode([dataset, key, kind]))[:32]
             revision = digest(encode([scope, episodes[key], definition, row, 'review-kind-applies']))
-            # The reviewer always answers whether the kind applies. Do not
-            # show the prediction or its supporting rationale.
+            # Do not bias the reviewer with the classifier's prediction.
             proposal = {'case_id': case_id, 'sample_commit': revision, 'kind': kind, 'lines': [],
                         'reason': f'{definition["definition"]} Include: {definition["include"]} '
                                   f'Exclude: {definition["exclude"]}'}

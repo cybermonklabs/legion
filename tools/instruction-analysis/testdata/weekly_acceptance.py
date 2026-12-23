@@ -86,7 +86,6 @@ def run(root):
                             'labeler': REVIEWER, 'identity_source': 'tailscale',
                             'at': WEEK + 'T13:00:00Z', 'verdict': 'agree' if truth == 'yes' else 'disagree'})
         for case, row in list(cases.items())[:1]:
-            # Strong negative control: valid case and revision, but wrong dataset or identity.
             foreign = {'case_id': case, 'sample_commit': row['sample_commit'], 'at': WEEK + 'T14:00:00Z',
                        'verdict': 'disagree', 'identity_source': 'tailscale'}
             records += [{**foreign, 'dataset': 'planted-check', 'labeler': REVIEWER},

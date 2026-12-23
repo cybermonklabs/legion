@@ -68,7 +68,6 @@ class WeeklyCommandTest(unittest.TestCase):
 
         label = Label('case', 'reviewer@example.invalid', 'tailscale', 'disagree', '2026-01-06T00:00:00Z',
                       sample_commit='rev', dataset='weekly-test')
-        # A predicted negative still reviews the same proposition as a positive case.
         members = {'case': {'episode_id': 'episode', 'kind': 'bad_count', 'expected': 'no', 'sample_commit': 'rev'}}
         result, accepted = _page_review([label], 'weekly-test', members, 'reviewer@example.invalid')
         self.assertEqual(result, {('episode', 'bad_count'): 'no'})
