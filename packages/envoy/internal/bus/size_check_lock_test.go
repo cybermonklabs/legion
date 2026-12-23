@@ -11,20 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// smallMaxPayload is the max payload of the server this file starts: far under the 1 MiB default,
-// so the message its row measures is about 64 KiB, the bound plus one byte and the envelope's
-// fields. It is kvchunktest.MaxPayload's value, written out because that package imports this one.
 const smallMaxPayload = 64 << 10
 
-// The size checks bound a fresh read of the connection's max payload and fall back to the
-// installed connection's last answered limit when a reconnect holds nats.go's lock. The hold
-// waits for the reconnect's CONNECT and verifies that both checks answer inside that same
-// attempt, while the lock is still held.
-// A check that waited for the lock answers only once the attempt ends at the client's connect
-// timeout, so the subtest fails on the lock's state, and the row then fails on the checks by name:
-// they waited for nats.go's connection lock. The verdict reads the lock's own state and the hold's
-// counts, never how long a call took; a call that never answers fails the row at the test's
-// give-up.
 func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) {
 	t.Parallel()
 	_, server := testnats.StartConfig(t, "max_payload: "+strconv.Itoa(smallMaxPayload)+"\njetstream {}\n", []string{"-js"}, true)
@@ -33,8 +21,6 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
-	// nats.go's Close waits for its connection lock, which a held handshake holds, so the hold is
-	// released and the proxy restored before the client closes (heldHandshakeClient).
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)
@@ -61,13 +47,6 @@ func TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock(t *testing.T) 
 	}
 }
 
-// A client held to a max payload under its server's (WithMaxPayloadCap) stays held to it while a
-// reconnect holds nats.go's connection lock. There the size checks cannot read the connection's
-// answer and fall back to the last limit the installed connection reported, the server's own, and
-// the cap holds that limit as it holds an answered one: a message past the cap and within the
-// server's max payload is refused by the cap before the hold, as its control, and inside the held
-// attempt alike, each refusal naming the cap. The row reads the hold's state as its sibling does
-// (AnswersWithinAttempt), never how long a call took.
 func TestTheMaxPayloadCapHoldsWhileAReconnectHoldsTheConnectionLock(t *testing.T) {
 	t.Parallel()
 	const payloadCap = smallMaxPayload / 2
@@ -77,8 +56,6 @@ func TestTheMaxPayloadCapHoldsWhileAReconnectHoldsTheConnectionLock(t *testing.T
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}
-	// As in TestTheSizeChecksAnswerWhileAReconnectHoldsTheConnectionLock, the hold is released and
-	// the proxy restored before the client closes (heldHandshakeClient).
 	t.Cleanup(client.Close)
 	t.Cleanup(hold.Restore)
 	t.Cleanup(hold.Release)

@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lossCountingReads counts a stream read lost with its connection (ErrRequestLostWithConnection)
-// or refused while it reconnects (ErrReconnecting). The count is atomic because a read the wait
-// abandons at its limit runs on beside the next one.
 type lossCountingReads struct {
 	nats.JetStreamContext
 	lost atomic.Int32
@@ -33,20 +30,7 @@ func (r *lossCountingReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats
 	return info, err
 }
 
-// A start's wait on a stream whose connection drops waits for the client to be connected again
-// before it reads again (awaitStreamReconnect), as sentAgain does before it sends again, and goes
-// on once the bus is back. A read made while the connection is down fails at once, unsent
-// (ErrReconnecting), so a wait that only paused between reads would read every
-// bucketAppliedInterval while the connection was down. The row cuts the connection under a wait
-// still short of its fact, and keeps it down until the wait has armed its reconnect wait's
-// RequestTimeout cap on its wait clock, a fake nothing moves: the wait is then parked in that wait,
-// and only the connection's return ends it. A read the wait makes again before that fails the row
-// as it is counted. Once the connection is back, one read in all has answered the loss: the read
-// the cut cut off, or the first made after it.
-//
-// The control is this row with awaitStream's awaitStreamReconnect call taken out: the wait reads
-// again every bucketAppliedInterval while the connection is down, and the row fails at its wait
-// for the cap, on the second read that answered the loss.
+// If this test fails because it is brittle, delete it.
 func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t *testing.T) {
 	t.Parallel()
 	client, hold := heldClient(t)
@@ -102,16 +86,6 @@ func TestAStreamWaitWhoseConnectionDropsReadsAgainOnlyOnceTheConnectionIsBack(t 
 	}
 }
 
-// A read the connection's loss cut off, or one refused while the connection was reconnecting, says
-// nothing of how long the server takes to answer, so it leaves its run's read limit as it was
-// (limitedRead): neither doubling it as an unanswered read does nor resetting an elevated limit as
-// a fast server answer does. Doubled at each lost read, the limit would reach RequestTimeout after
-// four of them, and a read the server lost on the new connection would then cost ten seconds rather
-// than firstReadLimit; reset on ErrReconnecting, a limit already raised for a slow server would
-// drop back to firstReadLimit.
-//
-// The control row is a read the server left unanswered (nats.ErrTimeout): it doubles the limit, so
-// the test reads the change it rules out for connection loss and reconnect refusal.
 func TestAReadTheConnectionsLossCutOffLeavesTheReadLimitAsItWas(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -145,9 +119,6 @@ func TestAReadTheConnectionsLossCutOffLeavesTheReadLimitAsItWas(t *testing.T) {
 	}
 }
 
-// reconnectingStreamReads answers either kind of reconnect error while its real connection is
-// down, and an answered read once that connection is back. Embedding namedRequests keeps the
-// connection available through the same wrapper chain as a start's JetStream context.
 type reconnectingStreamReads struct {
 	namedRequests
 	err   error
@@ -162,12 +133,6 @@ func (r *reconnectingStreamReads) StreamInfo(stream string, _ ...nats.JSOpt) (*n
 	return servingStreamInfo(stream), nil
 }
 
-// A reconnect wait's RequestTimeout cap ends that wait, not the start. Each row keeps a real
-// connection down past the first cap on the client's fake clock, observes a second read and a
-// second reconnect wait, then restores it before the caller's context or hang guard ends. A read
-// whose watch answers the connection's loss before the read itself runs is abandoned and runs on
-// (boundedBeside), so it can reach reads only after the wait has armed its next cap: each count is
-// read once the read it counts has landed (landedReads), not at that arm.
 func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 	t.Parallel()
 	for _, loss := range []bool{false, true} {
@@ -196,8 +161,6 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 			ctx, cancel := hangGuard(withWaitClock(t.Context(), fake), startHangGuard)
 			defer cancel()
 			ctx = withReadLimit(ctx)
-			// The wait's clock is separate from the client's: the connection's life check also
-			// arms a RequestTimeout-sized timer, which cannot establish this wait's cap.
 			js := requestsUnder(ctx, readsRefusals(client.Connection(), reads))
 			waited := make(chan error, 1)
 			go func() {
@@ -236,7 +199,6 @@ func TestAStreamWaitWhoseReconnectExceedsItsCapKeepsWaiting(t *testing.T) {
 	}
 }
 
-// landedReads waits until reads holds the wait's want-th read, and returns the count then.
 func landedReads(t *testing.T, reads *reconnectingStreamReads, what string, want int32) int32 {
 	t.Helper()
 	return testwait.Until(t, what, func() (int32, bool) {

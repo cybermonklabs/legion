@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// readsWhileDown counts the reads of a stream (StreamInfo) made while conn is not connected: the
-// reads a step sends while nats.go reconnects conn, which nats.go refuses at once.
 type readsWhileDown struct {
 	nats.JetStreamContext
 	conn *nats.Conn
@@ -29,21 +27,7 @@ func (r *readsWhileDown) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	return r.JetStreamContext.StreamInfo(stream, opts...)
 }
 
-// An update whose answer the drop of its connection lost
-// (ErrRequestLostWithConnection) is read back once the connection is back (updateStream,
-// awaitReconnect), and the step succeeds on the stream that holds the update. The update reaches
-// the server, which takes it and answers it, and the hold withholds that answer; the cut then
-// drops the connection and refuses every reconnect until the row restores it, so the client's
-// JetStream context answers the update the loss while the connection is down. A read of the
-// stream made then is refused at once (ErrReconnecting), which is an answer, so a step that read
-// back at once ended on an update that had landed. The row keeps the connection down until the
-// step's wait for the reconnect has armed its RequestTimeout cap on the step's wait clock, a fake
-// nothing moves: the step is then parked in that wait, and only the connection's return ends it.
-// It counts the reads made while the connection was down.
-//
-// The control is updateStream without the wait for the reconnect: its read is made while the
-// connection is down, the step answers the update's loss and the read's ErrReconnecting, and the
-// row fails at its wait for the cap, the step having answered first.
+// If this test fails because it is brittle, delete it.
 func TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack(t *testing.T) {
 	t.Parallel()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

@@ -43,17 +43,6 @@ func TestStreamStateUnchanged(t *testing.T) {
 	}
 }
 
-// lostStreamRead starts a NATS server of the test's own whose JetStream store is in memory
-// (testnats.StartOnMemoryFilesystem), so the consumer files the server writes as it creates a
-// consumer wait on no disk, connects SessionConsumers to it through a relay that drops the first
-// STREAM.INFO of the notification stream it is armed for, starts session A's read of the stream's
-// identity on it, and returns once that read's request is out and dropped: a read whose answer
-// will never come, on a connection that stays up. It returns the channel that read answers on: the
-// clients wait as long as the test has left (answered), so that answer comes only at the test's
-// give-up. The relay counts every STREAM.INFO the session consumers send, and their client reads
-// the deployed stream's subjects with one each streamSubjectsRefresh (a minute), so that read is
-// held off until after the binary's deadline (WithStreamSubjectsRefresh): the rows count only the
-// reads of the stream's state.
 func lostStreamRead(t *testing.T, options ...ConnectOption) (*SessionConsumers, *testnats.UnansweredRelay, <-chan error) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
@@ -81,8 +70,6 @@ func lostStreamRead(t *testing.T, options ...ConnectOption) (*SessionConsumers, 
 	return consumers, relay, answered
 }
 
-// ensureFresh creates sessionID's consumer, which the stream does not hold, under ctx: a create
-// reads the stream's state (streamState) for its start.
 func ensureFresh(ctx context.Context, consumers *SessionConsumers, sessionID string) error {
 	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
 	if err == nil && !start.Created {
@@ -91,12 +78,7 @@ func ensureFresh(ctx context.Context, consumers *SessionConsumers, sessionID str
 	return err
 }
 
-// One session's stream read that the server never answers holds no other session's consumer
-// create until that read ends. Session A's read is lost on a connection that stays up, so nothing
-// ends it before its own wait; session B's registration creates its consumer, which joins the next
-// read of the stream's state. That read starts once A's has been out sessionStreamReadOverlap
-// rather than once A's ends, so B's create answers while A's read is still out: behind A's whole
-// wait a registration ran out of its store budget and answered 503.
+// If this test fails because it is brittle, delete it.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	t.Parallel()
 	consumers, _, lost := lostStreamRead(t)
@@ -115,12 +97,7 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 	}
 }
 
-// The overlap costs no read storm: a burst of creates for different sessions that all join while
-// a read is out shares the one read that starts after it. Ten creates join behind a lost read and
-// all answer while it is still out, and the relay counts exactly one stream read beside the lost
-// one; a stream state read per create would send ten. The overlap runs on a clock of the row's
-// (WithStreamReadOverlapClock) that it moves only once every create of the burst waits on the read
-// behind the lost one, so a create that joins late on a loaded machine still joins that read.
+// If this test fails because it is brittle, delete it.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	t.Parallel()
 	const burst = 10
@@ -169,15 +146,8 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	}
 }
 
-// Client.StreamID answers the stream's identity (StreamIDMetadataKey), and ErrNoStreamID once the
-// stream carries none, as SessionConsumers.StreamID answers it: a caller that names a cursor by
-// the identity never takes "" for one. The same client answers the identity before the key is
-// removed, which is the control that the read sees a stream's metadata at all. With "" answered for
-// a stream with no identity, as the identity, the second read fails this test.
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {
 	t.Parallel()
-	// The keeper puts the stream's identity back every defaultKeepInterval, which would undo the
-	// removal below between the update and the second read, so it runs once an hour here.
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)

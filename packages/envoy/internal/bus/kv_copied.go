@@ -15,9 +15,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// fixtureConns are the connections a test fixture marked as its own (CreateCopiedBucketsOn), each
-// held by a weak pointer, so a connection a test is done with is collected with all it references,
-// and its entry removed then, rather than kept for the rest of the test process.
 var fixtureConns sync.Map
 
 // CreateCopiedBucketsOn marks conn as a test fixture's connection to a server of its own: an open
@@ -81,12 +78,6 @@ func CreateMissingCopiedBucket(ctx context.Context, conn *nats.Conn, js nats.Jet
 	return openCopiedBucket(ctx, startHangGuard, conn, js, bucket, replicas, createOnly)
 }
 
-// openCopiedBucket opens bucket, one a listener copies, with its configuration at replicas copies
-// (CopiedBucketConfig), as mode says: CreateCopiedBucket's and CreateMissingCopiedBucket's one body.
-// guard is its hang guard, named by the caller as ensureKeyValue's is: both of those pass
-// startHangGuard, and a test that needs the open's waits to outlast it names its own. Its lines go
-// where EnsureKeyValue's do: where the client that owns conn writes, and where slog.Default()
-// points at each line when no client owns it (loggerOwning).
 func openCopiedBucket(ctx context.Context, guard time.Duration, conn *nats.Conn, js nats.JetStreamContext, bucket string, replicas int, mode bucketOpen) (KeyValue, error) {
 	config, ok := CopiedBucketConfig(bucket, replicas)
 	if !ok {
@@ -105,8 +96,6 @@ func CopiedBucketStreamConfig(bucket string, replicas int, serverVersion string)
 	if !ok {
 		return nats.StreamConfig{}, false
 	}
-	// bucketStreamConfig refuses only a history above nats.KeyValueMaxHistory, which no copied
-	// bucket's configuration holds (TestEveryCopiedBucketHasAStreamConfig).
 	stream, err := bucketStreamConfig(&config, serverVersion)
 	if err != nil {
 		return nats.StreamConfig{}, false
@@ -143,9 +132,6 @@ func ServedStreamConfig(ctx context.Context, conn *nats.Conn, stream string) (je
 	})
 }
 
-// servedStreamConfig decodes the configuration from a reply containing stream info,
-// or returns the server's refusal: nats.ErrStreamNotFound for a missing stream, as
-// nats.go's StreamInfo names it, and the server's *nats.APIError otherwise.
 func servedStreamConfig(answer []byte) (jetstream.StreamConfig, error) {
 	var reply struct {
 		Error  *nats.APIError  `json:"error"`

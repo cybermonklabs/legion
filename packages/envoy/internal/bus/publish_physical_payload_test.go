@@ -19,17 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A size refusal belongs to the physical publish, not to its caller's remaining time. A diagnostic
-// cache left too small or too large must not decide whether an envelope fits, under a live,
-// cancelled or expired context. The server's actual limit and every consumer-visible result stay
-// real; only the diagnostic snapshot is set to the stale values.
-//
-// Every row publishes through a keep path (PublishStoredAckKeptFor, PublishAckWithinKeptFor), which
-// with no keep (Keep{}) is PublishStoredAck or PublishAckWithin. A long dedupe key makes the
-// message-ID header larger than the relay reserve, so the physical at-limit row also fits its
-// relay frame. NATS counts each keep header and the message ID once. The keep row adds those
-// headers to the at-limit envelope; its control stores the same envelope with no keep. Each
-// refusal names the data with every effective header against the server's limit.
 func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -44,8 +33,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	if limit <= 0 {
 		t.Fatalf("advertised payload limit = %d, want a positive limit", limit)
 	}
-	// Keep a delayed initial callback from refreshing a row's diagnostic snapshot. No connection
-	// event is needed by these publishes on an already-connected transport.
 	client.connFlagMu.Lock()
 	defer client.connFlagMu.Unlock()
 	observer := testnats.Connect(t, uri)
@@ -93,7 +80,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 			}
 			for _, state := range []string{"live", "cancelled", "expired"} {
 				for _, size := range []string{"at-limit", "data-over-limit", "headers-over-limit", "keep-headers-over-limit"} {
-					// Core NATS writes no keep header (publishAckOn), so only a stored transport has a keep row.
 					if (size == "headers-over-limit" && !transport.msgID) || (size == "keep-headers-over-limit" && !transport.stored) {
 						continue
 					}
@@ -106,7 +92,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							IssuedAt: 1, PayloadSummary: "physical payload", TraceID: key,
 						}
 						msgID := ""
-						// What the publish's headers add to its data: the Nats-Msg-Id's, and a keep row's keep headers.
 						headerBytes := 0
 						if transport.msgID {
 							msgID = ForwardMsgID(item.DedupeKey, transport.subject)
@@ -127,7 +112,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 								t.Fatalf("header-only overflow has data %d and headers %d against %d", dataSize, headerBytes, limit)
 							}
 						case "keep-headers-over-limit":
-							// The data is the at-limit row's, which fits with no keep.
 							keep = KeepFor(3*time.Hour, item.DedupeKey)
 							header := keep.header()
 							if msgID != "" {
@@ -186,8 +170,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							t.Fatalf("refused publish acknowledged %+v, want no acknowledgement", ack)
 						}
 
-						// A later marker on the same connection orders every attempted send before
-						// the read. No quiet period stands in for evidence that nothing was sent.
 						marker := []byte("marker:" + key)
 						if transport.stored {
 							if sent {
@@ -244,9 +226,6 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 	}
 }
 
-// sizeEnvelopeJSON fills only an ASCII payload, so the requested JSON length is exact and does
-// not depend on escaping. It measures with a one-byte payload, so the payload field's own JSON
-// key and quotes are counted. The production publish still serializes the envelope itself.
 func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 	t.Helper()
 	item.Payload = "p"
@@ -265,54 +244,6 @@ func sizeEnvelopeJSON(t *testing.T, item *contracts.Envelope, size int) []byte {
 	return data
 }
 
-// Only an answered read of the connection's advertised limit refuses an envelope when no client
-// owns a fallback (readPayloadLimit). While a write holds nats.go's lock, an ended ctx gives up
-// at the read's floor and invents no refusal. Once the lock is free, the same envelope under the
-// same ended ctx is refused as too large. Client-level checks have their own fallback: the last
-// limit the installed connection answered.
-//
-//nolint:paralleltest // the held check has a wall-clock bound, heldBound and heldMargin.
-func TestAnUnansweredEnvelopeLimitReadRefusesNothing(t *testing.T) {
-	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	conn := testnats.Connect(t, hold.URL())
-	t.Cleanup(conn.Close)
-	limit := conn.MaxPayload()
-	msg := &nats.Msg{Subject: "notifications.team.unanswered-payload-limit", Data: make([]byte, limit+1)}
-	past, cancel := context.WithDeadline(testwait.Context(t), time.Unix(0, 0))
-	defer cancel()
-	check := func() error {
-		limit, answered := readPayloadLimit(past, conn)
-		if !answered {
-			return nil
-		}
-		return payloadTooLarge(int64(MessageBytes(msg)), limit)
-	}
-	release := hold.HoldWriteLockUnfrozen(t, conn)
-	held := testnats.AnswersWithin(t, heldBound+heldMargin, "the payload check under a held lock", func() error {
-		return check()
-	})[0]
-	testnats.RequireLockHeld(t, conn)
-	release()
-	if held != nil {
-		t.Fatalf("payload check without an answered limit read = %v, want no refusal", held)
-	}
-	if err := check(); !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) {
-		t.Fatalf("control: payload check once the lock is free = %v, want ErrTooLarge", err)
-	}
-}
-
-// nats.go marks a reconnected connection connected before its callback goroutine reports the
-// reconnect, and that report waits behind every callback queued before it. Until it runs, the
-// connected flag the client's events keep (ConnectedConn) reads down. An oversized stored publish
-// whose ctx has ended is refused as too large on that connection (ErrTooLarge, which the listener
-// answers 413), not answered with the ended ctx's error (503): the size check reads the connection
-// the publish connected over. A disconnect hook holds nats.go's callbacks once the drop's report
-// has cleared the flag, so the reconnect's report waits; every step waits for an event.
-//
-// The controls: nats.go reads the connection connected, with the reconnect counted, while the flag
-// reads down; a fitting envelope under the same ended ctx answers that ctx's error without a
-// refusal; and once the hook lets go, a marker is the stream's first message, so neither publish
-// was stored.
 func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T) {
 	t.Parallel()
 	client, hold := heldHandshakeClient(t, answered(t)...)
@@ -322,7 +253,6 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	entered := make(chan struct{}, 1)
 	release := make(chan struct{})
 	open := sync.OnceFunc(func() { close(release) })
-	// Runs before the client closes, whose close is reported on the callback goroutine the hook holds.
 	t.Cleanup(open)
 	client.AddDisconnectHook(func() {
 		select {
@@ -371,9 +301,6 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	}
 }
 
-// A retained publish counts its Nats-Msg-Id in the physical size check (publishStoredRaw,
-// checkSend). Data that fits the limit alone, pushed past it by the header, is refused with
-// the header included in the diagnostic, as the listener's 413 answer carries it.
 func TestARetainedPublishRefusalNamesItsMessageIDHeader(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)

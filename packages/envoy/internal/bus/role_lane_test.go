@@ -14,9 +14,6 @@ import (
 
 const roleLaneMachine = "example machine"
 
-// requireRoleMessage publishes a role message as another connection of the same user and requires
-// the lane's handler to receive it, waiting for it bounded only by the test binary's deadline
-// (testwait.Receive).
 func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 	t.Helper()
 	publisher, err := bus.Dial("role-publisher", []string{uri}, os.LookupEnv, bus.StartDeadline(t))
@@ -36,7 +33,6 @@ func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 	}
 }
 
-// A user granted the shared role-lane queue group subscribes in it.
 func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -57,9 +53,6 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 	requireRoleMessage(t, uri, received)
 }
 
-// A user whose grant predates the shared group, holding only its machine's role-lane queue entry,
-// is refused the shared group, and the lane subscribes in the machine's group instead and receives
-// role messages there.
 func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -81,7 +74,6 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 	requireRoleMessage(t, uri, received)
 }
 
-// A user granted neither group gets an error, not a lane that delivers nothing.
 func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
@@ -93,8 +85,7 @@ func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
 	}
 }
 
-// A client counts each slow consumer its connection reports: a core subscription narrowed to one
-// pending message, its handler held, falls behind at the third message.
+// If this test fails because it is brittle, delete it.
 func TestClientCountsSlowConsumers(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

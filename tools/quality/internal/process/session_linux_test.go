@@ -29,7 +29,6 @@ func writeStat(t *testing.T, root string, pid int, comm, state string, parent, g
 	}
 }
 
-// writeChildren writes thread tid of pid's children file, as the kernel lists it.
 func writeChildren(t *testing.T, root string, pid, tid int, children ...int) {
 	t.Helper()
 	dir := filepath.Join(root, strconv.Itoa(pid), "task", strconv.Itoa(tid))
@@ -48,7 +47,6 @@ func writeChildren(t *testing.T, root string, pid, tid int, children ...int) {
 func TestLiveSessionWalksEveryThreadsDescendantsAndIgnoresExitedProcesses(t *testing.T) {
 	root := t.TempDir()
 	self := os.Getpid()
-	// This process's two threads each forked a child; an orphan of session 10 reparented to it.
 	writeChildren(t, root, self, self, 10, 12, 16)
 	writeChildren(t, root, self, self+1, 20, 17)
 	writeStat(t, root, 10, "leader", "S", self, 10, 10)
@@ -57,12 +55,10 @@ func TestLiveSessionWalksEveryThreadsDescendantsAndIgnoresExitedProcesses(t *tes
 	writeChildren(t, root, 11, 11)
 	writeStat(t, root, 12, "sibling", "S", self, 12, 12)
 	writeChildren(t, root, 12, 12)
-	writeStat(t, root, 13, "zombie", "Z", 10, 10, 10) // its parent, the leader, reaps it
+	writeStat(t, root, 13, "zombie", "Z", 10, 10, 10)
 	writeStat(t, root, 14, "dead", "X", 10, 10, 10)
 	writeStat(t, root, 15, "dead", "x", 10, 10, 10)
-	// 16 is listed but already gone.
 	writeStat(t, root, 17, "orphan", "Z", self, 17, 10)
-	// A member that left the session keeps its child in it.
 	writeStat(t, root, 20, "left", "S", self, 20, 20)
 	writeChildren(t, root, 20, 20, 21)
 	writeStat(t, root, 21, "kept", "S", 20, 21, 10)
@@ -118,8 +114,6 @@ func TestLiveSessionDoesNotTreatUnreadableMembershipAsEmpty(t *testing.T) {
 			t.Fatal("an unreadable children file was reported as an empty session")
 		}
 	})
-	// A kernel built without CONFIG_PROC_CHILDREN has the thread's directory but no children
-	// file: that cannot read as "no children".
 	t.Run("a running thread has no children file", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(root, strconv.Itoa(self), "task", strconv.Itoa(self)), 0o700); err != nil {

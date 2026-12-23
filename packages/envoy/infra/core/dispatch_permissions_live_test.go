@@ -437,8 +437,8 @@ func requireIssueEventPublished(t *testing.T, process *cmdtest.Process, conn *na
 	require.NoError(t, err)
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	// Every project names the person its unowned work lands on, and the bearer these writes use
-	// acts for nobody, so the create names one itself; the login must be somebody who has signed
-	// in (internal/dispatch/api/projects.go, allowedLogin), which the dev sign-in records.
+	// acts for nobody, so the create names one itself; the login must be a full member who has
+	// signed in (internal/dispatch/api/projects.go, access.OwnerAllowed), which the dev sign-in records.
 	signInDispatchPerson(t, port)
 	postDispatchJSON(t, port, "/api/v1/projects", `{"key":"ACME","name":"Acme","default_assignee":"`+dispatchPerson+`","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)
 	postDispatchJSON(t, port, "/api/v1/issues", `{"project":"ACME","title":"example","actor":{"kind":"session","id":"`+dispatchSessionID+`"}}`)

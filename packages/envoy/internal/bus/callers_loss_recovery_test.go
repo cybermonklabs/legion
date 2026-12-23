@@ -17,42 +17,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of this file are callers of the request helpers, each made where the hold
-// (testnats.ReplyHold) withholds the reply of one of its requests and then cuts the connection,
-// refusing every reconnect until the row restores it: what the caller does with a request lost
-// with its connection (ErrRequestLostWithConnection) is the row's subject. A caller that answers
-// the loss answers it while the client is still disconnected (answeredWhileCut); a caller that
-// sends the request again sends nothing while the connection is down and is answered once it is
-// back (answeredOnceBack). Every wait is bounded by the test's deadline alone (testwait's
-// give-up), so a caller that waited for the reconnect where it should have answered never answers
-// and the row gives up.
-
-// runHeld runs call on a goroutine of its own and returns where its answer comes.
 func runHeld(call func() error) <-chan error {
 	answers := make(chan error, 1)
 	go func() { answers <- call() }()
 	return answers
 }
 
-// heldNow holds the replies to the requests on prefix from now on, and hands the hold's report over
-// as a row's arm would.
 func heldNow(hold *testnats.ReplyHold, prefix string) <-chan *testnats.HeldReplies {
 	held := make(chan *testnats.HeldReplies, 1)
 	held <- hold.Hold(prefix)
 	return held
 }
 
-// armOnce returns a function that holds the replies to the requests on prefix from its first call
-// on, and where the hold's report comes: a row hands it to a JetStream context that calls it from
-// inside the caller (armedStreamInfo, armedLookup), so the hold takes a request the caller makes
-// after one it lets through.
 func armOnce(hold *testnats.ReplyHold, prefix string) (func(), <-chan *testnats.HeldReplies) {
 	held := make(chan *testnats.HeldReplies, 1)
 	return sync.OnceFunc(func() { held <- hold.Hold(prefix) }), held
 }
 
-// armedStreamInfo is a JetStream context whose read of a stream (StreamInfo) arms a hold
-// (armOnce), before the read is sent or after it is answered.
 type armedStreamInfo struct {
 	nats.JetStreamContext
 	before bool
@@ -70,8 +51,6 @@ func (j armedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	return info, err
 }
 
-// armedLookup is a JetStream context whose lookup of a bucket (KeyValue) arms a hold (armOnce) once
-// it is answered.
 type armedLookup struct {
 	nats.JetStreamContext
 	arm func()
@@ -83,9 +62,6 @@ func (j armedLookup) KeyValue(bucket string) (nats.KeyValue, error) {
 	return kv, err
 }
 
-// awaitWithheld waits until the hold armed on held has withheld the reply of the call what names
-// and, for a call that flushes behind its publish, forwarded that flush's PONG, so the call waits
-// on its reply. A call that answers first fails the row.
 func awaitWithheld(t *testing.T, what string, held <-chan *testnats.HeldReplies, flush flushes, answers <-chan error) {
 	t.Helper()
 	var replies *testnats.HeldReplies
@@ -118,9 +94,6 @@ func awaitWithheld(t *testing.T, what string, held <-chan *testnats.HeldReplies,
 	})
 }
 
-// answeredWhileCut cuts hold once the call's reply is withheld (awaitWithheld) and returns the
-// call's answer, which must come while nats.go still reads client's connection down; then it
-// restores the hold and waits for the client to reconnect, for what the row does next.
 func answeredWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, what string, held <-chan *testnats.HeldReplies, flush flushes, answers <-chan error) error {
 	t.Helper()
 	awaitWithheld(t, what, held, flush, answers)
@@ -137,7 +110,6 @@ func answeredWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, wh
 	return err
 }
 
-// lostWhileCut is answeredWhileCut for a call that must answer the loss itself.
 func lostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, what string, held <-chan *testnats.HeldReplies, flush flushes, answers <-chan error) {
 	t.Helper()
 	if err := answeredWhileCut(t, hold, client, what, held, flush, answers); !errors.Is(err, ErrRequestLostWithConnection) {
@@ -145,14 +117,6 @@ func lostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *Client, what s
 	}
 }
 
-// answeredOnceBack cuts hold once the call's reply is withheld (awaitWithheld), requires the call
-// to stay unanswered until it waits for the reconnect (awaitReconnect, Reconnected), which the
-// client counts at each pass of its wait for the connection (reconnectWaits), while the hold
-// refuses every reconnect; then it restores the hold and returns the call's answer once the
-// connection is back. The wait's RequestTimeout cap runs on the client's own clock, a fake nothing
-// moves before the give-up, so only the connection's return ends that wait. A step that sends
-// again without waiting for the reconnect sends into the outage, where nats.go refuses the send
-// (ErrReconnecting) and the step ends on it before the client counts a wait.
 func answeredOnceBack(t *testing.T, hold *testnats.ReplyHold, client *Client, what string, held <-chan *testnats.HeldReplies, answers <-chan error) error {
 	t.Helper()
 	awaitWithheld(t, what, held, noFlush, answers)
@@ -166,8 +130,6 @@ func answeredOnceBack(t *testing.T, hold *testnats.ReplyHold, client *Client, wh
 	return testwait.Receive(t, "the answer of "+what+" once the connection was back", answers)
 }
 
-// heldBucket is a bucket of its own on client's connection, opened as the listener opens its
-// buckets (EnsureKeyValue through the client's JetStream context), before anything is held.
 func heldBucket(t *testing.T, client *Client, bucket string) KeyValue {
 	t.Helper()
 	kv, err := EnsureKeyValue(testwait.Context(t), client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
@@ -177,18 +139,7 @@ func heldBucket(t *testing.T, client *Client, bucket string) KeyValue {
 	return kv
 }
 
-// A start's step, a keeper's pass and a bucket's open whose reply the drop of its connection lost
-// each do what their caller needs of them: a start's create of a bucket (createBucketStream), its
-// lookup of one, its read of one it found, its open of the bucket's handle (ensureKeyValue, its
-// read and its wrapKeyValue), the setting of a bucket's age (SetKeyValueMaxAge), a keeper's read of
-// the stream (keepStream) and of a bucket it raises (readBucketStream) send nothing while the
-// connection is down and send again once it is back, where the step is answered; a read of the
-// deployed stream's subjects (readStreamSubjects, under readDeployedSubjects) keeps the subjects the
-// client held, and the next read keeps the new ones; and a bucket's open with one send (OpenKeyValue,
-// its lookup and its handle's open, and WrapKeyValue) answers the loss, and the open made again
-// once the connection is back opens the bucket. Each row's client runs on a clock of its own, a
-// fake nothing moves before the give-up (movedAtTheGiveUp), so a step's wait for the reconnect
-// arms its cap there and only the connection's return ends that wait (answeredOnceBack).
+// If this test fails because it is brittle, delete it.
 func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_caller_loss"
@@ -294,9 +245,6 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 			if info == nil || info.Config.Name != "KV_"+bucket {
 				t.Fatalf("the keeper's read of a bucket it raises whose reply the drop lost = %+v (%v), want the bucket's stream read once the connection was back", info, err)
 			}
-			// The server is no cluster, so the raise the read leads to is refused: the read was
-			// sent again once the connection was back and answered, and the raise is the
-			// server's own answer, naming the setting.
 			if err == nil || errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting) || !strings.Contains(err.Error(), "ENVOY_NATS_REPLICAS=2") {
 				t.Fatalf("the raise whose read the drop lost = %v, want the server's refusal of a raise past one copy, read once the connection was back", err)
 			}
@@ -313,9 +261,6 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 				}
 				return nil
 			}
-			// What the client keeps is read as the lost read answers, while the connection is
-			// down: once it is back, the reconnect's own ensure of the stream keeps a read of its
-			// own.
 			var kept *subjectsRead
 			if err := answeredWhileCut(t, hold, client, "a read of the deployed subjects", heldNow(hold, streamInfoSubject), noFlush, runHeld(func() error {
 				err := read()
@@ -380,19 +325,6 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 	}
 }
 
-// A read or a compound write of a bucket, or a read of the stream, whose reply the drop of its
-// connection lost answers the loss while the client is still disconnected, and the call made again
-// once the connection is back is answered: a fenced delete (KeyValue.DeleteAt), the delete of a
-// key the handle may not read (KeyValue.DeleteAtRead), a read of a revision from the leader
-// (KeyValue.GetRevisionFromLeader), the marker read of a key a get found none of (newestMessage,
-// under KeyValue.GetLatest's newestMarker), the read of a key and its revision (KeyValue.GetLatest),
-// the read of what a bucket holds (KeyValue.HeldEntries), a stream message read of an edge
-// listener's handle, of a key's newest value and of a revision (streamMessageReads.read), the read
-// of a session's handover successors (Client.HandoverSuccessors) and of a subject's newest stored
-// sequence (Client.LastStoredSequence). A watch's stop whose reply the drop lost holds no reader:
-// a history read (KeyValue.firstDelivery) answers its history while the client is still
-// disconnected, and the watcher a refused watch's construction built (KeyValue.watchRefused's
-// release) is let go before the connection is back.
 func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testing.T) {
 	t.Parallel()
 	const bucket = "envoy_lost_reply"
@@ -569,8 +501,6 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 			return err
 		})
 		testwait.Receive(t, "the watch to reach its held construction", held.started)
-		// The grant refuses one named create of the watch's shape, which answers the watch before
-		// its own create goes out: what that create then builds is the release's to let go.
 		refuse(t, client, named)
 		if found := testwait.Receive(t, "the watch's read of the record the refusal's signal woke", reads); found == nil {
 			t.Fatal("the watch's read of the record found no refusal, so its own create answers it and no release runs")
@@ -584,10 +514,6 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 		if built.err != nil {
 			t.Fatalf("the watch's own create = %v, want it allowed: the grant refuses only the consumer named %q", built.err, "named")
 		}
-		// nats.go's stop takes the watch's subscription out before it sends the consumer's delete,
-		// so the watcher's updates may close before the hold has the delete's reply: the row reads
-		// them once the reply is withheld and the connection cut, which no reconnect undoes before
-		// the restore.
 		awaitWithheld(t, "the release's stop of the watcher a refused watch built", stops, noFlush, nil)
 		hold.Cut()
 		if !watcherEnds(t, built.watcher) {
@@ -597,10 +523,6 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 	})
 }
 
-// readLossPublisher is a countedPublisher whose reads of the stream after a send no stream took
-// (streamWillNotTake: StreamInfo, then StreamNameBySubject for a stream not found) hand their
-// answers to reads, and whose stream read turns the off switch off, so a send after it goes to the
-// publish's own subject.
 type readLossPublisher struct {
 	*countedPublisher
 	reads chan error
@@ -619,15 +541,6 @@ func (p readLossPublisher) StreamNameBySubject(subject string, opts ...nats.JSOp
 	return name, err
 }
 
-// A stored publish's read of the stream after a send no stream took (sendStored's willNotTake,
-// streamWillNotTake) whose reply the drop of its connection lost answers the loss while the client
-// is still disconnected. A lost read of the stream says nothing against sending again, so the
-// publish is sent again once the connection is back and stored; a lost read of the stream names
-// for a stream the read found missing (streamAssigned) stops the resend, and the publish answers
-// "no response from stream", which says nothing was stored. The hold withholds the read's reply,
-// then cuts the connection and refuses every reconnect until the read has answered. The run's read
-// limit (firstReadLimitKey) is past the test's wait, so a read the drop did not end never answers
-// and the row gives up.
 func TestAStoredSendsStreamReadWhoseReplyTheDropLostAnswersTheLossAtTheDrop(t *testing.T) {
 	t.Parallel()
 	rig := func(t *testing.T) (*Client, *testnats.ReplyHold, readLossPublisher) {

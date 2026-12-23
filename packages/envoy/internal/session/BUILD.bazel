@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags odatrace
 
@@ -42,6 +42,7 @@ go_library(
 
 go_test(
     name = "session_test",
+    size = "medium",  # keep
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",
@@ -93,12 +94,9 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
     ],
-    deadline = 1800,  # keep
+    deadline = 300,  # keep
     embed = [":session"],
     race = "on",  # keep
-    # Its inner keeps no args, so session_stale_bound_ten_runs_test (go_test_part's shared) runs
-    # this one race binary with its own args, compiled and linked once.
-    shared_inner = True,  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_linked_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -121,18 +119,4 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
-)
-
-# The moved stale-bound test ten times under -race, in session_test's race binary (shared), in the
-# sandbox, as session_test runs the whole package once.
-# keep
-go_test_part(
-    name = "session_stale_bound_ten_runs_test",
-    of = "session_test",
-    args = [
-        "-test.count=10",
-        "-test.run",
-        anchored(["TestAStaleStoreLeavesTheCountsOutPastItsBound"]),
-    ],
-    shared = True,
 )

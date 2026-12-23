@@ -15,18 +15,20 @@ import (
 // Record is one finished run. Aid is rewrite, define or bar-card; Run the run's id (an
 // ask_rewrites run, a definition's id, a going request's id); Outcome rewritten, failed or
 // not_applied for a Rewrite, defined or failed for a Define, and answered or failed for a card;
-// Build the commit the server was built from. Started is when the run began, and
-// FirstText, Whole and Refined how long after it the first words, the whole answer and a refine
-// were stored for the page, zero where none was. The token counts are the provider's, summed over
-// the run's model calls; ThinkingTokens is the part of OutputTokens the provider counted as
-// reasoning, which a model asked for no reasoning can still report, and nil where no call's
-// provider reported it. Card is what only a card's run observes, nil for a Rewrite and a Define.
-// A record holds no queue time: nothing measures a call's wait for the pacer, and a zero would
-// read as a measured one.
+// Build the commit the server was built from. Started is when the run began. FirstPiece,
+// FirstText, Whole and Refined measure the time since then to the model's first piece of reply
+// and to storing the first words, whole answer and refine for the page, respectively. A zero
+// means that event did not occur. Queued is the total time the run's model calls waited for the
+// pacer. Card runs measure neither FirstPiece nor Queued and leave both nil.
+// The token counts are the provider's, summed over the run's model calls. ThinkingTokens is
+// the part of OutputTokens the provider counted as reasoning, even if the model was asked for
+// none. It is nil if no call's provider reported it. Card is what only a card's run observes,
+// nil for a Rewrite and a Define.
 type Record struct {
 	Aid, Run, Outcome, Build                                     string
 	Started                                                      time.Time
 	FirstText, Whole, Refined                                    time.Duration
+	FirstPiece, Queued                                           *time.Duration
 	InputTokens, OutputTokens, CacheWriteTokens, CacheReadTokens int
 	ThinkingTokens                                               *int
 	Card                                                         *CardRun
@@ -49,17 +51,22 @@ type CallTokens struct {
 }
 
 // Log writes r to logger as one line. Each time is in whole milliseconds and the start in RFC 3339
-// UTC, so a reader of the log lines works them out without parsing a duration. A card's seed body
-// sizes are one comma list. A count the provider never reported is left out, never written as 0.
+// UTC. A nil FirstPiece or Queued leaves its key out, as does a count the provider never
+// reported. A card's seed body sizes are one comma-separated list.
 func Log(logger *slog.Logger, r Record) {
-	attrs := []slog.Attr{
-		slog.String("aid", r.Aid), slog.String("run", r.Run), slog.String("outcome", r.Outcome), slog.String("build", r.Build),
-		slog.String("started", r.Started.UTC().Format(time.RFC3339Nano)),
-		slog.Int64("first_text_ms", r.FirstText.Milliseconds()), slog.Int64("whole_ms", r.Whole.Milliseconds()),
-		slog.Int64("refined_ms", r.Refined.Milliseconds()),
-		slog.Int("input_tokens", r.InputTokens), slog.Int("output_tokens", r.OutputTokens),
-		slog.Int("cache_write_tokens", r.CacheWriteTokens), slog.Int("cache_read_tokens", r.CacheReadTokens),
+	attrs := make([]slog.Attr, 0, 21)
+	attrs = append(attrs, slog.String("aid", r.Aid), slog.String("run", r.Run), slog.String("outcome", r.Outcome),
+		slog.String("build", r.Build), slog.String("started", r.Started.UTC().Format(time.RFC3339Nano)))
+	if r.FirstPiece != nil {
+		attrs = append(attrs, slog.Int64("first_piece_ms", r.FirstPiece.Milliseconds()))
 	}
+	attrs = append(attrs, slog.Int64("first_text_ms", r.FirstText.Milliseconds()), slog.Int64("whole_ms", r.Whole.Milliseconds()),
+		slog.Int64("refined_ms", r.Refined.Milliseconds()))
+	if r.Queued != nil {
+		attrs = append(attrs, slog.Int64("queued_ms", r.Queued.Milliseconds()))
+	}
+	attrs = append(attrs, slog.Int("input_tokens", r.InputTokens), slog.Int("output_tokens", r.OutputTokens),
+		slog.Int("cache_write_tokens", r.CacheWriteTokens), slog.Int("cache_read_tokens", r.CacheReadTokens))
 	if r.ThinkingTokens != nil {
 		attrs = append(attrs, slog.Int("thinking_tokens", *r.ThinkingTokens))
 	}

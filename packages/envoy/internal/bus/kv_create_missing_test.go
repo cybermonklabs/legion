@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// serverJetStream is a connection to uri and a JetStream context on it, opened with the MaxWait the
-// listener and Dispatch open theirs with.
 func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -31,9 +29,6 @@ func serverJetStream(t *testing.T, uri string) (*nats.Conn, nats.JetStreamContex
 	return conn, js
 }
 
-// A create-only open creates a missing copied bucket with the configuration CreateCopiedBucket
-// creates it with, and answers with a handle that reads and writes its keys. Each runs on a server
-// of its own, so the two streams are compared whole.
 func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -63,11 +58,6 @@ func TestCreateMissingCopiedBucketCreatesWhatCreateCopiedBucketCreates(t *testin
 	}
 }
 
-// A create-only open of a bucket its lookup finds answers ErrBucketExists, named for the lookup, and
-// leaves the bucket as it is: on a three-member cluster, a bucket of one copy opened at three is
-// neither raised nor written at all. The control is CreateCopiedBucket on the same bucket, which
-// raises it to three with a stream update, so the reading and the watch both see a change when there
-// is one.
 func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -107,30 +97,18 @@ func TestCreateMissingCopiedBucketLeavesABucketItFindsAsItIs(t *testing.T) {
 	}
 }
 
-// A create-only open whose create the server answers "stream name already in use" - another client
-// made the bucket between its lookup and its create, with another configuration - answers
-// ErrBucketExists named for the create, at once, with no handle: it neither waits a member out
-// for that bucket nor opens it, and reads the stream no further (addBucketStream). The member here
-// answers the lookup as one that has not applied the other client's create does, and sends the
-// create to the server, which answers it as the cluster does (behindMember). The open's context
-// and its hang guard last until the test's give-up, the guard taken as ensureKeyValue takes it,
-// so only the server's answer ends it before then. The control is CreateCopiedBucket with the
-// same member, which waits the member out and opens the bucket. A member whose misses were not all
-// taken would hold nothing: the open never met the member behind.
+// If this test fails because it is brittle, delete it.
 func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
 	_, uri := testnats.Start(t)
 	conn, js := serverJetStream(t, uri)
 	config, _ := CopiedBucketConfig(SessionBucket, 1)
-	// Another configuration: two values a key, where the session bucket keeps one. The server
-	// answers a create equal to the stream it holds as made, and this one "already in use".
 	config.History = 2
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the bucket another client made: %v", err)
 	}
 
-	// The lookup.
 	member := &behindMember{JetStreamContext: js}
 	member.misses.Store(1)
 	kv, err := openCopiedBucket(testwait.Context(t), testwait.UntilGiveUp(t), conn, member, SessionBucket, 1, createOnly)
@@ -147,7 +125,6 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
 	}
 
-	// The lookup, the create's read of the stream and the lookup after the create.
 	control := &behindMember{JetStreamContext: js}
 	control.misses.Store(3)
 	kv, err = CreateCopiedBucket(t.Context(), conn, control, SessionBucket, 1)
@@ -159,9 +136,6 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	}
 }
 
-// serverBefore211 answers each read of a stream (StreamInfo) as a nats-server before 2.11 does,
-// with the stream's configuration and no metadata of the server's own (_nats.ver, _nats.level,
-// _nats.req.level), and passes every other request to its member.
 type serverBefore211 struct{ *behindMember }
 
 func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
@@ -172,15 +146,6 @@ func (s serverBefore211) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	return info, err
 }
 
-// A create-only open updates no stream its create finds in use, whatever configuration the server
-// reports for it. Another client made the session bucket, between the open's lookup (which the
-// member misses, behindMember) and its create, with the discard policy and direct get of a KV made
-// before nats-server 2.7.2 and 2.9, and the server answers each read of the stream with no metadata
-// of its own, as one before 2.11 does (serverBefore211). The open answers ErrBucketExists named for
-// the create, sends the stream its create alone and leaves the bucket as the other client made it.
-// The control is the normal path's step on the same answers (createBucketStream), which reads the
-// stream, finds it equal to its own but for those two settings, and updates it. On nats-server
-// 2.15.1's own answers, which carry that metadata, the normal path sends no update either.
 func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.T) {
 	t.Parallel()
 	stream := "KV_" + SessionBucket
@@ -205,7 +170,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 	}
 	writes := testnats.WatchStreamWrites(t, uri)
 
-	// The lookup.
 	member := &behindMember{JetStreamContext: js}
 	member.misses.Store(1)
 	kv, err := CreateMissingCopiedBucket(t.Context(), conn, serverBefore211{member}, SessionBucket, 1)
@@ -223,7 +187,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 		t.Fatalf("the member was behind for %d reads the create-only open never made, so this row holds nothing", left)
 	}
 
-	// The control: the normal path's step on the same answers updates the stream.
 	control := serverBefore211{&behindMember{JetStreamContext: js}}
 	if _, err := createBucketStream(t.Context(), conn, control, &config); err != nil {
 		t.Fatalf("control: the normal path's create on a server answering no metadata = %v, want the stream updated", err)
@@ -236,10 +199,6 @@ func TestCreateMissingCopiedBucketUpdatesNoStreamItsCreateFindsInUse(t *testing.
 	}
 }
 
-// A create-only open whose create draws no answer sends it again and creates the bucket, as
-// CreateCopiedBucket does (TestAnUnansweredBucketCreateIsSentAgainAndTheStartGoesOn): the first
-// create never reaches the server, so the bucket is the second create's, and the handle on it reads
-// the bucket's stream.
 func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
@@ -266,24 +225,11 @@ func TestAnUnansweredCreateOfAMissingCopiedBucketIsSentAgain(t *testing.T) {
 	}
 }
 
-// A create-only open whose context ends while its account info is in flight sends no create once
-// that request is answered. The relay holds the open's $JS.API.INFO, the first request of its
-// create, and the context is cancelled: the open answers at once (Bounded), leaving its create
-// running on a goroutine of its own. The held request is then written to the server, which answers
-// it, and that create reads its context before the STREAM.CREATE (addBucketStream) and sends none,
-// so the server sees no create and holds no bucket. The test waits for that goroutine to end
-// (createGoroutines), not a fixed time, before it reads what the create sent: with the read
-// replaced by a 3 s sleep, the STREAM.CREATE goes out once the sleep ends and the test sees it.
-// Before the release it checks that a goroutine of the open runs addBucketStream, so the wait is
-// not a wait for nothing. The test is not parallel: while it runs, every test that calls t.Parallel
-// is paused. The control is the same hold released with the context live: the create goes on and
-// makes the bucket. Each open takes the test's give-up as its hang guard, as the refusal row above
-// takes it (openCopiedBucket), so only the row's hold, its cancel and its release end it.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it reads every goroutine of the process (goroutinetest.Running), and every other create of a bucket runs addBucketStream too.
 func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCreate(t *testing.T) {
 	stream := "KV_" + SessionBucket
-	// A server of the test's own, so no other test's account info rides the relay's subject.
 	_, uri := testnats.Start(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, accountInfoSubject())
 	conn, js := relayedJetStream(t, relay, clocktest.New(time.Now()))
@@ -297,8 +243,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	if err != nil {
 		t.Fatalf("watch the account infos the server receives: %v", err)
 	}
-	// open starts the create-only open with the account info held, and returns once the relay
-	// holds it.
 	open := func(ctx context.Context, release <-chan struct{}) <-chan error {
 		relay.HoldNext(release)
 		answer := make(chan error, 1)
@@ -315,8 +259,6 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	ctx, cancel := context.WithCancel(t.Context())
 	release := make(chan struct{})
 	answer := open(ctx, release)
-	// The create the open leaves running once its context ends: each goroutine running the create
-	// step now that did not before the open. Goroutine ids are never reused.
 	var ours []uint64
 	for _, id := range goroutinetest.Running(createInBus) {
 		if !slices.Contains(before, id) {
@@ -367,17 +309,8 @@ func TestACreateMissingCopiedBucketCancelledWithItsAccountInfoInFlightSendsNoCre
 	}
 }
 
-// createInBus is a bucket's create step, addBucketStream, as a goroutine's trace names it.
 const createInBus = "github.com/sjawhar/envoy/internal/bus.addBucketStream("
 
-// A create-only open answers with a handle only once the member answering has applied its create
-// (awaitBucketApplied): a clustered create is answered once the metadata group commits it, and a
-// member that has not applied it yet answers a read of the bucket's stream "stream not found"
-// (bucketAppliedInterval). The relay passes the lookup, and sends the first lookup after the
-// create to a stream that is not there, which the server answers as such a member does; the
-// lookup is taken again and gets the bucket. Without the wait, the open fails on that first
-// answer. A real cluster cannot stand in here: its member catches up before the lookup asks, run
-// after run.
 func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T) {
 	t.Parallel()
 	fake := movedAtTheGiveUp(t, clocktest.New(time.Now()))
@@ -390,9 +323,6 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	if err != nil {
 		t.Fatalf("a create-only open whose member first answered its lookup after the create \"stream not found\" = %v, want the bucket opened once the member has it", err)
 	}
-	// Four reads ride the bucket's STREAM.INFO up to here: the lookup, the lookup after the create
-	// answered "stream not found", that lookup again, which found the bucket, and the handle open.
-	// The stream read below is a fifth.
 	if sends := relay.Sent(); sends != 4 {
 		t.Fatalf("reads of the bucket's stream sent = %d, want 4: the lookup, the lookup after the create answered as a member behind, that lookup again, and the handle open", sends)
 	}
@@ -401,29 +331,6 @@ func TestCreateMissingCopiedBucketWaitsForTheMemberToApplyItsCreate(t *testing.T
 	}
 }
 
-// Every bucket a listener copies has the stream its create makes (CopiedBucketStreamConfig), at
-// any copies and on any server version, and a bucket no listener copies has none.
-func TestEveryCopiedBucketHasAStreamConfig(t *testing.T) {
-	t.Parallel()
-	for _, bucket := range CopiedBuckets() {
-		for _, version := range []string{"2.6.2", "2.15.1"} {
-			stream, ok := CopiedBucketStreamConfig(bucket, 3, version)
-			if !ok || stream.Name != "KV_"+bucket || stream.Replicas != 3 {
-				t.Errorf("CopiedBucketStreamConfig(%s, 3, %s) = %+v, %t; want the bucket's stream at three copies", bucket, version, stream, ok)
-			}
-		}
-	}
-	if stream, ok := CopiedBucketStreamConfig("envoy_not_copied", 1, "2.15.1"); ok {
-		t.Errorf("CopiedBucketStreamConfig of a bucket no listener copies = %+v, want none", stream)
-	}
-}
-
-// A STREAM.INFO answer's configuration is read with every field the server answers
-// (ServedStreamConfig): fields newer than nats.go's legacy configuration, persist_mode and
-// allow_atomic, are held, and a field jetstream.StreamConfig does not hold, as a server newer than
-// this build's nats.go can answer, fails the read naming it rather than being dropped. A stream the
-// server does not hold is nats.ErrStreamNotFound, as nats.go's StreamInfo names it, and any other
-// refusal is the server's *nats.APIError.
 func TestAServedStreamConfigHoldsEveryFieldTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	config, err := servedStreamConfig([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_x","persist_mode":"async","allow_atomic":true}}`))

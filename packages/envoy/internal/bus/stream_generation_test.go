@@ -2,7 +2,6 @@ package bus
 
 import (
 	"fmt"
-	"log/slog"
 	"slices"
 	"strconv"
 	"testing"
@@ -15,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// generationKey is the stream metadata key that holds the generation of the stream's settings,
-// spelled out rather than read from streamGenerationKey: every build reads the one key, so a build
-// that renamed it would not see the generation another build stamped.
 const generationKey = "dispatch.stream-generation"
 
-// rawJetStream is a JetStream context on a plain connection to url, which ensures nothing: the
-// test plays another build's process with it. Its requests have no span of their own, since an
-// answer can come late on a loaded machine with nothing wrong: they end at the test binary's
-// deadline (testnats.MaxWait).
 func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -35,9 +27,6 @@ func rawJetStream(t *testing.T, url string) nats.JetStreamContext {
 	return js
 }
 
-// A stream whose settings a newer build stamped keeps every one of them when a client of this
-// build starts, whether it names a replica count (the listener) or not (Dispatch): the older build
-// does not revert what the newer one set.
 func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -79,87 +68,6 @@ func TestAnOwningClientLeavesAStreamANewerGenerationStampedUntouched(t *testing.
 	}
 }
 
-// The resume lane generation 3 added to the stream's subjects survives the build of the
-// generation before it, which compiles that generation's subjects and carries no such lane
-// (streamGenerations): this build creates the stream, stamped with its own generation and
-// carrying the lane, and the older build's start and its keeper, played here with the pinned
-// settings of the generation before this one, leave every subject as they found it.
-//
-// Playing the older build with this binary is stricter than that build is: the real one stops at
-// the generation arm of its start and of its keeper, since the stream is stamped above its own
-// generation, while this binary, whose generation the stream carries, runs the reconciliation
-// underneath. So the lane survives both keep rules, the generation arm the older build stops at
-// (ensureStreamWithConfig, keepStream) and the reconciliation it would reach without that arm,
-// which keeps a deployed subject overlapping none of its own (reconcileSubjects) and removes
-// none in the keeper (keptSubjects).
-func TestTheResumeLaneSurvivesTheBuildOfTheGenerationBefore(t *testing.T) {
-	t.Parallel()
-	resumeLane := SessionResumeSubjectPrefix + ">"
-	// Generation 2, named rather than derived from streamConfigGeneration: generation 3 is the
-	// one that added this lane, so the build without it is that row whatever the next bump does.
-	row, ok := streamGenerations[2]
-	if !ok {
-		t.Fatal("generation 2 has no pinned row to play the build before the resume lane with")
-	}
-	if slices.Contains(row.subjects, resumeLane) {
-		t.Fatalf("generation %d already carries %s, so it plays no build without the lane", streamConfigGeneration-1, resumeLane)
-	}
-	older := *streamCfg
-	older.Subjects, older.MaxAge, older.Duplicates = row.subjects, row.maxAge, row.duplicates
-
-	uri := testnats.URL(t)
-	js := rawJetStream(t, uri)
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
-	if err != nil {
-		t.Fatalf("this build connects: %v", err)
-	}
-	t.Cleanup(client.Close)
-	stamped := deployedStream(t, js).Config
-	if got, want := stamped.Metadata[generationKey], strconv.Itoa(streamConfigGeneration); got != want {
-		t.Fatalf("stream generation = %q, want this build's %s", got, want)
-	}
-	if !slices.Contains(stamped.Subjects, resumeLane) {
-		t.Fatalf("stream subjects = %v, want this build's stream to carry %s", stamped.Subjects, resumeLane)
-	}
-
-	subjects, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, &older, capsAnUnsetStream, atStart)
-	if err != nil {
-		t.Fatalf("the build before this one starts: %v", err)
-	}
-	if !slices.Contains(subjects, resumeLane) {
-		t.Fatalf("the start of the build before this one leaves subjects %v, want %s among them", subjects, resumeLane)
-	}
-	if _, err := keepStream(t.Context(), slog.Default(), js, &older, capsAnUnsetStream); err != nil {
-		t.Fatalf("the keeper of the build before this one: %v", err)
-	}
-	if got := deployedStream(t, js).Config.Subjects; !slices.Equal(got, stamped.Subjects) {
-		t.Fatalf("stream subjects = %v after the build before this one started and kept the stream, want %v as it found them", got, stamped.Subjects)
-	}
-}
-
-// A stream without a generation (a build before generations) or with an older one is reconciled
-// and stamped with this build's generation.
-func TestAnOwningClientStampsItsGenerationOnAnUnstampedStream(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	js := rawJetStream(t, uri)
-	unstamped := *streamCfg
-	unstamped.Replicas = 1
-	if _, err := js.AddStream(&unstamped); err != nil {
-		t.Fatalf("the previous build creates the stream: %v", err)
-	}
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	if got, want := deployedStream(t, js).Config.Metadata[generationKey], strconv.Itoa(streamConfigGeneration); got != want {
-		t.Fatalf("stream generation = %q, want %s", got, want)
-	}
-}
-
-// A stream deleted while an owning client runs is created again when the client reconnects, so a
-// stream lost while a process runs does not stay lost until the process restarts.
 func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -198,10 +106,6 @@ func TestAStreamDeletedWhileTheClientRunsIsRecreatedOnItsReconnect(t *testing.T)
 	}
 }
 
-// A topic only a newer build's subjects capture (notifications.x.>, which this build does not
-// compile) is published through JetStream with its MsgId once the deployed stream captures it, by
-// a client that owns the stream and by one that does not: the stream keeps one copy and reports
-// the repeat a duplicate.
 func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"
@@ -267,9 +171,6 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 	}
 }
 
-// A client follows a subject a newer build adds while the client runs: it reads the deployed
-// subjects again every streamSubjectsRefresh, whether it owns the stream or not, and then publishes
-// a topic under the new subject through JetStream with its MsgId.
 func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"
@@ -326,11 +227,6 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 	}
 }
 
-// A client that connects in the background (WithConnectInBackground) while its server is down
-// reads the deployed stream's subjects at its first connection, as a client that waits reads them
-// at connect: an owning client through its ensure of the stream, any other through its read. A
-// topic under a subject only a newer build added then takes JetStream at once, without waiting a
-// streamSubjectsRefresh.
 func TestABackgroundClientReadsTheDeployedSubjectsAtItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"

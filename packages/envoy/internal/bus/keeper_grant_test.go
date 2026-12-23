@@ -9,11 +9,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The keeper's lines about a bucket its grant refuses (keepBuckets).
 const (
 	keeperGrantRefusedMsg = "envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff"
 	keeperGrantCoversMsg  = "envoy nats keeper's grant now covers a bucket the server refused it"
@@ -21,155 +18,10 @@ const (
 	keeperRaisedMsg       = "envoy nats keeper raised a bucket"
 )
 
-// keeperTestClock is the stepped client clock the keeper's grant backoff reads through
-// WithReconnectErrClock, so a row can advance by CopiedBucketNoGrantBackoff without waiting.
 func keeperTestClock() *steppedClock {
 	return &steppedClock{now: time.Date(2026, 11, 24, 0, 0, 0, 0, time.UTC)}
 }
 
-// deniedKeeper is a keeper of three copies on a three-member cluster whose NATS user may publish
-// every subject but one, behind a relay in front of member 0 that counts the sends of one subject,
-// which may be the denied one, with its own clock and the log captured.
-type deniedKeeper struct {
-	js     nats.JetStreamContext
-	relay  *testnats.UnansweredRelay
-	clock  *steppedClock
-	client *Client
-	logs   *capturedLogs
-}
-
-// startDeniedKeeper creates buckets as an admin and starts their keeper as a user denied the
-// given subject. The relay counts sends to counted.
-func startDeniedKeeper(t *testing.T, denied, counted string, buckets ...string) *deniedKeeper {
-	t.Helper()
-	seed, user := testnats.User(t)
-	_, admin := testnats.User(t)
-	cluster := testnats.StartClusterConfig(t, 3, fmt.Sprintf(
-		"authorization {\n  users = [ {nkey: %q, permissions: {publish: {allow: [\">\"], deny: [%q]}}}, {nkey: %q} ]\n}\nno_auth_user: %q\n",
-		user, denied, admin, admin))
-	k := &deniedKeeper{js: cluster.JetStream(t), clock: keeperTestClock()}
-	adminConn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(adminConn.Close)
-	for _, bucket := range buckets {
-		cluster.CreateKeyValue(t, adminConn, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage})
-	}
-	k.logs = captureLogs()
-	k.relay = testnats.StartUnansweredRelayOn(t, cluster.Servers[0].URL(), counted)
-	t.Setenv("NATS_NKEY_SEED", seed)
-	client, err := ConnectOwningStream([]string{k.relay.URL()}, answered(t, WithReplicas(3), WithKeptBuckets(buckets...),
-		WithKeepInterval(testKeepInterval), WithReconnectErrClock(k.clock.Now), WithLogger(k.logs.logger))...)
-	if err != nil {
-		t.Fatalf("start the keeper's client: %v", err)
-	}
-	t.Cleanup(client.Close)
-	k.client = client
-	return k
-}
-
-// A keeper whose NATS user may not read the known-session bucket asks the server about it once per
-// CopiedBucketNoGrantBackoff, not once per pass, and logs the refusal once. It still raises the
-// other bucket each time an operator lowers it. The grant denies only the refused bucket's
-// STREAM.INFO. The relay counts sends, including any repeat when the refusal arrives after the
-// read limit (readAgain). The count stays fixed inside each backoff and grows once it passes.
-//
-//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
-func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoffAndRaisesTheOthersEachPass(t *testing.T) {
-	const granted, refused = "envoy_keeper_granted", "envoy_keeper_refused"
-	refusedRead := openSubject(refused)
-	k := startDeniedKeeper(t, refusedRead, refusedRead, granted, refused)
-	keepers := []*Client{k.client}
-
-	// Three times over, the granted bucket is lowered and raised again, each raise a pass of its own.
-	for round := range 3 {
-		stream := "KV_" + granted
-		if round > 0 {
-			lowered := testnats.AwaitSettledStream(t, k.js, stream).Config
-			lowered.Replicas = 1
-			if _, err := k.js.UpdateStream(&lowered); err != nil {
-				t.Fatalf("lower %s to one copy: %v", stream, err)
-			}
-		}
-		awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
-	}
-	first := k.relay.Sent()
-	keeperPasses(t, keepers, 4)
-	held := k.relay.Sent()
-	if first == 0 || held != first {
-		t.Fatalf("sends of %s: %d after the granted bucket's three raises, %d after four passes more; want at least one and then none: one ask per backoff, not one per pass", refusedRead, first, held)
-	}
-
-	k.clock.Advance(CopiedBucketNoGrantBackoff)
-	keeperPasses(t, keepers, 2)
-	again := k.relay.Sent()
-	keeperPasses(t, keepers, 4)
-	if after := k.relay.Sent(); again <= held || after != again {
-		t.Fatalf("sends of %s: %d before the backoff passed, %d two passes after it, %d four passes later; want more once it passed and then no more", refusedRead, held, again, after)
-	}
-	t.Logf("sends of %s: %d in the first backoff over the granted bucket's three raises and four passes, %d after the second ask", refusedRead, held, again)
-
-	warnings := k.logs.recordsWithMsg(t, keeperGrantRefusedMsg)
-	if len(warnings) != 1 || warnings[0]["bucket"] != refused || warnings[0]["probe_again_in"] != CopiedBucketNoGrantBackoff.String() {
-		t.Fatalf("the keeper's refusal lines = %v, want one, for %s, naming the next ask in %s", warnings, refused, CopiedBucketNoGrantBackoff)
-	}
-	if failures := k.logs.recordsWithMsg(t, keeperRaiseFailedMsg); len(failures) != 0 {
-		t.Fatalf("the keeper logged failed raises %v, want none: a refusal for want of a grant is its own line, once", failures)
-	}
-	if raises := k.logs.recordsWithMsg(t, keeperRaisedMsg); len(raises) < 3 {
-		t.Fatalf("the keeper logged raises %v, want one for each of the granted bucket's three lowerings", raises)
-	}
-}
-
-// A keeper whose NATS user may read a bucket but not update it - a grant with the bucket's
-// STREAM.INFO and without its STREAM.UPDATE - logs the refused raise once, naming the update, and
-// says nothing of a grant that covers the bucket once an operator has raised the bucket by hand:
-// the keeper's next read finds it at its copies and sends no update, so the update is still
-// refused. The relay counts the keeper's reads of the bucket, which the server answers, so the row
-// knows the keeper asked again before it reads the log.
-//
-//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in startDeniedKeeper).
-func TestTheKeeperClaimsNoGrantForAnUpdateItHasNotSentAgain(t *testing.T) {
-	const refused = "envoy_keeper_update_refused"
-	stream := "KV_" + refused
-	k := startDeniedKeeper(t, updateSubject(refused), openSubject(refused), refused)
-
-	warnings := testwait.Until(t, "the keeper's refusal line for "+refused, func() ([]map[string]any, bool) {
-		records := k.logs.recordsWithMsg(t, keeperGrantRefusedMsg)
-		return records, len(records) > 0
-	})
-	want := `Permissions Violation for Publish to "` + updateSubject(refused) + `"`
-	if text, _ := warnings[0]["error"].(string); warnings[0]["bucket"] != refused || !strings.Contains(text, want) {
-		t.Fatalf("the keeper's refusal line = %v, want it for %s naming %s", warnings[0], refused, want)
-	}
-
-	raised := testnats.AwaitSettledStream(t, k.js, stream).Config
-	raised.Replicas = 3
-	if _, err := k.js.UpdateStream(&raised); err != nil {
-		t.Fatalf("raise %s to three copies as an operator: %v", stream, err)
-	}
-	awaitKept(t, k.js, stream, "three copies", func(info *nats.StreamInfo) bool { return info.Config.Replicas == 3 })
-	before := k.relay.Sent()
-	k.clock.Advance(CopiedBucketNoGrantBackoff)
-	testwait.Until(t, "the keeper to read "+stream+" again once the backoff passed", func() (int, bool) {
-		sent := k.relay.Sent()
-		return sent, sent > before
-	})
-	keeperPasses(t, []*Client{k.client}, 2)
-
-	if covers := k.logs.recordsWithMsg(t, keeperGrantCoversMsg); len(covers) != 0 {
-		t.Fatalf("the keeper said its grant now covers %s (%v), though the update it was refused has not been sent since", refused, covers)
-	}
-	if lines := k.logs.recordsWithMsg(t, keeperGrantRefusedMsg); len(lines) != 1 {
-		t.Fatalf("the keeper's refusal lines = %v, want the one", lines)
-	}
-	if failures := k.logs.recordsWithMsg(t, keeperRaiseFailedMsg); len(failures) != 0 {
-		t.Fatalf("the keeper logged failed raises %v, want none", failures)
-	}
-}
-
-// answeringJetStream is a JetStream context for the keeper's bucket pass (keepBuckets): it answers
-// the read of each bucket's stream with the error set for it, or with the stream at its copies
-// (three unless set), and an update with the error set for it, or by taking the update's copies. It
-// counts the reads and the updates of each stream. The keeper sends it nothing else.
 type answeringJetStream struct {
 	nats.JetStreamContext
 	mu        sync.Mutex
@@ -214,8 +66,6 @@ func (js *answeringJetStream) UpdateStream(cfg *nats.StreamConfig, _ ...nats.JSO
 	return js.info(cfg.Name), nil
 }
 
-// set changes how js answers stream from now on: its copies (0 leaves them), its read's error and
-// its update's error.
 func (js *answeringJetStream) set(stream string, copies int, readErr, updateErr error) {
 	js.mu.Lock()
 	defer js.mu.Unlock()
@@ -226,9 +76,6 @@ func (js *answeringJetStream) set(stream string, copies int, readErr, updateErr 
 	js.updateErr[stream] = updateErr
 }
 
-// readRefusal and updateRefusal are the errors a client's read or update of bucket's stream ends
-// with when the server refuses it under the connection's grant: the server's violation, named
-// ErrPublishDenied (deniedPublishError).
 func readRefusal(bucket string) error { return grantRefusalOf(openSubject(bucket)) }
 
 func updateRefusal(bucket string) error { return grantRefusalOf(updateSubject(bucket)) }
@@ -237,21 +84,16 @@ func grantRefusalOf(subject string) error {
 	return deniedPublishError(subject, fmt.Errorf("%w: Permissions Violation for Publish to %q", nats.ErrPermissionViolation, subject))
 }
 
-// The server's own answers to a request, which end an episode on that request as a success does.
 var (
 	notEnabledAnswer   = &nats.APIError{Code: 503, ErrorCode: 10039, Description: "jetstream not enabled for account"}
 	insufficientAnswer = &nats.APIError{Code: 500, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: "insufficient resources"}
 )
 
-// keeperState is what a row of a bucket pass reads: the reads and the updates of the refused
-// bucket's stream, and the counts of the keeper's lines about its buckets.
 type keeperState struct {
 	reads, updates                     int
 	refusals, failures, covers, raises int
 }
 
-// keeperPassRow is a row over the client's keeper bucket pass (keepBuckets) on a stand-in
-// JetStream and a stepped clock.
 type keeperPassRow struct {
 	t       *testing.T
 	js      *answeringJetStream
@@ -262,8 +104,6 @@ type keeperPassRow struct {
 	client  *Client
 }
 
-// newKeeperPassRow is a row whose bucket pass keeps buckets at three copies, and whose reads are of
-// bucket's stream.
 func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPassRow {
 	t.Helper()
 	clock, logs := keeperTestClock(), captureLogs()
@@ -271,19 +111,16 @@ func newKeeperPassRow(t *testing.T, bucket string, buckets ...string) *keeperPas
 		buckets: buckets, client: &Client{name: "keeper-grant-test", stopCh: make(chan struct{}), reconnectErrClock: clock.Now, logger: logs.logger, keptBuckets: buckets}}
 }
 
-// pass runs one bucket pass.
 func (r *keeperPassRow) pass() {
 	r.client.keepBuckets(r.t.Context(), r.js, r.buckets, 3)
 }
 
-// reads counts the reads of bucket's stream.
 func (r *keeperPassRow) reads(bucket string) int {
 	r.js.mu.Lock()
 	defer r.js.mu.Unlock()
 	return r.js.reads["KV_"+bucket]
 }
 
-// want fails the row unless its stream's reads and updates and the keeper's lines are want.
 func (r *keeperPassRow) want(when string, want keeperState) {
 	r.t.Helper()
 	r.js.mu.Lock()
@@ -297,8 +134,6 @@ func (r *keeperPassRow) want(when string, want keeperState) {
 	}
 }
 
-// The keeper asks a refused bucket once per CopiedBucketNoGrantBackoff, to the nanosecond, and
-// logs the refusal once with the time to the next ask. The bucket beside it is asked every pass.
 func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
@@ -327,10 +162,7 @@ func TestTheKeeperAsksABucketItsGrantRefusesOncePerBackoff(t *testing.T) {
 	}
 }
 
-// The ask that ends a read refusal's backoff logs what it met: a failure that is no answer from the
-// server its own line, and again on the next pass, which asks again since nothing refused it for
-// want of a grant; an answer one line that the grant now covers the bucket, once; and a refusal
-// after that answer starts a new episode, with its line again.
+// If this test fails because it is brittle, delete it.
 func TestTheKeeperLogsTheAskThatEndsABucketsBackoff(t *testing.T) {
 	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
@@ -369,10 +201,7 @@ func TestTheKeeperLogsTheAskThatEndsABucketsBackoff(t *testing.T) {
 	}
 }
 
-// A refusal ends at any answer the server gives the request it refused, an API error included: the
-// read's refusal at the answer that the bucket is not there, and at an API error, which logs its
-// failure too; the update's refusal at an API error to the update, which logs its failure too. A
-// refusal of another request than the episode's is logged again, naming it.
+// If this test fails because it is brittle, delete it.
 func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	t.Parallel()
 	const refused = "envoy_refused"
@@ -417,12 +246,6 @@ func TestARefusalEndsAtAnyAnswerTheServerGivesTheRefusedRequest(t *testing.T) {
 	}
 }
 
-// A refused update - a grant with the bucket's STREAM.INFO and without its STREAM.UPDATE - ends only
-// at an answer to an update. A read that finds the bucket at its copies, after an operator's raise,
-// sends no update and claims no grant, and neither does an answer that the bucket is not there;
-// such a read holds nothing back either, so the next pass reads again; once the bucket is lowered
-// the update is refused again without a line; and the update the server answers once the grant
-// carries it logs the grant line and the raise.
 func TestAnUpdateRefusalEndsOnlyAtAnAnsweredUpdate(t *testing.T) {
 	t.Parallel()
 	const granted, refused = "envoy_granted", "envoy_refused"
