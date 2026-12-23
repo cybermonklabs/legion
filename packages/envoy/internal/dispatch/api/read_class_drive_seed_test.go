@@ -580,10 +580,8 @@ func (w *driveWorld) seed(t *testing.T) {
 	// P's command-bar run, stopped, which the run's read and its frame stream read.
 	w.values["goingRun"] = w.stoppedGoingRun(t)
 
-	// The results: a verification document with a before_merge, an after_merge and a
-	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
-	// request whose head is the before_merge result's commit, merged into integration/x, which
-	// no row holds; and it answers which branches carry the other results' commits.
+	// The result routes must exercise both pull request discovery and a branch comparison.
+	// GitHub supplies the default-branch merge when the reader discovers the before_merge head.
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
 		afterMergeAndDefaultChecks
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
@@ -601,11 +599,11 @@ func (w *driveWorld) seed(t *testing.T) {
 		return fmt.Sprintf(`[{"number":50,"title":%q,"body":"","html_url":"https://github.com/%s/pull/50",
 			"state":"closed","merged_at":"2026-11-05T07:15:08Z","merge_commit_sha":%q,
 			"updated_at":"2026-11-05T07:15:08Z",
-			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"integration/x"}}]`,
+			"head":{"ref":"legion/x","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
 			issue.Key+" the work", repo, baseMergeCommit, headCommit, repo)
 	})
 	w.github.answersCompare(func(base, head string) string {
-		if (base == "integration/x" && head == integrationCommit) || (base == "main" && head == mergeCommit) {
+		if base == "main" && (head == integrationCommit || head == mergeCommit) {
 			return "behind"
 		}
 		return "diverged"
