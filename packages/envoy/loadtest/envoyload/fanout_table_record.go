@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -515,9 +516,10 @@ func (l fanoutMadeLedger) EligibleRecipients(msg StoredMessage) EligibleResult {
 // marginLadder over made reads of each rung's window, in which the publication log offers each
 // partition its copies (fanoutMadeMarginRungs) and the mailboxes store them, each spread evenly
 // over the window; each later rung's added sources are those that bring partition 0's offered
-// copies up from rung 0's. Each rung's window measures, on replicas and every NATS server, rise
-// with the rung; the drain after the last rung finishes 40 seconds after it, and the ladder's
-// correctness then holds no failed delivery.
+// copies up from rung 0's. It has no connection to any stream, so the ladder's own read of each
+// stream as a window ends fails, and no rung keeps it. Each rung's window measures, on replicas and
+// every NATS server, rise with the rung; the drain after the last rung finishes 40 seconds after
+// it, and the ladder's correctness then holds no failed delivery.
 func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*MarginRecord, error) {
 	spec, err := marginParams(fanoutMadeMarginParams)
 	if err != nil {
@@ -537,6 +539,7 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 		log:        func(context.Context, time.Time, time.Time) ([]StoredMessage, error) { return messages, nil },
 		eligible:   ledger,
 		copies:     func(context.Context, time.Time) ([]storedCopy, error) { return copies, nil },
+		conn:       func(string) *nats.Conn { return nil },
 		partitions: fanoutMadePartitions, router: arm == NativeLayoutRouter,
 		rung: spec.Rung, window: spec.Window, ceiling: spec.Ceiling, drainBound: spec.DrainBound,
 	})
@@ -569,6 +572,7 @@ func fanoutMadeMargin(arm string, rampEnd time.Time, replicas []string) (*Margin
 	samples := int(spec.Window / (10 * time.Second))
 	for k := range l.record.Rungs {
 		r, made, rise := &l.record.Rungs[k], fanoutMadeMarginRungs[k], float64(k)
+		r.FanoutStreams = nil
 		r.AddedSources = int(made.offered-fanoutMadeMarginRungs[0].offered) / fanoutMadeMarginContexts
 		deliveries := int(made.offered + fanoutMadeMarginOtherOffered)
 		r.CopyLag = &LatencySummary{Count: deliveries, P50MS: new(60 + 20*rise), P99MS: new(450 + 150*rise), MaxMS: new(1700 + 500*rise)}
