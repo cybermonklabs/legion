@@ -111,6 +111,9 @@ admission_cap: 1
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 EOF
+  if [ -n "${1:-}" ]; then
+    printf 'dispatch:\n  runtime_token_file: %s\n' "$(jq -cn --arg path "$1" '$path')"
+  fi
 }
 
 # scratch_pane_env [NAME=VALUE...] prints the runtime.tmux.pane_env block that holds every plain
