@@ -524,7 +524,6 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
-      // A build from before the Access tab renders its not-found page at this address.
       route: "/projects/:key/access",
       shows: (page) => [
         page

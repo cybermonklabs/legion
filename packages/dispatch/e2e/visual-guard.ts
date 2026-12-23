@@ -34,7 +34,6 @@ const getRoutes: readonly (readonly string[])[] = Object.entries(
   .filter(([, item]) => plainObject(item)?.get !== undefined)
   .map(([route]) => route.split("/"));
 
-// The shared shot inventory and its Go test exercise this exact v2 read.
 const meRoute = "/api/v2/me";
 
 if (getRoutes.length === 0) {

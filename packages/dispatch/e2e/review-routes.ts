@@ -323,8 +323,6 @@ export const reviewRoutes: readonly ReviewRoute[] = [
   },
   {
     kind: "reviewed",
-    // Per-role browser evidence captures the different control sets. The shared accessibility
-    // scan checks the markup shown to its seeded reader.
     layers: ["scan"],
     name: "project-access",
     path: (seed) => `/projects/${seed.project}/access`,

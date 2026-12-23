@@ -2283,7 +2283,6 @@ test("leaving Settings during the replacement's project read starts neither writ
     expect(page.asked).toHaveLength(1);
     expect(fetchQuery).toHaveBeenCalledTimes(1);
     expect(page.revokeAgentToken).not.toHaveBeenCalled();
-    // Unmount without clearing the shared query client; the recovery's own read must succeed.
     cleanup();
     await act(async () => {
       release.resolve();

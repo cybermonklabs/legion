@@ -24,7 +24,6 @@ const shellHandlers: RequestHandler[] = [
       scopes: ["person", "approve", "p0", "issue-create"],
     } satisfies WhoamiUser)
   ),
-  // Settings and the project access panel use this caller's membership and scopes.
   http.get("/api/v2/me", () =>
     Response.json({
       kind: "user",

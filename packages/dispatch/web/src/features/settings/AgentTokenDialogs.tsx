@@ -176,7 +176,6 @@ export function NewTokenDialog({
   const expiry = expiryOf(choice, date, now);
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    // A held Create token is only `aria-disabled`, so its press still submits.
     if (name.trim() === "" || createHeld) return;
     const expiresAt = expiryOf(choice, date, Date.now());
     if (expiresAt === undefined) {
