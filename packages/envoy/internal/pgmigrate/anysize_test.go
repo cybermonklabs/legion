@@ -221,7 +221,7 @@ func TestAnySizeRefusalRefusesEachForm(t *testing.T) {
 }
 
 // Over Dispatch's embedded set, AnySizeRefusal meets a rule only in the landed texts the spec
-// lists, which the guard and CheckAdded admit by their checksum.
+// lists, which the guard and Dispatch's added_migrations_test admit by their checksum.
 func TestAnySizeRefusalMeetsOnlyTheListedLandedTexts(t *testing.T) {
 	t.Parallel()
 	listed := []string{"0043", "0044", "20261220063613", "20261221081300", "20261221081302"}
@@ -503,9 +503,9 @@ func TestReadPiecesReadsEachPieceAsReadPlacedReadsItAlone(t *testing.T) {
 	}
 }
 
-// The reader fills CreateTable.PartitionOf and Inherits, and DML.Writes and Reads, of insert …
-// select, update, create table … as and select … into, as libpg_query's tree reads them.
-func TestReadStatementsReadsWritesReadsAndParents(t *testing.T) {
+// The reader fills CreateTable.PartitionOf and Inherits, and DML.Writes, of insert … select,
+// update, create table … as and select … into, as libpg_query's tree reads them.
+func TestReadStatementsReadsWritesAndParents(t *testing.T) {
 	t.Parallel()
 	name := func(n string) RelationName { return RelationName{Name: n} }
 	for _, row := range []struct {
@@ -515,17 +515,17 @@ func TestReadStatementsReadsWritesReadsAndParents(t *testing.T) {
 		{"create table c partition of p for values in (1)", []Statement{CreateTable{Table: name("c"), PartitionOf: name("p")}}},
 		{"create table c partition of p default partition by list (x)", []Statement{CreateTable{Table: name("c"), PartitionOf: name("p"), Partitioned: true}}},
 		{"create table c (x int) inherits (p, public.q)", []Statement{CreateTable{Table: name("c"), Inherits: []RelationName{name("p"), name("q")}}}},
-		{"create table t2 as select * from big join small using (id)", []Statement{CreateTable{Table: name("t2"), Reads: []RelationName{name("big"), name("small")}}}},
+		{"create table t2 as select * from big join small using (id)", []Statement{CreateTable{Table: name("t2")}}},
 		{"create table t2 as select * from big with no data", []Statement{CreateTable{Table: name("t2")}}},
-		{"select * into t2 from big", []Statement{CreateTable{Table: name("t2"), Reads: []RelationName{name("big")}}}},
+		{"select * into t2 from big", []Statement{CreateTable{Table: name("t2")}}},
 		{"insert into t values (1)", []Statement{DML{Writes: []RelationName{name("t")}}}},
-		{"insert into t select * from a, (select * from b) x where exists (select from c)", []Statement{DML{Writes: []RelationName{name("t")}, Reads: []RelationName{name("a"), name("b"), name("c")}}}},
+		{"insert into t select * from a, (select * from b) x where exists (select from c)", []Statement{DML{Writes: []RelationName{name("t")}}}},
 		{"insert into t (a) with recursive w(n) as (select 1 union all select n + 1 from w) select n from w, big", []Statement{
-			DML{Writes: []RelationName{name("t")}, Reads: []RelationName{name("big")}}}},
+			DML{Writes: []RelationName{name("t")}}}},
 		{"with d as (delete from big returning *) insert into t select * from d", []Statement{
-			DML{Writes: []RelationName{name("big"), name("t")}, Reads: []RelationName{name("big")}}}},
-		{"update t set c = u.c from u where u.id = t.id", []Statement{DML{Writes: []RelationName{name("t")}, Reads: []RelationName{name("t"), name("u")}}}},
-		{"delete from t using u where u.id = t.id", []Statement{DML{Writes: []RelationName{name("t")}, Reads: []RelationName{name("u")}}}},
+			DML{Writes: []RelationName{name("big"), name("t")}}}},
+		{"update t set c = u.c from u where u.id = t.id", []Statement{DML{Writes: []RelationName{name("t")}}}},
+		{"delete from t using u where u.id = t.id", []Statement{DML{Writes: []RelationName{name("t")}}}},
 		{"insert into t select * from generate_series(1, 10) g", []Statement{DML{Writes: []RelationName{name("t")}}}},
 		{"select * from big", []Statement{DML{}}},
 	} {

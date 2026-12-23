@@ -24,7 +24,7 @@ func (n RelationName) Known() bool { return n.Placeholder == "" && n.Name != "" 
 // included.
 func (n RelationName) Same(o RelationName) bool { return n.Known() && o.Known() && n == o }
 
-// Statement is one statement the guard or the edit check reads: every statement reads as a kind; a
+// Statement is one statement the guard or a test reads: every statement reads as a kind; a
 // head the reader does not know reads as Unclassified, which the guard refuses at any size and the
 // set's classification test refuses.
 type Statement interface{ isStatement() }
@@ -33,14 +33,9 @@ type Statement interface{ isStatement() }
 // VALUES or TABLE (a WITH of them included), a body's PERFORM, SELECT … INTO, FOR … IN, RETURN
 // QUERY or OPEN … FOR static query, and a CALL (its procedure among CalledNames): it builds no
 // index. Writes is each relation it inserts into, updates, deletes from or merges into, a
-// data-modifying WITH's included. Reads, where it writes, is each relation its query reads, by
-// which CheckAdded tells a table the change fills from a table of its base: every relation the
-// statement names but its own insert's or delete's target, an update's and a merge's target among
-// them, a WITH's name never but its query's relations always. Each is listed once, in the order
-// written.
+// data-modifying WITH's included, each listed once, in the order written.
 type DML struct {
 	Writes []RelationName
-	Reads  []RelationName
 	// partial is why the reader may have missed a relation the statement reads (ReadInPart).
 	partial string
 	// refusal is a rule of AnySizeRefusal the statement's text meets: an execute template's on
@@ -90,7 +85,7 @@ type RenameColumn struct {
 type RenameType struct{ From, To RelationName }
 
 // DropConstraint is ALTER TABLE … DROP CONSTRAINT [IF EXISTS] n: admitted at any size (it builds
-// nothing); read for Touches, so an attach after it is refused.
+// nothing); read for Touches, so an attach after it is judged right before it runs.
 type DropConstraint struct {
 	Table RelationName
 	Name  string
@@ -108,22 +103,20 @@ type AlterTypeAttribute struct{ Type RelationName }
 
 // AlterIndexOther is an ALTER INDEX holding any subcommand but SET (…) or RESET (…) (its
 // subcommands split as an ALTER TABLE's are, so `set (…), set tablespace …` is one
-// AlterIndexOther); the guard resolves its table from pg_index or an earlier build of the run,
-// else cannot.
+// AlterIndexOther); the guard has PostgreSQL resolve its table from pg_index right before the
+// statement.
 type AlterIndexOther struct{ Index RelationName }
 
 // Unclassified is a statement whose head the reader does not know.
 type Unclassified struct{ Head string }
 
 // CreateTable is CREATE [UNLOGGED | TEMPORARY] TABLE, CREATE TABLE … AS and a top-level SELECT …
-// INTO, whose Reads are the relations its query reads, as DML.Reads says; a WITH NO DATA writes
-// no row and reads nothing.
+// INTO.
 type CreateTable struct {
 	Table       RelationName
-	Partitioned bool // PARTITION BY
-	IfNotExists bool // IF NOT EXISTS: where the name already names a table, the guard's and CheckAdded's maps leave that table as it is (not created in the run)
-	Temporary   bool // TEMP or TEMPORARY, or a name written in pg_temp: the session's table, beside any other of its name
-	Reads       []RelationName
+	Partitioned bool           // PARTITION BY
+	IfNotExists bool           // IF NOT EXISTS: where the name already names a relation, the statement changes nothing
+	Temporary   bool           // TEMP or TEMPORARY, or a name written in pg_temp: the session's table, beside any other of its name
 	PartitionOf RelationName   // the parent a PARTITION OF names, which the new table becomes a partition of
 	Inherits    []RelationName // the parents an INHERITS names, which the new table becomes a child of
 	// partial is why the reader read the statement only in part (ReadInPart).
@@ -132,10 +125,8 @@ type CreateTable struct {
 
 // RenameRelation is ALTER TABLE | INDEX | VIEW | MATERIALIZED VIEW | FOREIGN TABLE | SEQUENCE …
 // RENAME TO (To: the relation's own schema, the new name), and the same … SET SCHEMA (To: the new
-// schema, the same name). It builds nothing; whatever the spelling, the guard and the edit check
-// read what Relation names (pg_class.relkind, or their own map of the run's names): a table's
-// rename moves the table, its size and its created mark to To; any other relation's moves no
-// table.
+// schema, the same name). It builds nothing; whatever the spelling, PostgreSQL resolves what
+// Relation names, a table or another relation, wherever a later statement is judged.
 type RenameRelation struct{ Relation, To RelationName }
 
 // IndexBuildStatement is CREATE [UNIQUE] INDEX.
@@ -537,18 +528,12 @@ func NoBuildAlterSubcommands() []string { return slices.Clone(noBuildSubcommands
 
 // Touches gives what a statement changes, typed so a rename of a table and a change to one of its
 // parts never read alike: a CreateTable and a drop table give TouchRelation (a CreateTable with
-// IfNotExists gives none: a table it really creates is new and small, so no conditional entry
-// judges it, and over an existing table it changes nothing); a RenameRelation, whatever its
-// spelling, gives TouchRelation of both names, which the guard re-types by what Relation names
-// (its map of the run's names, else pg_class.relkind), as it moves tables: a table's stays
-// TouchRelation of both names; an index's becomes TouchIndexes of that index's table
-// (pg_index.indrelid, or the run's build of that name) under both names, so the new name is placed
-// too; a view's, a materialized view's, a foreign table's or a sequence's gives none; one it cannot
-// resolve also gives a TouchIndexes it cannot place. A RenameColumn gives TouchColumn of both
-// names, a DropConstraint and a constraint subcommand TouchConstraint, a RenameType, AlterDomain,
-// AlterTypeAttribute or drop type TouchType, whatever the spelling (a CreateType gives none: a type
-// the run creates is new, and the rules that read the run's CreateTypes judge an added column or a
-// type change of it); an AddColumn and a column subcommand (drop column, set default, …)
+// IfNotExists gives none: a table it really creates is new, and over an existing relation it
+// changes nothing); a RenameRelation, whatever its spelling, gives TouchRelation of both names,
+// since its text does not say which kind of relation it renames. A RenameColumn gives TouchColumn
+// of both names, a DropConstraint and a constraint subcommand TouchConstraint, a RenameType,
+// AlterDomain, AlterTypeAttribute or drop type TouchType, whatever the spelling (a CreateType gives
+// none: a type the run creates is new); an AddColumn and a column subcommand (drop column, set default, …)
 // TouchColumn of that column alone; an AttachPartition TouchPartitions of the parent; an
 // IndexBuildStatement and an AlterColumnType TouchIndexes of the table (a type change also
 // TouchColumn), and so do the kinds refused on a large table that rebuild its indexes
@@ -558,8 +543,8 @@ func NoBuildAlterSubcommands() []string { return slices.Clone(noBuildSubcommands
 // procedure or routine, or RenameFunction TouchFunction; a placeholder name sets Any. DML,
 // Truncate, triggers, policies, COMMENT, GRANT, REVOKE, LOCK, ANALYZE, the other NoTable
 // statements (a role and default privileges among them), RenameSchema, Unclassified and DynamicSQL
-// give none. The guard's conditional entries refuse where an earlier statement of the run touched
-// what they read.
+// give none. The guard reads them for the names an earlier statement of the run wrote, and judges
+// a later statement that reads such a name right before it runs.
 func Touches(st Statement) []Touch {
 	var touches []Touch
 	on := func(kind TouchKind, relation RelationName, object string) {
@@ -687,7 +672,7 @@ func ReadStatements(sql string) ([]Statement, error) {
 // "." (pg_get_keywords() catcode R on 18.7: `when (`, `or (`, `and (`, `in (`, `any (`, which a
 // stored body's deparse writes and its source may not). It may name more than PostgreSQL calls (a
 // column list's table, a type's modifier, a default a signature declares), never fewer; the guard
-// and the edit check follow only the names an earlier migration defines with CREATE FUNCTION or
+// and the store's tests follow only the names an earlier migration defines with CREATE FUNCTION or
 // CREATE PROCEDURE. The SQL of an EXECUTE that the reader reads (a string literal, or format's
 // literal template) is read for its calls too. A placeholder the reader reads as a relation (after
 // on, only, exists, into, table, references or update, alone or qualified as %I.%I) is no call;
@@ -747,8 +732,8 @@ func readFunctionBody(f CreateFunction) (statementReader, error) {
 // of that name qualified by any schema, since search_path decides either; a qualified call matches
 // a qualified definition only of its schema; it gives every overload it holds (the last definition
 // of each Args), and none for a name no earlier migration defines, which is not read. A call whose
-// name is a placeholder is returned as an error, which every caller (the guard, CheckAdded and
-// store's later-migrations rule) refuses.
+// name is a placeholder is returned as an error, which every caller (the guard and store's
+// later-migrations rule) refuses.
 func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	return new(FunctionBodies).FollowCalls(calls, define)
 }
@@ -836,7 +821,7 @@ func qualifiedName(n RelationName) string {
 	return n.Name
 }
 
-// DefinedBelow is the define of the text callers (CheckAdded and store's later-migrations rule):
+// DefinedBelow is the define of the text callers (store's later-migrations rule):
 // for a called name, the last CreateFunction of each Args that a migration of set below version
 // defines, matched by name as FollowCalls says. The guard's define reads the catalog and the run's
 // pending text instead. A migration whose text the reader refuses defines nothing here: Postgres
@@ -1845,13 +1830,10 @@ func (s *stmt) dml() {
 	q := s.readQuery(0, len(s.toks))
 	if q.into.ok {
 		table := q.into.name
-		s.emit(CreateTable{Table: table, Temporary: q.intoTemporary || table.Schema == "pg_temp", Reads: q.relations(), partial: q.partial}, s.all(), q.into.span())
+		s.emit(CreateTable{Table: table, Temporary: q.intoTemporary || table.Schema == "pg_temp", partial: q.partial}, s.all(), q.into.span())
 		return
 	}
 	st := DML{Writes: q.writes, partial: q.partial}
-	if len(st.Writes) > 0 {
-		st.Reads = q.relations()
-	}
 	if q.conflictPlaceholder {
 		st.refusal = conflictRefusal
 	}
@@ -1859,25 +1841,13 @@ func (s *stmt) dml() {
 }
 
 // queryRead is what readQuery reads of a statement's query or row write: each relation it writes,
-// each it reads (DML.Reads), a top-level select's into, and why it read the query only in part.
+// a top-level select's into, and why it read the query only in part.
 type queryRead struct {
 	writes              []RelationName
-	reads               []RelationName
 	into                nameRef
 	intoTemporary       bool
 	conflictPlaceholder bool // a template's insert whose on conflict table, target or constraint a placeholder stands for
 	partial             string
-}
-
-// relations is q's reads, each once, in the order read.
-func (q *queryRead) relations() []RelationName {
-	var once []RelationName
-	for _, n := range q.reads {
-		if !slices.Contains(once, n) {
-			once = append(once, n)
-		}
-	}
-	return once
 }
 
 func (q *queryRead) inPart(why string) {
@@ -1886,18 +1856,10 @@ func (q *queryRead) inPart(why string) {
 	}
 }
 
-// withNames is the names of the with lists a query sees, innermost last.
-type withNames []map[string]bool
-
-// holds says whether n, a relation a from list names, is a with's name the query sees.
-func (w withNames) holds(n RelationName) bool {
-	return n.Schema == "" && n.Placeholder == "" && slices.ContainsFunc(w, func(names map[string]bool) bool { return names[n.Name] })
-}
-
-// readQuery reads the query or row write from a up to b (DML.Writes and Reads).
+// readQuery reads the query or row write from a up to b (DML.Writes).
 func (s *stmt) readQuery(a, b int) *queryRead {
 	q := &queryRead{}
-	s.query(q, a, b, nil, true)
+	s.query(q, a, b, true)
 	return q
 }
 
@@ -1913,17 +1875,14 @@ func (s *stmt) startsQuery(i int) bool {
 	return false
 }
 
-// query reads the query or row write from a up to b, whose with names are scope. top says it is
-// the statement's own, whose insert's or delete's target is no relation it reads; an update's or
-// a merge's target is, whose rows it writes again, and so is a data-modifying with's, since its
-// returning rows are that table's.
-func (s *stmt) query(q *queryRead, a, b int, scope withNames, top bool) {
+// query reads the query or row write from a up to b. top says it is the statement's own.
+func (s *stmt) query(q *queryRead, a, b int, top bool) {
 	i := a
 	if s.is(i, "with") {
-		i, scope = s.withList(q, i+1, b, scope)
+		i = s.withList(q, i+1, b)
 	}
 	head, target := i, RelationName{}
-	write := func(at int, reads bool) int {
+	write := func(at int) int {
 		if s.is(at, "only") {
 			at++
 		}
@@ -1934,56 +1893,42 @@ func (s *stmt) query(q *queryRead, a, b int, scope withNames, top bool) {
 		}
 		target = n.name
 		q.writes = append(q.writes, target)
-		if reads || !top {
-			q.reads = append(q.reads, target)
-		}
 		if at = n.to; s.punct(at, "*") {
 			at++
 		}
 		return at
 	}
 	switch {
-	case s.is(head, "insert", "into"), s.is(head, "delete", "from"):
-		i = write(head+2, false)
-	case s.is(head, "merge", "into"):
-		i = write(head+2, true)
+	case s.is(head, "insert", "into"), s.is(head, "delete", "from"), s.is(head, "merge", "into"):
+		i = write(head + 2)
 	case s.is(head, "update"):
-		i = write(head+1, true)
+		i = write(head + 1)
 	case s.is(head, "table"):
-		i = s.fromItem(q, head+1, b, scope)
+		i = s.fromItem(q, head+1, b)
 	case s.is(head, "select"), s.is(head, "values"), s.is(head, "call"), s.punct(head, "("):
 	default:
 		q.inPart("a query whose head the reader does not read")
 	}
-	s.clauses(q, i, b, scope, s.word(head), target, top)
+	s.clauses(q, i, b, s.word(head), target, top)
 }
 
-// withList reads a with list from i, after its with, and gives where it ends and the with names
-// the query after it sees. A body sees the names before it, a recursive list's every name.
-func (s *stmt) withList(q *queryRead, i, b int, scope withNames) (int, withNames) {
-	recursive := s.is(i, "recursive")
-	if recursive {
+// withList reads a with list from i, after its with, and gives where it ends.
+func (s *stmt) withList(q *queryRead, i, b int) int {
+	if s.is(i, "recursive") {
 		i++
 	}
-	names := map[string]bool{}
-	scope = append(slices.Clone(scope), names)
-	type body struct {
-		name     string
-		from, to int
-	}
-	var bodies []body
 	for {
 		n := s.name(i)
 		if !n.ok || len(n.parts) != 1 {
 			q.inPart("a with list the reader does not read")
-			return b, scope
+			return b
 		}
 		if i = n.to; s.punct(i, "(") {
 			i = s.closing(i) + 1
 		}
 		if !s.is(i, "as") {
 			q.inPart("a with list the reader does not read")
-			return b, scope
+			return b
 		}
 		i++
 		if s.is(i, "not", "materialized") {
@@ -1993,29 +1938,19 @@ func (s *stmt) withList(q *queryRead, i, b int, scope withNames) (int, withNames
 		}
 		if !s.punct(i, "(") {
 			q.inPart("a with list the reader does not read")
-			return b, scope
+			return b
 		}
 		end := s.closing(i)
-		if recursive {
-			names[n.name.Name] = true
-			bodies = append(bodies, body{n.name.Name, i + 1, end})
-		} else {
-			s.query(q, i+1, end, scope, false)
-			names[n.name.Name] = true
-		}
+		s.query(q, i+1, end, false)
 		i = end + 1
 		if s.is(i, "search") || s.is(i, "cycle") {
 			q.inPart("a with query's search or cycle clause, which the reader does not read")
 		}
 		if !s.punct(i, ",") {
-			break
+			return i
 		}
 		i++
 	}
-	for _, body := range bodies {
-		s.query(q, body.from, body.to, scope, false)
-	}
-	return i, scope
 }
 
 // fromListEnds are the words that end a from list.
@@ -2034,19 +1969,19 @@ var aliasStops = map[string]bool{"on": true, "using": true, "tablesample": true,
 // clauses reads the rest of a query from i up to b, whose head is head: each parenthesised query
 // in it, each from list, a delete's or a merge's using list, the with list of an insert's query,
 // a top-level select's into, and a template insert's on conflict, of target.
-func (s *stmt) clauses(q *queryRead, i, b int, scope withNames, head string, target RelationName, top bool) {
+func (s *stmt) clauses(q *queryRead, i, b int, head string, target RelationName, top bool) {
 	for i < b {
 		switch {
 		case s.punct(i, "("):
 			end := s.closing(i)
-			s.parenthesised(q, i, end, scope)
+			s.parenthesised(q, i, end)
 			i = end + 1
 		case s.is(i, "with") && head == "insert":
-			i, scope = s.withList(q, i+1, b, scope)
+			i = s.withList(q, i+1, b)
 		case s.is(i, "from") && !s.is(i-2, "is", "distinct") && !s.is(i-3, "is", "not", "distinct"):
-			i = s.fromList(q, i+1, b, scope)
+			i = s.fromList(q, i+1, b)
 		case s.is(i, "using") && (head == "delete" || head == "merge"):
-			i = s.fromList(q, i+1, b, scope)
+			i = s.fromList(q, i+1, b)
 		case s.is(i, "into") && head == "select" && top && !s.pl && !q.into.ok:
 			i = s.selectInto(q, i+1)
 		case s.is(i, "on", "conflict") && head == "insert":
@@ -2066,20 +2001,20 @@ func (s *stmt) clauses(q *queryRead, i, b int, scope withNames, head string, tar
 
 // parenthesised reads the parentheses from open to end: a query, or an expression whose
 // parenthesised queries it reads.
-func (s *stmt) parenthesised(q *queryRead, open, end int, scope withNames) {
+func (s *stmt) parenthesised(q *queryRead, open, end int) {
 	if s.startsQuery(open + 1) {
-		s.query(q, open+1, end, scope, false)
+		s.query(q, open+1, end, false)
 		return
 	}
-	s.expression(q, open+1, end, scope)
+	s.expression(q, open+1, end)
 }
 
 // expression reads each parenthesised query of the expression from a up to b.
-func (s *stmt) expression(q *queryRead, a, b int, scope withNames) {
+func (s *stmt) expression(q *queryRead, a, b int) {
 	for i := a; i < b; i++ {
 		if s.punct(i, "(") {
 			end := s.closing(i)
-			s.parenthesised(q, i, end, scope)
+			s.parenthesised(q, i, end)
 			i = end
 		}
 	}
@@ -2103,11 +2038,11 @@ func (s *stmt) selectInto(q *queryRead, i int) int {
 
 // fromList reads the from list from i, and gives where it ends: at a word of fromListEnds, an on
 // conflict, or b.
-func (s *stmt) fromList(q *queryRead, i, b int, scope withNames) int {
+func (s *stmt) fromList(q *queryRead, i, b int) int {
 	expect := true
 	for i < b {
 		if expect {
-			i, expect = s.fromItem(q, i, b, scope), false
+			i, expect = s.fromItem(q, i, b), false
 			continue
 		}
 		switch {
@@ -2123,7 +2058,7 @@ func (s *stmt) fromList(q *queryRead, i, b int, scope withNames) int {
 			}
 			i, expect = i+1, true
 		case s.is(i, "on") && !s.is(i+1, "conflict"):
-			i = s.condition(q, i+1, b, scope)
+			i = s.condition(q, i+1, b)
 		case s.is(i, "using") && s.punct(i+1, "("):
 			if i = s.closing(i+1) + 1; s.is(i, "as") {
 				i += 2
@@ -2140,13 +2075,13 @@ func (s *stmt) fromList(q *queryRead, i, b int, scope withNames) int {
 
 // condition reads a join's condition from i, and gives where it ends: at a comma, a join's word or
 // a from list's end outside parentheses and case … end.
-func (s *stmt) condition(q *queryRead, i, b int, scope withNames) int {
+func (s *stmt) condition(q *queryRead, i, b int) int {
 	cases := 0
 	for ; i < b; i++ {
 		switch word := s.word(i); {
 		case s.punct(i, "("):
 			end := s.closing(i)
-			s.parenthesised(q, i, end, scope)
+			s.parenthesised(q, i, end)
 			i = end
 		case word == "case":
 			cases++
@@ -2162,7 +2097,7 @@ func (s *stmt) condition(q *queryRead, i, b int, scope withNames) int {
 
 // fromItem reads the from item at i, its alias, ordinality and sample included, and gives where it
 // ends.
-func (s *stmt) fromItem(q *queryRead, i, b int, scope withNames) int {
+func (s *stmt) fromItem(q *queryRead, i, b int) int {
 	if s.is(i, "lateral") {
 		i++
 	}
@@ -2170,8 +2105,8 @@ func (s *stmt) fromItem(q *queryRead, i, b int, scope withNames) int {
 	case s.punct(i, "("):
 		end := s.closing(i)
 		if s.startsQuery(i + 1) {
-			s.query(q, i+1, end, scope, false)
-		} else if s.fromList(q, i+1, end, scope) != end {
+			s.query(q, i+1, end, false)
+		} else if s.fromList(q, i+1, end) != end {
 			q.inPart("a parenthesised from item the reader does not read")
 		}
 		i = end + 1
@@ -2179,7 +2114,7 @@ func (s *stmt) fromItem(q *queryRead, i, b int, scope withNames) int {
 		end := s.closing(i + 2)
 		for _, item := range s.items(i+3, end) {
 			if n := s.name(item.from); n.ok && s.punct(n.to, "(") {
-				s.expression(q, n.to+1, s.closing(n.to), scope)
+				s.expression(q, n.to+1, s.closing(n.to))
 			} else {
 				q.inPart("a rows from item the reader does not read")
 			}
@@ -2196,12 +2131,9 @@ func (s *stmt) fromItem(q *queryRead, i, b int, scope withNames) int {
 		}
 		if s.punct(n.to, "(") {
 			end := s.closing(n.to)
-			s.expression(q, n.to+1, end, scope)
+			s.expression(q, n.to+1, end)
 			i = end + 1
 			break
-		}
-		if !scope.holds(n.name) {
-			q.reads = append(q.reads, n.name)
 		}
 		if i = n.to; s.punct(i, "*") {
 			i++
@@ -2341,13 +2273,11 @@ func (s *stmt) rangeFunctions(i int) bool {
 }
 
 // tableQuery reads the query of a create table … as from i up to its optional with [no] data,
-// which ends the statement: the relations it reads, none where with no data writes no row, and why
-// it read the query only in part.
-func (s *stmt) tableQuery(i int) ([]RelationName, string) {
+// which ends the statement, and gives why it read the query only in part.
+func (s *stmt) tableQuery(i int) string {
 	end := len(s.toks)
-	noData := s.is(end-3, "with", "no", "data")
 	switch {
-	case noData:
+	case s.is(end-3, "with", "no", "data"):
 		end -= 3
 	case s.is(end-2, "with", "data"):
 		end -= 2
@@ -2356,10 +2286,7 @@ func (s *stmt) tableQuery(i int) ([]RelationName, string) {
 	if !s.startsQuery(i) {
 		q.inPart("a create table … as of a query the reader does not read")
 	}
-	if noData {
-		return nil, q.partial
-	}
-	return q.relations(), q.partial
+	return q.partial
 }
 
 // onTable reads a statement that names its table after its first on, from i: a trigger's or a
@@ -2392,7 +2319,7 @@ func (s *stmt) createTable(i int, temporary bool) {
 	}
 	st := CreateTable{Table: table.name, IfNotExists: ifNotExists, Temporary: temporary || table.name.Schema == "pg_temp"}
 	if as := s.find(table.to, "as"); as >= 0 {
-		st.Reads, st.partial = s.tableQuery(as + 1)
+		st.partial = s.tableQuery(as + 1)
 		s.emit(st, s.all(), table.span())
 		return
 	}

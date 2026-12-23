@@ -299,8 +299,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	switch n := node.GetNode().(type) {
 	case *pg_query.Node_SelectStmt:
 		if into := n.SelectStmt.GetIntoClause(); into != nil {
-			t := w.readTree(node)
-			w.emit(CreateTable{Table: w.rangeVar(into.Rel), Temporary: temporary(into.Rel), Reads: t.relations()}, whole, rangeVarParts(into.Rel)...)
+			w.emit(CreateTable{Table: w.rangeVar(into.Rel), Temporary: temporary(into.Rel)}, whole, rangeVarParts(into.Rel)...)
 			break
 		}
 		w.emit(w.dml(node), whole)
@@ -323,11 +322,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 			w.emit(Unclassified{}, whole)
 			break
 		}
-		st := CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}
-		if !s.Into.SkipData {
-			st.Reads = w.readTree(s.Query).relations()
-		}
-		w.emit(st, whole, rangeVarParts(s.Into.Rel)...)
+		w.emit(CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}, whole, rangeVarParts(s.Into.Rel)...)
 	case *pg_query.Node_ViewStmt:
 		w.emit(NoTable{}, whole)
 	case *pg_query.Node_IndexStmt:
@@ -503,21 +498,18 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 	return nil
 }
 
-// dml is the DML node is, with what it writes and, where it writes, what it reads (readTree).
+// dml is the DML node is, with what it writes (treeWrites).
 func (w *libpgQueryWalk) dml(node *pg_query.Node) DML {
-	t := w.readTree(node)
-	st := DML{Writes: t.writes()}
-	if len(st.Writes) > 0 {
-		st.Reads = t.relations()
-	}
-	return st
+	t := &treeWrites{w: w}
+	t.visit(node.ProtoReflect())
+	return DML{Writes: t.writes()}
 }
 
-// treeRead is the relations a statement's tree writes and reads, as DML.Writes and Reads say, each
-// with its location.
-type treeRead struct {
-	w             *libpgQueryWalk
-	written, read []locatedName
+// treeWrites is the relations a statement's tree writes, as DML.Writes says, each with its
+// location.
+type treeWrites struct {
+	w       *libpgQueryWalk
+	written []locatedName
 }
 
 type locatedName struct {
@@ -525,15 +517,7 @@ type locatedName struct {
 	at   int32
 }
 
-// readTree reads the relations of the statement node, its own target no relation it reads but
-// where it is an update's or a merge's.
-func (w *libpgQueryWalk) readTree(node *pg_query.Node) *treeRead {
-	t := &treeRead{w: w}
-	t.visit(node.ProtoReflect(), nil, true)
-	return t
-}
-
-func (t *treeRead) writes() []RelationName {
+func (t *treeWrites) writes() []RelationName {
 	slices.SortStableFunc(t.written, func(a, b locatedName) int { return int(a.at - b.at) })
 	var names []RelationName
 	for _, n := range t.written {
@@ -542,72 +526,34 @@ func (t *treeRead) writes() []RelationName {
 	return names
 }
 
-// relations is the relations the tree reads, in order of location, each once.
-func (t *treeRead) relations() []RelationName {
-	slices.SortStableFunc(t.read, func(a, b locatedName) int { return int(a.at - b.at) })
-	var once []RelationName
-	for _, n := range t.read {
-		if !slices.Contains(once, n.name) {
-			once = append(once, n.name)
-		}
-	}
-	return once
-}
-
-// visit reads m, under the with names of scope; top says m is the statement's own.
-func (t *treeRead) visit(m protoreflect.Message, scope []map[string]bool, top bool) {
-	var with *pg_query.WithClause
+// visit reads the target of each row write of m, a data-modifying with's included.
+func (t *treeWrites) visit(m protoreflect.Message) {
 	var target *pg_query.RangeVar
-	targetRead := !top
 	switch n := m.Interface().(type) {
-	case *pg_query.RangeVar:
-		if n.Schemaname != "" || !slices.ContainsFunc(scope, func(names map[string]bool) bool { return names[n.Relname] }) {
-			t.read = append(t.read, locatedName{t.w.rangeVar(n), n.Location})
-		}
-		return
-	case *pg_query.LockingClause, *pg_query.IntoClause:
+	case *pg_query.RangeVar, *pg_query.LockingClause, *pg_query.IntoClause:
 		return
 	case *pg_query.InsertStmt:
-		with, target = n.WithClause, n.Relation
+		target = n.Relation
 	case *pg_query.DeleteStmt:
-		with, target = n.WithClause, n.Relation
+		target = n.Relation
 	case *pg_query.UpdateStmt:
-		with, target, targetRead = n.WithClause, n.Relation, true
+		target = n.Relation
 	case *pg_query.MergeStmt:
-		with, target, targetRead = n.WithClause, n.Relation, true
-	case *pg_query.SelectStmt:
-		with = n.WithClause
-	}
-	if with != nil {
-		names := map[string]bool{}
-		scope = append(slices.Clone(scope), names)
-		for _, cte := range with.Ctes {
-			if with.Recursive {
-				names[cte.GetCommonTableExpr().Ctename] = true
-			}
-		}
-		for _, cte := range with.Ctes {
-			t.visit(cte.GetCommonTableExpr().Ctequery.ProtoReflect(), scope, false)
-			names[cte.GetCommonTableExpr().Ctename] = true
-		}
+		target = n.Relation
 	}
 	if target != nil {
-		name := locatedName{t.w.rangeVar(target), target.Location}
-		t.written = append(t.written, name)
-		if targetRead {
-			t.read = append(t.read, name)
-		}
+		t.written = append(t.written, locatedName{t.w.rangeVar(target), target.Location})
 	}
 	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 		switch {
 		case fd.IsList() && fd.Message() != nil:
 			for i := range v.List().Len() {
-				t.visit(v.List().Get(i).Message(), scope, false)
+				t.visit(v.List().Get(i).Message())
 			}
 		case fd.IsList() || fd.IsMap() || fd.Message() == nil:
-		case v.Message().Interface() == with, v.Message().Interface() == target:
+		case v.Message().Interface() == target:
 		default:
-			t.visit(v.Message(), scope, top && fd.ContainingOneof() != nil)
+			t.visit(v.Message())
 		}
 		return true
 	})
