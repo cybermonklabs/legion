@@ -478,8 +478,8 @@ private theorem EndRun.meetsRevised {merge : OpaqueMerge.State} (w : EndRun merg
       unfold Runner.limits
       rw [w.states 0 (by decide)]
       rfl
+    change (project w.run BudgetFair.budgetScript).workerBudget 0 ≤ (w.run.state n).native.spent 7 at spent
     rw [cap] at spent
-    change 4 ≤ (w.run.state n).native.spent 7 at spent
     omega
   · intro n id _ _
     exact ⟨workerSpentNondecreasing w.run n id, originalWorkerStillWorkingNoActivity w.run BudgetFair.budgetScript n id⟩

@@ -25,7 +25,7 @@ theorem revisedHeartbeatControl (merge : OpaqueMerge.State) :
   obtain ⟨pair, _, running, _, beat, _, prior, _, after, _⟩ := WorkTail.matchedHeartbeatClock merge
   refine ⟨pair, ?_⟩
   intro revised
-  have clock := (revised.2.2.2.2.2 17 7 _ running).2 (Or.inl beat)
+  have clock := ((revised.2.2.2.2.2 17 7 _ running).2 (Or.inl beat)).2
   rw [after, prior] at clock
   cases clock
 
