@@ -211,6 +211,14 @@ func nativeDriverDelivers(t *testing.T, setup NativeSetup) {
 	if err := driver.StopSession(testwait.Context(t), recipient); err != nil {
 		t.Fatalf("stop %s: %v", recipient, err)
 	}
+	// A native session has no listener, so its stop names none, in the form the record's schema
+	// takes.
+	for _, stop := range driver.Stops() {
+		if stop.ListenerInstance != nil {
+			t.Errorf("the native stop of %s names listener %q, want none", stop.SessionID, *stop.ListenerInstance)
+		}
+		validatesAs(t, "#/$defs/session_stop", stop)
+	}
 	if err := driver.StartSession(testwait.Context(t), SessionSpec{ID: recipient, Topics: []string{topic}, Policy: done}); err != nil {
 		t.Fatalf("restart %s: %v", recipient, err)
 	}

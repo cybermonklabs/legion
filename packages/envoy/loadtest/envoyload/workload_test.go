@@ -5975,3 +5975,13 @@ func TestASessionIdentitySourceWithNoNameOrATakenNameIsRefused(t *testing.T) {
 		t.Errorf("the registry holds %d sources after the refused registrations, want %d", after, before)
 	}
 }
+
+// Every program row holds each field the schema's program requires: a program whose fields give
+// no mode or machine id, as a fanoutproto replica's do not, holds both null.
+func TestAProgramRowWithNoModeOrMachineIDHoldsTheSchemasProgram(t *testing.T) {
+	t.Parallel()
+	w := &loadWorkload{}
+	row := w.recordProgram(RunProgram{Program: programFanout}, RunGeneration{InstanceID: "fanoutproto-0", InboxPrefix: "_INBOX_envoy_fanout", NATSUser: "fanout"},
+		42, time.Date(2026, 12, 23, 10, 40, 0, 0, time.UTC), map[string]any{"connection_names": []string{}})
+	validatesAs(t, "#/$defs/program", row)
+}

@@ -1200,10 +1200,11 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 
 // recordProgram appends generation of program's entry of programs, started at started as pid: its
 // identities, process, build and connection names, with fields, which its program records beside
-// them. It answers the entry, which a later write changes under recordMu.
+// them. A program whose fields give no mode or machine id, as a fanoutproto replica's do not, has
+// each null. It answers the entry, which a later write changes under recordMu.
 func (w *loadWorkload) recordProgram(program RunProgram, generation RunGeneration, pid int, started time.Time, fields map[string]any) map[string]any {
 	entry := map[string]any{
-		"program": program.Program, "measured": true, "instance_id": generation.InstanceID,
+		"program": program.Program, "mode": nil, "measured": true, "instance_id": generation.InstanceID, "machine_id": nil,
 		"address": generation.Address, "inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser,
 		"account": AccountENVOY, "pid": pid, "started_at": started, "ended_at": nil,
 		"build": program.Program, "r7_process_id": nil, "connection_names": []string{programConnectionName(program, generation)},

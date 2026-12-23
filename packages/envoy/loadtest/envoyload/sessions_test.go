@@ -795,8 +795,8 @@ func TestAStopHandsBackItsRolesThenDeletesTheSession(t *testing.T) {
 				t.Fatalf("the driver recorded stops %+v, want one", stops)
 			}
 			stop := stops[0]
-			if stop.SessionID != id || stop.ListenerInstance != instance || stop.ClientInstanceID != client || stop.StartedAt.IsZero() || len(stop.RoleHandBacks) != 2 {
-				t.Fatalf("the stop transcript is %+v, want %s's at %s naming %s with two role hand-backs", stop, id, instance, client)
+			if stop.SessionID != id || stop.ListenerInstance == nil || *stop.ListenerInstance != instance || stop.ClientInstanceID != client || stop.StartedAt.IsZero() || len(stop.RoleHandBacks) != 2 {
+				t.Fatalf("the stop transcript is %s, want %s's at %s naming %s with two role hand-backs", workloadRaw(stop), id, instance, client)
 			}
 			for i, role := range []string{"load-role-0", "load-role-1"} {
 				back := stop.RoleHandBacks[i]

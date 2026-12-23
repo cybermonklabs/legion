@@ -61,7 +61,7 @@ func (s *eventTestSessions) StopSession(_ context.Context, id string) error {
 		return errors.New("unknown session")
 	}
 	s.calls = append(s.calls, "stop "+id)
-	s.stops = append(s.stops, StopTranscript{SessionID: id, ListenerInstance: s.specs[id].Listener,
+	s.stops = append(s.stops, StopTranscript{SessionID: id, ListenerInstance: new(s.specs[id].Listener),
 		StartedAt: s.now(), Delete: StopAnswer{Status: 200, AnsweredAt: s.now()}})
 	delete(s.specs, id)
 	return nil

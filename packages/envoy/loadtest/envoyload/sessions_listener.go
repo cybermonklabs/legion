@@ -760,11 +760,12 @@ func (s *ListenerSessions) BindRole(ctx context.Context, sessionID, role string)
 
 // StopTranscript is one session's stop and the listener's answer to each of its calls: the role
 // hand-backs, one for each role the session held, in the order it claimed them, then the session's
-// delete. ClientInstanceID is the instance each call named. Deleted is the delete's named outcome:
-// nil for unknown, false for a registration the listener kept, and true for one it removed.
+// delete. ListenerInstance is the listener the session was assigned to, nil for a native session,
+// which has none. ClientInstanceID is the instance each call named. Deleted is the delete's named
+// outcome: nil for unknown, false for a registration the listener kept, and true for one it removed.
 type StopTranscript struct {
 	SessionID        string         `json:"session_id"`
-	ListenerInstance string         `json:"listener_instance"`
+	ListenerInstance *string        `json:"listener_instance"`
 	ClientInstanceID string         `json:"client_instance_id"`
 	StartedAt        time.Time      `json:"started_at"`
 	RoleHandBacks    []RoleHandBack `json:"role_hand_backs"`
@@ -814,7 +815,7 @@ func (s *ListenerSessions) stop(ctx context.Context, sess *listenerSession) erro
 	sess.mu.Lock()
 	roles := slices.Clone(sess.roles)
 	sess.mu.Unlock()
-	rec := StopTranscript{SessionID: sess.id, ListenerInstance: sess.listener, ClientInstanceID: sess.instance,
+	rec := StopTranscript{SessionID: sess.id, ListenerInstance: new(sess.listener), ClientInstanceID: sess.instance,
 		StartedAt: s.now(), RoleHandBacks: make([]RoleHandBack, 0, len(roles))}
 	var errs []error
 	for _, role := range roles {

@@ -1847,7 +1847,7 @@
       }
     },
     "session_stop": {
-      "$comment": "One session's stop in the step's record period, the stops of the step's drops before its window included: each role it held handed back as an unsubscribe of the role's one topic, then its session's delete, each naming its client instance, with each answer's status (0 for a call that got no answer), time and error.",
+      "$comment": "One session's stop in the step's record period, the stops of the step's drops before its window included: each role it held handed back as an unsubscribe of the role's one topic, then its session's delete, each naming its client instance, with each answer's status (0 for a call that got no answer), time and error. listener_instance is null for a native session, which has no listener.",
       "type": "object",
       "required": [
         "session_id",
@@ -1860,7 +1860,7 @@
       "additionalProperties": false,
       "properties": {
         "session_id": { "type": "string", "minLength": 1 },
-        "listener_instance": { "type": "string", "minLength": 1 },
+        "listener_instance": { "type": ["string", "null"], "minLength": 1 },
         "client_instance_id": { "type": "string", "minLength": 1 },
         "started_at": { "$ref": "#/$defs/time" },
         "deleted": { "type": ["boolean", "null"] },
