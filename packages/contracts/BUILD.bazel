@@ -931,5 +931,12 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/engineevent:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["schemas/engine-events.schema.json"],
+    visibility = ["//scripts/e2e/lib:__pkg__"],
 )

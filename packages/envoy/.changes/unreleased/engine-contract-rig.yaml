@@ -1,0 +1,5 @@
+kind: Added
+body: Scratch Dispatch can hold selected outbox events across a restart and arm a lost-answer check for engine requests. Both settings require the test-hook gate.
+time: 2026-12-23T03:54:33Z
+custom:
+    Issue: INFRA-3570
