@@ -85,8 +85,9 @@ private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
     NudgeChange (world s) (world t) id
       (timedEvent e = some (label id) ∨ ∃ attempt, e = .applyCarriedWorkerNudge attempt id) := by
   cases step <;> try exact nudgeNoChange rfl
-  case fleet => exact liftNudgeChange (timedNudgeChange (Audit.originalStep (by assumption)) id)
-    (fun same => Or.inl (by cases same; rfl))
+  case fleet =>
+    exact liftNudgeChange (timedNudgeChange (Audit.originalStep (by assumption)) id)
+      (fun same => Or.inl (by cases same; rfl))
   case admission =>
     cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
       | exact liftNudgeChange (timedNudgeChange (by assumption) id) (fun same => Or.inl (by cases same; rfl))
@@ -113,12 +114,16 @@ private theorem nativeNudgeChange {s t : RuleRunner.State} {p e}
     expose_names
     intro changed
     by_cases same : id = owed
-    · exact Or.inr ⟨attempt, same.symm ▸ rfl⟩
+    · subst id
+      exact Or.inr ⟨attempt, rfl⟩
     · apply False.elim
       apply changed
       change put (world s).daemon.nudged owed (some stamp) id = _
       simp [put, same]
-  case drain => expose_names; cases move <;> first | exact nudgeNoChange rfl | contradiction
+  case drain =>
+    expose_names
+    cases move <;> first | exact nudgeNoChange rfl | contradiction
+    case cancelWorkerReservation => expose_names; cases successor <;> exact nudgeNoChange rfl
   case dutyInput => expose_names; cases move <;> first | exact nudgeNoChange rfl | exact dutyNudgeChange (by assumption) id
   case trainInput => expose_names; cases move <;> first | exact nudgeNoChange rfl | exact finalizationNudgeChange (by assumption) id
   case duties => exact dutyNudgeChange (by assumption) id
