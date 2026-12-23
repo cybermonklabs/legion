@@ -207,6 +207,44 @@ func TestOriginTipsKeepVerifiedTipsWhenNotesFetchFails(t *testing.T) {
 	}
 }
 
+func TestOriginTipsHoldTheCommitsOfOriginsNotesInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ format, emptyTree string }{
+		{format: "sha1", emptyTree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904"},
+		{format: "sha256", emptyTree: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			t.Parallel()
+			repo := ghrepo.MustParse("acme/widgets")
+			root := t.TempDir()
+			bare := filepath.Join(root, "remote.git")
+			runSetup(t, root, append(fixturegit.InitBare(bare, "main"), "--object-format="+tc.format)...)
+			git := func(argv ...string) string {
+				t.Helper()
+				return strings.TrimSpace(runSetup(t, bare, append([]string{"git", "--git-dir=" + bare}, argv...)...))
+			}
+			main := git("commit-tree", tc.emptyTree, "-m", "main")
+			git("update-ref", "refs/heads/main", main)
+			noted := git("commit-tree", tc.emptyTree, "-m", "work a note keeps")
+			notes := git("commit-tree", tc.emptyTree, "-p", noted, "-m", "the notes")
+			git("update-ref", "refs/notes/progress", notes)
+			origin := fixturegit.NewHTTPOrigin(t, bare, repo.String(), originTipsToken)
+			read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: origin.Base}, origin.CA,
+				func(context.Context, ghrepo.Repository) (string, error) { return originTipsToken, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			tips, err := read(context.Background(), repo)
+			if err != nil {
+				t.Fatalf("read a %s origin that holds notes: %v", tc.format, err)
+			}
+			if want := map[string]bool{main: true, notes: true, noted: true}; !maps.Equal(tips, want) {
+				t.Errorf("origin's tips = %v, want main, the notes ref and the commit only the notes reach %v", tips, want)
+			}
+		})
+	}
+}
+
 func TestOriginTipsRefuseABundleWithNoCertificate(t *testing.T) {
 	t.Parallel()
 	_, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: "https://git.example.test"}, []byte("not a certificate"), func(context.Context, ghrepo.Repository) (string, error) {
