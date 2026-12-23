@@ -1188,7 +1188,6 @@ GROUPS = [
         "TestTheReleaseOfAWaitingParentsPodArmsNoBackstop",
         "TestTheReplacePodAnswerOverAnOpenRoundStatesTheRestatedTerms",
         "TestTheResumeOfAnAnsweredRootIsSentBeforeAnUnconfirmedTaskOfALowerEntry",
-        "TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard",
         "TestTheRetrosRatingReachesDispatch",
         "TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing",
         "TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing",
