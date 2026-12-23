@@ -24,9 +24,9 @@ private theorem comesOnline (merge : OpaqueMerge.State) :
 private noncomputable def clearedFleet (merge : OpaqueMerge.State) :=
   let s := online merge
   let w := world s
-  s.fleet.afterBase (.engine (.engine (.wakePersonWait 0)))
-    { fleet s with engine := { (fleet s).engine with world :=
-      { w with daemon := { w.daemon with personWaits := put w.daemon.personWaits 0 none } } } }
+  let nextWorld := { w with daemon := { w.daemon with personWaits := put w.daemon.personWaits 0 none } }
+  let nextFleet := { fleet s with engine := { (fleet s).engine with world := nextWorld } }
+  s.fleet.afterBase (.engine (.engine (.wakePersonWait 0))) nextFleet
 
 private noncomputable def cleared (merge : OpaqueMerge.State) : RuleRunner.State :=
   changesCursor (online merge) (.fleet label)

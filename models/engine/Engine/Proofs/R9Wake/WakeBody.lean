@@ -18,7 +18,7 @@ theorem bodyRow (merge : OpaqueMerge.State) (clock epoch : Nat) :
 
 theorem otherIssueAbsent (merge : OpaqueMerge.State) (clock epoch i : Nat) (other : i ≠ 0) :
     (NativeDrain.world (body merge clock epoch)).dispatch.issues i = none := by
-  change put (put (fun _ => none) 0 (some row)) 0 (some (rowAt epoch)) i = none
+  change put (put (put (fun _ => none) 0 (some _)) 0 (some row)) 0 (some (rowAt epoch)) i = none
   simp [put, other]
 
 theorem bodyCurrent (merge : OpaqueMerge.State) (clock epoch : Nat) : (body merge clock epoch).current key :=
@@ -31,22 +31,27 @@ theorem bodyAtZero (merge : OpaqueMerge.State) : body merge 0 0 = (before merge)
     funext i
     by_cases same : i = 0
     · subst i
-      simpa only [put, if_pos rfl] using already.symm
+      simpa only [put, ite_eq_left rfl] using already.symm
     · simp [put, same]
   unfold body NativeDrain.reflect
   rw [show ({ row with stepless := true, modeEpoch := 0 } : Issue) = row from rfl, unchanged] <;> rfl
 
-theorem bodyReflect (merge : OpaqueMerge.State) (clock epoch next : Nat) :
-    NativeDrain.reflect (body merge clock epoch) 0 (rowAt epoch) .a2 next = body merge clock next := by
-  have issues : put (put (NativeDrain.world (before merge).fleet).dispatch.issues 0 (some (rowAt epoch)))
-      0 (some (rowAt next)) = put (NativeDrain.world (before merge).fleet).dispatch.issues 0 (some (rowAt next)) := by
+private theorem reflectOverwrite (f : TimedFleet.State) (clock epoch next : Nat) :
+    NativeDrain.reflect { (NativeDrain.reflect f 0 row .a2 epoch) with now := clock }
+      0 (rowAt epoch) .a2 next = { (NativeDrain.reflect f 0 row .a2 next) with now := clock } := by
+  have overlay : put (put (NativeDrain.world f).dispatch.issues 0 (some (rowAt epoch)))
+      0 (some (rowAt next)) = put (NativeDrain.world f).dispatch.issues 0 (some (rowAt next)) := by
     funext i
     by_cases same : i = 0 <;> simp [put, same]
-  unfold body NativeDrain.reflect
-  dsimp only [rowAt]
-  rw [show ({ row with modeEpoch := epoch, stepless := true } : Issue) = rowAt epoch from rfl]
+  simp only [NativeDrain.reflect, NativeDrain.world] at overlay ⊢
+  change _ = _
+  rw [show ({ row with stepless := true, modeEpoch := epoch } : Issue) = rowAt epoch from rfl]
   rw [show ({ rowAt epoch with stepless := true, modeEpoch := next } : Issue) = rowAt next from rfl]
-  rw [show ({ row with stepless := true, modeEpoch := next } : Issue) = rowAt next from rfl, issues]
+  rw [show ({ row with stepless := true, modeEpoch := next } : Issue) = rowAt next from rfl, overlay]
+
+theorem bodyReflect (merge : OpaqueMerge.State) (clock epoch next : Nat) :
+    NativeDrain.reflect (body merge clock epoch) 0 (rowAt epoch) .a2 next = body merge clock next :=
+  reflectOverwrite (before merge).fleet clock epoch next
 
 theorem bodyWait {s : RuleRunner.State} {merge : OpaqueMerge.State} {clock epoch : Nat}
     (shape : s.fleet = body merge clock epoch) :

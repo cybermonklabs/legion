@@ -28,9 +28,11 @@ private theorem answerPerson (merge : OpaqueMerge.State) :
   exact ⟨_, rfl, rfl⟩
 
 private theorem readyOrigin (merge : OpaqueMerge.State) : StartSent (run merge) 6 3 WakeFirstDrain.key := by
-  refine ⟨(prefixLabels merge 6 (by decide)).2.1, ?_, ?_⟩
-  · rw [(prefixStates merge 7 (by decide)).1]; rfl
-  · rw [(prefixStates merge 7 (by decide)).1]; rfl
+  refine ⟨?_, ?_, ?_⟩
+  · change timedEvent ((run merge).event 6) = some (.send 3)
+    rw [(prefixLabels merge 6 (by decide)).2.1] <;> rfl
+  · rw [(prefixStates merge 7 (by decide)).1] <;> rfl
+  · rw [(prefixStates merge 7 (by decide)).1] <;> rfl
 
 private theorem grantOrigin (merge : OpaqueMerge.State) :
     RuleRunner.DurableReply ((run merge).state 17) (.grant 3) ≠ none := by
@@ -74,13 +76,18 @@ private theorem prefixFits (merge : OpaqueMerge.State) (n : Nat) (early : n < 24
   obtain ⟨own, ev, tag⟩ := prefixLabels merge n early
   unfold SampleFits
   rw [own, ev, tag]
-  simp only [inputAt, script, if_pos early]
+  simp only [inputAt, script, ite_eq_left early]
   tape_index n <;> try omega <;> simp
   all_goals try (intro equal; subst_vars; exact ⟨7, by decide, rfl⟩)
   all_goals try (intro equal; subst_vars; obtain ⟨ask, found, recipient⟩ := answerPerson merge;
     exact ⟨ask, found, by rw [recipient]; rfl⟩)
   all_goals try (intro equal; subst_vars; exact ⟨6, by decide, _, readyOrigin merge⟩)
   all_goals try (intro equal; subst_vars; exact ⟨17, by decide, grantOrigin merge⟩)
+  all_goals try exact ⟨7, by decide, rfl⟩
+  all_goals try (obtain ⟨ask, found, recipient⟩ := answerPerson merge;
+    exact ⟨ask, found, by rw [recipient]; rfl⟩)
+  all_goals try exact ⟨6, by decide, _, readyOrigin merge⟩
+  all_goals try exact ⟨17, by decide, grantOrigin merge⟩
   all_goals try (intro _ same; cases same <;> trivial)
 
 private theorem suffixFits (merge : OpaqueMerge.State) (n : Nat) : SampleFits (run merge) (24 + n) := by
@@ -89,7 +96,7 @@ private theorem suffixFits (merge : OpaqueMerge.State) (n : Nat) : SampleFits (r
   unfold SampleFits
   rw [own, ev, tag, named]
   have beyond : ¬ 24 + n < 24 := by omega
-  simp only [inputAt, script, if_neg beyond, Nat.add_sub_cancel_left]
+  simp only [inputAt, script, ite_eq_right beyond, Nat.add_sub_cancel_left]
   generalize rem : n % 6 = phase
   rcases phase with _ | _ | _ | _ | _ | _ | later <;> simp
 

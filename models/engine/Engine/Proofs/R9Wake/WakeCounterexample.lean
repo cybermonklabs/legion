@@ -19,11 +19,29 @@ private theorem keepsWakeDebt (merge : OpaqueMerge.State) (n : Nat) (late : 24 �
     CurrentWait ((run merge).state n) key 2 ∧ (world ((run merge).state n)).dispatch.personAnswers 2 = some () ∧
     (fleet ((run merge).state n)).hasAdmittedSlot key ∧
     DutyClock ((run merge).state n) (.work 4) = some (0, 1) ∧
-    ((run merge).state n).native.duties.sources 4 = some (.answer 2, key) := by
+    ((run merge).state n).native.duties.sources 4 = some (.answer 2, key) ∧
+    ((run merge).state n).native.pendingInput = none ∧
+    (fleet ((run merge).state n)).occupied = (fleet ((run merge).state 24)).occupied := by
   rw [afterTape merge n late]
   have f := tailFrame merge (n - 24)
   obtain ⟨wait, answer, slot, record⟩ := WakeBody.bodyWait f.fleet
-  exact ⟨wait, answer, slot, by simp [DutyClock, record], by rw [f.duties]; rfl⟩
+  refine ⟨wait, answer, slot, by simp [DutyClock, record], by rw [f.duties]; rfl, f.quiet, ?_⟩
+  rw [afterTape merge 24 (by decide)]
+  change ((tail merge).state (n - 24)).fleet.fleet.occupied =
+    ((tail merge).state 0).fleet.fleet.occupied
+  rw [f.fleet, (tailFrame merge 0).fleet]
+
+private theorem noJointWake (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
+    ¬ (RuleRunner.nativeDeciderOwns ((run merge).state n).native.drain (timed ((run merge).state n)) key ∧
+      ∀ c, ((run merge).state n).gap = some c → c.connected = true) := by
+  rw [afterTape merge n late]
+  rintro ⟨owns, connected⟩
+  rcases tailDisjoint merge (n - 24) with ⟨c, tracked, offline⟩ | ⟨_, _, _, draining⟩
+  · have contrary := offline.symm.trans (connected c tracked)
+    cases contrary
+  · obtain ⟨_, _, _, _, active, _⟩ := owns
+    have contrary := active.symm.trans draining
+    cases contrary
 
 private theorem noReplacement (merge : OpaqueMerge.State) (n : Nat) (late : 24 ≤ n) :
     ∃ row, (world ((run merge).state n)).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
@@ -54,11 +72,15 @@ theorem fairWakeNeedsJointAvailability (merge : OpaqueMerge.State) :
     ∃ r : Runner Original, ∃ input : InputTrace, Boots r ∧ Temporal r ∧ CausalInputs r input ∧
       (∀ n ≥ 24, CurrentWait (r.state n) key 2 ∧ (world (r.state n)).dispatch.personAnswers 2 = some () ∧
         (fleet (r.state n)).hasAdmittedSlot key ∧ DutyClock (r.state n) (.work 4) = some (0, 1) ∧
-        (r.state n).native.duties.sources 4 = some (.answer 2, key)) ∧
+        (r.state n).native.duties.sources 4 = some (.answer 2, key) ∧ (r.state n).native.pendingInput = none ∧
+        (fleet (r.state n)).occupied = (fleet (r.state 24)).occupied) ∧
+      (∀ n ≥ 24, ¬ (RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key ∧
+        ∀ c, (r.state n).gap = some c → c.connected = true)) ∧
       ¬ ∃ m ≥ 24, IssueReplaced r m key ∨ LegacyWakeHandoff r 24 m key 2 ∨
         Seen r m (.base (.engine (.engine (.wakePersonWait key.issue)))) := by
   refine ⟨run merge, WakeInputs.inputs, WakeRun.boots merge,
-    WakeRun.temporal merge (WakeFair.tailTemporal merge), WakeInputs.causalInputs merge, keepsWakeDebt merge, ?_⟩
+    WakeRun.temporal merge (WakeFair.tailTemporal merge), WakeInputs.causalInputs merge,
+    keepsWakeDebt merge, noJointWake merge, ?_⟩
   refine disjointWakeCutsRefuteProgress (run merge) 24 key 2 {} ?_ ?_
     (noReplacement merge) (noLegacy merge) ?_
   · intro n late

@@ -16,9 +16,10 @@ theorem missing {α : Type} {o : Option α} {a : α} (empty : o = none) (present
 
 theorem ended (merge : OpaqueMerge.State) (clock epoch id : Nat) (a : Attempt)
     (found : (NativeDrain.world (body merge clock epoch)).daemon.attempts id = some a) : a.phase = .ended := by
-  change put (fun _ => none) 3 (some ⟨key, .architect, .ended⟩) id = some a at found
+  change put (put (put (fun _ => none) 3 (some ⟨key, .architect, .pending⟩))
+    3 (some ⟨key, .architect, .running⟩)) 3 (some ⟨key, .architect, .ended⟩) id = some a at found
   by_cases same : id = 3
-  · simp only [put, if_pos same, Option.some.injEq] at found
+  · simp only [put, ite_eq_left same, Option.some.injEq] at found
     rw [← found]
   · exact (missing (by simp [put, same]) found).elim
 
@@ -51,16 +52,16 @@ private theorem noWorkReady (merge : OpaqueMerge.State) (clock epoch : Nat) (dut
   intro ready
   cases duty with
   | deliver id => obtain ⟨_, _, found, _⟩ := ready; cases found
-  | commit i req => obtain ⟨_, _, found, _⟩ := ready; cases found
+  | commit i req => obtain ⟨_, _, _, _, _, _, _, _, decision, _⟩ := ready; cases decision
+
+attribute [local simp] DaemonTimed DaemonHandler DispatchTimed DispatchHandler
 
 private theorem daemonBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.State}
     (move : Fleet.Step (body merge clock epoch).fleet .daemon e t) (service : DaemonTimed (.base e)) :
     e = .engine (.engine (.wakePersonWait 0)) := by
-  cases e <;> simp only [DaemonTimed, DaemonHandler, RuleRunner.Event.capturedFleet,
-    TimedFleet.Event.base.injEq, reduceCtorEq, false_or, exists_false, or_false] at service
-  all_goals try contradiction
+  cases e <;> simp at service
   case admission act =>
-    cases act <;> try cases service
+    cases act <;> simp at service
     case reserve =>
       cases move; cases ‹Admission.Step _ _ _ _›
       have free : 1 < 1 := by assumption
@@ -79,12 +80,12 @@ private theorem daemonBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.Sta
         cases found
         simp [rowAt, row, key] at reason
   case work act =>
-    cases act <;> try simp [DaemonHandler] at service
+    cases act <;> simp at service
     cases move
     cases ‹WorkStep _ _ _ _›
     exact (noWorkReady merge clock epoch _ (by assumption)).elim
   case engine act =>
-    cases act <;> try cases service
+    cases act <;> simp at service
     case enqueue =>
       cases move
       cases ‹V7.Step _ _ _ _› <;> first
@@ -93,7 +94,7 @@ private theorem daemonBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.Sta
       | obtain ⟨_, _, found⟩ : ∃ k dt, (body merge clock epoch).fleet.engine.retries k = some dt := ⟨_, _, by assumption⟩
         cases found
     case engine act =>
-      cases act <;> try cases service
+      cases act <;> simp at service
       case nudgeArchitect =>
         cases move; cases ‹V7.Step _ _ _ _›; cases ‹Move _ _ _ _›
         exact (noRunning merge clock epoch _ _ .architect (by assumption)).elim
@@ -107,6 +108,7 @@ theorem daemonTimedOnlyWake {merge clock epoch} {e : TimedFleet.Event} {t : Time
   cases move
   case base => exact Or.inl (congrArg TimedFleet.Event.base (daemonBase (by assumption) service))
   case start =>
+    cases ‹Fleet.Step _ _ _ _›
     obtain ⟨res, found, matchesKey, _⟩ := (by assumption :
       (body merge clock epoch).fleet.startsOpen ∧ (body merge clock epoch).fleet.hasAdmittedSlot _).2
     have exactKey := (uniqueSlot (merge := merge) (clock := clock) (epoch := epoch) found).1
@@ -124,15 +126,13 @@ theorem daemonTimedOnlyWake {merge clock epoch} {e : TimedFleet.Event} {t : Time
   case finishRelease =>
     obtain ⟨_, found⟩ : ∃ actor, (body merge clock epoch).releaseActor = some actor := ⟨_, by assumption⟩
     cases found
-  all_goals simp [DaemonHandler] at service
+  all_goals simp at service
 
 private theorem dispatchBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.State}
     (move : Fleet.Step (body merge clock epoch).fleet .dispatch e t) (service : DispatchTimed (.base e)) : False := by
-  cases e <;> simp only [DispatchTimed, DispatchHandler, TimedFleet.Event.base.injEq,
-    reduceCtorEq, false_or, exists_false, or_false] at service
-  all_goals try contradiction
+  cases e <;> simp at service
   case admission act =>
-    cases act <;> try cases service
+    cases act <;> simp at service
     cases move; cases ‹Admission.Step _ _ _ _›
     expose_names
     by_cases same : id = 3
@@ -140,15 +140,15 @@ private theorem dispatchBase {merge clock epoch} {e : Fleet.Action} {t : Fleet.S
     · change put (fun _ => none) 3 (some _) id = some r at sent
       simp [put, same] at sent
   case work act =>
-    cases act <;> try cases service
+    cases act <;> simp at service
     cases move; cases ‹WorkStep _ _ _ _› <;> expose_names <;> cases sent
   case terminal act =>
-    cases act <;> try cases service
+    cases act <;> simp at service
     cases move; cases ‹TerminalStep _ _ _ _› <;> expose_names <;> cases sent
   case engine act =>
-    cases act <;> try cases service
+    cases act <;> simp at service
     case engine act =>
-      cases act <;> try cases service
+      cases act <;> simp at service
       cases move; cases ‹V7.Step _ _ _ _›; cases ‹Move _ _ _ _›
       expose_names
       by_cases same : id = 2

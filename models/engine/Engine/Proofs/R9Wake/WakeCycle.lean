@@ -406,7 +406,7 @@ theorem sampleFrame {merge clock old} (c : Cut merge clock old) (j : Nat) :
   · exact downFrame c
   · have bound : ¬ excess + 1 + 1 + 1 + 1 + 1 < 5 := by omega
     have clocked : ¬ excess + 1 + 1 + 1 + 1 + 1 < 3 := by omega
-    simpa only [sample, if_neg bound, if_neg clocked] using abortFrame c
+    simpa only [sample, ite_eq_right bound, ite_eq_right clocked] using abortFrame c
 
 theorem lastDisconnected {merge clock old} (c : Cut merge clock old) :
     ∃ cursor, (sample c 5).gap = some cursor ∧ cursor.connected = false := ⟨_, rfl, rfl⟩

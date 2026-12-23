@@ -193,7 +193,7 @@ private theorem settledEffects (merge : OpaqueMerge.State) (n : Nat) :
     change NativeDrain.Rows.effects (if (0 : Nat) = 0 then
       ((settledAt merge n).native.drain.rows 0).dispose (address n) .completed
       else (settledAt merge n).native.drain.rows 0) = _
-    rw [if_pos rfl]
+    rw [ite_eq_left rfl]
     exact ih
 
 private theorem tapeEndEffects (merge : OpaqueMerge.State) :

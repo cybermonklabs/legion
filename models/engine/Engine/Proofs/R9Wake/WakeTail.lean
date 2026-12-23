@@ -44,7 +44,6 @@ theorem tailTracked (merge : OpaqueMerge.State) (n : Nat) :
   sampleTracked (round merge (n / 6)) (n % 6)
 
 theorem tailFrame (merge : OpaqueMerge.State) (n : Nat) :
-    -- The epoch arithmetic is independent of the tracked cursor.
     Frame merge ((tail merge).state n) (n / 6 + if n % 6 < 3 then 0 else 1)
       (2 * (n / 6) + if n % 6 < 5 then 1 else 2)
       (if n % 6 < 5 then .draining .a2 .a1 else .active .a2) := by
@@ -57,7 +56,7 @@ theorem tailDisjoint (merge : OpaqueMerge.State) (n : Nat) :
   by_cases drained : n % 6 < 5
   · right
     have frame := tailFrame merge n
-    rw [if_pos drained] at frame
+    simp only [ite_eq_left drained] at frame
     have ctrl := frameControl frame
     exact ⟨_, congrArg NativeDrain.Control.epoch ctrl, .a1, congrArg NativeDrain.Control.phase ctrl⟩
   · left
