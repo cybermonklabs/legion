@@ -258,14 +258,9 @@ func TestTheStateEventNamesTheCheckTheHeadItsPullRequestTheStateAndTheReason(t *
 	parseWithContractsSchema(t, events[0].Raw)
 }
 
-// The two checks that invoke Bun share the declared install when they run on the same shard.
-// Shards that run neither check do not unpack it. Outside Bazel, use the checkout's install.
 var publishContractsBun = sync.OnceValue(func() error {
 	install := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_INSTALL")
 	publisher := os.Getenv("LEGION_LAZY_BUN_CHECKOUT_TOOL")
-	// rules_go's launch flag is not reliable inside the test. The declared
-	// files identify the lazy install, and the runfiles metadata also lets
-	// us detect a Bazel target that forgot to declare the tool.
 	if install == "" && publisher == "" &&
 		(os.Getenv("TEST_SRCDIR") == "" || os.Getenv("TEST_WORKSPACE") == "" || os.Getenv("TEST_TARGET") == "") {
 		return nil
