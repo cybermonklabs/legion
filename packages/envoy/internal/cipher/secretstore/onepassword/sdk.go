@@ -1,11 +1,5 @@
 //go:build darwin || linux || windows
 
-// The 1Password Go SDK's client: built for darwin, linux and windows alone, since with
-// CGO_ENABLED=0 the SDK compiles for those three only (at v0.4.1 its client_builder.go calls
-// internal.GetSharedLibCore, which internal/shared_lib_core.go defines under cgo || windows and
-// internal/shared_lib_core_no_cgo.go under !cgo && (darwin || linux)). sdk_other.go stands in for
-// it everywhere else, where agent-secrets runs op.
-
 package onepassword
 
 import (

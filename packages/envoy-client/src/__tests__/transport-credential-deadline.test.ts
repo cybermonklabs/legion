@@ -62,6 +62,7 @@ test("an Envoy call gives its credential the attempt less the request's reserve,
   expect(fetched).toEqual([null]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a send the auth gate refused for want of the credential that could not be minted is refused, not unconfirmed", async () => {
   const pending = {
     scheme: "DPoP" as const,

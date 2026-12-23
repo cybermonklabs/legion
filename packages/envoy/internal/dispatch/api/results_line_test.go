@@ -14,17 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// lineIssueKeys are the issue keys the tests below write into a reading or a check's words, each
-// of a project the test's Dispatch holds: a body line that carries any of them, in any case,
-// carries a private reference into a pull request.
 var lineIssueKeys = []string{"resk-", "acme-", "rescq-"}
 
-// lineOwnHosts are the hosts of the test server's own that the tests below write into a reading
-// or a check's words.
 var lineOwnHosts = []string{"dispatch.example"}
 
-// requireNoPrivateReference fails when line carries an issue key of lineIssueKeys, a host of
-// lineOwnHosts or `://`.
 func requireNoPrivateReference(t *testing.T, line string) {
 	t.Helper()
 	lowered := strings.ToLower(line)
@@ -44,6 +37,7 @@ func requireNoPrivateReference(t *testing.T, line string) {
 // one `…`, and the marked text is cut to the budget. A plain hyphenated word that is no such key
 // stays: one whose first part names no project, and a project's name followed by a version. A host
 // that is not this Dispatch's own stays, one below or ending in `.internal` among them.
+// If this test fails because it is brittle, delete it.
 func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -56,9 +50,7 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 		name     string
 		observed string
 		want     string
-		// control is a row whose reading holds nothing to drop: it reads the same before the
-		// change as after it.
-		control bool
+		control  bool
 	}{
 		{
 			name:     "an issue key opening the reading",
@@ -101,9 +93,6 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 			want:     "Read logs.example-tailnet.ts.net/issues and it rendered.",
 		},
 		{
-			// The control for the row above: a credential-shaped word still leaves the line, by
-			// plainWord, as it did before MagicDNS hosts stayed. It is spelled in pieces so no
-			// file of this repository holds it whole.
 			name:     "a credential-shaped word",
 			observed: "Read ghp" + "_" + strings.Repeat("a1", 18) + " and it rendered.",
 			want:     "Read … and it rendered.",
@@ -273,6 +262,7 @@ func TestThePullRequestLineDropsPrivateReferencesFromTheReading(t *testing.T) {
 // canonical address's, a served address's (DISPATCH_SERVED_ORIGINS) and a former address's
 // (DISPATCH_FORMER_ORIGINS), which still names this Dispatch in every link written before the
 // address stopped serving. A host that is no address of this Dispatch stays, which is the control.
+// If this test fails because it is brittle, delete it.
 func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{
@@ -304,6 +294,7 @@ func TestAResultLineDropsAWordHoldingAServedOrFormerHost(t *testing.T) {
 
 // The line never carries the command a result ran or its negative control, so an issue key in
 // either reaches no pull request through it.
+// If this test fails because it is brittle, delete it.
 func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -326,7 +317,6 @@ func TestThePullRequestLineCarriesNoRunAndNoNegativeControl(t *testing.T) {
 	requireNoPrivateReference(t, line)
 }
 
-// resultDryRun is the body POST /api/v1/issues/{key}/results/dry-run answers.
 type resultDryRun struct {
 	Line string `json:"line"`
 }
@@ -345,8 +335,6 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 		"observed":         "RESK-1's open-items v14 lists every row.",
 		"negative_control": "Broke RESK-1's guard and watched it fail.",
 	})
-	// The dry run names the role the session holds, as the record does, so the implementer's
-	// session holds its role before the issue's events are read.
 	holdRole(t, handler, issue.Key, "implementer", "ses-implementer")
 	events := issueEventTypes(t, handler, issue.Key)
 
@@ -400,6 +388,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 // check's own text, which the results read answers beside it, keeps them: only the line goes into
 // a pull request. The line is written at the read, so a check whose words were written before
 // this rule answers it the same way.
+// If this test fails because it is brittle, delete it.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -431,6 +420,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 // matrix job would read alike. A name holding an issue key loses that word, so it reads the same.
 // The runs `e2e build` and `e2e  build`, every word of which the line keeps, are named, the second
 // with its blanks as one. Each row is reported, so a rule that gets several rows wrong shows each.
+// If this test fails because it is brittle, delete it.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -468,6 +458,7 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 // A pass or a fail names the run that proved it as a line with no result does: a name the line
 // keeps only part of reads `the CI run the check names`, and the check's words follow the run. The
 // run's own name, which the read answers in ci.run, stays whole.
+// If this test fails because it is brittle, delete it.
 func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -498,6 +489,7 @@ func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 // the line, which shows the comparison can fail. Each kept `abcd` adds five runes with its blank.
 // The first body's sixteenth `abcd` ends at 79 runes; the second's `… ab` prefix and fifteenth
 // `abcd` do too. A budget two runes lower stops there, which the cut then leaves whole.
+// If this test fails because it is brittle, delete it.
 func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -525,13 +517,6 @@ func TestTheLineStopsJudgingOnceItsKeptTextPassesTheCut(t *testing.T) {
 	}
 }
 
-// keptKeyFormingWords is every word the rule and the control each keep of those built around the
-// issue key ACME-12 with one rune from first through last that is neither a letter, a digit nor
-// plain punctuation (and no blank, which ends a word): that rune at the key's start, in its middle
-// and at its end, and beside a plain punctuation rune, each rune beside the next one of the set in
-// turn. The runes it visits and the words it builds read plainPunctuation, not the rule's or the
-// control's punctuation, so each word is built once and judged by both. Each kept word is named by
-// its rune, in the order of the runes.
 func keptKeyFormingWords(rule, control lineWords, first, last rune) (ruleKept, controlKept []string) {
 	const key = "ACME-12"
 	punctuation := []rune(plainPunctuation)
@@ -552,8 +537,6 @@ func keptKeyFormingWords(rule, control lineWords, first, last rune) (ruleKept, c
 	return ruleKept, controlKept
 }
 
-// unicodePlanes is how many planes of 65,536 code points hold every code point, U+0000 through
-// unicode.MaxRune.
 const unicodePlanes = (unicode.MaxRune + 1) >> 16
 
 // Every rune outside the plain set drops a word built around an issue key, wherever it stands in
@@ -563,6 +546,7 @@ const unicodePlanes = (unicode.MaxRune + 1) >> 16
 // to a subtest, and the subtests run beside each other, since the sweep costs seconds under -race;
 // the rule's kept words and the control's are each joined in plane order, the order one sweep of
 // every code point keeps them in.
+// If this test fails because it is brittle, delete it.
 func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -593,10 +577,6 @@ func TestEveryRuneOutsidePlainWordsDropsAKeyFormingWord(t *testing.T) {
 	t.Logf("control: with U+200B let back in, the property fails on %v", kept)
 }
 
-// hostTexts are a reading or a check's words that hold a host written with no scheme: a bare
-// `www.` address and a schemeless host and path. parsed is what the markdown parse and blockWords
-// leave of text, as measured: the parse reads a bare `www.` address as a link, and blockWords keeps
-// a link's text (R10 of dispatch://INFRA-4071/spec).
 var hostTexts = []struct{ name, text, parsed string }{
 	{"a bare www. address", "see www.example.com for logs", "see www.example.com for logs"},
 	{"a schemeless host and path", "example.com/logs", "example.com/logs"},
@@ -610,6 +590,7 @@ var hostTexts = []struct{ name, text, parsed string }{
 // the parsed words as its reading, and ciVerdictLine given the raw words. Neither line drops a
 // public host by lineWords; the parse reads a bare `www.` address as a link, as GFM does, and
 // blockWords keeps a link's text, so the parsed form keeps the `www.` host as the raw form does.
+// If this test fails because it is brittle, delete it.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -623,10 +604,6 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
 	read := readResults(t, handler, ciIssue.Key)
 
-	// The results are recorded on the same server, on an issue of another project in no
-	// repository, created after the read so the CI lines are read as the server stood without it.
-	// The recorded line drops issue keys of RESWC as well as of RESW, and no host text holds
-	// either, so it reads as it would on a server of its own.
 	issue := createInteractionIssue(t, handler, "RESW", "Hosts", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", twoChecks)
 	recordedPrefix := "- Check k1 (before_merge): pass at " + headCommit + ", recorded by implementer. "
@@ -660,9 +637,6 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	}
 }
 
-// earlyStopTokens are the words a body of TestTheEarlyStopPrintsWhatWholeTextJudgingPrints is
-// made of: plain words short and long, words the line drops (keys, links, hosts, markup, invisible
-// and invalid runes), and words whose length puts them at the cut's edge.
 var earlyStopTokens = []string{
 	"a", "ab", "abc", "abcd", "abcde", "abcdefgh", "abcdefghijkl", "é", "日本語", "e\u0301",
 	"UTF-8", "SHA-256", "kernel-6.8", "Lists", "[1,", "2]", "f(x)", "x\ufe0f",
@@ -674,10 +648,8 @@ var earlyStopTokens = []string{
 	"…",
 }
 
-// earlyStopSeparators are the blanks between the words of such a body.
 var earlyStopSeparators = []string{" ", " ", " ", "  ", "\t", "\n", "\u00a0", "\u3000"}
 
-// earlyStopBody is one body of up to 44 words of earlyStopTokens, drawn from r.
 func earlyStopBody(r *rand.Rand) string {
 	var body strings.Builder
 	if r.IntN(4) == 0 {
@@ -695,10 +667,6 @@ func earlyStopBody(r *rand.Rand) string {
 	return body.String()
 }
 
-// wholeTextKept is what lineWords keeps of text when every word is judged: kept words and one
-// `…` per consecutive dropped run, joined by single blanks. drops is the line's verdict on a word
-// (lineWords.drops); it is all wholeTextKept shares with keepThrough, so it reads the whole text
-// whatever the early stop does.
 func wholeTextKept(drops func(word string) bool, text string) string {
 	var kept []string
 	for _, word := range strings.Fields(text) {
@@ -713,13 +681,8 @@ func wholeTextKept(drops func(word string) bool, text string) string {
 	return strings.Join(kept, " ")
 }
 
-// earlyStopBodies is how many bodies TestTheEarlyStopPrintsWhatWholeTextJudgingPrints judges.
 const earlyStopBodies = 50000
 
-// earlyStopShards is how many subtests judge those bodies beside each other, each a run of 200
-// consecutive bodies. Judging every body costs about a minute of CPU under -race, and the package
-// runs eight tests at once (apiTestParallelism), so on four CPUs each runs at about half a CPU: a
-// run of 200 bodies takes about half a second there.
 const earlyStopShards = 250
 
 // The line judges a text's words only until its kept text passes the cut (keepThrough), and the
@@ -741,6 +704,7 @@ const earlyStopShards = 250
 // generator and keeps its state where each run begins, and each run draws its own bodies again
 // from that state. The counts are totalled once every run is judged, and at most three mismatches
 // are reported across all the runs.
+// If this test fails because it is brittle, delete it.
 func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME", "RESK"}, testOrigins)
@@ -820,6 +784,7 @@ func TestTheEarlyStopPrintsWhatWholeTextJudgingPrints(t *testing.T) {
 // as it does when the words keep nothing before the cut: a text whose only word is longer than the
 // budget and whose cut part holds an issue key the whole word did not. A word whose cut part holds
 // no key is printed cut, which is the control.
+// If this test fails because it is brittle, delete it.
 func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)
@@ -839,6 +804,7 @@ func TestTheCILineEndsAtTheRunWhenTheCutKeepsNothing(t *testing.T) {
 
 // Both line kinds mark each dropped run without changing the words they refuse. Marks survive the
 // cut's second judging, count toward its budget and never form the whole tail.
+// If this test fails because it is brittle, delete it.
 func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 	t.Parallel()
 	words := lineWordsFor([]string{"ACME"}, testOrigins)

@@ -49,7 +49,6 @@ func TestAMergedTaskAtItsGateGoesOnOnceTheOtherTasksAreDone(t *testing.T) {
 	if d := tasksOf(t, f.pool, f.engine, f.issue.Key)["d"]; d.State != record.TaskRunning || d.Place != stepPlace(2) || d.StepWait != record.StepWaitAttestation {
 		t.Fatalf("D while X runs = %+v, want it waiting for attestation at its merge's gate: the case's premise", d)
 	}
-	// X passes at head-x and is done, as its own finish makes it: its passed head and its done standing.
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		if err := f.engine.store.SetPassedHead(t.Context(), tx, f.issue.Key, 1, "x", "head-x"); err != nil {
 			return err

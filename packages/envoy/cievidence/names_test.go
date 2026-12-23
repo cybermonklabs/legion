@@ -8,17 +8,12 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 )
 
-// gitHubNames are GitHub owners, repository names and SHAs that the spellings must keep apart:
-// names with a dot first, last, twice in a row or alone, and the names a dot would collide with
-// were it written '_' or dropped.
 var gitHubNames = struct{ owners, repos, shas []string }{
 	owners: []string{"cybermonklabs", "sjawhar", "a-b", "A1"},
 	repos:  []string{"legion", "foo.bar", "foo_bar", "foobar", "foo-bar", ".github", "trailing.", "a..b", "a.b.", ".", "...", "x"},
 	shas:   []string{testHead.SHA, strings.Repeat("0", 40)},
 }
 
-// requireLossless holds spell, each head's key or subject, to prefix and tokens of the head's own
-// parts: each part one token, read back by the dot spelled '=', and no two heads one spelling.
 func requireLossless(t *testing.T, spell func(cievidence.Head) string, prefix string) {
 	t.Helper()
 	spelledBy := map[string]cievidence.Head{}
@@ -58,7 +53,6 @@ func TestAHeadsSubjectIsLosslessForEachGitHubName(t *testing.T) {
 	}
 }
 
-// natsKey is what a JetStream KV key may hold, and how it may not begin or end.
 var natsKey = regexp.MustCompile(`^[-/_=a-zA-Z0-9]+(\.[-/_=a-zA-Z0-9]+)*$`)
 
 // TestAnAskKeyIsLosslessForEachGitHubName holds each head's read request key to the same

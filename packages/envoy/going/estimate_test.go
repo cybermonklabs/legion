@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// usageSpy keeps each usage Request.OnUsage is told.
 type usageSpy struct {
 	mu    sync.Mutex
 	calls []agentloop.Usage
@@ -37,7 +36,6 @@ func (s *usageSpy) told() []agentloop.Usage {
 	return append([]agentloop.Usage(nil), s.calls...)
 }
 
-// reportedUsage is the usage a provider reports for a model call of prompt and completion tokens.
 func reportedUsage(prompt, completion int) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"prompt_tokens":%d,"completion_tokens":%d,"total_tokens":%d}`, prompt, completion, prompt+completion))
 }
@@ -74,24 +72,20 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 		byDeadline
 	)
 	for _, c := range []struct {
-		name    string
-		replies []goingtest.Reply
-		reads   func() *reads
-		words   string
-		setup   func(r *going.Request, s *answerStream)
-		ending  ending
-		panicky bool
-		wantErr error
-		// wantIn and wantOut are the input and output tokens OnUsage is told, and wantCode the
-		// error frame's code where the run ends on one.
+		name            string
+		replies         []goingtest.Reply
+		reads           func() *reads
+		words           string
+		setup           func(r *going.Request, s *answerStream)
+		ending          ending
+		panicky         bool
+		wantErr         error
 		wantIn, wantOut int
 		wantCode        string
-		// calls is the HTTP calls the model serves, and noOutcome a path that tells OnOutcome
-		// nothing.
-		calls     int
-		noOutcome bool
-		pace      *modelpace.Caller
-		virtual   bool
+		calls           int
+		noOutcome       bool
+		pace            *modelpace.Caller
+		virtual         bool
 	}{
 		{name: "answered, one call", replies: []goingtest.Reply{withUsage(answer("The route answers one question."), 1200, 40)}, wantIn: 1200, wantOut: 40, calls: 1},
 		{name: "check refused, asked again", replies: progress, words: "how many DEMO issues are in progress", wantIn: 3000, wantOut: 300, calls: 2},
@@ -221,9 +215,6 @@ func TestTheRunTellsItsUsageOnceWhateverItEndsBy(t *testing.T) {
 	}
 }
 
-// stillPacer is a pacer whose clock stands still and which never waits, so a Reserve it cannot
-// serve at once is refused at once: what its share holds can be read by the largest charge it
-// serves (heldBy).
 func stillPacer(perMinute int) *modelpace.Caller {
 	frozen := time.Now()
 	return modelpace.New(modelpace.Config{
@@ -232,8 +223,6 @@ func stillPacer(perMinute int) *modelpace.Caller {
 	}).Join(modelpace.Share{TokensPerMinute: perMinute})
 }
 
-// heldBy is the most tokens pace serves at once: what its share holds. Each reservation it makes
-// to measure that is settled to nothing, which gives its whole charge back.
 func heldBy(t *testing.T, pace *modelpace.Caller, perMinute int) int {
 	t.Helper()
 	lo, hi := 0, perMinute

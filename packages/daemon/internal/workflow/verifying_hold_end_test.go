@@ -58,7 +58,6 @@ func TestAHoldThatEndsInVerifyingReadsTheChecksAtOnce(t *testing.T) {
 			if check := productionCheck(t, rig.pool, waitRoot); check != nil {
 				t.Fatalf("premise: after a passing read while %s holds the close of %s its check = %+v, want none", linkedPR, waitRoot, check)
 			}
-			// The read the entry queued ran: the rows of the issue's reads are its executor's to finish.
 			rig.ranOut(waitRoot, string(record.OutboxKindCloseRead))
 
 			tc.end(t, rig)

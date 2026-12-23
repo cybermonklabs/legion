@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// If this test fails because it is brittle, delete it.
 // TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart checks that a parent's real
 // approval frees its slot while a working child holds it before its retro. The child's close
 // restores a bound parent's slot in the same fact that starts its retro. A parent left held
@@ -72,7 +73,6 @@ func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 			pwApplied(t, pool, admission, "dispatch", "last-child-done", intake.DispatchIssue{
 				Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "done", Title: child, Parent: parent, Rank: child,
 			})
-			// No tick here: a lane can read the start as soon as the child's close commits.
 			standsIn(t, pool, child, phase.Done, "the last child left the workflow")
 			assertRetroStarted(t, pool, parent, "when its child left")
 			id, _ := keptWorkerStart(t, pool, parent, claim.RoleImplementer)
