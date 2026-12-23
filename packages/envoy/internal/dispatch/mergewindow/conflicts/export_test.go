@@ -29,6 +29,36 @@ func SetKeepFetchedRefs(t testing.TB, n int) {
 	t.Cleanup(func() { keepFetchedRefs = old })
 }
 
+// SetStoreBudget makes a pass drop a repository's comparison store where it and maintenanceTrash
+// take more than bytes (storeBudget) until t ends. A test that calls it stays serial: storeBudget
+// is the package's.
+func SetStoreBudget(t testing.TB, bytes int64) {
+	t.Helper()
+	old := storeBudget
+	storeBudget = bytes
+	t.Cleanup(func() { storeBudget = old })
+}
+
+// SetStoreCheckEvery makes each repository measure its comparison store and maintenanceTrash
+// after every n units of work (storeCheckEvery) until t ends. A test that calls it stays serial:
+// storeCheckEvery is the package's.
+func SetStoreCheckEvery(t testing.TB, n int64) {
+	t.Helper()
+	old := storeCheckEvery
+	storeCheckEvery = n
+	t.Cleanup(func() { storeCheckEvery = old })
+}
+
+// SetPackLimits makes a pass drop a repository's comparison store where it holds more than store
+// packs (storePackLimit), and the store check start a pass where the clone holds more than clone
+// packs (clonePackLimit), until t ends. A test that calls it stays serial: both are the package's.
+func SetPackLimits(t testing.TB, store, clone int) {
+	t.Helper()
+	oldStore, oldClone := storePackLimit, clonePackLimit
+	storePackLimit, clonePackLimit = store, clone
+	t.Cleanup(func() { storePackLimit, clonePackLimit = oldStore, oldClone })
+}
+
 // PauseRepack makes each maintenance pass stop just before its repack, where it holds no lock,
 // until release is called or t ends. A pass that stops sends on reached, when reached has room.
 // A test that calls it stays serial: the pause is the package's.

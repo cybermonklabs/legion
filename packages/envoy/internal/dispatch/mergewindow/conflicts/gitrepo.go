@@ -32,6 +32,20 @@ import (
 // next pass deletes those. A pass falls wherever a base falls; 32768 bounds pack growth over uptime.
 var maintainEvery int64 = 32768
 
+// storeBudget is how many bytes of the volume a repository's comparison store and maintenanceTrash
+// may take.
+var storeBudget int64 = 2 << 30
+
+// storePackLimit is how many packs a repository's comparison store may hold.
+var storePackLimit = 1024
+
+// clonePackLimit is how many packs a clone's own objects may hold.
+var clonePackLimit = 256
+
+// storeCheckEvery is how many units of work a repository runs between two checks of its
+// comparison store, maintenanceTrash and packs.
+var storeCheckEvery int64 = 1024
+
 // landingCacheSize bounds how many kept landings a repository retains in memory until its base
 // moves (enterBase).
 const landingCacheSize = 8192
