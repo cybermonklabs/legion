@@ -117,12 +117,18 @@ func (s *server) storeEngineRequest(
 	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('engine_request:' || $1, 0))`, req.ID); err != nil {
 		return answer, false, err
 	}
-	if req.MayClose && s.deps.ParentStatusRule.On() {
+	if req.MayClose {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
-	}
-	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
+		descendants, err := openWorkDescendants(ctx, tx, key)
+		if err != nil {
+			return answer, false, err
+		}
+		if err := lockPatchOwners(ctx, tx, key, descendants...); err != nil {
+			return answer, false, err
+		}
+	} else if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
 		return answer, false, err
 	}
 	issue, err := scanEngineIssue(tx.QueryRow(ctx, `select `+engineIssueColumns+` from issues where key = $1 for update`, key))

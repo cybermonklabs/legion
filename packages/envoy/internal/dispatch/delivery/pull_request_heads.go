@@ -2215,6 +2215,8 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		where read_via is null
 		  and ((state = 'open' and checked_at is null)
 		    or (state = 'merged' and checked_at is null))
+		union
+		select repo, number from work_pr_finalized where outcome = 'unread'
 		order by repo, number
 		limit $1
 	`, limit)
@@ -3091,6 +3093,18 @@ func (a *Attributor) freshPullRequestHead(
 		return headRefresh{}, err
 	}
 	head := &read.head
+	if broker != nil && head.State == "merged" && read.readVia == "" {
+		var unread bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from work_pr_finalized
+			where repo=lower($1) and number=$2 and outcome='unread')`, head.Repo, head.Number).Scan(&unread); err != nil {
+			return headRefresh{}, err
+		}
+		if unread {
+			if err := ensureProtectedBase(ctx, pool, client, head.Repo, head.BaseRef); err != nil {
+				return headRefresh{}, err
+			}
+		}
+	}
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
 	if err := UpsertPullRequestHead(ctx, pool, broker, *head); err != nil {

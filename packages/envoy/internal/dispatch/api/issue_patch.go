@@ -833,10 +833,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	// Closing an issue releases whatever claim it held: the work is finished, so nobody is
-	// on it. No other status move touches the claim — a claim is an explicit act
-	// (issue_claim.go), and the status is also how humans track work.
-	// previousClaim names the claim this write releases.
+	// Stop and close release the claim in the same commit that changes the run.
 	var previousClaim *model.IssueClaim
 	if closing || stopping {
 		previousClaim = before.Claim
@@ -916,7 +913,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// A needs_add or needs_remove that changes no link writes nothing, so a write of it alone
 	// appends no event.
 	if stopping {
-		sets = append(sets, "run_epoch = run_epoch + 1")
+		sets = append(sets, "run_epoch = run_epoch + 1", "architect_session_attempt = null")
 	}
 	linksMoved := needsChange != nil && needsChange.moved()
 	changed := len(sets) > 0 || componentsProvided || waitsProvided || linksMoved || input.Advances != nil
@@ -1025,7 +1022,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	if previousClaim != nil {
-		// Use the claim writer for both close and stop.
 		if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -1289,7 +1285,8 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	engineEvents, err := s.queueIssueEngineEvents(ledger, call.writer, before, after, changedFields, call.writeID, nil)
+	appendRow := func(row model.Event) (*model.Event, error) { return s.queueEvent(ledger, row) }
+	engineEvents, err := issueEngineEvents(appendRow, call.writer, before, after, changedFields, call.writeID, nil)
 	if err != nil {
 		return issueWriteResult{}, err
 	}
@@ -1306,7 +1303,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		appended = append(appended, released)
 	}
 	if stopping {
-		stopped, err := s.stopWorkDescendants(ctx, tx, ledger, call.writer, key, stopChildren)
+		stopped, err := s.stopWorkDescendants(ctx, tx, appendRow, call.writer, key, stopChildren)
 		if err != nil {
 			return issueWriteResult{}, err
 		}

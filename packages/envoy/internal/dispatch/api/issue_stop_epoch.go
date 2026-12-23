@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +31,7 @@ func openWorkDescendants(ctx context.Context, tx pgx.Tx, root string) ([]string,
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer issueWriter, root string, descendants []string) ([]*model.Event, error) {
+func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, appendRow func(model.Event) (*model.Event, error), writer issueWriter, root string, descendants []string) ([]*model.Event, error) {
 	var appended []*model.Event
 	for _, key := range descendants {
 		before, err := s.loadIssue(ctx, tx, key)
@@ -44,6 +43,7 @@ func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *doc
 		}
 		after := before
 		if err := tx.QueryRow(ctx, `update issues set status = 'backlog', run_epoch = run_epoch + 1,
+			architect_session_attempt = null,
 			updated_at = `+issueUpdatedNow+` where key = $1 returning status, run_epoch, updated_at`, key).
 			Scan(&after.Status, &after.RunEpoch, &after.UpdatedAt); err != nil {
 			return nil, err
@@ -59,18 +59,18 @@ func (s *server) stopWorkDescendants(ctx context.Context, tx pgx.Tx, ledger *doc
 		if err != nil {
 			return nil, err
 		}
-		updated, err := s.queueEvent(ledger, issueOwner(key).event("issue.updated", writer.actor, payload))
+		updated, err := appendRow(issueOwner(key).event("issue.updated", writer.actor, payload))
 		if err != nil {
 			return nil, err
 		}
 		appended = append(appended, updated)
-		fact, err := s.queueIssueEngineEvents(ledger, writer, before, after, changed, "", &root)
+		fact, err := issueEngineEvents(appendRow, writer, before, after, changed, "", &root)
 		if err != nil {
 			return nil, err
 		}
 		appended = append(appended, fact...)
 		if before.Claim != nil {
-			released, err := s.queueEvent(ledger, claimEvent("issue.released", key, writer.actor, after, before.Claim, "stop_by_parent", payload.Ancestors))
+			released, err := appendRow(claimEvent("issue.released", key, writer.actor, after, before.Claim, "stop_by_parent", payload.Ancestors))
 			if err != nil {
 				return nil, err
 			}

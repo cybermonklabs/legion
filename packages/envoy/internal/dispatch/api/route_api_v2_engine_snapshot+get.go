@@ -60,7 +60,7 @@ func (s *server) getEngineSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 func readEngineSnapshot(ctx context.Context, pool *store.Pool, project string) (engineevent.EngineSnapshot, error) {
-	result := engineevent.EngineSnapshot{Project: project, Plans: []engineevent.EngineSnapshotPlan{}}
+	result := engineevent.EngineSnapshot{Project: project}
 	// One snapshot also covers the first fact of a project, when no watermark row exists yet.
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {

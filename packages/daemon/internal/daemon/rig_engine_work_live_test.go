@@ -20,7 +20,8 @@ func init() { registerEngineContractCase("work-record", testEngineWorkRecord) }
 
 func testEngineWorkRecord(t *testing.T) {
 	r := startEngineContract(t)
-	d := r.startDispatch("DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_LOSE_ANSWER_KINDS=work_decision")
+	d := r.startDispatch("DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_LOSE_ANSWER_KINDS=work_decision",
+		"DISPATCH_TEST_HOLD_PUBLISH_TYPES=work.session_requested")
 	tap := r.startTap(true)
 	key := createScratchDispatchIssue(t, d.base)
 	architect, worker := r.token("architect", "LEGION"), r.token("worker", "LEGION")
@@ -128,6 +129,7 @@ func testEngineWorkRecord(t *testing.T) {
 	if len(record.Reports) != 1 || len(record.Obligations) != 1 || record.Reports[0].ObligationID == nil || *record.Reports[0].ObligationID != record.Obligations[0].ObligationID {
 		t.Fatalf("the report and obligation did not commit once together: %+v", record)
 	}
+	r.restartDispatch()
 	for _, kind := range []string{"work.session_requested", "work.report_recorded", "work.obligation_opened"} {
 		subject := "notifications.dispatch.engine.LEGION." + key + "." + kind
 		observed := tap.await(subject, "")
@@ -139,5 +141,10 @@ func testEngineWorkRecord(t *testing.T) {
 	if err := db.QueryRow(t.Context(), `select count(*) from events where issue_key=$1 and type='request.answered'
 		and engine_payload->'payload'->>'request_id'=$2`, key, decisionID).Scan(&answers); err != nil || answers != 1 {
 		t.Fatalf("decision produced %d durable answers (%v); want one", answers, err)
+	}
+	send(http.MethodPatch, path, map[string]string{"status": "backlog"}, r.token("person", "LEGION"), http.StatusOK)
+	decode(send(http.MethodGet, "/api/v2/runtime-handles/"+*request.RuntimeHandle, nil, runtime, http.StatusOK), &handle)
+	if handle.State != "stale" || handle.RequestID != *request.RequestID {
+		t.Fatalf("the old run still resolves an actionable handle: %+v", handle)
 	}
 }

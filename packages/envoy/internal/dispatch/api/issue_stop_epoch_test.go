@@ -78,3 +78,45 @@ func TestEachStopRaisesTheEpochOfTheIssueAndItsOpenDescendants(t *testing.T) {
 		})
 	}
 }
+
+func TestAReparentedChildIsNotStoppedWithItsOldParent(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	root := createTestIssue(t, handler, "RUN", "Old parent")
+	other := createChildIssue(t, handler, "RUN", root, "New root").Key
+	child := createChildIssue(t, handler, "RUN", root, "Moving child").Key
+	twin := createChildIssue(t, handler, "RUN", root, "Unmoved child").Key
+	patch := func(key string, fields map[string]any) {
+		t.Helper()
+		requireWorkEngineStatus(t, dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, fields, "alice"), http.StatusOK)
+	}
+	patch(other, map[string]any{"parent": nil})
+	patch(child, map[string]any{"parent": other, "status": "in_progress"})
+	patch(twin, map[string]any{"status": "in_progress"})
+	patch(root, map[string]any{"status": "backlog"})
+	for _, row := range []struct {
+		key, status string
+		epoch       int64
+	}{{child, "in_progress", 1}, {twin, "backlog", 2}} {
+		var status string
+		var epoch int64
+		if err := db.Pool.QueryRow(t.Context(), `select status,run_epoch from issues where key=$1`, row.key).
+			Scan(&status, &epoch); err != nil || status != row.status || epoch != row.epoch {
+			t.Fatalf("%s has %s at epoch %d (%v), want %s at %d", row.key, status, epoch, err, row.status, row.epoch)
+		}
+	}
+}
+
+func TestAMetadataEditRaisesNoEpoch(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	key := createTestIssue(t, handler, "RUN", "Title before")
+	requireWorkEngineStatus(t, dispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key,
+		map[string]any{"title": "Title after", "labels": []string{"doc"}}, "alice"), http.StatusOK)
+	var title string
+	var epoch int64
+	if err := db.Pool.QueryRow(t.Context(), `select title,run_epoch from issues where key=$1`, key).
+		Scan(&title, &epoch); err != nil || title != "Title after" || epoch != 1 {
+		t.Fatalf("metadata write left title %q, epoch %d (%v)", title, epoch, err)
+	}
+}

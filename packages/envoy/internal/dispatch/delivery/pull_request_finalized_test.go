@@ -67,6 +67,14 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		}
 		mustEncode(t, w, map[string]any{"full_name": "acme/widgets", "default_branch": "main"})
 	})
+	fake.handle("GET /repos/acme/widgets/pulls/621", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"number": 621, "title": issue + " work", "state": "closed", "merged": true,
+			"merge_commit_sha": strings.Repeat("b", 40), "html_url": "https://github.com/acme/widgets/pull/621",
+			"head": map[string]any{"ref": "legion/work", "sha": strings.Repeat("a", 40), "repo": map[string]any{"full_name": "acme/widgets"}},
+			"base": map[string]any{"ref": base, "repo": map[string]any{"full_name": "acme/widgets"}},
+		})
+	})
 	fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
 		mustEncode(t, w, []any{})
 	})
@@ -89,10 +97,10 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 		if _, err := intake.recordPullRequestHead(ctx, payload, 621); err == nil {
 			t.Fatal("temporary GitHub default-branch failure settled the merge instead of leaving it retryable")
 		}
-		var recorded bool
-		if err := pool.QueryRow(ctx, `select exists(select 1 from work_pr_finalized where issue_key=$1)`, issue).
-			Scan(&recorded); err != nil || recorded {
-			t.Fatalf("failed branch read recorded a finalization: %t (%v)", recorded, err)
+		var unreadReason string
+		if err := pool.QueryRow(ctx, `select unread_reason from work_pr_finalized where issue_key=$1 and outcome='unread'`, issue).
+			Scan(&unreadReason); err != nil || unreadReason == "" {
+			t.Fatalf("failed branch read did not leave an unread outcome: %q (%v)", unreadReason, err)
 		}
 		var unread, obligations int
 		if err := pool.QueryRow(ctx, `select
@@ -103,6 +111,12 @@ func testFinalizedWebhook(t *testing.T, base, mode, wantOutcome string, wantProt
 			t.Fatalf("unread merge produced %d reasoned notices and %d obligations (%v), want one notice and no obligation", unread, obligations, err)
 		}
 		failDefault.Store(false)
+		NewReconcile(pool, client, broker, attributor).runOnce(ctx)
+		var reconciled string
+		if err := pool.QueryRow(ctx, `select outcome from work_pr_finalized where issue_key=$1`, issue).
+			Scan(&reconciled); err != nil || reconciled != "merged" {
+			t.Fatalf("reconcile did not settle unread without another webhook: %q (%v)", reconciled, err)
+		}
 	}
 	observations := []string{"false", "false"}
 	if wantOutcome == "merged" {

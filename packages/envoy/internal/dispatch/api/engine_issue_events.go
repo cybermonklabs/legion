@@ -4,18 +4,17 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/engineevent"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) queueIssueEngineEvents(ledger *docs.Ledger, writer issueWriter, before, after model.Issue, changed []string, writeID string, stoppedBy *string) ([]*model.Event, error) {
+func issueEngineEvents(appendRow func(model.Event) (*model.Event, error), writer issueWriter, before, after model.Issue, changed []string, writeID string, stoppedBy *string) ([]*model.Event, error) {
 	actor := writer.actor
 	owner := issueOwner(after.Key)
 	var appended []*model.Event
 	appendEvent := func(kind string, ordinary, engine any) error {
 		row := owner.event(kind, actor, ordinary)
 		row.Engine = engine
-		event, err := s.queueEvent(ledger, row)
+		event, err := appendRow(row)
 		if err != nil {
 			return err
 		}

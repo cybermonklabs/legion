@@ -161,3 +161,24 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 		t.Fatalf("child cancellation returned status=%q disposition=%q reason=%q: %v", status, disposition, recordedReason, err)
 	}
 }
+
+func TestAnArchitectCancellationStopsOpenDescendantsOfItsTarget(t *testing.T) {
+	t.Parallel()
+	rig, caller, root, revision := newWorkLedgerRig(t)
+	child := createChildIssue(t, rig.handler, "WORK", root, "Cancelled child").Key
+	nested := createChildIssue(t, rig.handler, "WORK", child, "Nested original work").Key
+	body := workLedgerBody(revision)
+	body["actions"] = []engineevent.EngineCloseAction{{
+		ActionID: uuid.NewString(), Kind: "close", Result: "cancelled", TargetIssue: child, Reason: new("Work is no longer needed"),
+	}}
+	response := rig.serve(caller.presenting(t, http.MethodPost, "/api/v2/issues/"+root+"/work-record/decisions", "architect", body))
+	requireWorkEngineStatus(t, response, http.StatusOK)
+	for _, row := range []struct{ key, status string }{{child, "done"}, {nested, "backlog"}} {
+		var status string
+		var epoch int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select status,run_epoch from issues where key=$1`, row.key).
+			Scan(&status, &epoch); err != nil || status != row.status || epoch != 2 {
+			t.Fatalf("%s ended at status %s epoch %d (%v); want %s epoch 2", row.key, status, epoch, err, row.status)
+		}
+	}
+}

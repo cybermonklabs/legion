@@ -135,7 +135,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 			return err
 		}
 	}
-	rows, err := tx.Query(ctx, `select repo, number, task_id, outcome, merged_commit, base_ref, protected_base, obligation_id::text
+	rows, err := tx.Query(ctx, `select repo, number, task_id, outcome, merged_commit, base_ref, protected_base, obligation_id::text, unread_reason
 		from work_pr_finalized where issue_key = $1 order by repo, number`, key)
 	if err != nil {
 		return err
@@ -144,7 +144,7 @@ func readWorkRecordFacts(ctx context.Context, tx pgx.Tx, record *engineevent.Eng
 	for rows.Next() {
 		var finalized engineevent.EngineWorkFinalized
 		if err := rows.Scan(&finalized.Repo, &finalized.Number, &finalized.TaskID, &finalized.Outcome,
-			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID); err != nil {
+			&finalized.MergedCommit, &finalized.BaseRef, &finalized.ProtectedBase, &finalized.ObligationID, &finalized.UnreadReason); err != nil {
 			return err
 		}
 		if record.DeliverySet != nil {

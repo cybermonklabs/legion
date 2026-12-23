@@ -54,6 +54,7 @@ go_library(
         "protected_bases.go",
         "pull_request_finalized.go",
         "pull_request_heads.go",
+        "pull_request_unread.go",
         "reconcile.go",
         "reconcile_backfill.go",
         "reconcile_recovered.go",

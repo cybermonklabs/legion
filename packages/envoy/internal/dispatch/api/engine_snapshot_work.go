@@ -7,6 +7,11 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 )
 
+// Keeping an older fact in the replay log must not bring its run's goal or plan back.
+const servingSnapshotFact = `e.engine_payload is not null
+	and (e.engine_payload->>'run_epoch')::bigint=i.run_epoch
+	and (e.engine_payload->>'mode_epoch')::bigint=i.mode_epoch`
+
 func readEngineSnapshotWork(ctx context.Context, tx pgx.Tx, result *engineevent.EngineSnapshot) error {
 	rows, err := tx.Query(ctx, `
 		select r.request_id::text, r.issue_key, r.role, r.runtime_handle, r.agent_key,
@@ -33,5 +38,18 @@ func readEngineSnapshotWork(ctx context.Context, tx pgx.Tx, result *engineevent.
 		return err
 	}
 	result.ArchitectAuthority, err = pgx.CollectRows(rows, pgx.RowToStructByPos[engineevent.EngineSnapshotAuthority])
+	if err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, `select i.key,(plan.payload->>'plan_revision')::bigint,plan.payload->'tasks'
+		from issues i cross join lateral (
+		    select e.engine_payload->'payload' payload from events e
+		    where e.issue_key=i.key and e.type='work.plan_selected' and `+servingSnapshotFact+`
+		    order by e.seq desc limit 1
+		) plan where i.project_key=$1 order by i.key`, result.Project)
+	if err != nil {
+		return err
+	}
+	result.Plans, err = pgx.CollectRows(rows, pgx.RowToStructByPos[engineevent.EngineSnapshotPlan])
 	return err
 }

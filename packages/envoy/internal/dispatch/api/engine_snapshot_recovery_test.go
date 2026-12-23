@@ -104,3 +104,50 @@ func TestCurrentArchitectAuthorityAndRequestDigestAreFenced(t *testing.T) {
 	active["expected_record_revision"] = 1
 	assertRefused(post(active), "request_id_reused")
 }
+
+func TestEngineSnapshotRecoversSelectedFactsForTheServingRun(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	project := brokerTestProject
+	issue := rig.issue(t, project, "An eligible original plan", nil)
+	appendFact := func(kind, payload string) {
+		t.Helper()
+		_, err := rig.database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, engine_payload, notify)
+			select key, (select coalesce(max(seq),0)+1 from events where issue_key=key), $2, '{"kind":"system","id":"test"}', $3::jsonb,
+				jsonb_build_object('run_epoch',run_epoch,'mode',mode,'mode_epoch',mode_epoch,'payload',$3::jsonb),false
+			from issues where key=$1`, issue.Key, kind, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	goal := uuid.NewString()
+	appendFact("issue.eligibility_changed", `{"eligible":true,"eligibility_revision":8}`)
+	appendFact("issue.goal_opened", `{"goal_id":"`+goal+`","opened_at":"2026-12-15T12:00:00Z"}`)
+	appendFact("work.plan_selected", `{"plan_revision":3,"tasks":[{"task_id":"original","needs":[],"merges":false,"sub_owner":null,"steps":[]}]}`)
+	read := func() engineevent.EngineSnapshot {
+		t.Helper()
+		resp := rig.send(t, "daemon-"+project, http.MethodGet, "/api/v2/engine/snapshot?project="+project, nil)
+		requireWorkEngineStatus(t, resp, http.StatusOK)
+		got := decodeBody[engineevent.EngineSnapshot](t, resp)
+		if len(got.Issues) != 1 {
+			t.Fatalf("missing snapshot issue: %s", resp.Body)
+		}
+		return got
+	}
+	got := read()
+	if !got.Issues[0].Eligible || got.Issues[0].EligibilityRevision != 8 || got.Issues[0].GoalID == nil ||
+		*got.Issues[0].GoalID != goal || got.Issues[0].GoalOpenedAt == nil || len(got.Plans) != 1 ||
+		got.Plans[0].PlanRevision != 3 || len(got.Plans[0].Tasks) != 1 || got.Plans[0].Tasks[0].TaskID != "original" {
+		t.Fatalf("snapshot lost serving facts: %+v", got)
+	}
+	appendFact("issue.goal_closed", `{"goal_id":"`+goal+`","reason":"done"}`)
+	if got := read(); got.Issues[0].GoalID != nil || got.Issues[0].GoalOpenedAt != nil {
+		t.Fatalf("closed goal remains open: %+v", got.Issues[0])
+	}
+	if _, err := rig.database.Pool.Exec(t.Context(), `update issues set run_epoch=run_epoch+1 where key=$1`, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got.Issues[0].Eligible || len(got.Plans) != 0 {
+		t.Fatalf("snapshot revived an old run: %+v", got)
+	}
+}

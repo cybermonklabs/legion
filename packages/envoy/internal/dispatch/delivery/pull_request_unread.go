@@ -44,9 +44,7 @@ func (in *Intake) recordUnreadFinalization(ctx context.Context, repo string, num
 	var mode string
 	var runEpoch, modeEpoch int64
 	err = tx.QueryRow(ctx, `select mode,run_epoch,mode_epoch from issues i where i.key=$1
-		and not exists (select 1 from work_pr_finalized where repo=$2 and number=$3)
-		and not exists (select 1 from events e where e.issue_key=i.key and e.type='pull_request.finalized'
-			and e.payload->'payload' @> jsonb_build_object('repo',$2::text,'number',$3::bigint,'outcome','unread'))`,
+		and not exists (select 1 from work_pr_finalized where repo=$2 and number=$3)`,
 		issue, repo, number).Scan(&mode, &runEpoch, &modeEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -58,6 +56,12 @@ func (in *Intake) recordUnreadFinalization(ctx context.Context, repo string, num
 	fact.Payload.Repo, fact.Payload.Number, fact.Payload.TaskID = repo, int64(number), task
 	fact.Payload.Outcome, fact.Payload.BaseRef = "unread", base
 	fact.Payload.UnreadReason = new("GitHub did not confirm the protected base")
+	if _, err := tx.Exec(ctx, `insert into work_pr_finalized
+		(issue_key,repo,number,task_id,outcome,base_ref,protected_base,unread_reason)
+		values ($1,$2,$3,$4,'unread',$5,false,$6)`,
+		issue, repo, number, task, base, fact.Payload.UnreadReason); err != nil {
+		return err
+	}
 	row, err := events.EngineWorkEvent(model.Event{IssueKey: &issue, Type: engineevent.EngineEventPullRequestFinalized,
 		Actor: finalizedActor, Payload: fact.Payload}, runEpoch, mode, modeEpoch)
 	if err != nil {

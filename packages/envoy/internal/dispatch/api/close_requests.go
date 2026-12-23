@@ -124,8 +124,24 @@ func (s *server) tryEngineClose(ctx context.Context, tx pgx.Tx, issue engineIssu
 	if err != nil {
 		return zero, err
 	}
+	descendants, err := openWorkDescendants(ctx, tx, issue.Key)
+	if err != nil {
+		return zero, err
+	}
+	writer := issueWriter{actor: actor.Recorded(), credential: actor.Credential, callerProject: projectOfWorkActor(actor)}
+	appendRow := func(row model.Event) (*model.Event, error) {
+		event, err := s.deps.Events.Append(ctx, tx, row)
+		return &event, err
+	}
+	children, err := s.stopWorkDescendants(ctx, tx, appendRow, writer, issue.Key, descendants)
+	if err != nil {
+		return zero, err
+	}
 	if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
 		*pending = append(*pending, appended)
+		for _, child := range children {
+			*pending = append(*pending, *child)
+		}
 	}
 	return committedWorkResult(engineevent.EngineRequestCloseRequestResult{Revision: int64(appended.Seq)})
 }
