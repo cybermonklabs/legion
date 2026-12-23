@@ -1,5 +1,6 @@
 import Engine.Proofs.R12b.RetryHistory
 import Engine.Proofs.R12b.ReportFork
+import Engine.Proofs.FairContinuation.Prefix
 
 namespace Engine.V7.Proofs.R12b.ReportTrace
 
@@ -340,5 +341,103 @@ theorem configuredReportObligationFork (merge : OpaqueMerge.State) :
     (commitCaptured merge)
 
 #print axioms configuredReportObligationFork
+
+private theorem keepsReportSourceFleet {s t : RuleRunner.State} {p e}
+    (source : RuleRunner.Step Original s p (.fleet e) t)
+    (permitted : orphanReportRules.permitsNativeFleet s e t.fleet) :
+    RuleRunner.Step orphanReportRules s p (.fleet e) t := by
+  cases source with
+  | fleet move mode gap allow parent _ drain =>
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap allow parent permitted drain
+  | admission move mode gap allow parent _ drain =>
+    exact .admission _ move mode gap allow parent permitted drain
+  | parent move mode gap allow _ drain =>
+    exact .parent _ move mode gap allow permitted drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+
+private theorem keepsReportSourceReady {s t : RuleRunner.State} {p id}
+    (source : RuleRunner.Step Original s p (.acceptReady id) t) :
+    RuleRunner.Step orphanReportRules s p (.acceptReady id) t := by
+  cases source
+  expose_names
+  have legal := ‹Original.authorizesReady _ _›
+  have kept : orphanReportRules.authorizesReady s ticket :=
+    ⟨Or.inl (legal.1.resolve_right (by intro fault; cases fault.1)), legal.2⟩
+  exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) kept
+    (by assumption) (by assumption) (by assumption) (by assumption)
+
+private def reportState (merge : OpaqueMerge.State) (faulty : Bool) : Nat → RuleRunner.State
+  | 0 => recovered merge
+  | 1 => stagedWorker merge
+  | 2 => sent merge
+  | 3 => buffered merge
+  | 4 => runningWorker merge
+  | 5 => authored merge
+  | 6 => queued merge
+  | 7 => afterReboot merge
+  | _ => recordedReport merge faulty
+
+private def reportOwner : Nat → Part
+  | 4 => .agent
+  | 7 => .dispatch
+  | _ => .daemon
+
+private def reportEvent : Nat → RuleRunner.Event
+  | 0 => .fleet startEvent
+  | 1 => .fleet (.send 9)
+  | 2 => .ingress (.ready 9)
+  | 3 => .acceptReady 9
+  | 4 => .fleet reportLabel
+  | 5 => .fleet enqueueLabel
+  | 6 => .fleet rebootLabel
+  | 7 => .fleet (.base (.work (.answer 6)))
+  | _ => .fleet .tick
+
+private theorem sourceActual (merge : OpaqueMerge.State) (faulty : Bool) (n : Nat) (h : n < 8) :
+    RuleRunner.Step (rules faulty) (reportState merge faulty n) (reportOwner n) (reportEvent n)
+      (reportState merge faulty (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later
+  · cases faulty
+    · exact stageAuthorizedWorker merge
+    · apply keepsReportSourceFleet (stageAuthorizedWorker merge)
+      exact ⟨trivial, trivial, orphanReportRules.permitsEpochZero _ _ rfl,
+        Or.inl ⟨issue, rfl, rfl, rfl, rfl, rfl⟩, Or.inl (recoveredWorkerAuthorization merge)⟩
+  · cases faulty
+    · exact sendsWorker merge
+    · apply keepsReportSourceFleet (sendsWorker merge)
+      refine ⟨trivial, trivial, ?_⟩
+      intro a found
+      have same : attempt = a := Option.some.inj found
+      subst a
+      exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, orphanReportRules.permitsEpochZero _ _ rfl⟩
+  · cases faulty <;> exact .ingress _ _ rfl
+  · cases faulty
+    · exact acceptsWorker merge
+    · exact keepsReportSourceReady (acceptsWorker merge)
+  · exact writesReport merge faulty
+  · exact queuesReport merge faulty
+  · exact rebootsWithReport merge faulty
+  · exact configuredReportAnswerSteps merge faulty
+  · omega
+
+/-- Both arms use the identical committed work and real worker launch, author
+the report and ride through a reboot before the report answer fork. -/
+def reportSourcePrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (rules faulty) 8 :=
+  { state := reportState merge faulty
+    sender := fun _ => {}
+    owner := reportOwner
+    event := reportEvent
+    senderEvent := fun _ => none
+    valid := fun n h => ⟨sourceActual merge faulty n h, rfl, by
+      cases faulty <;> rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later <;>
+        first | exact Or.inr (Or.inl trivial) | exact Or.inr (Or.inr ⟨.ready 9, rfl, Or.inl rfl⟩) | omega⟩ }
+
+theorem reportSourcePrefixSame (merge : OpaqueMerge.State) (n : Nat) (before : n ≤ 7) :
+    (reportSourcePrefix merge false).state n = (reportSourcePrefix merge true).state n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | later <;> first | rfl | omega
+
+#print axioms reportSourcePrefix
+#print axioms reportSourcePrefixSame
 
 end Engine.V7.Proofs.R12b.ReportTrace
