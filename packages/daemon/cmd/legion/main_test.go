@@ -1226,8 +1226,8 @@ func TestConfigCheckRefusesAPathWithoutTheLauncherDirectoryFirst(t *testing.T) {
 // `legion start` logs each of the configuration's warnings once as it boots, before any other
 // work it does with the file: the start below is refused for a team another legion holds, which
 // is read after the lines are logged, so both are in its log. A file that still sets
-// role_prompt_files, naming a file that is not there, logs one more warning, which names the key
-// and the two places a role's prompt comes from; the same file without the key logs none.
+// role_prompt_files, naming a file that is not there, logs one more warning. The warning names the
+// key and points to a repository role file and the migration guide. Without the key it logs none.
 //
 //nolint:paralleltest // it sets environment variables of the whole process (legionState); it runs `legion start` in this process, which replaces the process's default logger.
 func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
@@ -1264,7 +1264,7 @@ func TestStartLogsEachConfigurationWarningOnceAsItBoots(t *testing.T) {
 		if len(notices) != 1 {
 			t.Fatalf("the boot log carries %d warnings naming role_prompt_files, want one: %s", len(notices), errb.String())
 		}
-		for _, named := range []string{".legion/roles/reviewer.md", "plan_role"} {
+		for _, named := range []string{".legion/roles/<role>.md", ".legion/roles/reviewer.md", "docs/deployment.md#roles-beyond-legions-own"} {
 			if !strings.Contains(notices[0], named) {
 				t.Errorf("the boot's warning %q does not name %q", notices[0], named)
 			}
