@@ -61,7 +61,6 @@ func (c *ConsumerCreates) Take(t testing.TB) []ConsumerCreate {
 	}
 	creates := make([]ConsumerCreate, 0, pending)
 	for range pending {
-		// The flush brought each of them, so none waits.
 		msg, err := c.sub.NextMsg(time.Second)
 		if err != nil {
 			t.Fatalf("read a consumer create on %s that the flush brought: %v", c.stream, err)

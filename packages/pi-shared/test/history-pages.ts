@@ -39,7 +39,6 @@ export function publisher(): AgentStreamPublisher {
 export const messagesOf = (frames: readonly AgentStreamFrame[]) =>
   frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []));
 
-/** The page of `stream`'s history before `before`, checked against the page's bounds. */
 export async function older(
   stream: AgentStreamPublisher,
   before: string | null | undefined

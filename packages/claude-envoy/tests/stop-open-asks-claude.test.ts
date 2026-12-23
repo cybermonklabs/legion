@@ -262,6 +262,7 @@ describe.skipIf(skipped)("stop-open-asks on the real Claude Code binary", () => 
     }
   }
 
+  // If this test fails because it is brittle, delete it.
   test("a 25-hour ask continues the turn once with its age, makes no read on stop_hook_active, stays quiet at T+24h-1s and prompts again at T+24h", async () => {
     const hour = 3600
     const t0 = "2026-12-01T12:00:00.000Z"

@@ -14,8 +14,6 @@ import {
 import { olderEvents } from "../test/slow-events";
 import { type AgentStreamHistoryRead, AgentStreamPublisher } from "./agent-stream";
 
-/** A row of the transcript whose role read adds it to `read()`, the set a test counts reads into:
- *  each row once however many of its fields a page read. */
 const countedRow = (timestamp: number, read: () => Set<object>): AssistantMetadata => ({
   get role(): "assistant" {
     read().add(this);
@@ -24,12 +22,8 @@ const countedRow = (timestamp: number, read: () => Set<object>): AssistantMetada
   timestamp,
 });
 
-// A page of a long session's history reads the rows it sends, not the whole transcript: the first
-// page places the source's messages once, a later page reads none of them again, and rows the
-// source's array gains are read once, as they come.
 test("after the first page, a page reads no transcript row again, and rows the source's array gains are read once", async () => {
   const stream = publisher();
-  // The messages a page read.
   let read = new Set<object>();
   const row = (timestamp: number) => countedRow(timestamp, () => read);
   const messages = Array.from({ length: 5_000 }, (_, index) => row(index + 1));
@@ -54,7 +48,6 @@ test("after the first page, a page reads no transcript row again, and rows the s
   expect(ids(third.frames).filter((id) => ids(second.frames).includes(id))).toEqual([]);
 });
 
-/** Each message of a page with its place and its words. */
 const wordsOf = (page: AgentStreamHistoryPage) =>
   messagesOf(page.frames).map(({ at, id, parts }) => ({
     at,
@@ -62,8 +55,6 @@ const wordsOf = (page: AgentStreamHistoryPage) =>
     words: parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(""),
   }));
 
-/** A publisher whose source hands `messages`, the same array at each read as Codex's index does,
- *  behind one live row, and the cursor of the page before that row. */
 function pagedFromOneArray(messages: AssistantMessage[]) {
   const stream = publisher();
   stream.attachHistory(SESSION, { read: () => materializedHistory(messages) }, () => true);
@@ -72,7 +63,6 @@ function pagedFromOneArray(messages: AssistantMessage[]) {
   return { before: stream.replay(SESSION).earlier, stream };
 }
 
-// Codex's index draws a row again by replacing its record in place, with the row's newer words.
 test("a page draws a transcript row from the record the source's array holds now, though the source replaced it in place after an earlier page", async () => {
   const messages = [assistant(1, "first words"), assistant(2, "next")];
   const { before, stream } = pagedFromOneArray(messages);
@@ -103,14 +93,11 @@ test("a page draws a slot the transcript holds twice from its last record, at th
   ]);
 });
 
-// Claude Code's reader hands a new array at each read, so two reads that overlap walk two arrays.
 test("a page whose walk of the transcript a later page's read overtook places its own array to its end, reading each row once", async () => {
   const count = 20_000;
   const reads: number[] = [];
   const read = () => {
     const at = reads.push(0) - 1;
-    // Read once each time the row is read, and slow enough that a walk of the array takes more
-    // than one slice of the event loop.
     return materializedHistory(
       olderEvents(count, 5, () => {
         reads[at] = (reads[at] ?? 0) + 1;
@@ -125,7 +112,6 @@ test("a page whose walk of the transcript a later page's read overtook places it
 
   const [first, second] = await Promise.all([older(stream, before), older(stream, before)]);
   expect(first).toEqual(second);
-  // Each page placed each row of its own array once, and read again each row it drew.
   expect(reads).toEqual([
     count + messagesOf(first.frames).length,
     count + messagesOf(second.frames).length,

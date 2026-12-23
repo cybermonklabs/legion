@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test";
 import { branchPosition } from "./context-request";
 
-// An aborted reply as Oh My Pi keeps an older one: its role and stop reason stay in memory, and its
-// content is read back from the session store on each access (a cold entry).
 test("the request's place on the branch reads each failed reply's tool calls once per process", () => {
   const reads = { count: 0 };
   const aborted = { role: "assistant", stopReason: "aborted", timestamp: 2 };
@@ -22,16 +20,12 @@ test("the request's place on the branch reads each failed reply's tool calls onc
       message: { role: "toolResult", toolCallId: "call-1", timestamp: 3 },
     },
   ];
-  // The aborted reply and the result of its call do not count as later than the request's end.
   const messages = [{ role: "user", timestamp: 1 }];
   expect(branchPosition(messages, entries)).toEqual({ at: "last", tip: "e3" });
   expect(branchPosition(messages, entries)).toEqual({ at: "last", tip: "e3" });
   expect(reads.count).toBe(1);
 });
 
-// Each model request finds its place on the branch, and the main loop's request often ends at a
-// message not written yet, which no entry matches: a long session's request walks only the entries
-// the branch gained since the last request, as a host that hands a new array of them at each call.
 test("the request's place on a branch that grows walks only the entries it gained", () => {
   const reads = new Map<string, number>();
   const entry = (id: string, message: Record<string, unknown>) =>
@@ -52,7 +46,6 @@ test("the request's place on a branch that grows walks only the entries it gaine
   const failed = entry("e201", { role: "assistant", stopReason: "error", timestamp: 201 });
   const grown = [...older, entry("e200", { role: "user", timestamp: 200 }), failed];
   expect(branchPosition(unwritten, grown)).toEqual({ at: "absent" });
-  // A failed reply after the request's last message is no later message.
   expect(branchPosition([{ role: "user", timestamp: 200 }], [...grown])).toEqual({
     at: "last",
     tip: "e201",
