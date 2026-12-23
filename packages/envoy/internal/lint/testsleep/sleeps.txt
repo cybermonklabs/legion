@@ -76,7 +76,7 @@ internal/dispatch/githubapp/limit_record_context_test.go 2
 internal/dispatch/graphcensus/priority_members_test.go 1
 internal/dispatch/horizontest/horizontest.go 1
 internal/dispatch/mergewindow/conflicts/worker_test.go 1
-internal/dispatch/modelpace/modelpace_test.go 4
+internal/dispatch/modelpace/modelpace_test.go 3
 internal/dispatch/processes/processes_test.go 7
 internal/dispatch/redeliver/sweep_lease_test.go 2
 internal/dispatch/store/github_connection_refresh_test.go 1
@@ -86,4 +86,3 @@ internal/dispatch/store/search_indexes_test.go 1
 internal/dispatch/store/storetest/storetest.go 1
 internal/dispatch/store/storetest/traced.go 2
 internal/dispatch/xidwindowtest/xidwindow_measure.go 1
-internal/dispatch/xidwindowtest/xidwindow_tracepages_linux_test.go 1
