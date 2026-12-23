@@ -29,59 +29,6 @@ const (
 
 const referencesGrowthBound = 7
 
-// The references read of an issue that 10,000 blocks of other documents link into answers 200
-// through the server's own route inside its 2 s budget (referencesClosureBound), and linked_from
-// lists each of the 500 documents that hold those blocks once; and the read's work grows with the
-// links it reads, not with the links times the issue's own targets.
-//
-// The seed stands for production, where 17 issues never got a 200 from the route and 57 of its 65
-// statement timeouts were in its in statement (refs' linksInQuery). The issue holds its spec and
-// 40 documents of 50 blocks, so its own targets are 2,042 - the issue, its 41 documents and their
-// 2,000 blocks - about the size of the issue measured on a copy seeded at production's size; refs'
-// oneRowPerNode's comment gives the read's times there and on this seed. Here 500 documents of 20
-// blocks link into the issue's documents, each block mentioning one of their 2,000 blocks: 10,000
-// links, 5 into each block. The server's sessions run with JIT off, as production's Cloud SQL runs
-// every statement: it does not support PostgreSQL's LLVM JIT.
-//
-// The budget alone measures the machine as much as the query: the array of the negative controls
-// below reads that issue in 0.9 s on the build farm, inside it, and in about 6 s in the
-// implementer's pod. So the test also seeds an issue a fifth the size: its spec and 8 documents of
-// 50 blocks, so 410 own targets, and 100 documents of 20 blocks that link into them, 2,000 links, 5
-// into each block. A read linear in its links reads 5 times the rows at the large issue as at the
-// small one; a test of each link against every own target makes 10,000 × 2,042 comparisons at the
-// one and 2,000 × 410 at the other, 25 times as many.
-//
-// The growth is counted, not timed, since a ratio of two read times moves with the load on the
-// machine. Each statement refs.Closure sends for each issue is explained with ANALYZE under each
-// plan-cache mode, since pgx prepares every statement and the server may run either plan, and the
-// rows its plan's nodes handled are summed over the read (closureWork); the large issue's sum is
-// at most referencesGrowthBound times the small one's. The count sees a read that grows with the
-// links times the own nodes wherever that growth shows as rows, in any statement of the read: an
-// own node read again for each link, or a join that tests each link against each own node of its
-// kind. It does not see comparisons inside one expression, as the array's test of each link row
-// makes: TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin holds the in
-// statement's plan to an anti-join and fails on the array, so neither check alone holds the whole
-// read. The route then reads the large issue 3 times, and their median answers 200 inside the
-// budget: one read a slow spell of the machine pushes past it does not fail the test, and two do.
-// Each issue has a database and a server of its own (seedLinkedIntoIssue).
-//
-// One document of each side is written through the API, and the rest are copies of its rows
-// written in SQL (seedDocumentCopies), so the rows the read reads are as the server's own writes
-// make them. The database is then vacuumed and analyzed, as dispatch-seed leaves the database it
-// seeds.
-//
-// Negative controls, each written into oneRowPerNode's exclusion in place of its `not exists`,
-// with the rows of each mode's plans on PostgreSQL 18.6 and what
-// TestTheReferencesInStatementLeavesTheIssuesOwnNodesOutByAnAntiJoin, the plan test, makes of it:
-//   - the array, `where not (row(f.node_kind, f.node_id) = any(array(select row(x.kind, x.id) from
-//     ` + own + ` x)))`: 4.11 times the rows, under the bound, and every route read answers 200
-//     inside the budget on a fast machine; the plan test fails on it.
-//   - a scan of the own targets for each link, `offset 0` in the `not exists`' subquery: 24.05
-//     times the rows, and the plan test fails on it too.
-//   - an anti-join keyed by the kind alone, `x.kind = f.node_kind and x.id >= f.node_id and x.id
-//     <= f.node_id`, which tests each link against every own node of its kind: 10.34 times the
-//     rows, and the plan test passes, since its anti-join's condition names x.kind and x.id.
-//
 //nolint:paralleltest // it holds the route's reads to their 2 s budget (referencesClosureBound), wall clock that the load of the tests beside it can push past.
 func TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks(t *testing.T) {
 	small := seedLinkedIntoIssue(t, 8, 100)

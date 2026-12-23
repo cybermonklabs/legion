@@ -2629,7 +2629,6 @@ describe("DispatchClient waits out Retry-After", () => {
   ] as const)(
     "uses the expected Retry-After delay for %s",
     async (_, status, code, header, wait) => {
-      // The wall clock interprets the date; the pacing clock records the wait without sleeping.
       setSystemTime(new Date(500));
       try {
         const issue = { key: "DSP-1", title: "Issue" };

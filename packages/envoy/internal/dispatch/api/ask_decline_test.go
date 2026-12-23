@@ -1,7 +1,3 @@
-// ask_decline_test.go proves what POST /api/v1/asks/{id}/decline is: the one act a person
-// closes a question with when they will not answer it. Only a credential acting as a person
-// reaches it, an approval request is answered and never declined, and the record it writes keeps
-// the person's note apart from the words Dispatch writes beside it.
 package api
 
 import (
@@ -80,13 +76,6 @@ func openApprovalAsk(t *testing.T, handler http.Handler, artifactID string) stri
 	}](t, requested).Ask.ID
 }
 
-// A decline is a person's word that they will not answer, so the route is theirs: a credential
-// that acts for nobody is refused it and the question stays open, the person at their browser
-// makes it, and so does an agent holding that person's own credential, whose act is recorded
-// beside them exactly as an answer by the same credential records it. An approval request is no
-// question to decline: it is refused whoever sends it and keeps the two review options. The
-// resolve route is unchanged beside it, so the room a decline makes for a person who writes
-// nothing is the decline's alone.
 func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -164,12 +153,6 @@ func TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest(t *testing.T
 
 const declineWordsFromTheVerification = "The person chose not to answer this question. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed."
 
-// What a decline writes: the kind declined, the person who declined, the time, Dispatch's four
-// sentences word for word, and the person's note on its own beside them. A decline with no note
-// still carries the sentences. The note takes the bound every event body takes, and one unit
-// over is refused by name with nothing written. Neither declined ask holds an answer, neither
-// is on the person's answers page, each has one ask.resolved event, and a declined block ask
-// reads resolved in its document.
 func TestADeclinedAskReadsDeclinedAndWritesNoAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

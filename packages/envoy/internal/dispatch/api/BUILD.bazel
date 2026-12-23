@@ -1,6 +1,9 @@
 load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+
+workspace_sources(name = "tree")
 
 # gazelle:build_tags basebuild
 
@@ -115,6 +118,7 @@ go_library(
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/poolguard",
         "//packages/envoy/roleholder",
         "@com_github_google_go_github_v93//github",
@@ -141,10 +145,13 @@ DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
-# The test that imports every architecture note of the checkout (headArchitectureNotes reads
-# .dispatch/architecture/*.md under repositoryRoot, the runfiles' root under Bazel). It runs in
-# api_architecture_notes_test alone, whose data adds //:dispatch_architecture: api_test skips it,
-# so of the parts that run a database an edit to a note reaches that part alone.
+ACCESS_CASES = [
+    "TestTheAccessCaseMarksIgnoreOnlySessionAnswerCursorTimestamps",
+    "TestTheAccessCaseMarksTellOneSeededRowFromAnother",
+    "TestTheAccessCasesReadAsTheLedgerSays",
+    "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
+]
+
 ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
 
 NORACE_COUNTED = [
@@ -171,10 +178,11 @@ _API_ENV = {
 
 go_test(
     name = "api_test",
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -213,7 +221,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -224,14 +232,14 @@ go_test(
         "testdata/expert_press_baseline.json",
     ],
     env = _API_ENV,  # keep
-    env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 8,  # keep
+    shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
-        "bun_checkout",
+        "bun_checkout_lazy",
+        "git",
         "postgresql",
         "source_tree",
     ],  # keep
@@ -442,6 +450,21 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "api_access_cases_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ACCESS_CASES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 900,
+    services = ["postgres"],
+    shared = True,
+    tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
     name = "api_dispatch_cli_test",
     size = "small",
     of = "api_test",
@@ -468,6 +491,8 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_architecture_notes_test",
+    size = "small",
+    timeout = "short",
     of = "api_test",
     args = [
         "-test.run",
@@ -475,7 +500,7 @@ go_test_part(
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = ["//:dispatch_architecture"],
-    deadline = 900,
+    deadline = 60,
     shared = True,
     tags = _API_PART_TAGS,
 )

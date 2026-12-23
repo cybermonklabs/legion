@@ -1,8 +1,3 @@
-// These tests judge the command: each exit on the built binary, since go run does not carry a
-// program's exit status, over the notes package's testdata directories, which notes.ReadSet's own
-// tests read too, and over directories they write, and the bound's refusal through run. Names
-// that hold a line break are written into a temporary directory alone, since a git path holding
-// one breaks tools that read paths a line at a time.
 package main
 
 import (
@@ -26,9 +21,6 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
-// The bound refuses a set holding a note of notes.MaxFileSize + 1 bytes before any note is read,
-// so the note beside it, whose front matter holds an unknown key, is never parsed and its problem
-// never printed: the command prints the bound's one refusal and the count line.
 // If this test fails because it is brittle, delete it.
 func TestTheBoundRefusesTheSetBeforeAnyNoteIsParsed(t *testing.T) {
 	t.Parallel()
@@ -50,10 +42,6 @@ func TestTheBoundRefusesTheSetBeforeAnyNoteIsParsed(t *testing.T) {
 	}
 }
 
-// The built binary answers in three ways: exit 0 for a valid set, 1 for a refused one, and 2 for a
-// directory it cannot judge or arguments that do not name one directory. Every path it prints is
-// absolute, and no text it takes from the directory or its arguments starts a line of its own or
-// holds a "##[".
 // If this test fails because it is brittle, delete it.
 func TestTheBuiltBinary(t *testing.T) {
 	t.Parallel()
@@ -233,9 +221,6 @@ func TestTheBuiltBinary(t *testing.T) {
 	})
 }
 
-// An entry that is no file, no directory and no symbolic link is not a note, though its name is a
-// note's: the built binary warns of the named pipe queue.md once, as an other entry, and the valid
-// note beside it keeps the exit status at 0.
 func TestANamedPipeIsAWarningThatKeepsTheExitStatus(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "architecture-check")

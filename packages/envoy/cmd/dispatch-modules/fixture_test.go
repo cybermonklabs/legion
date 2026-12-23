@@ -15,7 +15,7 @@ import (
 
 const (
 	dispatchDir = tables.EnvoyTree + "/internal/dispatch"
-	fixtureLint = tables.EnvoyTree + "/" + lintFile
+	fixtureLint = tables.EnvoyTree + "/" + lintTemplateFile
 	fixtureBase = tables.EnvoyTree + "/" + baselineFile
 	fixtureMod  = "example.com/fixture"
 )

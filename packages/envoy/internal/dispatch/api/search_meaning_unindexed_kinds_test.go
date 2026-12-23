@@ -47,20 +47,6 @@ func unindexedKindsAnswerOf(t *testing.T, target string, response *httptest.Resp
 	return answer
 }
 
-// TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning holds every shape of the
-// present's meaning statement to reading no comment or document window: over a corpus whose
-// comment and document windows are the nearest to the query of any, each search of the present
-// answers the issue, the ask and the message by meaning, and no comment and no document. The
-// query is searchAtCutQuery, which no text of the test holds, so every hit is a meaning hit. The
-// shapes are a search of every project, of one project once the embeddings project_key fill is
-// done, of one project narrowed by an author (the joined statement), and through
-// GET /api/v2/search-results of several projects, of several narrowed by an author, and of one and
-// of several to a date window's end; each search's record names the shape it ran.
-//
-// Main's frozen statement still has both removed arms, so it must find the comment and document
-// on this corpus. That distinguishes omitted arms from windows too far away to match. A mixed
-// search at the cut must still find the issue, ask and message by meaning, while document/comment
-// sets alone return no hit for a word their text does not hold.
 // If this test fails because it is brittle, delete it.
 func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.T) {
 	t.Parallel()
@@ -162,19 +148,6 @@ func TestAMeaningSearchOfThePresentFindsNoCommentOrDocumentByMeaning(t *testing.
 	}
 }
 
-// TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld holds runSearch's
-// route for a search of the present naming comments, documents or both and no other kind while
-// every meaning slot is held by a search waiting in the embedder (startHeldSearches): it takes no
-// slot, waits for none, makes no embedding call, and answers its kinds' keyword hits by the keyword
-// statement, unmarked, naming no block, its record naming the keyword shape. With a slot free it
-// runs its meaning statement
-// (TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWindows). The corpus is
-// written through a server of its own over the same database, since an issue create runs the
-// related-item check, which waits on the held server's embedder. The control is a search naming
-// no kind, which has meaning arms: under the same hold it waits its server's wait in line
-// (busySlotWait), then answers its keyword hits marked embedder_unavailable, with no embedding
-// call and a keyword-busy record whose meaning_slot step timed out, so every slot was held.
-//
 //nolint:paralleltest // the held searches give their slots back by themselves at searchEmbedTimeout, so the test must finish inside it.
 func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(t *testing.T) {
 	seeding := &fakeEmbedder{vectors: map[string][]float32{}}
@@ -229,13 +202,6 @@ func TestASearchOfCommentsOrDocumentsAloneAnswersByKeywordsWhileEverySlotIsHeld(
 	requireKeywordBusyRecord(t, served, database, control, busyID, searchOutcomeOK)
 }
 
-// TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot holds a search of the
-// present naming comments alone, with a slot free and an embedder that never answers, to what any
-// meaning search does (runSearch, embedQuery): it takes a meaning slot, which it holds while it
-// waits, so the process's four slots still bound the embedding calls such searches make; its
-// embedding ends at searchEmbedTimeout; and it answers its keyword hits marked
-// embedder_unavailable, its record naming embed_timeout. The control is the search taking no slot,
-// under which every slot is still free while it waits.
 // If this test fails because it is brittle, delete it.
 func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *testing.T) {
 	t.Parallel()
@@ -270,9 +236,6 @@ func TestASearchOfCommentsOrDocumentsAloneWaitsOnASlowEmbedderUnderItsSlot(t *te
 	}
 }
 
-// Embedded windows cannot supply ranks or blocks at a cut for document/comment-only sets, even
-// when every meaning slot is held. The mixed-kind control must still embed and find a message
-// whose words do not match, so an unconditional keyword route cannot pass.
 func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
@@ -415,8 +378,6 @@ func TestAPastTimeCommentOnlySearchUsesWordsWithoutEmbedding(t *testing.T) {
 	})
 }
 
-// A document's first version is older than the mark, so only the newest version's date can keep
-// revised.md under updated_since. The unfiltered keyword search is the control for kept.md.
 func TestAPastTimeDocumentKeywordSearchReadsItsNewestVersionsDate(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASVD", "Versioned notes", "Body text.")
@@ -679,37 +640,13 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 
 const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked where pos <= $7\n)"
 
-// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner holds each meaning statement
-// of the present (presentMeaningStatements) - search's seven forms in each set of kinds, and the
-// related-item check's six, each bound as its caller binds it - to reading no comment or document
-// window but the windows of the documents and comments its keyword arms keep, one candidate's own
-// at a time: in the generic plan a prepared statement settles on and in the plan with the values
-// its caller binds, each scan of embeddings
-// hands up windows of the issue, the ask or the message alone, or is a read of
-// embeddings_window_owner keyed on a keyword candidate's owner key and driven by ranked_legs,
-// each list's first $7 rows (presentMeaningReadProblems, ownWindowReadProblem), which the
-// statement's text bounds by pos (searchOwnWindowCandidates). Each plan of a statement whose set
-// ranks documents reads document windows so, and comments comment windows, so the check is never
-// held over a plan with no such read. A set that ranks documents or comments alone builds one text
-// for the three meaning forms of one project form, and one for the two of several
-// (searchOwnWindowLegs reads no project scope). The fixture holds thousands of windows of each of
-// those two kinds (growOwnWindows), so a read of every window of a kind costs its planner more
-// than a read of one owner's, as it does on production's corpus: over the few windows of
-// newDocumentSearchFixture alone, a scan of embeddings_kind_project under the kind's condition
-// costs the same as the owner's and the plan says nothing of the statement.
-//
-// The controls are main's meaningEvery at 497581c7 (mainAt4975Statements), whose document and
-// comment arms read every window of their kinds through embeddings_cosine, and this build's
-// meaningEvery with each own-window read's owner key written as a pattern (ownWindowScanControl),
-// which reads every window of the kind: the check fails both, and the kinds main's reads hand up
-// hold both comment_block and document_block, so a check that could not see either arm's read would
-// fail the control.
 // If this test fails because it is brittle, delete it.
 func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
 	ctx := context.Background()
+	drainSearchItems(t, ctx, fixture.database)
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the plans: %v", err)
@@ -720,7 +657,8 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	until := time.Now().Add(time.Hour)
 	arguments := func(set searchKinds, project string, projects []string, end *time.Time) []any {
 		subject := searchParameters{text: documentSearchWord, project: project, projects: projects, until: end, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-		return presentMeaningArguments(t, ctx, fixture.database, subject, queryVector(), fixture.embedder.Identity())
+		base := searchMeaningQueryArguments(ctx, subject, queryVector(), fixture.embedder.Identity())
+		return bm25ReadAnswered(t, ctx, fixture.database, subject, base)
 	}
 	controlArguments := mainAt4975Arguments(searchMeaningQueryArguments(ctx,
 		searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), fixture.embedder.Identity()), true)

@@ -2,6 +2,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -204,7 +205,9 @@ type Credential struct {
 	// decision rather than a write made for them: the answer, the approval, the decline and the
 	// hand-on of that person's ask, and the close of another session's approval request
 	// (recordAnswer, recordDecline, handAskOn, recordResolution). False for every other credential.
-	PersonPod bool
+	PersonPod     bool
+	BoxMachine    string `json:"-"`
+	KeyThumbprint string `json:"-"`
 	// Projects is the credential's list, sorted: a broker token's ciphertoken.Caller.Projects, a
 	// personal token's agent_tokens.projects, and nil for every other credential. Empty is a
 	// credential that names none. What a list decides is access.CredentialCovers': for a full
@@ -332,6 +335,20 @@ func (a Actor) Recorded() Actor {
 func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
+}
+
+type socketReaderKey struct{}
+
+// WithSocketReader binds an authenticated reader to a socket read without
+// changing the query's role or the rows it returns.
+func WithSocketReader(ctx context.Context, reader Actor) context.Context {
+	return context.WithValue(ctx, socketReaderKey{}, reader)
+}
+
+// SocketReader returns the caller carried to a socket read, when one was bound.
+func SocketReader(ctx context.Context) (Actor, bool) {
+	reader, ok := ctx.Value(socketReaderKey{}).(Actor)
+	return reader, ok
 }
 
 // DeliveryRankCutoverActor is Dispatch's own system actor of the project.updated events the
@@ -2150,7 +2167,8 @@ const (
 // there. Result is the id of the
 // result the read derived from the run (displaymodel.CheckResult.ID, `ci-run:` and the check run's id), set
 // where the run passed or failed and only there: a reader picks the derived result of a head by
-// this id, never by the words of Line.
+// this id, never by the words of Line. URL links to the GitHub job that produced Result.
+// It is empty when Result is empty or GitHub supplies no link.
 type CheckCI struct {
 	Run    string `json:"run"`
 	State  string `json:"state" enum:"pass,fail,no_result,unread"`
@@ -2160,6 +2178,7 @@ type CheckCI struct {
 	Commit string `json:"commit,omitempty"`
 	Repo   string `json:"repo,omitempty"`
 	Result string `json:"result,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the
@@ -3625,7 +3644,6 @@ var MentionSweepWindowInterval = fmt.Sprintf("interval '%d seconds'", int64(Ment
 // leases, past which that copy is a comment_fallback_copies row rather than a wait. Which process
 // acts on an attempt in each state, and what becomes of the mentioned session's copy of the comment
 // meanwhile, is described once, on publishFallbackCopies in internal/dispatch/outbox.
-
 // DeliveryClaimFreeSQL is true of a delivery attempt no sender holds: never claimed, or claimed
 // more than DeliveryClaimLapse ago. The API's claim transactions take a pending attempt that reads
 // so, a comment mention's and a targeted message's alike.

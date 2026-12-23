@@ -22,6 +22,8 @@
 // importer (PushImports), so a component source's branch is imported when it moves, and the
 // importer's five-minute pass then leaves the source unread for an hour, so a hand-off that
 // fails is handed back as well, under the head write's bound (errPushNotHandedOver).
+//
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
 
 import (
@@ -682,12 +684,12 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	if fetched.CompletedAt == nil {
 		return true, nil
 	}
-	fetchedJobs, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
+	fetchedJobs, whole, err := ListWorkflowRunJobs(ctx, in.clock, in.github, owner, repo, runID)
 	if err != nil {
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole))
 }
 
 const maxCommitPages = 5

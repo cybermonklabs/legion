@@ -49,7 +49,7 @@ func seedAttributedHistory(t *testing.T, ctx context.Context, pool *store.Pool) 
 		}
 		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, []delivery.DeliveryRunJob{{
 			Repo: "acme/widgets", RunID: run.id, Name: "release / release", StartedAt: new(run.created), CompletedAt: new(run.done), Conclusion: &jobSuccess,
-		}}, true); err != nil {
+		}}, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed the jobs of run %d: %v", run.id, err)
 		}
 	}
@@ -116,11 +116,6 @@ func (h attributedHistory) window(from, to time.Duration, facets ...string) stri
 	return query.Encode()
 }
 
-// TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed: the delivery view marks a pull
-// request deployed by the deploy its stored attribution names, in the deploy repository and in a
-// repository whose deploys come from the route alike, with that deploy's run (none for a deploy
-// with no run) and time. A pull request attributed to no deploy of a repository that has deploys
-// waits, and one of a repository with no deploy is not tracked.
 func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -154,11 +149,6 @@ func TestTheDeliveryViewMarksAPullRequestOfEitherRepositoryDeployed(t *testing.T
 	}
 }
 
-// TestEachReaderOfADeployReadsTheStoredAttribution: each reader of a pull request's deploy reads
-// the stored attribution, where a time rule would answer run 501 for acme/widgets#1 and nothing
-// for acme/legion#2: the deploy runs' shipped pull requests, the deploys with pull requests, the
-// merge-to-production lead time of each repository, and the waiting line at a moment between the
-// two deploys of acme/widgets.
 func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -202,13 +192,6 @@ func TestEachReaderOfADeployReadsTheStoredAttribution(t *testing.T) {
 	}
 }
 
-// TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy: through GET
-// /api/v1/delivery/timeline and GET /api/v2/delivery/timeline alike, each pull request carries
-// lead_timed, its stored deploy's PullRequestDeploy.LeadTimed. acme/widgets#6, merged an hour
-// before its repository's first recorded deploy and attributed to that deploy, reads deployed
-// and lead_timed false; acme/widgets#1, merged after it, lead_timed true; and acme/widgets#3,
-// which has no deploy, lead_timed false. Each is read off the answer's JSON, so a member the
-// server left out fails rather than reading as false.
 func TestTheDeliveryViewSendsLeadTimedFalseForAPullRequestMergedBeforeTheFirstDeploy(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

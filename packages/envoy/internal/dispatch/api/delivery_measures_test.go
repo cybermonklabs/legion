@@ -154,7 +154,7 @@ func seedMeasuresFixture(t *testing.T, database *store.Store) measuresFixture {
 		for _, job := range jobs {
 			list = append(list, job)
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, fixture.Settings.DeployRepo, run.RunID, nil, list, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, fixture.Settings.DeployRepo, run.RunID, nil, list, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed jobs of run %d: %v", run.RunID, err)
 		}
 	}
@@ -234,8 +234,6 @@ func TestGetDeliveryMeasuresRejectsMalformedWindow(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryMeasuresIsAgentReadable: an agent optimizing against the measures reads them
-// with its bearer, as a person's browser does; an anonymous caller reads nothing.
 func TestGetDeliveryMeasuresIsAgentReadable(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -249,10 +247,6 @@ func TestGetDeliveryMeasuresIsAgentReadable(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow: the timeline's read carries, as
-// `measures`, exactly what GET /api/v1/delivery/measures answers for the same window, search and
-// facets, so the Delivery page reads the population once when no brush narrows the measures.
-// Only computed_at, the moment each answer was computed, may differ.
 func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -286,14 +280,6 @@ func TestGetDeliveryTimelineCarriesTheMeasuresOfItsWindow(t *testing.T) {
 	}
 }
 
-// TestGetDeliveryMeasuresComputesTheFixture writes the fixture to Postgres and reads the measures
-// back. The expected numbers are the stored path's: the prototype's own computeDora over the PRs
-// with each deploy derived by the prototype's own containment from the fixture's runs
-// (`bun /tmp/plan567s23/dump-dora-stored.ts` from the prototype's web/), which is what Dispatch
-// derives from the stored rows, but for the three lead times to production: acme/widgets#101,
-// merged at 12:00 on 2026-09-05, before the repository's first deploy (run 501's, at 13:00), is
-// shipped by that deploy and counts no lead time, so each of the three is over the other eleven
-// deployed PRs. measures_test.go's TestComputeOnStoredContainment holds the same set.
 func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -389,7 +375,7 @@ func TestGetDeliveryMeasuresComputesTheFixture(t *testing.T) {
 	if err := delivery.UpsertRunJobs(t.Context(), database.Pool, fixture.Settings.DeployRepo, 509, nil, []delivery.DeliveryRunJob{{
 		Repo: fixture.Settings.DeployRepo, RunID: 509, Name: fixture.Settings.ProductionJobNames[0],
 		CompletedAt: &ninthDone, Conclusion: new(delivery.DeliveryJobConclusionSuccess),
-	}}, true); err != nil {
+	}}, delivery.ListedAfterEnd(nil)); err != nil {
 		t.Fatalf("seed run 509's production job: %v", err)
 	}
 	ninth := getDeliveryMeasures(t, handler, measuresFixtureWindow)

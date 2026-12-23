@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// ompsessions' TestOpeningMetadataRefusalSendsNoSQL proves no Query precedes
-// ompsessions.ErrOpeningMetadata. At the existing row-write fault boundary the keeper must preserve
-// the unsaved file and state, not treat it as a write whose answer was lost. Genuinely uncertain
-// writes keep their separate adoption test.
 func TestAClaudeOpeningMetadataRefusalKeepsTheFileWithoutAPendingSave(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_opening_metadata")

@@ -68,8 +68,19 @@ function scrollOffset(within: HTMLElement): number {
   return whereTheReaderIs(whatScrolls(foldAnchor(within) as HTMLElement));
 }
 
-let thePageLeftBoxesAt = new WeakMap<HTMLElement, number>();
-let thePageLeftTheWindowAt: number | undefined;
+let thePageLeftBoxesAt = new WeakMap<HTMLElement, PageLeft>();
+let thePageLeftTheWindowAt: PageLeft | undefined;
+let pageScrollsRecorded = 0;
+
+interface PageLeft {
+  readonly across: number;
+  readonly count: number;
+  readonly top: number;
+}
+
+export function acrossTheBox(scroller: HTMLElement | null): number {
+  return scroller === null ? window.scrollX : scroller.scrollLeft;
+}
 
 export function resetWhereThePageLeftIt(): void {
   thePageLeftBoxesAt = new WeakMap();
@@ -77,26 +88,66 @@ export function resetWhereThePageLeftIt(): void {
 }
 
 export function thePageLeftItThere(scroller: HTMLElement | null): boolean {
-  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
-  return left !== undefined && left === whereTheReaderIs(scroller);
+  return thePageLeftItThereSince(scroller, 0);
 }
 
-knowThePagesOwnScroll((scroll) =>
-  thePageLeftItThere(scroll.target instanceof HTMLElement ? scroll.target : null)
-);
+export function thePagesOwnScrollCount(): number {
+  return pageScrollsRecorded;
+}
+
+export function thePageLeftItThereSince(scroller: HTMLElement | null, mark: number): boolean {
+  const left = scroller === null ? thePageLeftTheWindowAt : thePageLeftBoxesAt.get(scroller);
+  return (
+    left !== undefined &&
+    left.count > mark &&
+    left.top === whereTheReaderIs(scroller) &&
+    left.across === acrossTheBox(scroller)
+  );
+}
+
+const pageScrollReaders = new Set<(scroller: HTMLElement | null) => void>();
+
+export function watchPageScroll(read: (scroller: HTMLElement | null) => void): () => void {
+  pageScrollReaders.add(read);
+  return () => {
+    pageScrollReaders.delete(read);
+  };
+}
+
+export function thePageWillScroll(scroller: HTMLElement | null): void {
+  for (const read of pageScrollReaders) read(scroller);
+}
+
+export function changeTheBoxRange(scroller: HTMLElement, change: () => void): void {
+  const top = scroller.scrollTop;
+  const across = scroller.scrollLeft;
+  thePageWillScroll(scroller);
+  change();
+  if (scroller.scrollTop !== top || scroller.scrollLeft !== across) thePageLeftIt(scroller);
+}
+
+knowThePagesOwnScroll(thePageLeftItThereSince, thePagesOwnScrollCount);
 
 export function thePageLeftIt(scroller: HTMLElement | null): void {
+  pageScrollsRecorded += 1;
+  const left: PageLeft = {
+    across: acrossTheBox(scroller),
+    count: pageScrollsRecorded,
+    top: whereTheReaderIs(scroller),
+  };
   if (scroller === null) {
-    thePageLeftTheWindowAt = whereTheReaderIs(null);
-    return;
+    thePageLeftTheWindowAt = left;
+  } else {
+    thePageLeftBoxesAt.set(scroller, left);
   }
-  thePageLeftBoxesAt.set(scroller, whereTheReaderIs(scroller));
+  for (const read of pageScrollReaders) read(scroller);
 }
 
 export function moveTheBox(scroller: HTMLElement | null, moved: number, across = 0): void {
   if (moved === 0 && across === 0) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollBy(across, moved);
   } else {
@@ -118,6 +169,7 @@ export function putTheBoxAt(scroller: HTMLElement | null, top: number): void {
   if (top === whereTheReaderIs(scroller)) {
     return;
   }
+  thePageWillScroll(scroller);
   if (scroller === null) {
     window.scrollTo({ top });
   } else {

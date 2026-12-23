@@ -21,7 +21,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).

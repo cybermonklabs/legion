@@ -9,26 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// blockRefProbeKindTest is the test of the kind in probeRestatement's block_ref probe, which the
-// negative control takes out.
 const blockRefProbeKindTest = "projected.kind = edge.stated and "
 
-// The restatement of graph_edges whose tuple arm reads the block_ref probe by the tuple's source
-// alone (probeRestatement) answers every row the restatement before it (storeClassLastRestatement)
-// answered, and no other. writeEveryGraphEdgesArm gives every arm of the view a row, and the tuple
-// arm a tuple of each class it renders: store, block, block_ref by a block's mention, by a block's
-// typed pointer (depends_on) and by an answered ask's shaped, comment, ask and ask_follower. It
-// also writes tuples neither view answers, among them a block's mention of an issue whose
-// block_refs row of the same block and target holds another kind. The test reads the view as the
-// database migrated it, then restates it with storeClassLastRestatement's own text in a
-// transaction it rolls back, and reads it again: the two answers are equal row for row. The
-// database runs every migration but kindsRestatement, which restates the view after
-// probeRestatement with dependency_kind as an eighth column, so the seven-column texts restate it:
-// TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered holds that
-// kindsRestatement's view answers what probeRestatement's answers.
-//
-// Negative control: the restatement with its probe's test of the kind taken out answers that
-// mention, which neither view answers, so a comparison of the two answers can fail.
 func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,12 +61,6 @@ func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t 
 	}
 }
 
-// The rollback an operator runs by hand, probeRestatement's .down.sql, states graph_edges as
-// storeClassLastRestatement does. The test runs it on a database migrated through
-// probeRestatement, every migration but kindsRestatement, in a transaction it rolls back, and
-// reads the definition the catalogue holds; then it restates the view with
-// storeClassLastRestatement's own text and reads the definition again. The two are equal, and
-// neither is the definition the database migrated to, so the rollback changes the view.
 func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -117,7 +93,6 @@ func TestTheBlockRefProbeRollbackStatesTheViewBeforeIt(t *testing.T) {
 	}
 }
 
-// readMigrationText is the text of the embedded migration file name.
 func readMigrationText(t *testing.T, name string) string {
 	t.Helper()
 	text, err := migrationFiles.ReadFile("migrations/" + name)
@@ -127,7 +102,6 @@ func readMigrationText(t *testing.T, name string) string {
 	return string(text)
 }
 
-// graphEdgesDefinition is graph_edges' definition as the catalogue prints it.
 func graphEdgesDefinition(t *testing.T, tx pgx.Tx) string {
 	t.Helper()
 	var definition string

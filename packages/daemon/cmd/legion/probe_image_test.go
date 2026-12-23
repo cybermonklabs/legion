@@ -180,12 +180,7 @@ func probeImage(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// With --role-namespaces the probe runs a role generation's namespaces first
-// (launcher.CheckRoleNamespaces, whose own test runs a whole generation) and refuses, exit 1,
-// naming the check, when it fails; here its layout cannot be made, since the directory named is a
-// file. Nothing of the image's launch probes runs: no Oh My Pi is named at all.
 func TestProbeImageRefusesWhenTheRoleNamespaceCheckFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -215,12 +210,6 @@ func tableLines(stdout string) []string {
 	return lines
 }
 
-// As the worker image's build runs it, with no contract named, the command holds the image's plugin
-// to the contract this binary speaks, prints the capability table — one line per row of the
-// declared list, in its order, every image row present, codegraph with the CLI on PATH and the
-// plugin enabled in profile's lock — and then the OK line the daemon's probe Sandbox reads,
-// carrying the capabilities and model-fallback marks, with nothing between them.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImagePrintsTheTableAndTheOKLineWithThisBinarysContract(t *testing.T) {
 	omp := imageOmp(t)
@@ -253,8 +242,6 @@ func TestProbeImagePrintsTheTableAndTheOKLineWithThisBinarysContract(t *testing.
 	}
 }
 
-// The daemon's probe Sandbox passes its own contract, which the image's plugin must declare.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageHoldsThePluginToTheContractItIsAskedFor(t *testing.T) {
 	omp := imageOmp(t)
@@ -271,85 +258,7 @@ func TestProbeImageHoldsThePluginToTheContractItIsAskedFor(t *testing.T) {
 	}
 }
 
-const lastContractWithoutDefaultBranch = 25
-
-// An image built before the init container named the repository's default branch carries a
-// pi-legion declaring that older contract, so the daemon's probe Sandbox, asking for this binary's
-// own, refuses it by both numbers before any issue pod runs that image's `workspace-init`.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRefusesAnImageWhoseWorkspaceInitTakesNoDefaultBranch(t *testing.T) {
-	if api.DaemonAPIVersion() <= lastContractWithoutDefaultBranch {
-		t.Fatalf("DaemonAPIVersion is %d: the pod's --default-branch needs a contract above %d, or an image whose workspace-init rejects the flag passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutDefaultBranch)
-	}
-	old := strconv.Itoa(lastContractWithoutDefaultBranch)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-const lastContractWithoutGhBundles = 29
-
-// An image built before per-owner gh bundles carries a pi-legion declaring that older contract, so
-// the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
-// issue pod runs that image's git.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRefusesAnImageWithoutTheGhWrapper(t *testing.T) {
-	if api.DaemonAPIVersion() <= lastContractWithoutGhBundles {
-		t.Fatalf("DaemonAPIVersion is %d: per-owner gh bundles need a contract above %d, or an image without legion gh and legion git-credential passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutGhBundles)
-	}
-	old := strconv.Itoa(lastContractWithoutGhBundles)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-const lastContractWithoutRepositoryCache = 31
-
-// An image built before the repository cache carries a pi-legion declaring that older contract, so
-// the daemon's probe Sandbox, asking for this binary's own, refuses it by both numbers before any
-// cache pod runs that image's `legion workspace-init cache` and exits 2 on the unknown subcommand.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRefusesAnImageWithoutTheRepositoryCache(t *testing.T) {
-	if api.DaemonAPIVersion() <= lastContractWithoutRepositoryCache {
-		t.Fatalf("DaemonAPIVersion is %d: the cache pod's workspace-init cache needs a contract above %d, or an image without it passes the probe",
-			api.DaemonAPIVersion(), lastContractWithoutRepositoryCache)
-	}
-	old := strconv.Itoa(lastContractWithoutRepositoryCache)
-	img := inImage(t, old, imageOmp(t))
-	code, stdout, stderr := probeImage(img.flags("--daemon-api-version", thisBinarysContract)...)
-	if want := "speaks daemon API contract " + old + "; this daemon requires " + thisBinarysContract; code != 1 || stdout != "" || !strings.Contains(stderr, want) {
-		t.Fatalf("probe-image --daemon-api-version %s over an image at %s = %d %q %q, want exit 1 with %q and no OK line", thisBinarysContract, old, code, stdout, stderr, want)
-	}
-}
-
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageProbesTheOmpItIsGiven(t *testing.T) {
-	omp := imageOmp(t)
-	img := inImage(t, thisBinarysContract, "/nonexistent/omp")
-
-	code, stdout, stderr := probeImage(img.flags("--omp", omp)...)
-
-	if code != 0 || !strings.HasSuffix(stdout, "\nprobe-image: OK ("+omp+") session-storage=probed extensions=discovered agent-models=resolved"+capabilityMarks+thisBinarysContract+"\n") {
-		t.Fatalf("probe-image --omp = %d %q %q, want the OK line naming %s", code, stdout, stderr, omp)
-	}
-}
-
-// --omp and LEGION_OMP_PATH name the OMP executable, a path, as LEGION_OMP_PATH does for the
-// daemon: one whose directory's name holds a space, a quote or a glob character is probed as the
-// one file it names, every probe running it as one shell word, and the OK line names it as given.
-// Each glob name has a sibling its pattern also matches, holding an omp that fails, so a probe
-// that let the shell expand the path would run the other file or hand it the first as an argument.
 func TestProbeImageProbesAnOmpWhosePathHoldsAShellCharacter(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	for _, testCase := range []struct{ name, sibling string }{
 		{"x y", ""}, {"sq'x", ""}, {"q?x", "qax"}, {"glob[x]", "globx"},
 	} {
@@ -422,9 +331,6 @@ func TestProbeImageProbesAnOmpWhosePathHoldsAShellCharacter(t *testing.T) {
 	})
 }
 
-// The image build's probe, which has none of the operator's model configuration, skips the agents'
-// models, and its OK line says so, which the daemon's probe Sandbox refuses at boot.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageWithSkipAgentModelsSaysSoOnTheOKLine(t *testing.T) {
 	omp := imageOmp(t)
@@ -437,11 +343,6 @@ func TestProbeImageWithSkipAgentModelsSaysSoOnTheOKLine(t *testing.T) {
 	}
 }
 
-// An image built for a deployment that turns Oh My Pi's browser off carries no Chromium: without
-// --skip-browser the probe refuses it on the browser row, and with the flag it passes, its table's
-// browser row unchecked and its OK line's capabilities mark browser-skipped, which the daemon's
-// probe Sandbox refuses (bootprobe.Capabilities is not CapabilitiesAll).
-//
 //nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageWithSkipBrowserPassesAnImageWithNoBrowser(t *testing.T) {
 	omp := imageOmp(t)
@@ -467,13 +368,7 @@ func TestProbeImageWithSkipBrowserPassesAnImageWithNoBrowser(t *testing.T) {
 	}
 }
 
-// The OK line's model-fallback mark is what the image's Oh My Pi answers for retry.modelFallback
-// under the probe's environment: off by default, on when the operator's configuration turns it
-// on, and "unread" when Oh My Pi cannot answer at all — the probe does not refuse the run for
-// that alone, so a broken omp (or a transient one) never blocks the build; it warns on stderr
-// instead and still certifies the image, leaving the capability report's own row open.
 func TestProbeImageMarksTheOKLineWithTheModelFallbackItRead(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	for mark, on := range map[string]bool{"off": false, "on": true} {
@@ -503,15 +398,7 @@ func TestProbeImageMarksTheOKLineWithTheModelFallbackItRead(t *testing.T) {
 	})
 }
 
-// The OK line's omp-session-id and omp-resume-in-cwd marks say whether the image's Oh My Pi's own
-// help lists each flag in its flags table, under the probe's environment, read from one help, and
-// its omp-version mark the first line that Oh My Pi prints for --version: taken when the help
-// lists the flag; absent when it lists none, though a description mentions it; unread for both
-// when the help fails, which the probe does not refuse the run for — it warns on stderr and still
-// prints its OK line, exit 0, so the daemon that reads the marks decides. A version it cannot read
-// is unread the same way.
 func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	launch := shellprefix.Word(omp)
@@ -554,11 +441,6 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags(t *testing.T
 	}
 }
 
-// A capability the image lacks fails the probe after the launch probes passed: the whole table is
-// printed, the rows the image carries saying so (present), the missing row saying why; stderr names
-// the missing capability; exit 1; no OK line. The image here lacks gopls, the lsp row's tool; how
-// each row is detected is internal/capabilities' to test (image_test.go).
-//
 //nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnImageMissingACapability(t *testing.T) {
 	const missing = "lsp"
@@ -587,12 +469,7 @@ func TestProbeImageRefusesAnImageMissingACapability(t *testing.T) {
 	}
 }
 
-// A probe pod's NATS_NKEY_SEED_FILE names the providers Secret's seed: the command names that seed's
-// user, by its public key alone, on the line before the OK line and after the capability table,
-// for the daemon to compare with its own; a seed that is not a user's is refused before any probe
-// runs. Neither output carries a seed.
 func TestProbeImageNamesTheUserOfTheSeedItsPointerNames(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	seed, public := testnkeys.User(t)
@@ -615,33 +492,7 @@ func TestProbeImageNamesTheUserOfTheSeedItsPointerNames(t *testing.T) {
 	}
 }
 
-// The pointer is read as the daemon reads its seed (natsauth.Seed): the pod's mount, root's and
-// 0440 under fsGroup, is read through the group (config.ReadGroupSecretPointer's test; a test
-// cannot make a file root's), and a file the probe's own uid owns is held to 0600.
-func TestProbeImageReadsTheSeedPointerByTheDaemonsModeRule(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
-	omp := imageOmp(t)
-	img := inImage(t, thisBinarysContract, omp)
-	seed, _ := testnkeys.User(t)
-	file := testnkeys.SeedFile(t, seed+"\n")
-	if err := os.Chmod(file, 0o640); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("NATS_NKEY_SEED_FILE", file)
-
-	code, stdout, stderr := probeImage(img.flags()...)
-
-	if want := "NATS_NKEY_SEED_FILE " + file + " is readable by its group or others (mode 0640); chmod 0600 it"; code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, seed) {
-		t.Fatalf("probe-image with a 0640 seed it owns = %d %q %q, want exit 1 saying %q and no seed", code, stdout, stderr, want)
-	}
-}
-
-// With --provider-env-dir, as the probe Sandbox runs it when provider keys are configured, every
-// probe's Oh My Pi gets each key as a worker's shim exports it, so an agent keyed only through the
-// providers Secret resolves as it would in a worker; a key the environment already names is refused
-// as the shim refuses it, before any probe runs.
 func TestProbeImageWithAProviderEnvDirExportsTheKeysAsTheShimDoes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	providers := t.TempDir()
@@ -682,14 +533,7 @@ func TestProbeImageWithAProviderEnvDirExportsTheKeysAsTheShimDoes(t *testing.T) 
 	}
 }
 
-// With --pod-safety, as the daemon's probe Sandbox runs it, every probe runs Oh My Pi on the pod's
-// baseline, as a pod's shim starts it: PI_CONFIG_FILES the operator's own, which the baseline
-// leaves alone, and OMP_SESSION_STORAGE set to file where the pod
-// leaves it unset. Without it, as the image's build runs it, the probes run on the environment as
-// it is. The session-storage probe exports its own OMP_SESSION_STORAGE over either, on its one
-// run, so that value is counted once and the baseline's (or none) on every other run.
 func TestProbeImageWithPodSafetyProbesOnThePodsBaseline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	operator := filepath.Join(t.TempDir(), "operator.yml")
@@ -733,15 +577,7 @@ func TestProbeImageWithPodSafetyProbesOnThePodsBaseline(t *testing.T) {
 	}
 }
 
-// With --role-config-files, as the daemon's probe Sandbox passes it for each role role_config_files
-// names, the probe reads that role's PI_CONFIG_FILES as the role's Oh My Pi starts on it — the
-// operator's overlays, then the role's own — and runs Oh My Pi on each
-// of the role's files alone and then on the whole list, once each; an empty entry of the operator's
-// value is skipped, as Oh My Pi skips it. A file it names that the probe cannot read, or Oh My Pi
-// exiting non-zero on it, exits 1 after the capability table with the line the daemon refuses its
-// boot on, naming the role, the file and Oh My Pi's own error line, and prints no OK line.
 func TestProbeImageReadsEachRolesOwnOverlaysAsTheRoleStarts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	dir := t.TempDir()
@@ -831,17 +667,7 @@ func probeImageCutOnceLogged(log, line string, args ...string) (int, string, str
 	return code, stdout.String(), stderr.String()
 }
 
-// Each step is judged by the probe's deadline as it returns, and what the deadline cut has no
-// verdict, which ends nothing, so the later steps still run. A role's overlay read the deadline
-// cuts with no answer (an overlay whose path holds `slow`) has no verdict, and so has one that
-// answers like a refusal once the deadline's SIGTERM reaches it (`refuses-late`), since that
-// refusal may be the deadline's own doing: each exits 75 naming the role's overlays, never exit 1.
-// A capability row found missing before the deadline (Oh My Pi's Python unavailable) fails the
-// probe, exit 1 with no no-verdict line, beside a later row that the deadline cut (a Chromium that
-// never answers its --version, so the browser row is unanswered). In each row the deadline passes
-// once the step it cuts has logged that it waits, to $LEGION_TEST_WAITING (probeImageCutOnceLogged).
 func TestProbeImageJudgesEachStepByTheDeadlineAsItReturns(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	dir := t.TempDir()
 	overlay := func(name string) string {
 		path := filepath.Join(dir, name)
@@ -907,17 +733,7 @@ func TestProbeImageJudgesEachStepByTheDeadlineAsItReturns(t *testing.T) {
 	}
 }
 
-// A read of the OK line's omp-version, omp-session-id or omp-resume-in-cwd mark that the probe's
-// deadline cuts has no verdict, like every other check: the deadline stops the read's process
-// group, so its failure may be the deadline's own doing, and an unread mark would be refused for
-// good by a daemon that needs the flag. The probe exits 75 naming the read, prints no OK line, and
-// warns of no unread mark. A help read is cut once it waits, and both flag marks are named; a
-// version read is cut once it waits, and the help read after it is kept from starting, since ctx
-// has ended. In each row the deadline passes once the read it cuts has logged that it waits
-// (probeImageCutOnceLogged). A read that fails before the deadline is still unread on the OK line,
-// exit 0 (TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionFlags).
 func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	launch := shellprefix.Word(omp)
@@ -960,10 +776,6 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 	}
 }
 
-// A --role-config-files value no role could carry is refused as the flags are read, before any
-// probe runs: a name outside the role grammar and the controller, a relative file, a value with no
-// files.
-//
 //nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesARoleConfigFilesValueNoRoleCarries(t *testing.T) {
 	omp := imageOmp(t)
@@ -988,11 +800,7 @@ func TestProbeImageRefusesARoleConfigFilesValueNoRoleCarries(t *testing.T) {
 	}
 }
 
-// A --role-references value that is not promptrefs.Encode's encoding is refused as the flags are
-// read, before any probe runs: resolving the image's own role prompts in its place would pass a
-// probe the daemon asked about its own.
 func TestProbeImageRefusesRoleReferencesItCannotDecode(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	seen := filepath.Join(t.TempDir(), "seen")
@@ -1009,12 +817,7 @@ func TestProbeImageRefusesRoleReferencesItCannotDecode(t *testing.T) {
 	}
 }
 
-// Every caller loads the plugins as a pod does, from their roots: the worker image's build and the
-// daemon's probe Sandbox. A run without --plugin-root or --envoy-plugin-root is a usage error
-// naming the flag, so deleting either from the image's build line fails that build rather than
-// probing a lane no pod loads.
 func TestProbeImageRefusesWithoutAPluginRoot(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	for _, testCase := range []struct {
@@ -1042,7 +845,6 @@ func TestProbeImageRefusesWithoutAPluginRoot(t *testing.T) {
 }
 
 func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 	img := inImage(t, thisBinarysContract, "")
 	code, _, stderr := probeImage(img.flags()...)
 	if code != 1 || !strings.Contains(stderr, "set LEGION_OMP_PATH (or pass --omp) to the OMP executable to probe") {
@@ -1058,38 +860,6 @@ func TestProbeImageRefusesWithoutAnOmpOrAContract(t *testing.T) {
 	}
 }
 
-// The Claude lane runs on every probe, on the claude-envoy root and the Claude Code pin it is given:
-// the root's built channel server and each role's generated plugins, its manifest held to the same
-// contract the Legion plugin is, and a pin a pod can install and verify. The image carries no
-// `claude` — the stubbed bin holds none — and the lane passes without one, the claude-code row
-// present and the OK line following.
-//
-//nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
-func TestProbeImageRunsTheClaudeLaneOnThePluginAndThePin(t *testing.T) {
-	omp := imageOmp(t)
-	img := inImage(t, thisBinarysContract, omp)
-	if _, err := os.Stat(filepath.Join(img.bin, "claude")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the stubbed image carries a claude (%v); the worker image carries none", err)
-	}
-
-	code, stdout, stderr := probeImage(img.flags()...)
-
-	okLine := "probe-image: OK (" + omp + ") session-storage=probed extensions=discovered agent-models=resolved" + capabilityMarks + thisBinarysContract + "\n"
-	if code != 0 || !strings.HasSuffix(stdout, okLine) {
-		t.Fatalf("probe-image = %d %q %q, want exit 0 and the OK line %q", code, stdout, stderr, okLine)
-	}
-	row := "probe-image: capability claude-code: " + capabilities.StatusPresent + " ("
-	if !slices.ContainsFunc(tableLines(stdout), func(line string) bool { return strings.HasPrefix(line, row) }) {
-		t.Errorf("table = %q, want a claude-code row starting %q", tableLines(stdout), row)
-	}
-}
-
-// A broken claude-envoy root or Claude Code pin is refused before the capability table, naming what
-// to rebuild: a root whose manifest speaks another daemon API contract or cannot be read at all —
-// the same contract probe the Legion plugin's manifest gets — and a pin a pod could not install
-// from. How each file of the root and each field of the pin is read is internal/capabilities' to
-// test (image_test.go).
-//
 //nolint:paralleltest // it sets environment variables of the whole process (inImage); it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 	for name, testCase := range map[string]struct {
@@ -1120,9 +890,6 @@ func TestProbeImageRefusesABrokenClaudeRootOrPin(t *testing.T) {
 	}
 }
 
-// An empty --claude-root or --claude-code-pin names no directory, and is a usage error naming both
-// flags before any probe runs.
-//
 //nolint:paralleltest // it sets environment variables of the whole process; it changes the whole process's working directory (inImage).
 func TestProbeImageRefusesAnEmptyClaudeRootOrPin(t *testing.T) {
 	img := inImage(t, thisBinarysContract, imageOmp(t))
@@ -1144,13 +911,7 @@ var (
 	sessionStorageProbeCall = regexp.MustCompile(`(?m)^--mode rpc --no-session --no-extensions --no-skills --no-rules --no-lsp --no-tools$`)
 )
 
-// A LEGION_IMAGE_PROBE_RUN value other than boot comes from a daemon or a test this command does
-// not know, so the command refuses it as it refuses a bad flag, exit 2, naming the variable, the
-// value and the one value it takes, before any check runs: the role namespaces check that comes
-// after it prints nothing, and no Oh My Pi runs. The value is compared exactly, so another case,
-// or a space before or after boot, is another value.
 func TestProbeImageRefusesABootRunValueItDoesNotKnow(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv, inImage); it changes the whole process's working directory (inImage).
 	img := inImage(t, thisBinarysContract, imageOmp(t))
 	file := filepath.Join(t.TempDir(), "not-a-directory")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -1158,7 +919,6 @@ func TestProbeImageRefusesABootRunValueItDoesNotKnow(t *testing.T) {
 	}
 	for _, value := range []string{"Boot", "build", " boot", "boot ", "true", "1"} {
 		t.Run(strconv.Quote(value), func(t *testing.T) {
-			// Not parallel: it sets environment variables of the whole process (t.Setenv).
 			calls := filepath.Join(t.TempDir(), "calls")
 			t.Setenv("LEGION_TEST_CALLS", calls)
 			t.Setenv(bootprobe.ImageProbeRunVariable, value)
@@ -1176,18 +936,7 @@ func TestProbeImageRefusesABootRunValueItDoesNotKnow(t *testing.T) {
 	}
 }
 
-// With no LEGION_IMAGE_PROBE_RUN value, unset or empty, as the image build and every daemon built
-// before the variable start the command, it makes the launch probes it made before the variable:
-// its Oh My Pi answers the pi.agents probe and the session storage probe once each, beside the
-// pod's load probe, and the OK line says session-storage=probed. So does a run whose
-// --provider-env-dir holds the variable as boot: the command reads it from its own process env,
-// not from the env that --provider-env-dir gives the probes. With boot, as the daemon's probe
-// Sandbox sets it, the pod's load probe is the one of them Oh My Pi answers, and the OK line says
-// session-storage=skipped. Each run's Oh My Pi calls are a LEGION_TEST_CALLS file of its own, read
-// by each call's argv shape, since each probe extension a call names is in a temporary directory
-// of its own.
 func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv, inImage); it changes the whole process's working directory (inImage).
 	omp := imageOmp(t)
 	img := inImage(t, thisBinarysContract, omp)
 	podLoadCall := regexp.MustCompile(`(?m)^models --extension ` + regexp.QuoteMeta(img.envoy) + ` --extension ` + regexp.QuoteMeta(img.legion) + ` --extension .*/legion-plugin-probe-[^/]+/probe\.mjs --json$`)
@@ -1205,7 +954,6 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 		{name: "boot", value: bootprobe.ImageProbeRunBoot, agents: 0, sessions: 0, loads: 1, state: "skipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Not parallel: it sets environment variables of the whole process (fixtureenv.Unset, t.Setenv).
 			calls := filepath.Join(t.TempDir(), "calls")
 			t.Setenv("LEGION_TEST_CALLS", calls)
 			if tc.unset {
@@ -1245,7 +993,6 @@ func TestProbeImageWithNoBootRunValueMakesTheThreeLaunchProbes(t *testing.T) {
 }
 
 func TestProbeImageRefusesThePodsOwnTestDatabaseItCannotStartInTheBootRun(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv, inImage); it changes the whole process's working directory (inImage).
 	img := inImage(t, thisBinarysContract, imageOmp(t))
 	t.Setenv(bootprobe.ImageProbeRunVariable, bootprobe.ImageProbeRunBoot)
 

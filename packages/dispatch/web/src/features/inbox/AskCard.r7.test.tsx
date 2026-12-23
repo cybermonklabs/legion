@@ -3,9 +3,12 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 
+import { disarm } from "../../__tests__/armed-press";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -14,6 +17,7 @@ import type {
   TextRewrite,
 } from "../../api/types";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
@@ -172,6 +176,97 @@ test("`b` over an empty box refuses and sends nothing", async () => {
     expect(card().getByText("Write something first.")).toBeTruthy();
     expect(posted).not.toHaveBeenCalled();
   } finally {
+    view.unmount();
+  }
+});
+
+const QUESTION_BACK_WORDS = "Can we wait for the freeze?";
+
+const sentBack: Comment = {
+  anchor: null,
+  ask_id: "ask-1",
+  author: { id: "alice", kind: "user" },
+  body: QUESTION_BACK_WORDS,
+  created_at: "2026-10-08T04:00:00Z",
+  edited_at: null,
+  id: "question-back",
+  issue_key: "CORE-1",
+  reply_to: null,
+  resolved: false,
+  resolved_at: null,
+  resolved_by: null,
+  suggestion: null,
+  turn: null,
+  ...commentDeliveryFields(),
+};
+
+async function focusAnswerAnyway(user: UserEvent) {
+  const asked = openAsk({ options: [] });
+  const { view } = renderCard(
+    <KeymapProvider>
+      <main>
+        <AskCard
+          ask={asked}
+          getAskThread={async () => thread(asked)}
+          initialThread={thread(asked)}
+        />
+      </main>
+    </KeymapProvider>
+  );
+  const box = await card().findByLabelText("Your answer");
+  await user.click(box);
+  await user.paste(QUESTION_BACK_WORDS);
+  await user.click(card().getByRole("button", { name: "Answer" }));
+  await waitFor(() =>
+    expect(card().getByRole("button", { name: "Ask back instead" })).toHaveFocus()
+  );
+  await user.tab();
+  const anyway = card().getByRole("button", { name: "Answer with it anyway" });
+  expect(anyway).toHaveFocus();
+  return { anyway, box, view };
+}
+
+test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockImplementation(() => landing.promise);
+  const { anyway, view } = await focusAnswerAnyway(user);
+  try {
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await act(async () => landing.resolve(sentBack));
+    await waitFor(() => expect(anyway).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+  } finally {
+    landing.resolve(sentBack);
+    view.unmount();
+  }
+});
+
+test("`b` again on Answer with it anyway after a refused question back hands the focus on once it lands", async () => {
+  const user = userEvent.setup();
+  const landing = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockRejectedValueOnce(
+    new ApiError(400, { error: "Dispatch refused this comment." })
+  );
+  const { anyway, box, view } = await focusAnswerAnyway(user);
+  try {
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await card().findByRole("alert");
+    expect(anyway).toHaveAttribute("aria-disabled", "true");
+    await user.click(box);
+    act(() => anyway.focus());
+    posted.mockImplementation(() => landing.promise);
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+    await act(async () => landing.resolve(sentBack));
+    await waitFor(() => expect(anyway).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+  } finally {
+    landing.resolve(sentBack);
     view.unmount();
   }
 });
@@ -471,6 +566,46 @@ test("a failed rewrite reads Rewrite failed, its reason only in the tooltip, and
     expect((await card().findByRole("status")).textContent).toBe("Rewriting…");
   } finally {
     view.unmount();
+    rewriteAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
+test("`r` on Rewrite failed hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const ask = openAsk({
+    rewrite: {
+      at: rewrittenAt,
+      by: "person",
+      original: agentWording,
+      reason: "The rewrite changed an option's label.",
+      state: "failed",
+    },
+  });
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(thread(ask));
+  const rewriteAsk = spyOn(api, "rewriteAsk").mockImplementation(() => new Promise(() => {}));
+  const { view } = renderCard(
+    <KeymapProvider>
+      <main>
+        <AskCard ask={ask} initialThread={thread(ask)} />
+      </main>
+    </KeymapProvider>
+  );
+  try {
+    const badge = await card().findByRole("button", { name: "Rewrite failed" });
+    act(() => badge.focus());
+    await user.keyboard("r");
+    expect(badge).not.toBeInTheDocument();
+    expect(card().getByRole("status").textContent).toBe("Rewriting…");
+    await afterFrameAndTasks();
+    expect(
+      card().getByRole("button", { name: "Copy reference dispatch://CORE-1/ask/ask-1" })
+    ).toHaveFocus();
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
     rewriteAsk.mockRestore();
     getAsk.mockRestore();
   }

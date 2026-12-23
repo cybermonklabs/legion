@@ -13,20 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Each write of a step record names the experiment and the variant of its issue's group, the row
-// of its draw that says how the issue is done (groupOf): the start and the end of a step, the
-// retro's rating and a late completion's report alike, so Dispatch can tell each run of an issue in
-// an experiment by its variant. An issue whose draw names no group, here one with no row at all,
-// writes neither key in any payload, so its rows are the rows the release before queued. The three
-// walks are the opening of an issue's gate, which starts its planner, and the planner's
-// completion, which ends the planner and starts the implementer; the sign-off of an issue at
-// accepting, which ends the acceptance and starts the retro, and the retro's completion with its
-// rating, which ends the retro, rates the plan and starts the merge; and the review's approval
-// before the reviewer completed, which ends the review and starts the acceptance, and the
-// reviewer's completion after it, whose report is written onto the ended review
-// (reportEndedStep). Each walk runs for an issue drawn into the variant b of planning and for one
-// with no row, and every step record row of each is read as the outbox holds it, its payload as
-// raw JSON.
 func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 	t.Parallel()
 	walks := []struct {
@@ -101,13 +87,6 @@ func TestEachStepRecordNamesTheVariantOfItsIssue(t *testing.T) {
 	}
 }
 
-// The start the daemon's boot opens for a run that no start of this release counted
-// (OpenUncountedRuns) names the experiment and the variant of its issue's group, as every other
-// start does. The boot queues no record, so its write is the start the place's row keeps
-// (step_starts.record): what an end written from the kept start writes again (endOffWalk, and the
-// roll forward of a rollback of the release that records each step). An issue with no group keeps
-// a start that names neither. The run is the tester's, which the release before started, so its
-// place has no row until the boot.
 func TestTheStartTheBootOpensNamesTheVariantOfItsIssue(t *testing.T) {
 	t.Parallel()
 	for _, drawn := range []bool{true, false} {

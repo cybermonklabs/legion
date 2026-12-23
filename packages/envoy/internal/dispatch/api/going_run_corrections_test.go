@@ -72,11 +72,6 @@ func (r correctionRunRig) requireOneChangeByRun(t *testing.T, what, kind, id, ev
 	}
 }
 
-// An edit of an issue message's words made for a run names the message changed by that run (spec
-// requirement r-interaction), as an edit of a comment's words does: one changed_by_run out of the
-// message's node to the run's interaction, signed by the edit's writer and caused by the
-// message.edited the edit appends in its own transaction, and no other node named changed by the
-// run. The same edit of another of alice's messages, with no run header, names nothing changed.
 func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	t.Parallel()
 	rig := newCorrectionRunRig(t, "RME")
@@ -95,11 +90,6 @@ func TestAMessageEditMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	rig.requireOneChangeByRun(t, "the edit of message "+edited.ID, graphstore.KindMessage, edited.ID, "message.edited")
 }
 
-// A delete of a comment made for a run names the comment changed by that run, as an edit of its
-// words does: one changed_by_run out of the comment's node to the run's interaction, signed by the
-// delete's writer and caused by the comment.deleted the delete appends in its own transaction, and
-// no other node named changed by the run. The same delete of another of alice's comments, with no
-// run header, names nothing changed.
 func TestACommentDeleteMadeForARunNamesTheCommentChangedByIt(t *testing.T) {
 	t.Parallel()
 	rig := newCorrectionRunRig(t, "RCD")
@@ -117,11 +107,6 @@ func TestACommentDeleteMadeForARunNamesTheCommentChangedByIt(t *testing.T) {
 	rig.requireOneChangeByRun(t, "the delete of comment "+deleted.ID, graphstore.KindComment, deleted.ID, "comment.deleted")
 }
 
-// A delete of an issue message made for a run names the message changed by that run, as a
-// comment's delete does: one changed_by_run out of the message's node to the run's interaction,
-// signed by the delete's writer and caused by the message.deleted the delete appends in its own
-// transaction, and no other node named changed by the run. The same delete of another of alice's
-// messages, with no run header, names nothing changed.
 func TestAMessageDeleteMadeForARunNamesTheMessageChangedByIt(t *testing.T) {
 	t.Parallel()
 	rig := newCorrectionRunRig(t, "RMD")

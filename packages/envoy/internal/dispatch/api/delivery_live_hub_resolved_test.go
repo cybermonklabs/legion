@@ -1,13 +1,3 @@
-// delivery_live_hub_resolved_test.go holds the delivery views and their live hub to J1 and J3 of
-// dispatch://INFRA-5793 (check j-c-delivery). An issue with no priority of its own works at the
-// priority of the nearest issue above it that has one, so the views' unowned P0 list and the hub's
-// set of the open P0 issues, which marks every view that shows that list when one of them changes,
-// hold such an issue when that priority is 0. A write that moves an issue's resolved priority
-// appends a quiet issue.updated on it, which wakes nobody and which the hub reads as it reads every
-// issue event; and each view recompute reads the set afresh, so a priority written with no event
-// shows at the next fresh read.
-//
-// The tests need DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
@@ -89,10 +79,6 @@ type p0Want struct {
 	p0  bool
 }
 
-// TestTheDeliveryViewsCountAnInheritedP0 (H1): on the delivery seed, the hub's open-P0 set, the
-// unowned P0 list of each view's snapshot and that of GET /api/v1/delivery/measures hold M0c,
-// which takes P0 from M0, and not M2c, which takes P2 from M2 under a P0 root. A rule of the root
-// alone holds them the other way round.
 func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -117,16 +103,6 @@ func TestTheDeliveryViewsCountAnInheritedP0(t *testing.T) {
 	}
 }
 
-// TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents (H2): on the delivery seed, under
-// alice's browser sign-in, which holds p0: R2's priority raised to 0; then an issue Y with no
-// priority, whose open child Yc has none, moved under R0; then M0's own priority cleared, so M0
-// and M0c take P1 from R1. After each write a fresh GET /api/v1/delivery/measures, the hub's
-// open-P0 set and each view's next deltas count C1; then Y and Yc; then neither M0 nor M0c.
-//
-// The hub's set is read first with the views' next recompute held at its begin, so it holds what
-// the write's events told the hub and nothing a recompute read. The events on the issues the write
-// did not write (C1, Yc, M0c) are quiet, so a hub that takes only the events that wake a session
-// fails there. The views' deltas come once the recompute is let go, and land on GET /measures.
 func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	t.Parallel()
 	var pause *notePause
@@ -199,11 +175,6 @@ func TestAnInheritedP0ChangeReachesTheViewsLiveFromQuietEvents(t *testing.T) {
 	}
 }
 
-// TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead (H3): R2's priority set to 0 by direct
-// SQL, with no event, as a write that a process of the build before serves leaves C1. A new
-// subscription's snapshot, a fresh read, and GET /api/v1/delivery/measures then count C1, and so
-// does the hub's open-P0 set, which every view recompute reads afresh: a set kept from events
-// alone never hears of C1.
 func TestAPriorityChangeWithNoEventShowsAtTheNextFreshRead(t *testing.T) {
 	t.Parallel()
 	rig := newHubRig(t, nil)
@@ -292,12 +263,6 @@ func olderPayload(key, status string, own *int) map[string]any {
 	return map[string]any{"key": key, "status": status, "priority": own}
 }
 
-// TestTheHubsP0SetFollowsEachEventAndRead (H4): one subtest per row of the plan's state table "The
-// hub's P0 set". Each row's issue event is appended through the server's broker (appendHubEvent),
-// with the views' recompute held at its begin (pauseNotes) while the row reads the set, so the set
-// holds what the event told the hub; the row first writes by direct SQL what the event says, so a
-// recompute that reads later agrees. The rows of a read make one with a merged pull request, which
-// marks the measures view.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsP0SetFollowsEachEventAndRead(t *testing.T) {
 	t.Parallel()

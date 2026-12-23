@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _LANE_DATA = glob(["**"]) + [
     "//packages/contracts:daemon_api_fixtures",
@@ -19,6 +20,7 @@ bun_test(
     ),
     data = _LANE_DATA,
     script = "test:main",
+    tools = ["jj"],
 )
 
 bun_test(
@@ -37,6 +39,7 @@ bun_script_test(
         "//packages/envoy-client:test_support",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 filegroup(
@@ -72,6 +75,8 @@ exports_files(
 )
 
 all_files(include_sleep_rule = False)
+
+workspace_sources(name = "tree")
 
 exports_files(
     ["ARCHITECTURE.md"],

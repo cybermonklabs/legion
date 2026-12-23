@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// GET /api/v2/issues takes own=true as GET /api/v1/issues does: of the issues an advances value
-// answers, it keeps those whose own row names the priority with no issue above them carrying it.
-// A parent that states a priority, a child that inherits it and a child that restates it are all
-// three answered without own and the parent alone with it, and none keeps nothing under own, in
-// both versions alike.
 func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
@@ -64,11 +59,6 @@ func TestTheV2IssueListTakesOwnAsTheV1ListDoes(t *testing.T) {
 	}
 }
 
-// The /api/v2 priority routes answer description_tree_exact beside description_tree as the
-// /api/v1 ones do (TestAPriorityDescriptionTreeSaysWhetherItIsExact): the create's answer, each
-// listed row and the write's answer. The write takes expected as PATCH /api/v1/priorities/{id}
-// does: one naming the description stored lands, and one naming a description no longer stored
-// is 409 PRIORITY_CHANGED naming the one stored now and writes nothing.
 func TestTheV2PriorityRoutesAnswerExactnessAndTakeExpected(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
