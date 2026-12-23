@@ -518,7 +518,7 @@ func TestWakeTrustRetriesWithOnlyTheCommittedRecord(t *testing.T) {
 	spec.Logger = consumerSpec(bootLogs).Logger
 	applied := make(chan string, 2)
 	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
-	if line := logLine(bootLogs.String(), "open the project wake durable"); line == "" {
+	if line := logLine(bootLogs.String(), "level=ERROR", "project wake intake refused", "open the project wake durable"); line == "" {
 		t.Fatalf("boot did not try to open the committed project durable without its mount:\n%s", bootLogs)
 	}
 	requireProjectWakeAbsent(t, stream)

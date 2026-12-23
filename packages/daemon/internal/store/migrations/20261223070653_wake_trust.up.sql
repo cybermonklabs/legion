@@ -1,4 +1,4 @@
--- Retain the project's original wake activation and each durable's contiguous acknowledgement floor.
+-- Retain the project's original wake activation and its project durable's contiguous acknowledgement floor.
 -- An older daemon does not read these tables or the new intake failure column.
 -- Leave the record in place on rollback so a later upgrade cannot replace the original boundary.
 --
