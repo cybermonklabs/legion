@@ -47,8 +47,8 @@ import (
 // its tasks no task needs: intake holds such a version to one (plan.Supported), so the loader gives
 // the core a plan of several such tasks, for any event but the delivery of an owe, only of an issue
 // whose one such task at its merge takes the issue's merge (record.StoredPlan.MergingTask), of an
-// issue in verifying or at done, or from rows no writer of a plan stores (the copy's
-// Progress.OneSink states these cases). The engine writes the hold, and the write that
+// issue in verifying or at done, or from rows no writer of a plan stores. The engine writes the
+// hold, and the write that
 // begins it tells the architect once (Engine.HoldForSinks); the load of a completion's report, the
 // one event a caller sends, logs the refusal of that call once (Engine.RefusedForSinks), and the
 // load of any other event logs nothing. A worker lost on a held issue is no event the engine sends
@@ -125,7 +125,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s := workflow.State{Issue: issue.Key, Tree: issue.Tree, Generation: int64(issue.Generation), Owner: string(owner),
 		Lingers: lingers, MergerOwed: issue.MergerCompletionOwed, Attests: stored != nil && stored.TaskAttestations,
-		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted, PlanRoles: planRolesOf(stored),
+		MovedAt: TimeOf(issue.MovedAt), Owed: owed, LastEffect: kept.Minted,
 		OutOfWorkflow: !record.InWorkflow(*issue), OwnArchitect: string(own), ChildrenWait: childrenWaitOf(issue.ChildrenWait)}
 	if issue.ChildrenWaitedAt != nil {
 		s.ChildrenWaitedAt = TimeOf(*issue.ChildrenWaitedAt)
@@ -228,9 +228,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 }
 
 // mergeContract refuses tasks, the tasks of a loaded state, where one breaks a part of the core's
-// contract on the tasks that merge that a stored row can break (the copy's MergeContract, which the
-// core's guarantee that a task that merges is made verifying or done only once its work is on main
-// reads): a task whose line holds the merge stored passed, or a task stored waiting for attestation
+// contract on the tasks that merge that a stored row can break: a task whose line holds the merge
+// stored passed, or a task stored waiting for attestation
 // or for a verifying at its merge. Neither main's engine nor the core writes any such row: each
 // makes a task that merges done past its line, never passed, sets the attestation wait only where
 // the task stands at a step, which every move of the task ends (record.Store.MoveTask), and holds
@@ -258,7 +257,7 @@ func mergeContract(tasks []workflow.Task) error {
 
 // settleSubject is the task whose pull request a Settle loads as the state's (State.PullRequest): a
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
-// takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
+// takes a merge already made and owes no merger start; else
 // a task held for its children.
 func settleSubject(tasks []workflow.Task) (string, bool) {
 	if i := slices.IndexFunc(tasks, workflow.WaitsAtMergeGate); i >= 0 {
@@ -325,16 +324,12 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if err != nil {
 		return workflow.Task{}, err
 	}
-	counts := l.task.Counts
-	t := workflow.Task{ID: l.task.Task, Line: steps, At: l.at(issue), State: l.state(issue),
-		Pass: int64(counts.Pass)}
+	t := l.inputTask(issue)
+	t.Line = steps
 	if !l.planned {
 		return t, nil
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
-	t.Needs = slices.Clone(l.task.Needs)
-	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
-	t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {
@@ -926,19 +921,6 @@ func childrenWaitOf(w *record.ChildrenWait) workflow.ChildrenWait {
 	}
 	return workflow.ChildrenWait{Owner: w.Owner.String(), Start: workflow.Phase(w.Start), Reason: w.Reason, Since: TimeOf(w.Since),
 		Children: slices.Clone(w.Children)}
-}
-
-// planRolesOf is each role the plan defines, sorted; nil for none.
-func planRolesOf(stored *record.StoredPlan) []string {
-	if stored == nil {
-		return nil
-	}
-	var roles []string
-	for _, role := range stored.Roles {
-		roles = append(roles, role.Role)
-	}
-	slices.Sort(roles)
-	return roles
 }
 
 // headsOf is inputs as the record's map of key to head.

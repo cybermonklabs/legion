@@ -23,6 +23,7 @@ go_library(
         "natsservice.go",
         "network.go",
         "oncetask.go",
+        "providerversion.go",
         "role.go",
         "secretsbroker.go",
         "secretsbroker_iam.go",
@@ -44,6 +45,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/aws",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
@@ -69,7 +71,10 @@ go_library(
         "@com_github_pulumi_pulumi_command_sdk//go/command/local",
         "@com_github_pulumi_pulumi_go_provider//infer",
         "@com_github_pulumi_pulumi_random_sdk_v4//go/random",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/resource",
+        "@com_github_pulumi_pulumi_sdk_v3//go/common/tokens",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
+        "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -94,6 +99,7 @@ go_test(
         "natsservice_defaults_test.go",
         "natsservice_test.go",
         "oncetask_test.go",
+        "providerversion_test.go",
         "rdsbundle_test.go",
         "secretsbroker_defaults_test.go",
         "secretsbroker_oracle_test.go",
@@ -108,10 +114,13 @@ go_test(
     data = glob(["testdata/**"]) + [
         # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        # The pin test compares the embedded provider manifest with this module's go.mod.
+        "//packages/envoy/infra:go.mod",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":aws"],
     deps = [
+        "//packages/envoy/infra/aws-provider",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",

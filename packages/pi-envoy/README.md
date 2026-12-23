@@ -219,8 +219,7 @@ After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
-`packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
-(its "Session consumers" item).
+`sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side for every host.
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
