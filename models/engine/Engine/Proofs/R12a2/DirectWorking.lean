@@ -462,7 +462,8 @@ private theorem retireTurnEdge (merge : OpaqueMerge.State) (bad : Bool) :
 private theorem releaseTurnEdge (merge : OpaqueMerge.State) (bad : Bool) :
     RuleRunner.Step (turnPolicy bad) (retiredTurn merge bad) .daemon (turnReleaseEvent bad) (clearedTurn merge bad) := by
   cases bad
-  · exact CloseCleanup.releaseOneReservation (row := active.withStop key (.person 0))
+  · exact CloseCleanup.releaseOneReservation (s := retiredTurn merge false)
+      (row := active.withStop key (.person 0)) (res := directSlot)
       rfl rfl rfl rfl rfl rfl (by decide) rfl rfl
   · exact releaseSampleStep rfl rfl rfl rfl
 
@@ -903,7 +904,7 @@ private theorem directTurnTrigger (bad : Bool) :
       ¬ (fleet (r.state (before + 1))).hasAdmittedSlot key := by
   cases bad <;> refine ⟨⟨active, rfl, rfl, .inl rfl⟩, ?_, rfl, 1, by decide, todo, rfl, ?_,
     ⟨active, rfl, rfl, .inl rfl⟩, ?_⟩ <;> first
-  | (rintro (⟨_, found, _⟩ | ⟨_, found, _⟩); cases found)
+  | (rintro (⟨_, present, _, _⟩ | ⟨_, present, _, _, _, _⟩); cases present)
   | (rintro (h | h | h | h); cases h)
   | (rintro ⟨_, held, _⟩; cases held)
 
@@ -917,11 +918,17 @@ private theorem directTurnShared :
   · intro n before
     rcases n with _ | _ | _ | n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
 
-private theorem goodFirstTurn : FirstArchitectTurn goodTurn 7 turnProbe :=
-  ⟨by intro impossible; cases impossible, rfl⟩
+private theorem goodFirstTurn : FirstArchitectTurn goodTurn 7 turnProbe := by
+  constructor
+  · intro impossible
+    cases impossible
+  · rfl
 
-private theorem badFirstTurn : FirstArchitectTurn badTurn 7 turnProbe :=
-  ⟨by intro impossible; cases impossible, rfl⟩
+private theorem badFirstTurn : FirstArchitectTurn badTurn 7 turnProbe := by
+  constructor
+  · intro impossible
+    cases impossible
+  · rfl
 
 private theorem badTurnUnreserved : ¬ (fleet (badTurn.state 7)).hasAdmittedSlot key := by
   rintro ⟨_, held, _⟩

@@ -1,4 +1,5 @@
 import Engine.NativeDrainControls
+import Engine.Proofs.R12a2.GrantMailbox
 import Engine.Proofs.R12a2.ReleaseRetry
 import Engine.Proofs.R12b.Quiet
 
@@ -99,28 +100,33 @@ private theorem cut (merge : OpaqueMerge.State) : ReleaseRetry.RetryCut (retryDu
 private def missed (s : RuleRunner.State) : RuleRunner.State :=
   { s with native := s.native.captureFleet s.fleet (.start key 4) s.fleet }
 
-private theorem skipDueRetry (merge : OpaqueMerge.State) :
-    RuleRunner.Step mutant (retryDue merge) .daemon (.fleet (.start key 4)) (missed (retryDue merge)) := by
-  let s := retryDue merge
-  have c := cut merge
+private theorem skipAt {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s key 4 row) :
+    RuleRunner.Step mutant s .daemon (.fleet (.start key 4)) (missed s) := by
   have actual : ∃ t, TimedFleet.Step s.fleet .daemon (.start key 4) t :=
     ⟨_, .start s.fleet key 4 _ (.engine _ _ _ _
       (.retryArchitect _ key 4 row s.fleet.now c.issue c.current c.active c.listedSlot c.unborn c.notWaiting c.due)
       trivial ⟨c.openRelease, c.slot⟩) c.due c.notWorking c.noPriorTicket c.unanswered⟩
   obtain ⟨t, allocate⟩ := actual
   refine .fleet _ (.skipsArchitectRecovery _ t key 4 rfl allocate)
-    (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
-    ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl⟩
-    ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
-  · rintro i ⟨kind, j⟩ e queued
-    cases kind <;> try cases queued
-    change (if decide (4 = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
-        (s.fleet.starts j).any (fun timer => decide (timer.key = key)) then
-      ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
-      else none) = some e at queued
-    cases current : s.fleet.starts j <;> simp [current] at queued
-  · rintro _ ⟨kind, _⟩ wrote
-    cases kind <;> cases wrote
+    (by intro i impossible; rw [c.unattached] at impossible; cases impossible) c.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, c.configured]
+    exact ⟨by simp [Rules.allowsNormal, c.quiet], trivial, Rules.permitsEpochZero _ _ _ rfl⟩
+  · rw [Rules.permitsDrainFleet, c.configured]
+    refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro i ⟨kind, j⟩ e queued
+      cases kind <;> try cases queued
+      expose_names
+      change (if decide (4 = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
+          (s.fleet.starts j).any (fun timer => decide (timer.key = key)) then
+        ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+        else none) = some e at queued
+      cases current : s.fleet.starts j <;> simp [current] at queued
+    · rintro _ ⟨kind, _⟩ wrote
+      cases kind <;> cases wrote
+
+private theorem skipDueRetry (merge : OpaqueMerge.State) :
+    RuleRunner.Step mutant (retryDue merge) .daemon (.fleet (.start key 4)) (missed (retryDue merge)) :=
+  skipAt (cut merge)
 
 /-- Both policies record the actual failure of attempt 3. At the same due
 sample the original retries attempt 4 and sends it; the fault takes the
@@ -166,5 +172,86 @@ theorem configuredExhaustionTrigger {rules : Rules} (merge : OpaqueMerge.State) 
   · simp [put, old] at found
 
 #print axioms configuredExhaustionTrigger
+
+private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s key 4 row)
+    (operatorIdle : s.native.pendingRelease = none) : missed s = s := by
+  have noQueue (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureQueue s.native.drain s.fleet s.fleet (.start key 4) i a = none := by
+    obtain ⟨kind, j⟩ := a
+    cases kind <;> try rfl
+    change (if decide (4 = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
+        (s.fleet.starts j).any (fun timer => decide (timer.key = key)) then
+      ((world s).dispatch.issues i).map
+        (fun x => (⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
+      else none) = none
+    cases current : s.fleet.starts j <;> simp [current]
+  have noCommit (i : IssueId) (a : NativeDrain.Addr) :
+      NativeDrain.captureCommit s.fleet s.fleet (.start key 4) i a = false := by
+    obtain ⟨kind, _⟩ := a
+    cases kind <;> rfl
+  have drain : s.native.drain.afterFleet s.fleet (.start key 4) s.fleet = s.native.drain := by
+    simp [NativeDrain.State.afterFleet, noQueue, noCommit]
+  have meter : NativeTiming.meters s.fleet s.native.spent s.fleet.now = s.native.spent := by
+    funext j
+    unfold NativeTiming.meters
+    cases row : (world s).daemon.attempts j with
+    | none => rfl
+    | some a => cases a with
+      | mk subject role phase => cases role <;> cases phase <;> simp [Nat.sub_self]
+  have native : s.native.captureFleet s.fleet (.start key 4) s.fleet = s.native := by
+    simp only [NativeState.captureFleet, NativeState.afterFleet, c.configured, Option.isSome_some,
+      ite_true, NativeChoice.observesFleet, Bool.and_false, ite_false, meter, operatorIdle,
+      Option.none_bind, drain, NativeDuties.State.captureFleet]
+    generalize s.native = ledger at operatorIdle ⊢
+    cases ledger
+    cases operatorIdle
+    rfl
+  unfold missed
+  rw [native]
+
+private theorem retryOpenAt (merge : OpaqueMerge.State) (n : Nat) :
+    ReleaseRetry.RetryCut (atClock (retryDue merge) (2 + n)) key 4 row := by
+  have start := cut merge
+  exact { start with due := by change 2 ≤ 2 + n; omega }
+
+private theorem repeatedExhaustionStutter (merge : OpaqueMerge.State) (n : Nat) :
+    let s := atClock (retryDue merge) (2 + n)
+    RuleRunner.Step mutant s .daemon (.fleet (.start key 4)) s := by
+  have ready := retryOpenAt merge n
+  have stutter := skipAt ready
+  rw [missedFrame ready rfl] at stutter
+  exact stutter
+
+private theorem repeatedExhaustionTick (merge : OpaqueMerge.State) (n : Nat) :
+    RuleRunner.Step mutant (atClock (retryDue merge) (2 + n)) .daemon (.fleet .tick)
+      (atClock (retryDue merge) (2 + (n + 1))) :=
+  settledClockStep (retryDue merge) (2 + n) rfl rfl rfl rfl (noWorkerAfterFailure merge)
+
+private def exhaustionTail (merge : OpaqueMerge.State) : Runner mutant where
+  state n := atClock (retryDue merge) (2 + n / 2)
+  event n := if n % 2 = 0 then .fleet (.start key 4) else .fleet .tick
+  owner _ := .daemon
+  sender _ := GrantMailbox.received 3 (.committed ⟨0, 2⟩)
+  senderEvent _ := none
+  valid n := by
+    have noChange : n % 2 = 0 → (n + 1) / 2 = n / 2 := by omega
+    have advances : n % 2 ≠ 0 → (n + 1) / 2 = n / 2 + 1 := by omega
+    by_cases even : n % 2 = 0
+    · simp only [even, ite_true, noChange even, Nat.not_lt_zero, ite_false]
+      exact ⟨repeatedExhaustionStutter merge (n / 2), rfl, .inr (.inl trivial)⟩
+    · simp only [even, ite_false, advances even, Nat.not_lt_zero]
+      exact ⟨repeatedExhaustionTick merge (n / 2), rfl, .inr (.inl trivial)⟩
+
+theorem exhaustedMutantActuallyServesStart (merge : OpaqueMerge.State) :
+    Services (exhaustionTail merge) .daemon (fun event => ∃ id, timedEvent event = some (.start key id)) := by
+  intro n _
+  refine ⟨2 * n, by omega, rfl, 4, ?_⟩
+  have even : (2 * n) % 2 = 0 := by omega
+  change timedEvent (if (2 * n) % 2 = 0 then .fleet (.start key 4) else .fleet .tick) = _
+  rw [ite_eq_left even]
+  rfl
+
+#print axioms exhaustionTail
+#print axioms exhaustedMutantActuallyServesStart
 
 end Engine.V7.Contracts.Proofs.R12a2.ArchitectExhaustion
