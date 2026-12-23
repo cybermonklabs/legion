@@ -412,8 +412,8 @@ func TestOnlyAFailedConclusionOfAWatchedRunAlerts(t *testing.T) {
 // default branch, from an event the entry names, started before the cancelled run ended: that
 // newer run's own completion then decides, so the cancelled run is quiet.
 // The daemon asks WatchedRunReplaced with the run's entry, events, branch, number and end.
-// A read that fails, or a daemon with no reader, alerts all the same, naming that the read was not
-// made, so no failed run is lost to a read. A run that failed in any other way alerts with no read.
+// If the replacement check cannot finish, the alert names the reason.
+// A run that failed in any other way alerts with no read.
 func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 	t.Parallel()
 	watched := newWatchedRuns([]config.WatchedWorkflow{
@@ -440,7 +440,9 @@ func TestACancelledWatchedRunAlertsUnlessANewerRunReplacedIt(t *testing.T) {
 		{"replaced", true, nil, false, ""},
 		{"not replaced", false, nil, true, base},
 		{"read failed", false, errors.New("GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"), true,
-			base + "; whether a newer run replaced it was not read: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
+			base + "; could not determine whether a newer run replaced it: GET /actions/workflows/nightly.yaml/runs: 403 Resource not accessible by integration"},
+		{"deadline while waiting to recheck", false, fmt.Errorf("wait to read the runs of acme/gadgets/nightly.yaml on main again: %w", context.DeadlineExceeded), true,
+			base + "; could not determine whether a newer run replaced it: wait to read the runs of acme/gadgets/nightly.yaml on main again: context deadline exceeded"},
 	} {
 		var asked []WatchedRun
 		spec := ConsumerSpec{Project: "ACME", Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), Clock: newUnreadClock(t), WatchedRunReplaced: func(ctx context.Context, run WatchedRun) (bool, error) {
