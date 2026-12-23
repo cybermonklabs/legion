@@ -1,4 +1,5 @@
 import Engine.Proofs.FairContinuation.All
+import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12a2.ReadyFork
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -147,7 +148,7 @@ private theorem submitStop (merge : OpaqueMerge.State) :
   let t := (submittedBoth merge).fleet
   have startStop : TimedFleet.Step s.fleet .agent stopSubmission t :=
     .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 8 stop rfl
-      ⟨checked, rfl, rfl, .inl rfl, rfl, (by intro _ impossible; cases impossible)⟩) trivial) trivial trivial
+      ⟨checked, rfl, rfl, rfl, rfl, (by intro _ impossible; cases impossible)⟩) trivial) trivial trivial
   refine .fleet _ (.native startStop) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
     ⟨trivial, trivial⟩ ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect captured
@@ -261,6 +262,153 @@ theorem configuredOlderCheckFork (merge : OpaqueMerge.State) :
     rfl, rfl, ⟨closed, rfl, rfl, rfl⟩⟩
   exact .next (.next (.next (.next (.next (.next reaches ingress) ready) (basisStep merge))
     (markOld merge)) (submitClose merge)) (submitStop merge)
+
+private def stopped : Issue := checked.withStop close.key (.person 0)
+
+private def stopGood (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := originalAfterClose merge
+  let world := (world s).stopFamily close.key checked (.person 0)
+  let f := { s.fleet.fleet with
+    engine := { s.fleet.fleet.engine with world }
+    finalReplies := put s.fleet.fleet.finalReplies 8 (some .committed) }
+  capture s stopAnswer { s.fleet with fleet := f }
+
+private def stopBad (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := mutantAfterClose merge
+  let f := { s.fleet.fleet with
+    finalReplies := put s.fleet.fleet.finalReplies 8 (some .refused)
+    refusalActs := put s.fleet.fleet.refusalActs 8 (some 0) }
+  capture s stopAnswer { s.fleet with fleet := f }
+
+private theorem stopAfterRefusal (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (originalAfterClose merge) .dispatch (.fleet stopAnswer) (stopGood merge) := by
+  let s := originalAfterClose merge
+  let t := (stopGood merge).fleet
+  have commit : TerminalCommit stop (world s) (world (stopGood merge)) :=
+    .stop _ _ _ _ _ checked rfl rfl (.inl rfl) rfl rfl (by intro _ impossible; cases impossible)
+  have move : TimedFleet.Step s.fleet .dispatch stopAnswer t :=
+    .base _ _ _ _ (.terminal _ _ _ _ (.accept _ _ stop _ rfl rfl commit) trivial) trivial trivial
+  refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
+  · intro i x found
+    by_cases atIssue : i = 0
+    · subst i
+      have same : checked = x := Option.some.inj found
+      subst x
+      exact ⟨stopped, rfl, rfl, rfl⟩
+    · change put (put (put (fun _ : IssueId => none) 0 (some _)) 0 (some active)) 0 (some checked) i = some x at found
+      simp [put, atIssue] at found
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    have atId : id = 8 := by
+      by_cases same : id = 8
+      · exact same
+      · simp [NativeDrain.captureCommit, stopAnswer, Ne.symm same] at recorded
+    subst id
+    have atIssue : i = 0 := by
+      change decide (0 = i) = true at recorded
+      exact (of_decide_eq_true recorded).symm
+    subst i
+    refine ⟨?_, fun _ => rfl⟩
+    intro effect found
+    have same : (⟨8, .terminalRequest, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+    subst effect
+    exact ⟨checked, rfl, .inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+
+private theorem staleStopAfterWrongClose (merge : OpaqueMerge.State) :
+    RuleRunner.Step mutant (mutantAfterClose merge) .dispatch (.fleet stopAnswer) (stopBad merge) := by
+  let s := mutantAfterClose merge
+  let t := (stopBad merge).fleet
+  have notReady : ¬ stop.ready (world s) := by
+    rintro ⟨row, found, epoch, _⟩
+    have same : closed = row := Option.some.inj found
+    subst row
+    cases epoch
+  have move : TimedFleet.Step s.fleet .dispatch stopAnswer t :=
+    .base _ _ _ _ (.terminal _ _ _ _ (.refuse _ 8 stop rfl rfl notReady) trivial) trivial trivial
+  refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl trivial (.inl rfl)
+    ⟨trivial, trivial⟩ ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro i ⟨kind, id⟩ recorded
+    cases kind <;> try cases recorded
+    by_cases same : id = 8
+    · subst id
+      cases recorded
+    · simp [NativeDrain.captureCommit, stopAnswer, Ne.symm same] at recorded
+
+private def oldArchitect : Attempt := ⟨close.key, .architect, .running⟩
+
+private def retirement (s : RuleRunner.State) : RuleRunner.State :=
+  { s with fleet := NativeTiming.retireOlder s.fleet 3 oldArchitect }
+
+private theorem retireGood (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (stopGood merge) .daemon (.retireOlder 3) (retirement (stopGood merge)) :=
+  .retireOlder _ 3 oldArchitect stopped rfl rfl (Nat.zero_lt_succ _) (by intro impossible; cases impossible)
+
+private theorem retireBad (merge : OpaqueMerge.State) :
+    RuleRunner.Step mutant (stopBad merge) .daemon (.retireOlder 3) (retirement (stopBad merge)) :=
+  .retireOlder _ 3 oldArchitect closed rfl rfl (Nat.zero_lt_succ _) (by intro impossible; cases impossible)
+
+private def reservation : Admission.Reservation := ⟨3, close.key, ⟨1, 0⟩, .needsGrant⟩
+private def slotRelease : TimedFleet.Event := .base (.admission (.release 3))
+private def slotReleasedFleet (s : RuleRunner.State) : TimedFleet.State :=
+  let f := s.fleet.fleet
+  let w := world s
+  let empty := { w with daemon := { w.daemon with slots := [] } }
+  { s.fleet with fleet := { f with engine := { f.engine with world := empty }, occupied := [] } }
+private def slotReleased (s : RuleRunner.State) : RuleRunner.State := capture s slotRelease (slotReleasedFleet s)
+
+private theorem releaseObsolete {rules : Rules} {s : RuleRunner.State} {row : Issue}
+    (cfg : s.native.limits = some {}) (unattached : s.modeIssue = none) (ungapped : s.gap = none)
+    (unbuffered : s.native.pendingInput = none) (found : (world s).dispatch.issues 0 = some row)
+    (stale : row.key 0 ≠ close.key) (held : (fleet s).occupied = [reservation])
+    (onlySlot : (world s).daemon.slots = [0]) :
+    RuleRunner.Step rules s .daemon (.fleet slotRelease) (slotReleased s) := by
+  have edge : Admission.Step (fleet s).admission .daemon (.release 3)
+      { (fleet s).admission with world := (world (slotReleased s)), occupied := [] } := by
+    have released := Admission.Step.release (fleet s).admission reservation
+      (by change reservation ∈ (fleet s).occupied; rw [held]; exact List.mem_cons_self ..)
+      (.inr ⟨row, found, .inl stale⟩)
+    simpa [slotReleased, slotReleasedFleet, capture, Fleet.State.admission, held, onlySlot, reservation, close] using released
+  have move : TimedFleet.Step s.fleet .daemon slotRelease (slotReleasedFleet s) :=
+    .base _ _ _ _ (.admission _ _ _ _ edge trivial trivial) trivial trivial
+  refine .fleet _ (.native move) (by intro i attached; rw [unattached] at attached; cases attached)
+    ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cfg]
+    exact ⟨by simp [Rules.allowsNormal, unbuffered], trivial⟩
+  · rw [Rules.permitsDrainFleet, cfg]
+    refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+/-- Both arms can consume the same already-authored stop and retire the old
+architect. The stop commits only in the arm where close was refused.
+No extra agent input is introduced after the divergent close answer. -/
+theorem configuredOlderCheckClearsBothSlots (merge : OpaqueMerge.State) :
+    ∃ good bad : RuleRunner.State,
+      RuleRunner.Path Original (originalAfterClose merge) good ∧
+      RuleRunner.Path mutant (mutantAfterClose merge) bad ∧
+      (fleet good).finalReplies 7 = some .refused ∧ (fleet good).finalReplies 8 = some .committed ∧
+      (fleet bad).finalReplies 7 = some .committed ∧ (fleet bad).finalReplies 8 = some .refused ∧
+      (fleet good).occupied = [] ∧ (fleet bad).occupied = [] ∧
+      (world good).daemon.attempts 3 = some { oldArchitect with phase := .ended } ∧
+      (world bad).daemon.attempts 3 = some { oldArchitect with phase := .ended } := by
+  let g := retirement (stopGood merge)
+  let b := retirement (stopBad merge)
+  have dg : RuleRunner.Step Original g .daemon (.fleet slotRelease) (slotReleased g) :=
+    releaseObsolete (row := stopped) rfl rfl rfl rfl rfl (by intro impossible; cases impossible) rfl rfl
+  have db : RuleRunner.Step mutant b .daemon (.fleet slotRelease) (slotReleased b) :=
+    releaseObsolete (row := closed) rfl rfl rfl rfl rfl (by intro impossible; cases impossible) rfl rfl
+  exact ⟨slotReleased g, slotReleased b, .next (.next (.next .initial (stopAfterRefusal merge)) (retireGood merge)) dg,
+    .next (.next (.next .initial (staleStopAfterWrongClose merge)) (retireBad merge)) db,
+    rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+#print axioms configuredOlderCheckClearsBothSlots
 
 #print axioms configuredOlderCheckFork
 
