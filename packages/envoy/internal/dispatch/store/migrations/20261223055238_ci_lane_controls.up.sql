@@ -102,7 +102,7 @@ alter table ci_check_suites add column created_at timestamptz;
 -- Keep event projections apart so neither a rolling release nor a rollback changes that format.
 create table pull_request_event_window_checks (
     repo text not null,
-    number integer not null,
+    number bigint not null,
     head_sha text not null,
     settlement jsonb not null,
     failed_checks text[] not null,

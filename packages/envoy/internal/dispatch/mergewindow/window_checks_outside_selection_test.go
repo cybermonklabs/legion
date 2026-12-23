@@ -108,13 +108,13 @@ func TestTheWindowJudgesItsChecksOutsideTheSelectionFilter(t *testing.T) {
 }
 
 // recordedWindowView is the view of the checks of pull request number at head that the window
-// keeps (pull_request_window_checks), and its failed_checks column.
+// keeps in its event projection, and its failed_checks column.
 func recordedWindowView(t *testing.T, h *mergewindowtest.Harness, number int, head string) (cievents.WindowChecks, []string) {
 	t.Helper()
 	var raw []byte
 	var failed []string
 	if err := h.Store.Pool.QueryRow(t.Context(), `
-		select settlement, failed_checks from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+		select settlement, failed_checks from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		mergewindowtest.Repo, number, head).Scan(&raw, &failed); err != nil {
 		t.Fatalf("read the window's checks of #%d at %s: %v", number, head, err)
 	}

@@ -32,16 +32,16 @@ const WindowSourceLane = "lane"
 // context's newest status, in context order. Generation is the record's Head.Generation, and
 // Source WindowSourceLane.
 type WindowChecks struct {
-	Passed     map[string]string `json:"passed"`
-	Failed     map[string]string `json:"failed"`
-	Running    map[string]string `json:"running"`
-	NotPassed  map[string]string `json:"not_passed"`
-	Runs       []RunRef          `json:"check_runs"`
-	AppRuns    []RunRef          `json:"check_runs_by_app"`
-	Statuses   []WindowStatus    `json:"statuses"`
-	Generation uint64            `json:"generation"`
-	StreamEpoch int64            `json:"stream_epoch"`
-	Source     string            `json:"source"`
+	Passed      map[string]string `json:"passed"`
+	Failed      map[string]string `json:"failed"`
+	Running     map[string]string `json:"running"`
+	NotPassed   map[string]string `json:"not_passed"`
+	Runs        []RunRef          `json:"check_runs"`
+	AppRuns     []RunRef          `json:"check_runs_by_app"`
+	Statuses    []WindowStatus    `json:"statuses"`
+	Generation  uint64            `json:"generation"`
+	StreamEpoch int64             `json:"stream_epoch"`
+	Source      string            `json:"source"`
 }
 
 // RunRef is one check run as the window keeps it: its id, name, the App that created it (AppID,
@@ -133,10 +133,10 @@ func (v *WindowChecks) decide(runs []RunRef) {
 	for i := range runs {
 		run := &runs[i]
 		switch cievidence.Conclusion(run.concluded()).Class() {
-		case cievidence.ClassPass, cievidence.ClassNoResult:
-			if run.Conclusion != string(cievidence.ConclusionSuccess) {
-				newest(&passed, run)
-			}
+		case cievidence.ClassPass:
+			// Nothing disqualifies strict success.
+		case cievidence.ClassNoResult:
+			newest(&passed, run)
 		case cievidence.ClassFail, cievidence.ClassCancelled:
 			newest(&failed, run)
 		default:

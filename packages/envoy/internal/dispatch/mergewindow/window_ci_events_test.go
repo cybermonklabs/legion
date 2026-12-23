@@ -94,7 +94,7 @@ func TestTheWindowRecordsAFailedRunFromTheEventFedRecordAndReadsOnlyItsApprovalC
 	h.Reconcile()
 
 	var views int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_window_checks where repo = $1 and number = 1 and head_sha = $2`,
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_event_window_checks where repo = $1 and number = 1 and head_sha = $2`,
 		mergewindowtest.Repo, head).Scan(&views); err != nil {
 		t.Fatalf("count the window's views of %s: %v", short, err)
 	}

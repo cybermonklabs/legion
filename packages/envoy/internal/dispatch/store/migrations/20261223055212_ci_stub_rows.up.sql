@@ -92,14 +92,19 @@ alter table ci_workflow_runs add column ok_read_at timestamptz;
 
 -- A stub holds no state of its object: these columns are null on a stub alone (the checks below).
 -- squawk-ignore ban-drop-not-null
-alter table ci_check_runs
-    alter column repository_id drop not null,
-    alter column name drop not null,
-    alter column app_id drop not null,
-    alter column app_slug drop not null,
-    alter column check_suite_id drop not null,
-    alter column status drop not null,
-    alter column html_url drop not null;
+alter table ci_check_runs alter column repository_id drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_runs alter column name drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_runs alter column app_id drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_runs alter column app_slug drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_runs alter column check_suite_id drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_runs alter column status drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_runs alter column html_url drop not null;
 
 alter table ci_check_runs add constraint ci_check_runs_whole check (stub or (
     repository_id is not null and name is not null and app_id is not null and app_slug is not null
@@ -107,13 +112,17 @@ alter table ci_check_runs add constraint ci_check_runs_whole check (stub or (
 
 -- A stub holds no state of its object: these columns are null on a stub alone (the checks below).
 -- squawk-ignore ban-drop-not-null
-alter table ci_check_suites
-    alter column repository_id drop not null,
-    alter column app_id drop not null,
-    alter column app_slug drop not null,
-    alter column status drop not null,
-    alter column lists_pull_request drop not null,
-    alter column updated_at drop not null;
+alter table ci_check_suites alter column repository_id drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_suites alter column app_id drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_suites alter column app_slug drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_suites alter column status drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_suites alter column lists_pull_request drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_check_suites alter column updated_at drop not null;
 
 alter table ci_check_suites add constraint ci_check_suites_whole check (stub or (
     repository_id is not null and app_id is not null and app_slug is not null and status is not null
@@ -121,12 +130,15 @@ alter table ci_check_suites add constraint ci_check_suites_whole check (stub or 
 
 -- A stub holds no state of its object: these columns are null on a stub alone (the checks below).
 -- squawk-ignore ban-drop-not-null
-alter table ci_workflow_runs
-    alter column check_suite_id drop not null,
-    alter column path drop not null,
-    alter column event drop not null,
-    alter column status drop not null,
-    alter column updated_at drop not null;
+alter table ci_workflow_runs alter column check_suite_id drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_workflow_runs alter column path drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_workflow_runs alter column event drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_workflow_runs alter column status drop not null;
+-- squawk-ignore ban-drop-not-null
+alter table ci_workflow_runs alter column updated_at drop not null;
 
 alter table ci_workflow_runs add constraint ci_workflow_runs_whole check (stub or (
     check_suite_id is not null and path is not null and event is not null and status is not null
