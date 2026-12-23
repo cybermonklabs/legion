@@ -11,6 +11,7 @@ import {
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -51,9 +52,8 @@ import {
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { textSourceOf } from "../refs/text-references";
+import { documentSourceOf } from "../refs/text-references";
 import { focusIsLoose } from "../shell/roving";
 import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
@@ -246,7 +246,7 @@ function ReviewsDialog({
                       <MarkdownBody
                         taskComments={WHOLE_TEXT}
                         markdown={review.reason}
-                        source={textSourceOf("artifact", artifactId, issueKey)}
+                        source={documentSourceOf(artifactId, issueKey)}
                         surface="approval-review-reason"
                         tree={review.reason_tree}
                         wholeText

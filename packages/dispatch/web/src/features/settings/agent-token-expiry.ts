@@ -1,4 +1,4 @@
-import type { RelativeTimeForm } from "../refs/relative-time";
+import type { RelativeTimeForm } from "../../components/list/relative-time";
 
 /**
  * A personal token's expiry as Settings, "Agent tokens", says it: a date, in the warning colour

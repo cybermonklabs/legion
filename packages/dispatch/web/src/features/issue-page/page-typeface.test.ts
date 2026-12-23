@@ -19,15 +19,15 @@ import { subsetRanges } from "../../fonts/inter/subset-script";
  * `SHAPE_NAMES` lists each such character with the files that name it, and is held to them.
  */
 
-/** `components/status-glyph.ts`'s `statusGlyph` names a status's shape by a character, which
- *  `components/StatusGlyph.tsx` draws as an svg with no text; the page's typeface lacks ◐. */
+/** `components/list/status-glyph.ts`'s `statusGlyph` names a status's shape by a character, which
+ *  `components/list/status.tsx` draws as an svg with no text; the page's typeface lacks ◐. */
 const SHAPE_NAMES: Readonly<Record<string, readonly string[]>> = {
-  "◐": ["../../components/status-glyph.ts"],
+  "◐": ["../../components/list/status-glyph.ts"],
 };
 
 /** The files outside this directory whose text the page draws: the status mark, which every
  *  issue reference of Dispatch draws too, so it lives with the shared components. */
-const SHARED_FILES = ["../../components/StatusGlyph.tsx", "../../components/status-glyph.ts"];
+const SHARED_FILES = ["../../components/list/status.tsx", "../../components/list/status-glyph.ts"];
 
 const ranges = subsetRanges();
 

@@ -19,11 +19,10 @@
 // `?at=` is the test and screenshot hook: the page forwards it to the route, which then names the
 // seven days ending on at's day and looks back 24 hours from it, so a fixture dated in the past
 // renders as "today", and a failure's age is measured from it. The page never writes it.
-import { ageText } from "@legion/contracts/elapsed-text";
+
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
-
 import { isDeliveryNotConfigured } from "../../api/client";
 import { deliveryPipelineQuery } from "../../api/queries";
 import type {
@@ -33,6 +32,7 @@ import type {
   DeliveryTiming,
   DeliveryTimingDay,
 } from "../../api/types";
+import { ageWords } from "../../components/list/relative-time";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -285,7 +285,7 @@ export function PipelineView({
                       rel="noreferrer"
                       target="_blank"
                     >
-                      {ageText(nowMs - Date.parse(job.last_failed_at), "seconds")}
+                      {ageWords(nowMs - Date.parse(job.last_failed_at), "seconds")}
                     </a>
                   </TableCell>
                 </TableRow>

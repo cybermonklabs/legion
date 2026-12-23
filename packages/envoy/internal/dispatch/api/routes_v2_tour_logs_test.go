@@ -251,7 +251,7 @@ func TestV2LogPositions(t *testing.T) {
 		mark := tour.requireMounted(t, http.MethodPatch, "/me/marks/{kind}/{id}")
 		// bob answers the first thread, as a thread in the Inbox is answered, and nobody writes in
 		// the second, which alice may dismiss too: its row has no reply and no replied_at, and the
-		// read answers it with its root's time (myRepliesPageRest) rather than failing the page.
+		// read answers it with its root's time (inboxsql.MyRepliesPageRestFor) rather than failing the page.
 		for index := range 2 {
 			issue := tour.issue(t)
 			thread := tour.comment(t, issue)

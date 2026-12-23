@@ -24,6 +24,7 @@ go_library(
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "conditionalreads.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -83,6 +84,7 @@ go_library(
         "restart.go",
         "restartreport.go",
         "rooms.go",
+        "routecost.go",
         "routes.go",
         "run.go",
         "sample.go",
@@ -119,6 +121,7 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -184,6 +187,7 @@ go_test(
     name = "loadtest_test",
     srcs = [
         "cloudsqlcpu_test.go",
+        "conditionalreads_test.go",
         "guard_test.go",
         "loopseed_check_test.go",
         "loopseed_export_test.go",
@@ -193,11 +197,13 @@ go_test(
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "pullspy_test.go",
+        "routecost_test.go",
         "run_test.go",
         "seedfinish_test.go",
         "stubembed_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        "routes-conditional.txt",  # keep
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
@@ -216,6 +222,7 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",

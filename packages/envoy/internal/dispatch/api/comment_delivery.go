@@ -1654,7 +1654,7 @@ func commentEventOwner(comment model.Comment) (column, id string) {
 	return "issue_key", ""
 }
 
-// scanCommentDelivery decodes one commentDeliveryColumns row; extra receives any columns
+// scanCommentDelivery decodes one inboxsql.CommentDeliveryColumns row; extra receives any columns
 // selected after them.
 func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
 	var attempt model.CommentDelivery
