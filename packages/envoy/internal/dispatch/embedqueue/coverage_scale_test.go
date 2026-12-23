@@ -302,8 +302,9 @@ type coverageScalePoint struct {
 // fill and its recounts, every group statement's time among them, and the last line it prints
 // starts `coverage-scale:` and names every number the verdict rests on, so a reader of the Job's
 // log judges it from its end.
+//
+//nolint:paralleltest // it times statements, and its verdict rests on those times.
 func TestCoverageStatementScale(t *testing.T) {
-	// Not parallel: it times statements, and its verdict rests on those times.
 	server := os.Getenv(coverageScaleURLEnv)
 	if server == "" {
 		t.Skip(coverageScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +
@@ -624,20 +625,19 @@ func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, p
 }
 
 // smallCoverageCorpusKey is the key of the template openSmallCoverageCorpus clones
-// (storetest.OpenFrom).
+// (storetest.OpenBuilt).
 const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorpus)"
 
 // openSmallCoverageCorpus returns a store on a new database, dropped after t ends, that holds the
 // corpus at 0.005 x production's size (loadCoverageCorpus), about 4,900 window rows and 56 issues,
 // with the tables it fills analyzed (coverageScaleTables): the table each test of the coverage
 // statement in a state of embeddings builds that state from, on a test server, once it has set
-// what else the state needs. The database is a clone of a template the first test of this
-// process to ask loads once (storetest.OpenFrom): this tree's migrations, autovacuum turned off on
-// embeddings before the load, so no autovacuum or autoanalyze of embeddings sets its visibility
-// map or its statistics while a test makes its state, then the corpus, a freeze of embeddings
-// repeated until every row of it is frozen, and the analyze. A clone keeps the template's tables,
-// their storage parameters (autovacuum_enabled among them) and their statistics; it keeps none of
-// the template's database settings, and its counters of scans start at none.
+// what else the state needs. The first test to ask loads the corpus into a copy of the package's
+// migrated template (storetest.OpenBuilt). The template has autovacuum off on embeddings, so no
+// autovacuum or autoanalyze changes its visibility map or statistics while a test sets its state.
+// The loader freezes embeddings until every row is frozen, then analyzes the tables. Each clone
+// keeps the tables, storage parameters and statistics, but not the template's database settings.
+// Its scan counters start at zero.
 //
 // The template freezes embeddings (VACUUM (FREEZE)) once the corpus is loaded, so that a vacuum
 // of a clone marks every page of embeddings all-visible, whatever the server's synchronous_commit
@@ -681,28 +681,19 @@ const smallCoverageCorpusKey = "the small coverage corpus (openSmallCoverageCorp
 // TestCoverageReadsNoWindowsTextAfterAnEmbedderChangeDropsEveryVector and
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap. The first of the three
 // to ask builds the template while the package's other parallel tests run, and the other two wait
-// in its build (storetest.OpenFrom's once), so their leaf times include that wait.
+// in its build, so their leaf times include that wait.
 func openSmallCoverageCorpus(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, smallCoverageCorpusKey, func(databaseURL string) error {
+	return storetest.OpenBuilt(t, storetest.Built{Key: smallCoverageCorpusKey, Build: func(ctx context.Context, databaseURL string) error {
 		script, err := os.ReadFile(filepath.Join("testdata", "coverage_corpus.sql"))
 		if err != nil {
 			return fmt.Errorf("read the corpus script: %w", err)
 		}
-		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the corpus's template: %w", err)
 		}
 		defer database.Pool.Close()
-		if err := database.Migrate(ctx); err != nil {
-			return fmt.Errorf("migrate the corpus's template: %w", err)
-		}
-		// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
-		if _, err := database.BuildSearchIndexes(ctx); err != nil {
-			return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
-		}
-		mustExec(t, database.Pool, `alter table embeddings set (autovacuum_enabled = false)`)
 		loadCoverageCorpus(t, databaseURL, coverageScale{value: 0.005, text: "0.005"}, repositoryProse(t), string(script))
 		testwait.Until(t, "every row of embeddings frozen in the corpus's template (the rows counted unfrozen last)", func() (int64, bool) {
 			mustExec(t, database.Pool, `vacuum (freeze) embeddings`)
@@ -715,7 +706,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 		})
 		mustExec(t, database.Pool, `analyze `+coverageScaleTables)
 		return nil
-	})
+	}})
 }
 
 // checkCoverageCorpus fails t unless the database holds the corpus the scale makes: production's

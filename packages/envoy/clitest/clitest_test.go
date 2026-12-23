@@ -26,9 +26,9 @@ import (
 )
 
 // Every fake is this test binary run again with fakeEnv set: TestMain then runs the command line
-// fakeRoot builds instead of the tests, as the tests of internal/cmdtest and of the daemon's
-// internal/claudebridge run their stand-ins. One binary serves every fake, so no test builds a
-// program, and the cobra fake links the cobra the test binary links.
+// fakeRoot builds instead of the tests, as the daemon's internal/claudebridge tests run their
+// stand-ins. One binary serves every fake, so no test builds a program, and the cobra fake links
+// the cobra the test binary links.
 const (
 	// fakeEnv names the fake a run of this binary is: noDefect, the command line Conformance
 	// passes, or one of the defects below, each that same command line with one fault put in.
@@ -123,7 +123,7 @@ func TestMain(m *testing.M) {
 	if defect, ok := os.LookupEnv(fakeEnv); ok {
 		os.Exit(runFake(defect, os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // A copy started as a fake runs as the fake: on -h it prints the fake's help. In a build without

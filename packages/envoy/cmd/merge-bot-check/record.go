@@ -37,11 +37,12 @@ type runActor struct {
 }
 
 type job struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	Conclusion  string `json:"conclusion"`
-	CheckRunURL string `json:"check_run_url"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	CheckRunURL string    `json:"check_run_url"`
+	Steps       []runStep `json:"steps,omitempty"`
 }
 
 type ruleset struct {
@@ -55,6 +56,7 @@ type ruleset struct {
 			StrictPolicy                 *bool           `json:"strict_required_status_checks_policy"`
 			AllowedMergeMethods          []string        `json:"allowed_merge_methods"`
 			RequiredApprovingReviewCount *int            `json:"required_approving_review_count"`
+			RequireCodeOwnerReview       *bool           `json:"require_code_owner_review,omitempty"`
 			MaxBuild                     *int            `json:"max_entries_to_build"`
 			MaxMerge                     *int            `json:"max_entries_to_merge"`
 			GroupingStrategy             *string         `json:"grouping_strategy"`
@@ -247,7 +249,15 @@ type runEvidence struct {
 	Jobs []job       `json:"jobs"`
 	// FailedTargets holds one file for each failed job, keyed by the job's id.
 	// A null file records an unreadable or missing artifact.
-	FailedTargets map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
+	FailedTargets  map[string]*mergebot.FailedTargetsFile `json:"failed_targets"`
+	MainCI         *mainBazelContext                      `json:"main_ci,omitempty"`
+	MainCIError    string                                 `json:"main_ci_error,omitempty"`
+	BazelReadError string                                 `json:"bazel_read_error,omitempty"`
+}
+
+type mainBazelContext struct {
+	Run     int64                   `json:"run"`
+	Targets []mergebot.FailedTarget `json:"targets"`
 }
 
 type landedRecord struct {

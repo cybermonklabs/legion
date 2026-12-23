@@ -26,8 +26,9 @@ func standInAccount(t *testing.T) paneuser.Account {
 // behind, though it neither exits nor reads the close of its input.
 //
 // Not parallel: the rows give the op a bound of their own (paneusertest.Bound).
+//
+//nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
-	// Not parallel: it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 	for _, row := range []struct{ name, helper string }{
 		{"a helper that stopped itself", paneusertest.Stops()},
 		{"a helper that writes an endless line", paneusertest.WritesAnEndlessLine()},
@@ -60,8 +61,9 @@ func TestHostEndsAHelperAtItsOpsBound(t *testing.T) {
 // naming it.
 //
 // Not parallel: the rows give the ops bounds of their own (paneusertest.Bound).
+//
+//nolint:paralleltest // it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
-	// Not parallel: it shortens paneuser's op bounds and procgroup's stop, variables of the whole test binary (paneusertest.Bound).
 	for _, row := range []struct{ name, end string }{
 		{"an end that stops itself", paneusertest.StopsForGood},
 		{"an end that fails before it answers", "exit 3\n"},
@@ -91,8 +93,9 @@ func TestHostReapsWhatItStartedWhereTheEndOfAHelperFails(t *testing.T) {
 // the switch runs is a child process of its own, which takes its stop from the switch, so the
 // planted values reach it only through a switch that read them. A grace or a delay that is not
 // positive is no stop, and is refused.
+//
+//nolint:paralleltest // it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 func TestASwitchsOwnStopEndsAHelperThatWillNotStop(t *testing.T) {
-	// Not parallel: it gives procgroup's grace and delay values of its own, variables of the whole test binary.
 	for _, span := range []*time.Duration{&procgroup.StopGraceBound, &procgroup.WaitDelayBound} {
 		previous := *span
 		*span = time.Hour

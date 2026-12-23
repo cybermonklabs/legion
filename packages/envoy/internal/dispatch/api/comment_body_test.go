@@ -192,7 +192,7 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	}
 	// The link to b2, as the comment's read with its blocks names it.
 	withBlocks := decodeBody[struct {
-		Blocks *model.ItemBlocks `json:"blocks"`
+		Blocks *displaymodel.ItemBlocks `json:"blocks"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID+"?include=blocks", nil, "alice"))
 	if withBlocks.Blocks == nil || len(withBlocks.Blocks.Blocks) != 3 || withBlocks.Blocks.Blocks[1].ID != "b2" || withBlocks.Blocks.Blocks[1].Ref == "" {
 		t.Fatalf("the comment's read with its blocks names no ref of b2: %+v", withBlocks.Blocks)
@@ -559,9 +559,9 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 					t.Fatalf("%s: status=%d body=%s", step, response.Code, response.Body.String())
 				}
 				read := decodeBody[struct {
-					Body     string            `json:"body"`
-					EditedAt *string           `json:"edited_at"`
-					Blocks   *model.ItemBlocks `json:"blocks"`
+					Body     string                   `json:"body"`
+					EditedAt *string                  `json:"edited_at"`
+					Blocks   *displaymodel.ItemBlocks `json:"blocks"`
 				}](t, response)
 				if read.Blocks == nil || read.Blocks.Revision == nil {
 					t.Fatalf("%s: no blocks or no revision: %s", step, response.Body.String())
