@@ -133,8 +133,8 @@ func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
 // wait by design whatever the line does, and a wait on a child nobody released is a wait by
 // design only while the project's line can move, since releasing that child is the tree's own
 // work. Each project is the waiting root alone, quiet past the bound, measured over three passes.
-// The case of a line that moves, because a claim of another tree is at work, is a subtest of
-// TestParentWaitsHoldsNoSlotAndComesBack, over the same seed.
+// The case of a line that moves, because a claim of another tree is at work, is
+// TestAQuietTreeWhoseRootWaitsOnAnUnreleasedChildRaisesNoStalledNotice, over the same seed.
 func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	t.Parallel()
 	const (

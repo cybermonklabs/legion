@@ -296,8 +296,8 @@ func (e *Engine) replacedPullRequest(ctx context.Context, tx pgx.Tx, repo string
 // issue record (internal/daemon's lateWebhookPushDecidesNothing), and a settlement that decides
 // nothing — the listener's redelivery and its settlement of a commit that is not the head while a
 // head run is open, the one that closes that run among them — is asserted to move no issue
-// (internal/admit's TestTheRecordKeepsWhenAnIssueLastMoved, its case of the listener's settlement
-// that decides nothing). The same test holds that a merge-state read that only confirms what is
+// (internal/admit's TestTheListenersSettlementThatDecidesNothingIsNoMovementOfItsIssue). Its
+// TestTheRecordKeepsWhenAnIssueLastMoved holds that a merge-state read that only confirms what is
 // recorded moves no issue either.
 //
 // Three fields are left out because they are the daemon's bookkeeping of its own reads and asks,

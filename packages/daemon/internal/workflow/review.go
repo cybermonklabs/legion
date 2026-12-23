@@ -85,9 +85,8 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 		// not through putPullRequest, though that helper's own test would mark nothing for most
 		// writes of this shape: the settlement that pushes an open head run past its bound of
 		// steps closes the run and decides nothing, and the helper would read the run's closing
-		// as news. internal/admit's TestTheRecordKeepsWhenAnIssueLastMoved drives that write in
-		// its case of the listener's settlement that decides nothing, and fails where this write
-		// goes through the helper.
+		// as news. internal/admit's TestTheListenersSettlementThatDecidesNothingIsNoMovementOfItsIssue
+		// drives that write, and fails where this write goes through the helper.
 		//
 		// A settlement that does not stand for the head tells nobody, and GitHub's merge state is
 		// read for the head all the same (Apply's askMergeState): a run GitHub counts for the head
