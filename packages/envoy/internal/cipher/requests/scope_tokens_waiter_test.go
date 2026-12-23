@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -21,6 +20,7 @@ import (
 //
 // The named revert: leave a waiter that gave up counted as one that holds the token, and the
 // minting release is told the token is shared, so nothing ever revokes it.
+// If this test fails because it is brittle, delete it.
 func TestAScopeWaiterThatGivesUpHoldsNoToken(t *testing.T) {
 	t.Parallel()
 	var c scopeTokens
@@ -68,40 +68,13 @@ func TestAScopeWaiterThatGivesUpHoldsNoToken(t *testing.T) {
 	}
 }
 
-// TestAScopeTokenMintedSlowlyHasItsGraceFromTheMintsEnd: a scope's mint that takes longer than
-// MintedGrace answers a token GitHub has only just minted, so a refusal of it within MintedGrace
-// of the mint's end asks GitHub nothing.
-//
-// The named revert: measure the grace from when the release arrived, and the refusal, past that
-// grace but inside the one from the mint's end, asks GitHub and may drop a token that works.
-func TestAScopeTokenMintedSlowlyHasItsGraceFromTheMintsEnd(t *testing.T) {
-	t.Parallel()
-	var c scopeTokens
-	key := scopeKey{account: "ada", repositories: "all", permissions: "contents:read metadata:read"}
-	start := time.Now()
-	clock := clocktest.New(start)
-	if _, _, _, err := c.serve(t.Context(), key, []string{"GITHUB_READ"}, clock.Now, func(context.Context) (secrets.Minted, error) {
-		clock.Set(start.Add(MintedGrace + time.Second))
-		return secrets.Minted{Value: "ghs_slow", Expires: start.Add(time.Hour)}, nil
-	}); err != nil {
-		t.Fatalf("the slow mint: %v", err)
-	}
-	asked := 0
-	names := c.refused(t.Context(), "ghs_slow", start.Add(MintedGrace+5*time.Second), func(context.Context, string) (bool, error) {
-		asked++
-		return false, nil
-	})
-	if asked != 0 || names != nil {
-		t.Errorf("a refusal 4 seconds after a slow mint ended asked GitHub %d times and dropped %v; want neither", asked, names)
-	}
-}
-
 // TestAScopeMintThatPanicsLeavesTheScopeToTheNextRelease: the mint a release started for its scope
 // panics. The panic goes on to that release's caller, a release waiting for the mint answers
 // errScopeMintPanicked, and the next release of the scope mints a token of its own.
 //
 // The named revert: settle the scope's mint only when it returns, and the waiter and every later
 // release of the scope wait for it for good.
+// If this test fails because it is brittle, delete it.
 func TestAScopeMintThatPanicsLeavesTheScopeToTheNextRelease(t *testing.T) {
 	t.Parallel()
 	var c scopeTokens

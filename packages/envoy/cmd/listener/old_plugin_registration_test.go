@@ -13,45 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// oldPluginRegistration is the registration body a published @sjawhar/pi-envoy 16.x sends for a
-// new session on a pass that asks for no consumer, read from the package's own bundle
-// (dist/envoy.js of `npm pack @sjawhar/pi-envoy@16.49.2` and `@16.36.1`). Such a build asks only
-// when (16.49.2 line 49904, 16.36.1 line 49378):
-//
-//	const asking = relay?.sessionID === registeringFor && relay.subscription !== undefined && replay?.startPending() !== true ? relay : undefined;
-//
-// A first pass that cannot reach NATS opens no relay subject, and its POST /v1/replay, which this
-// listener does not serve, fails, so the session's own agent subject is marked from_start
-// (16.49.2 line 38415, 16.36.1 line 38988):
-//
-//	cursors.set(own, { from_start: now() });
-//
-// Only an answer of that route clears the mark, so every later pass asks for none too. The body
-// carries a delivery field only when it asks (16.49.2 line 49897, 16.36.1 line 49371):
-//
-//	...asking === undefined ? {} : { delivery: asking.delivery.registration() },
-//
-// and the transport posts it as (16.49.2 lines 37710-37725, 16.36.1 lines 38288-38303):
-//
-//	session_id: input.sessionID,
-//	dir: input.directory,
-//	topics: expandSubscriptionTopics(input.topics),
-//	port: input.port,
-//	title: input.title,
-//	...input.capabilities === undefined ? {} : { capabilities: input.capabilities },
-//	driving: input.driving,
-//	...input.selfSubscribed === undefined ? {} : { self_subscribed: input.selfSubscribed },
-//	...input.delivery === undefined ? {} : { delivery: input.delivery },
-//	...input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID },
-//	host: machineID(),
-//	...input.place === undefined ? {} : { tmux_place: input.place },
-//	plugin: input.plugin.name,
-//	plugin_version: input.plugin.version
-//
-// with topics the session's own agent subject and nothing else for a new session, port 0, the
-// title empty until the host names the session, the capabilities DELIVERY_CAPABILITIES, driving
-// false and self_subscribed true (registrationInput, 16.49.2 lines 49877-49899), and no tmux_place
-// for a session in no pane.
 func oldPluginRegistration(sessionID, plugin, version string) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":         sessionID,
@@ -73,11 +34,6 @@ func oldPluginRegistration(sessionID, plugin, version string) string {
 	return string(body)
 }
 
-// A new session on pi-envoy 16.49.2 or 16.36.1 whose first pass could not reach NATS asks for no
-// consumer at that pass and at every pass after it. It registers at its first pass all the same,
-// with a consumer, and a message stored for it while its relay subject was closed reaches it once
-// that subject opens. A client that reads no relay frame it did not ask for is still refused, and
-// the refusal names what that build needs (dispatch://INFRA-3589, R21).
 func TestANewOldPluginSessionRegistersAfterAFailedFirstPass(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"16.49.2", "16.36.1"} {
@@ -95,28 +51,17 @@ func TestANewOldPluginSessionRegistersAfterAFailedFirstPass(t *testing.T) {
 				}
 			}
 
-			// The first pass: NATS is down, so nothing subscribes the relay subject yet.
 			requireConsumer(t, rig.subscribe(t, registration))
 			stored, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-			// Let the relay send to the closed subject, then expire only that receipt wait.
-			// Its backoff stays pending until the next registration wakes the relay.
 			expireReceiptWait(t, fake)
 			fake.AwaitArmedAt(t, "the relay's pause after the unanswered frame", fake.Now().Add(relayPauseFirst))
 
-			// NATS is back: the next pass opens the relay subject and registers again, still with
-			// no delivery field.
 			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 			requireConsumer(t, rig.subscribe(t, registration))
 
 			requireFrames(t, standIn.receive(t, 1), stored)
 			awaitAcked(t, rig.consumers, sessionID, seq)
-			// The heartbeat after it sends the same body.
 			requireConsumer(t, rig.subscribe(t, registration))
-			// The registration that opened the relay subject found the relay paused and sent
-			// stored again as its probe. The stand-in's received can start the restart at the ack
-			// floor before its done lands, or the restart can read the consumer before the server
-			// applies the probe's ack, and that restart sends stored once more: that one copy is
-			// allowed, and no other frame comes before the marker.
 			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 			next := standIn.receive(t, 1)[0]
 			if next.item.EventID == stored.EventID {

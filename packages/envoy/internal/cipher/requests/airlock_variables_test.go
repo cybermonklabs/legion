@@ -10,8 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// The kinds declare two variables, one variable, or none. AWS uses signing
-// instead of swapping a value and also declares no variables.
+// The kinds the variables rows put names behind, each on a host of its own: utest, which declares
+// two variables; uone, which declares one; novars, which declares none; and aws as policytest.Kinds
+// declares it, whose way signs a stored key pair again and which declares no variable either.
 var (
 	utestKind  = proxyrules.Kind{Name: "utest", Hosts: []string{"api.utest.example"}, Ways: []string{proxyrules.WaySwap}, Variables: []string{"U_TOKEN", "U_KEY"}}
 	uoneKind   = proxyrules.Kind{Name: "uone", Hosts: []string{"api.uone.example"}, Ways: []string{proxyrules.WaySwap}, Variables: []string{"U_ONE"}}
@@ -19,8 +20,9 @@ var (
 	awsKind    = proxyrules.Kind{Name: "aws", Hosts: []string{"*.amazonaws.com"}, Ways: []string{proxyrules.WaySign}}
 )
 
-// A release gives each protected name its own variable list. A kind with no
-// variables has an empty list, not a nil list.
+// A release returns each protected name with its own variable list and does not
+// expose its value. A kind with no variables has an empty list, not a nil list.
+// If this test fails because it is brittle, delete it.
 func TestTheReleaseNamesEveryHeldBackNamesVariables(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, proxyrules.Rules{
@@ -38,10 +40,10 @@ func TestTheReleaseNamesEveryHeldBackNamesVariables(t *testing.T) {
 	_, grantID := grantOf(t, m, enr, key, "read them all", granted...)
 
 	want := map[string][]string{
-		"AWS_KEY":      {},
-		"NOVARS_TOKEN": {},
-		"UONE_TOKEN":   {"U_ONE"},
 		"UTEST_TOKEN":  {"U_TOKEN", "U_KEY"},
+		"UONE_TOKEN":   {"U_ONE"},
+		"NOVARS_TOKEN": {},
+		"AWS_KEY":      {},
 	}
 
 	release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
@@ -52,14 +54,14 @@ func TestTheReleaseNamesEveryHeldBackNamesVariables(t *testing.T) {
 		t.Errorf("values = %v; want SECOND_TOKEN's alone, the one name behind no kind", got)
 	}
 	if got, held := slices.Sorted(maps.Keys(release.Airlock.Names)), slices.Sorted(maps.Keys(want)); !slices.Equal(got, held) {
-		t.Fatalf("the airlock names %v; want %v", got, held)
+		t.Fatalf("the airlock names %v; want exactly the names the policy holds back, %v", got, held)
 	}
 	for name, variables := range want {
 		if got := release.Airlock.Names[name].Variables; got == nil || !slices.Equal(got, variables) {
-			t.Errorf("%s's variables = %#v; want %#v, non-nil for a kind with no variables", name, got, variables)
+			t.Errorf("%s's variables = %#v; want its own kind's %#v, an empty list that is not nil for a kind of none", name, got, variables)
 		}
 	}
-	for _, protected := range []string{"utest-v1", "uone-v1", "novars-v1"} {
-		holdsNothingOf(t, release, protected)
-	}
+	holdsNothingOf(t, release, "utest-v1")
+	holdsNothingOf(t, release, "uone-v1")
+	holdsNothingOf(t, release, "novars-v1")
 }

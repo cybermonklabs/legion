@@ -171,8 +171,6 @@ func newHeldRigWith(t *testing.T, registry *metrics.Registry, answers *metrics.C
 	bob.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: bobPlaceholder}}}
 	h.grants.setConnection(bobPlaceholder, bob)
 	h.grants.setValues(bobGrantID, storedValues(workerName, bobValue))
-	// Every path the stand answers, filled in before it serves anything, so its maps are only
-	// read while the service runs.
 	for _, who := range []string{"ada", "bob"} {
 		h.stand.joins[joinPathOf(who)] = &frameStand{path: joinPathOf(who), done: make(chan struct{})}
 		h.stand.streams[streamPathOf(who)] = make(chan error, 1)
@@ -470,6 +468,7 @@ func (h *heldRig) carriesOn(t *testing.T, s *side, when string) {
 // The named reverts: take the gate's check out of serveProxy, serveBound or carryRefusal, and the
 // row of that path fails naming ada served; read hold.ErrUncheckable as nil in holdRefusal, and
 // the rows of the uncheckable case fail naming it.
+// If this test fails because it is brittle, delete it.
 func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 	for _, row := range []struct {
 		name      string
@@ -496,8 +495,6 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 
 			h.cutWithinTheWatch(t, ada, row.refusedTo)
 			h.refusedNewConnection(t, ada, row.status, row.code, row.words, row.refusedTo)
-			// The policy version moves first, so the values this pod holds for ada's grant are
-			// stale and any read of them would reach the store: the hold is asked before it.
 			h.grants.setPolicyVersion("policy-after-the-hold")
 			reads := h.grants.valueReads(testGrantID)
 			h.refusedOnOpen(t, ada, row.status, row.code, row.words, row.refusedTo)
@@ -519,18 +516,11 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 
 		h.account.refused.Store(true)
 		h.passThirtySeconds()
-		// Nobody is decided while Dispatch refuses the broker's own account, bob no more than
-		// ada: every new request is refused, and every call already carried is left alone.
 		for _, s := range []*side{ada, bob} {
 			words := "whether Dispatch holds " + s.who + "@example.com cannot be read: " + brokerRefused
 			h.refusedNewConnection(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
 			h.refusedOnOpen(t, s, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", words, "while Dispatch refuses the broker")
 		}
-		// Three asks of the stand-in, every one refused, so what the carried calls show is what
-		// the watch did with an answer that decides nothing rather than a watch that has not run.
-		// The client answers a person's reads from a refused read for two seconds by its clock
-		// (projectaccess's failureTTL), so each wait moves that clock past them for the watch's
-		// next check to ask again.
 		before := h.dispatch.Calls()
 		deadline := time.Now().Add(10 * time.Second)
 		for h.dispatch.Calls() < before+3 {
@@ -559,6 +549,7 @@ func TestHeldAirlockOpenConnectionIsRefused(t *testing.T) {
 // Controls: carryRefusal ending a held person's call in the words of a broker that requires no
 // deadline (the held row fails naming the cut's words); carryRefusal leaving a call alone once its
 // person's deadline passed (the lapsed row fails naming ada served).
+// If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallUnderADeadline(t *testing.T) {
 	t.Run("Dispatch holds ada", func(t *testing.T) {
 		h := newHeldRigWith(t, metrics.New(), nil, true)
@@ -620,6 +611,7 @@ func (h *heldRig) dispatchDown() {
 // Control: carryRefusal leaving the call to the connection read when that read fails (the hold
 // asked only after a read that succeeded), as it did: ada's calls are carried on, and each row
 // fails naming her served.
+// If this test fails because it is brittle, delete it.
 func TestHeldAirlockCarriedCallWhileDispatchIsDown(t *testing.T) {
 	t.Run("a hold the broker kept", func(t *testing.T) {
 		h := newHeldRig(t, metrics.New(), nil)

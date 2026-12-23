@@ -2,8 +2,6 @@ import ts from "typescript";
 import type { ScriptIndex } from "./script-index";
 import { bare } from "./typescript";
 
-/** The `const` bindings of a file whose initializer the rules may read, by name. A name bound
- *  twice, in two scopes, is read as neither. */
 function constants(source: ts.SourceFile): Map<string, ts.Expression | undefined> {
   const found = new Map<string, ts.Expression | undefined>();
   const visit = (node: ts.Node) => {
@@ -23,7 +21,6 @@ function constants(source: ts.SourceFile): Map<string, ts.Expression | undefined
 
 const bindings = new WeakMap<ts.SourceFile, Map<string, ts.Expression | undefined>>();
 
-/** The initializer of the `const` that `name` names in `source`. */
 function constantOf(source: ts.SourceFile, name: string): ts.Expression | undefined {
   let byName = bindings.get(source);
   if (byName === undefined) {
@@ -33,7 +30,6 @@ function constantOf(source: ts.SourceFile, name: string): ts.Expression | undefi
   return byName.get(name);
 }
 
-/** The module that `import * as name` brings into `source`, among the run's scripts. */
 function namespaceOf(
   source: ts.SourceFile,
   name: string,
@@ -51,9 +47,6 @@ function namespaceOf(
   return undefined;
 }
 
-/** The expression a module exports under `name` (`default` for its default export): its own
- *  `const`, or one it names in `export { … }`, `export { … } from`, `export default` or
- *  `export * from`, followed through the modules it imports from. */
 function exported(
   target: ts.SourceFile,
   name: string,
@@ -77,7 +70,6 @@ function exported(
         : undefined;
     const clause = statement.exportClause;
     if (clause === undefined) {
-      // `export * from`: the first module that exports the name gives it.
       const found = from === undefined ? undefined : exported(from, name, scripts, seen);
       if (found !== undefined) return found;
       continue;
@@ -94,8 +86,6 @@ function exported(
   return undefined;
 }
 
-/** The expression a name imported into `source` stands for in the module it comes from, through
- *  a named or a default import. */
 function importedConstant(
   source: ts.SourceFile,
   name: string,
@@ -126,17 +116,12 @@ function importedConstant(
   return undefined;
 }
 
-/** A member's key: a property access's name, or an element access's literal key. */
 function memberKey(node: ts.PropertyAccessExpression | ts.ElementAccessExpression) {
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
   const key = bare(node.argumentExpression);
   return ts.isStringLiteralLike(key) || ts.isNumericLiteral(key) ? key.text : undefined;
 }
 
-/** The expression a name, or a member of a `const` object or array or of a module imported as a
- *  namespace, stands for: followed through the `const` bindings of its file and, with `scripts`,
- *  the imports among the run's scripts. Undefined where it stands for anything the source does
- *  not write down. */
 function resolved(
   value: ts.Expression,
   scripts: ScriptIndex | undefined,
@@ -181,8 +166,6 @@ function resolved(
   return undefined;
 }
 
-/** The values of a `const` object or array, where each entry is written down: a table a keyed read
- *  (`PADS[k]`) chooses from at runtime. */
 function tableValues(container: ts.Expression): ts.Expression[] | undefined {
   if (ts.isArrayLiteralExpression(container)) {
     return container.elements.every((element) => !ts.isSpreadElement(element))
@@ -212,8 +195,6 @@ const ARITHMETIC = [
   ts.SyntaxKind.PercentToken,
 ];
 
-/** Whether `value` clears a style rather than setting one: an empty string, `null` or
- *  `undefined`, which leave the property to the stylesheet. */
 function clears(value: ts.Expression): boolean {
   const node = bare(value);
   return (
@@ -223,8 +204,6 @@ function clears(value: ts.Expression): boolean {
   );
 }
 
-/** Whether the branches of a choice set a design value: each one does or clears the style, and
- *  one sets it. */
 const choosesDesign = (
   branches: readonly ts.Expression[],
   scripts: ScriptIndex | undefined,
@@ -233,17 +212,6 @@ const choosesDesign = (
   branches.some((branch) => !clears(branch)) &&
   branches.every((branch) => clears(branch) || isDesignValue(branch, scripts, seen));
 
-/**
- * Whether a style write's value is a design value, which the rules count, rather than a reading of
- * the page (a measured height, a position, a depth from data), which they do not, told apart by
- * where the value comes from: a literal; a template whose substitutions are design values; a
- * choice (`?:`, `||`, `??`) whose branches are, or clear the style; arithmetic, a sign or a
- * parenthesis on design values; a name a `const` binds to one, in the same file or, with
- * `scripts`, in a module among the run's scripts that the file imports it from; or a member of a
- * `const` object or array, by its name, or by a key chosen at runtime where every entry is one.
- * A value that clears the style (`""`, `null`, `undefined`) is none, and any other expression
- * computes its value from what the page holds.
- */
 export function isDesignValue(
   value: ts.Expression,
   scripts?: ScriptIndex,
@@ -270,8 +238,6 @@ export function isDesignValue(
     ts.isPropertyAccessExpression(node) ||
     ts.isElementAccessExpression(node)
   ) {
-    // Each path through the bindings keeps its own record of the names it followed, so a name
-    // read twice side by side (`GAP + GAP`) is read twice, and a cycle ends.
     const path = new Set(seen);
     const target = resolved(node, scripts, path);
     if (target !== undefined) return isDesignValue(target, scripts, path);
