@@ -653,9 +653,10 @@ func TestACICopyLineNamesItsAppAndItsJob(t *testing.T) {
 }
 
 // A stored copy makes a delivery's outcome published only for workflow_job and workflow_run, where
-// it takes the CI lane's place. A check run of no pull request records nothing, so its outcome is
-// ignored with its copy on as off, and the copy's own github published line logs the copy.
-func TestACopiedCheckRunThatRecordsNothingIsIgnored(t *testing.T) {
+// it takes the CI lane's place. A check run of no pull request records nothing; delivered to the
+// status App with copies on, it is published once on the readiness subject, so its outcome is
+// published, and the copy's own github published line logs the copy.
+func TestACopiedCheckRunThatRecordsNothingPublishesOnlyItsReadiness(t *testing.T) {
 	logged := captureLog(t)
 	rig := newCILaneRig(t, smallStream, WithCICopies(true))
 	setCICopyTTL(t, rig.js)
@@ -666,17 +667,18 @@ func TestACopiedCheckRunThatRecordsNothingIsIgnored(t *testing.T) {
 	if rec := rig.postFrom(t, "check_run", delivery, body, "integration", ciCopyStatusApp); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 	}
-	const topic = "notifications.github.acme.widgets.ci.check_run.completed"
-	var copies int
-	for _, line := range linesStarting(logged.String(), "github published ") {
-		if slices.Contains(logFields(line), "topic="+topic) {
-			copies++
+	for _, topic := range []string{"notifications.github.acme.widgets.ci.check_run.completed", "notifications.github.acme.widgets.readiness"} {
+		var published int
+		for _, line := range linesStarting(logged.String(), "github published ") {
+			if slices.Contains(logFields(line), "topic="+topic) {
+				published++
+			}
+		}
+		if published != 1 {
+			t.Errorf("github published lines on %s = %d, want 1:\n%s", topic, published, logged.String())
 		}
 	}
-	if copies != 1 {
-		t.Errorf("github published lines for the copy on %s = %d, want 1:\n%s", topic, copies, logged.String())
-	}
-	want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, ciCopyStatusApp, "ignored")
+	want := fmt.Sprintf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, ciCopyStatusApp, "published")
 	if got := linesStarting(logged.String(), "github delivery outcome "); !slices.Equal(got, []string{want}) {
 		t.Errorf("outcome lines = %q, want %q", got, want)
 	}
