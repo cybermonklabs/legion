@@ -147,7 +147,7 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 	s := &fakeSession{chunks: []byte("exact\x00bytes\xff")}
 	for seq := int64(1); seq <= 300; seq++ {
 		ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{CallID: "c", Status: event.StatusOK,
-			Result: event.TextResult(strings.Repeat("y", 1000), false), OutputRef: &event.OutputRef{From: 0, To: 3}})
+			Result: event.TextResult(strings.Repeat("y", 1000), false), OutputRef: &event.OutputRef{From: 0, To: 3, Omitted: 5}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -189,7 +189,7 @@ func TestTheDriverToolsActThroughTheSession(t *testing.T) {
 	}
 	text := res.Content[0].Text
 	if !strings.HasPrefix(text, "seq 10 tool_result") || len(text) > historyBytes+64 || !strings.Contains(text, "[read on from seq") ||
-		!strings.Contains(text, "chunks 0 to 3") {
+		!strings.Contains(text, "chunks 0 to 3; the log does not keep the 5 bytes after them)") {
 		t.Errorf("history of 291 events: %d bytes starting %q", len(text), text[:min(80, len(text))])
 	}
 	res, err = reg.RunDriver(ctx, s, parent, "call-7", History, args(t, map[string]any{"call_id": "c", "from_chunk": 0, "to_chunk": 3}))

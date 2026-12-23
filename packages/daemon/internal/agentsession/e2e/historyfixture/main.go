@@ -366,7 +366,7 @@ func (w *writer) checkpoint() error {
 		return fmt.Errorf("the core covers to seq %d, not the newest event %d, which ends a turn", compact.CoversTo, before.Seq)
 	}
 	seqs, err := w.write(newEvent(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: event.MethodSoft, CoversToSeq: compact.CoversTo, CoreState: core.EncodeState(before),
+		Method: event.MethodSoft, CoversToSeq: compact.CoversTo, CoreStateVersion: core.StateVersion, CoreState: core.EncodeState(before),
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, summary)},
 	}))
 	if err != nil {

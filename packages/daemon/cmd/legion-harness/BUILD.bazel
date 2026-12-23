@@ -11,6 +11,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessHelpCompletion",
     "TestHarnessToolUserRefusesRoot",
     "TestHarnessTreeGolden",
+    "TestHeapReleaseFollowsWorkThatNeverGoesQuiet",
     "TestReservedActorRefused",
 ]
 
@@ -36,6 +37,7 @@ go_library(
         "harness_config.go",
         "harness_driver.go",
         "harness_tracing.go",
+        "heap.go",
         "main.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/cmd/legion-harness",
@@ -87,6 +89,7 @@ go_test(
         "harness_interfaces_test.go",
         "harness_test.go",
         "harness_tracing_test.go",
+        "heap_test.go",
         "main_test.go",
     ],
     args = [

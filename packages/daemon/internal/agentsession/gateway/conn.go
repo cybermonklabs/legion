@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
@@ -371,6 +372,11 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ 
 	case definition != nil:
 		if definition.Name == "" || definition.Body == "" {
 			return acp.NewSessionResponse{}, invalidParams("%s needs a name and a body", legionacp.KeyAgentDefinition)
+		}
+		// A definition the driver cannot parse, a skill name that would leave the skill
+		// directories among its faults, is refused here rather than at the session's first prompt.
+		if _, err := agentdef.Parse([]byte(definition.Body)); err != nil {
+			return acp.NewSessionResponse{}, invalidParams("%s: %v", legionacp.KeyAgentDefinition, err)
 		}
 		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, []byte(definition.Body))
 		if err != nil {

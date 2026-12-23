@@ -14,10 +14,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"runtime/debug"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -378,62 +376,6 @@ func newHarnessRunCommand(stdout, stderr io.Writer) *cobra.Command {
 		return 0
 	})
 	return cmd
-}
-
-// releaseIdleHeap follows local work, including tool followers after Run returns.
-// A trailing timer coalesces adjacent turns and remembers idle transitions that
-// occur before the process is allowed to release again.
-func releaseIdleHeap(ctx context.Context, logger *slog.Logger) (activity func(int), stop func()) {
-	const quiet, minInterval = 250 * time.Millisecond, 10 * time.Second
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	wake := make(chan struct{}, 1)
-	var mu sync.Mutex
-	var active int
-	var idleSince time.Time
-	logger.Info("legion-harness: idle", "idle_since_us", time.Now().UnixMicro())
-	go func() {
-		defer close(done)
-		timer := time.NewTimer(quiet)
-		timer.Stop()
-		defer timer.Stop()
-		var lastIdle, lastRelease time.Time
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-wake:
-				timer.Reset(quiet)
-			case <-timer.C:
-				mu.Lock()
-				if active != 0 || !idleSince.After(lastIdle) || ctx.Err() != nil {
-					mu.Unlock()
-					continue
-				}
-				if wait := max(time.Until(idleSince.Add(quiet)), time.Until(lastRelease.Add(minInterval))); wait > 0 {
-					mu.Unlock()
-					timer.Reset(wait)
-					continue
-				}
-				debug.FreeOSMemory()
-				lastRelease, lastIdle = time.Now(), idleSince
-				mu.Unlock()
-				logger.Info("legion-harness: idle", "idle_since_us", lastIdle.UnixMicro())
-			}
-		}
-	}()
-	return func(delta int) {
-		mu.Lock()
-		defer mu.Unlock()
-		active += delta
-		if active == 0 {
-			idleSince = time.Now()
-			select {
-			case wake <- struct{}{}:
-			default:
-			}
-		}
-	}, func() { cancel(); <-done }
 }
 
 func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executorFlags, stdin io.Reader, stdout io.Writer, logger *slog.Logger) error {

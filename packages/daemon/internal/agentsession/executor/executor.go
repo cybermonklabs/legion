@@ -54,11 +54,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
-// Log is the part of the harness log (sessionlog.Log) the executor writes: the fenced
-// tool_started, and the unfenced output chunks and results.
+// Log is the part of the harness log (sessionlog.PG) the executor uses: it writes the fenced
+// tool_started and the unfenced output chunks and results, and reads how many of a call's chunks
+// the log already holds when it follows a call again after a restart.
 type Log interface {
 	Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...event.Event) ([]int64, error)
 	AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error)
+	FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error)
 }
 
 // Program runs a call: exactly one of Argv (looked up on the session's PATH) and File

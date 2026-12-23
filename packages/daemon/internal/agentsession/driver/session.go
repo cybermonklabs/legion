@@ -92,7 +92,9 @@ var errLeaseLost = errors.New("driver: the lease is lost")
 
 // runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
 // releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
-// error the lease is kept until it runs out, so Wake's sweep yields the session again once it has.
+// error the lease is released too, so another driver can take the session at once (one of a later
+// release, say, for a checkpoint this one cannot read). The release notifies no driver, so a failed
+// session does not loop: a new notice, or Wake's next sweep at most a lease later, yields it again.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error {
 	epoch, err := d.cfg.Log.Acquire(ctx, sid, d.cfg.Owner)
 	switch {
@@ -134,7 +136,6 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error 
 		case ctx.Err() != nil:
 			return nil
 		}
-		release = false
 		return err
 	}
 	if err := s.resume(); err != nil {
@@ -219,7 +220,7 @@ func (s *session) resume() error {
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
-		if s.state, err = core.Init(cp.CoreState); err != nil {
+		if s.state, err = core.Init(cp.CoreStateVersion, cp.CoreState); err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
 		floor = cp.CoversToSeq
@@ -234,9 +235,6 @@ func (s *session) resume() error {
 	}
 	if s.window, err = reqctx.Resume(loaded.Checkpoint, loaded.Tail); err != nil {
 		return err
-	}
-	for i := range s.window.Events {
-		s.window.Events[i].Raw = nil
 	}
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
@@ -503,7 +501,6 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
 	}
-	ev.Raw = nil
 	if !inWindow {
 		switch ev.Kind {
 		case event.KindCheckpoint:

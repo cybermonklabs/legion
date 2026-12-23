@@ -2,6 +2,8 @@ package agentdef
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,6 +185,22 @@ func TestAgentSkills(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "model") {
 		t.Fatalf("the refusal did not name model: %v", err)
+	}
+}
+
+// A skill name names one directory inside a skill directory, so a definition, a client's own
+// included, cannot have LoadSkills read a file outside them.
+func TestASkillNameCannotLeaveTheSkillDirectories(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"..", ".", "../outside", "nested/skill", `back\slash`, "/etc"} {
+		quoted, err := json.Marshal(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Parse([]byte("---\nname: worker\nmodel: p/m\nskills: [" + string(quoted) + "]\n---\n"))
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("skill %q", name)) {
+			t.Errorf("a definition with the skill %q parsed with %v; want it refused, naming the skill", name, err)
+		}
 	}
 }
 

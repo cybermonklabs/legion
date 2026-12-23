@@ -101,7 +101,7 @@ type ToolStarted struct {
 }
 
 // ToolResult is the body of KindToolResult. OutputRef names the output chunks [From, To) that
-// hold the call's exact output.
+// hold the call's exact output, or as much of it as the log keeps.
 type ToolResult struct {
 	CallID    string         `json:"call_id"`
 	Status    ResultStatus   `json:"status"`
@@ -126,10 +126,14 @@ const (
 	StatusMayHaveRun ResultStatus = "may_have_run"
 )
 
-// OutputRef is a range of output chunk numbers, From included and To excluded.
+// OutputRef is a range of output chunk numbers, From included and To excluded. Omitted counts the
+// bytes of the call's output after chunk To-1 that the log does not hold: the executor keeps at
+// most its cap of one call's output as chunks, and the result's text shows the model the output's
+// end and says how much the log left out.
 type OutputRef struct {
-	From int `json:"from"`
-	To   int `json:"to"`
+	From    int   `json:"from"`
+	To      int   `json:"to"`
+	Omitted int64 `json:"omitted,omitempty"`
 }
 
 // OutputChunk is the body of KindOutputChunk: chunk N (from 0) of a call's output, whose exact
@@ -262,17 +266,19 @@ func TurnCodes() []TurnCode { return slices.Clone(turnCodes) }
 func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's
-// State at CoversToSeq, WindowItems are the items that open the next context window, and
+// State at CoversToSeq in layout CoreStateVersion (0, the first layout, when the key is absent),
+// WindowItems are the items that open the next context window, and
 // WindowHead is the system prompt and tools that window's requests start with, fixed for the
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method      Method       `json:"method"`
-	CoversToSeq int64        `json:"covers_to_seq"`
-	CoreState   []byte       `json:"core_state"`
-	WindowHead  *WindowHead  `json:"window_head,omitempty"`
-	WindowItems []Item       `json:"window_items"`
-	Provider    *ProviderRef `json:"provider,omitempty"`
+	Method           Method       `json:"method"`
+	CoversToSeq      int64        `json:"covers_to_seq"`
+	CoreStateVersion int          `json:"core_state_version"`
+	CoreState        []byte       `json:"core_state"`
+	WindowHead       *WindowHead  `json:"window_head,omitempty"`
+	WindowItems      []Item       `json:"window_items"`
+	Provider         *ProviderRef `json:"provider,omitempty"`
 	// Attempts records the tried methods whose result did not become this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and

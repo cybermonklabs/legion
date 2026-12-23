@@ -203,8 +203,12 @@ func describe(ev event.Event) string {
 		if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
 			var b strings.Builder
 			fmt.Fprintf(&b, "%s %s", r.CallID, r.Status)
-			if r.OutputRef != nil {
-				fmt.Fprintf(&b, " (exact output: call_id %s, chunks %d to %d)", r.CallID, r.OutputRef.From, r.OutputRef.To)
+			if ref := r.OutputRef; ref != nil {
+				fmt.Fprintf(&b, " (exact output: call_id %s, chunks %d to %d", r.CallID, ref.From, ref.To)
+				if ref.Omitted > 0 {
+					fmt.Fprintf(&b, "; the log does not keep the %d bytes after them", ref.Omitted)
+				}
+				b.WriteString(")")
 			}
 			for _, c := range r.Result.Content {
 				b.WriteString("\n" + c.Text)

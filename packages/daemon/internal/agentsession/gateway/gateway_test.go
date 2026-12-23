@@ -840,6 +840,11 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, legionacp.KeyAgent) || !strings.Contains(data.Detail, legionacp.KeyAgentDefinition) {
 		t.Fatalf("a session/new naming an agent and carrying one answered %v; want %s naming both keys", err, legionacp.ErrInvalidParams)
 	}
+	escaping := legionacp.AgentDefinition{Name: "escaping", Body: "---\nmodel: test\nskills: [\"../../etc\"]\n---\nRead the skills."}
+	_, err = create(map[string]any{legionacp.KeyAgentDefinition: escaping})
+	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, `skill "../../etc"`) {
+		t.Fatalf("a carried definition naming the skill ../../etc answered %v; want %s naming the skill", err, legionacp.ErrInvalidParams)
+	}
 
 	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
 	if err != nil {
@@ -945,5 +950,31 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	second, _ := event.Decode[event.CloseRequested](closes[1].Body)
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
+	}
+}
+
+// A result whose output the log keeps only in part says so to the client: its content carries the
+// executor's line about what was left out, and its rawOutput counts the bytes the log does not
+// hold.
+func TestAToolResultTellsTheClientWhatTheLogLeftOut(t *testing.T) {
+	t.Parallel()
+	const line = "[96 bytes of output left out here; the output was 128 bytes, and the log keeps only the first 64 of them]"
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: "c1", Status: event.StatusOK, Result: event.TextResult("head\n"+line+"\ntail", false),
+		OutputRef: &event.OutputRef{From: 0, To: 1, Omitted: 64},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, ok := callUpdate(ev)
+	if !ok {
+		t.Fatal("a tool_result gave no update")
+	}
+	got, err := json.Marshal(update)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), `"omittedBytes":64`) || !strings.Contains(string(got), line) {
+		t.Fatalf("the update is %s; want rawOutput.omittedBytes 64 and the text's line %q", got, line)
 	}
 }
