@@ -22,6 +22,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   only a test of a published release itself starts a container, through the Testcontainers NATS module in one helper process per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which links the library so the self-starting test binary does not, and which runs the release's own binary as a process instead where it is given one, on a machine with no Docker ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
   The event-store Bazel targets start ClickHouse, JetStream and PostgreSQL where needed from declared binaries in the test's sandbox.
   The test starts Redpanda Connect from a declared binary after migrating the store.
+  Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
   ClickHouse Keeper stays up during those faults.
   The standalone Docker rig (`packages/envoy/scripts/telemetry-rig.sh`) still uses the event-store image helper.
