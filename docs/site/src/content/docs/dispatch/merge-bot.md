@@ -571,13 +571,23 @@ each unit not merged yet it:
    of the unit's heads, and records the post on the row. No request to the broker stands between
    the post and the merge.
 6. Merges. A plain pull request merges through `PUT /repos/{owner}/{repo}/pulls/{number}/merge`
-   with `merge_method` `squash` and `sha` pinned to the tested head. GitHub squashes onto the
-   branch as it stands at the call, so the bot reads its squash commit's parent: where it is not
-   the commit the bot read, the merge is still the bot's own, and the landing stops there. A
-   GitHub stack's unit merges through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call
-   on its top layer, squash and pinned the same way, with no `merge_action`; GitHub lands one squash
+   with `merge_method` `squash`, `sha` pinned to the tested head, and `commit_message` of two
+   lines, `Train-Run: <run>` and `Train-Member: #<number> <tested head>`, where the run is the run
+   of the staging's last push, whose result the staging ended on. The title stays the
+   repository's squash setting's. These are the trailers `main-bypass-check.sh` reads (its part
+   14, exactly one of each). Where that push has no run, the request sends no `commit_message`,
+   and the bot logs that at Info before the call. GitHub squashes onto the branch as it stands at
+   the call, so the bot reads its squash commit's parent: where it is not the commit the bot read,
+   the merge is still the bot's own, and the landing stops there. A GitHub stack's unit merges
+   through one `PUT /repos/{owner}/{repo}/pulls/{top}/merge-async` call on its top layer, squash
+   and pinned the same way, with no `merge_action` and no `commit_message`: `merge-async` takes
+   one message for every layer, so it cannot name each layer's member, and the layers' squash
+   commits carry no trailers. The bot logs that at Info before the call. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
-   at each later step until GitHub answers `merged` or `failed`. A stack's unit in a repository
+   at each later step until GitHub answers `merged` or `failed`. When it counts a merge as its own
+   whose squash commit's message does not end with that pull request's trailer pair, such as a
+   stack's layer or a merge GitHub's auto-merge made on the bot's post, it logs `a pull request
+   landed with no Train-Run or Train-Member trailer` at Info. A stack's unit in a repository
    that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing as `stack_not_proven`, before
    any post on its heads.
 
