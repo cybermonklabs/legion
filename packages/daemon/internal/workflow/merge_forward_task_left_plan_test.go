@@ -37,13 +37,6 @@ func taskLeftPlan(t *testing.T, pool *pgxpool.Pool) (*Engine, claim.Token) {
 	return returnEngine(), gone
 }
 
-// The ready of a launch of impl-gone applies, asks and holds nothing, and tells nobody; the
-// failure of impl-gone's claim applies, and its notice names no merge owed by task gone.
-//
-// The control is askAgain and holdSentWorker returning their old errors where scopeOrNoPlan finds
-// no task, and owedAskClause its own: the ready then fails with "ask the merge forward of
-// LEGION-208's task gone again: its plan holds no such task", and the failure with "read the merge
-// owed by task gone of LEGION-208: the plan holds no such task".
 func TestAClaimWhoseRunNamesARemovedTaskAppliesItsReadyAndItsFailure(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

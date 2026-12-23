@@ -348,7 +348,6 @@ func TestPluginSourceOfMasksOnlyTheURLForm(t *testing.T) {
 	}
 }
 
-// An absent pod-update round cap is null: no numeric value can mean no limit.
 func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	t.Parallel()
 	settings := SettingsOf(minimalSettingsConfig(t))
@@ -473,7 +472,6 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	}
 }
 
-// Join the made-up tokens so source scanners do not treat them as credentials.
 func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 	t.Parallel()
 	pasted := []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"}
@@ -494,7 +492,6 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 	}
 }
 
-// Join the made-up tokens so source scanners do not treat them as credentials.
 func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
 	t.Parallel()
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
@@ -535,7 +532,6 @@ func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
 	}
 }
 
-// Every registered session can read settings, so omit deployment-owned repositories.
 func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	t.Parallel()
 	const stamped = "acme/stamped"
@@ -565,7 +561,6 @@ func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	}
 }
 
-// Watched repositories reach the authenticated controller, not every settings reader.
 func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
 	t.Parallel()
 	const repository, file = "acme/watched", "nightly-only.yaml"

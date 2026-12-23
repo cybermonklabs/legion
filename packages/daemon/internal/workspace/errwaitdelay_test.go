@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// procgroup.Err is execRunner's one classification of a command's error: nil for an ordinary exit
-// or for exec.ErrWaitDelay (a clean exit whose I/O draining outlived WaitDelay), either way read
-// from cmd.ProcessState.ExitCode(). A fake git that exits 0 while a backgrounded child keeps its
-// stdout pipe open proves that wiring end to end: RunChecked must succeed with ExitCode 0, not
-// report the command's own clean exit as a failure.
 func TestRunCheckedSucceedsWhenACommandExitsZeroWithAChildStillHoldingItsOutputOpen(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -49,11 +44,6 @@ func TestRunCheckedSucceedsWhenACommandExitsZeroWithAChildStillHoldingItsOutputO
 	}
 }
 
-// A command that exits on its own inside its budget did not time out, even when a child still
-// holds its output pipe after the budget has ended: Run's TimedOut is the budget's kill alone. A
-// Run that read TimedOut from the deadline having passed would report this git's own exit 128 as a
-// timeout, which transientCloneFailure never retries. The command's Timeout is a hang guard
-// (testwait.Remaining), so the budget is the only deadline the run meets.
 func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastTheDeadline(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -77,10 +67,6 @@ func TestRunReportsTheCommandsOwnFailureNotATimeoutWhenAChildHoldsItsOutputPastT
 	}
 }
 
-// A command its caller's context ended was not cut off by its own Timeout: TimedOut is the
-// Timeout's kill alone, and the run's error is the signal the stop sent (procgroup.Err), since the
-// command has no exit of its own. A Run that read a timeout from the kill alone would call a clone
-// its caller stopped a timeout, which transientCloneFailure never retries.
 func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -105,15 +91,6 @@ func TestRunDoesNotReportACommandItsCallerStoppedAsTimedOut(t *testing.T) {
 	}
 }
 
-// A RunCommand command that exits on its own did not time out, however long a child still holding
-// its output pipes then holds the run open: its exit is its answer. A run that read a timeout from
-// the deadline having passed would report jj's own exit 3 after its budget's end as a timeout, and
-// one that took exec.ErrWaitDelay for a failure would report an exit 0 whose pipes
-// procgroup.WaitDelay gave up on as an error. Every command RunCommand runs answers this way: those
-// of the shim's workspace read (internal/shim's openWorkspace) and of the pod launcher's
-// (internal/launcher's readWith), of `legion working-copy`'s start at the issue's branch
-// (cmd/legion's startWorkingCopy), and of the launcher's watchman priming (internal/launcher's
-// primeWatchman).
 func TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt(t *testing.T) {
 	t.Parallel()
 	t.Run("an exit 3, the pipes held past the budget", func(t *testing.T) {
@@ -154,10 +131,6 @@ func TestRunCommandReportsTheCommandsOwnExitWhenAChildHoldsItsPipesPastIt(t *tes
 	})
 }
 
-// The commands of one request share a single budget — one workspace read, the shim's or the pod
-// launcher's, or one start at the issue's branch by `legion working-copy` — so a command can find
-// it already spent before it starts: that is the budget running out, reported as a timeout, never
-// a failure to run.
 func TestRunCommandReportsABudgetSpentBeforeItStartedAsATimeout(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -170,13 +143,8 @@ func TestRunCommandReportsABudgetSpentBeforeItStartedAsATimeout(t *testing.T) {
 	}
 }
 
-// The commands of one request share its budget, so the command the budget ends may have run for a
-// small part of it while the commands before it spent the rest. The report names how long the
-// budget ran and how much of that the command it ended ran, so a reader can tell the two apart.
 func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
 	t.Parallel()
-	// The budget ends 3 s after the command is asked for, so a test held up to 3 s before the
-	// command starts still sees it start and run.
 	budget := 33 * time.Second
 	started := time.Now().Add(-30 * time.Second)
 	ctx, cancel := context.WithDeadline(context.Background(), started.Add(budget))
@@ -194,17 +162,11 @@ func TestRunCommandReportsHowMuchOfTheBudgetTheCommandItEndedRan(t *testing.T) {
 	}
 	sinceBudget, _ := strconv.ParseFloat(found[1], 64)
 	inCommand, _ := strconv.ParseFloat(found[2], 64)
-	// The 30 s spent before the command are the budget's and not the command's, whatever the load
-	// spent between the budget's start and the command's.
 	if spentBefore := sinceBudget - inCommand; sinceBudget < 33 || spentBefore < 29.9 || inCommand <= 0 {
 		t.Fatalf("RunCommand past its budget says %.1f s since the budget began and %.1f s in the command, want at least 33 s, of which the 30 s before the command are not the command's", sinceBudget, inCommand)
 	}
 }
 
-// A command RunCommand's caller stopped was not cut off by the budget: the restore runs under the
-// launcher's own context (internal/launcher), so a launcher stopped mid-restore must read the
-// signal its stop sent the command (procgroup.Err), never a timeout naming a budget that had not
-// run out. The cancel lands once the command runs, never on one not yet started.
 func TestRunCommandDoesNotReportACommandItsCallerStoppedAsATimeout(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -220,12 +182,6 @@ func TestRunCommandDoesNotReportACommandItsCallerStoppedAsATimeout(t *testing.T)
 	}
 }
 
-// A git or jj a signal ended after it said why it was failing (the memory guard's kill, another
-// drain's SIGTERM) keeps that report: RunCommand's error names the signal and carries the stderr
-// and the stale-lock note, as a failed exit's does, and so does a checked run's (runFailure). The
-// runner's own error does not carry it: a transfer scrubs its token from the Result's stderr
-// before checkedResult reads it (TestFetchScrubsTheTokenFromATransferASignalEnded). Without the
-// report, the save's and the restore's notices would say only `signal: killed`.
 func TestACommandASignalEndedKeepsItsReport(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -256,9 +212,6 @@ func TestACommandASignalEndedKeepsItsReport(t *testing.T) {
 	})
 }
 
-// timesOut answers a command argv starts with as one its budget ended (TimedOut, and the -1 exit a
-// kill leaves), a GitHub ls-remote with a HEAD naming refs/heads/main, and every other command
-// with an empty success.
 type timesOut struct{ argv []string }
 
 func (r timesOut) Timeout() time.Duration { return time.Minute }
@@ -273,9 +226,6 @@ func (r timesOut) Run(_ context.Context, command Command) (Result, error) {
 	return Result{}, nil
 }
 
-// A read whose budget ended answered nothing, so its -1 exit is no answer: the credential read was
-// read as a stale key, which rewrote the clone's helpers, and the repository cache's read of its
-// HEAD as a HEAD that names nothing, which rewrote HEAD. Each is now refused as the timeout it is.
 func TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer(t *testing.T) {
 	t.Parallel()
 	t.Run("the shared clone's credential read", func(t *testing.T) {
@@ -300,9 +250,6 @@ func TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer(t *testing.T) {
 	})
 }
 
-// killsOne answers a command argv starts with as one a signal ended after it printed said, a
-// GitHub ls-remote with a HEAD naming refs/heads/main, and every other command with an empty
-// success.
 type killsOne struct {
 	argv []string
 	said string
@@ -321,10 +268,6 @@ func (r killsOne) Run(_ context.Context, command Command) (Result, error) {
 	return Result{}, nil
 }
 
-// A read a signal ended is refused naming its command, the signal and what it printed, as
-// checkedResult's runs are (runFailure), where these two wrapped the bare signal: the shared clone's
-// credential read, and the repository cache's read of its HEAD before it follows GitHub's
-// (followHead), which was `signal: killed` alone.
 func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 	t.Parallel()
 	killed := exec.Command("sh", "-c", "kill -KILL $$").Run()
@@ -351,8 +294,6 @@ func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 	})
 }
 
-// cancelOnceExists calls cancel once path exists, which the command under test creates once it
-// runs, so the cancel lands on a running command and never on one not yet started.
 func cancelOnceExists(ctx context.Context, cancel context.CancelFunc, path string) {
 	for ctx.Err() == nil {
 		if _, err := os.Stat(path); err == nil {
@@ -363,8 +304,6 @@ func cancelOnceExists(ctx context.Context, cancel context.CancelFunc, path strin
 	}
 }
 
-// killPIDFile kills the process named by the PID pidFile holds, left running past a test's own
-// assertions by design (a backgrounded sleep standing in for a command's own lingering child).
 func killPIDFile(t *testing.T, pidFile string) {
 	t.Helper()
 	raw, err := os.ReadFile(pidFile)

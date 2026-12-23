@@ -49,10 +49,6 @@ func walkOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) Walk {
 	return w
 }
 
-// An issue whose run has no plan rows walks today's line, phase.Order, and the table of that line
-// is today's (TestAWalkWithNoPlanRowsMovesByTodaysTable): what an admitted issue walks before its
-// first step writes its rows. Plan rows of another run of the issue are not its run's. Once its run
-// has rows, the walk is theirs: the task, its steps, its line, and where the task stands.
 func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -72,10 +68,6 @@ func TestAWalkWithNoRowsIsTodaysLine(t *testing.T) {
 	}
 }
 
-// A step of a role the issue's plan defines runs as the phase step, whatever its type: the walk of
-// the stored steps `implementer checker linter`, whose checker does review work and whose linter
-// does work of a type of the deployment's own, is the implementer's phase, step two times, then
-// Legion's own retro and merge. The line is read from each step's role, never from its type.
 func TestAWalkOfDeploymentStepsRunsThemAsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -133,15 +125,6 @@ func leaveAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, status strin
 
 }
 
-// The task's place and issues.phase move in one write: after each move of an issue with plan rows,
-// the phase the store holds is the one the task's place derives. A root and a
-// child with the plan `implementer reviewer` each walk it from admitted to their merge, which the
-// review's approval, the pass of the last step, moves them into with the retro beside it, and then
-// leave as done: the root through its linger (beginLinger), the child through its own write
-// (leave). A root and a child parked at backlog in the middle of their first step leave before
-// their task is done: the task is left at that step, and the phase it derives is done, the phase of
-// an issue out of the workflow. The control writes issues.phase done and leaves the task's row
-// running at its merge, and the check fails.
 func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	t.Parallel()
 	moves := []struct {
@@ -281,11 +264,6 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 	})
 }
 
-// A move back is served by the table of the issue's walk, so it reaches only a phase its task's
-// line holds: the reviewer of `implementer reviewer` can send the work back to implementing, and a
-// move back to testing or planning, which no step of the task runs, is refused and moves nothing.
-// The same move to testing of an issue on today's plan is served, as every pair of today's line
-// is (TestEveryBackwardEdgeAppliesThroughIntake).
 func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -323,13 +301,6 @@ func TestABackwardMoveReachesOnlyThePhasesOfTheTasksLine(t *testing.T) {
 	}
 }
 
-// A task in another order than today's goes back to a step before it by its own order: with the
-// steps `implementer reviewer tester`, the tester runs after the review, and its move back to
-// reviewing puts the task at the review's step, from which the approval moves it on to the test
-// again and the test's pass to Legion's own merge, with the retro beside it. Each place moves with
-// issues.phase in one write.
-// The twin: an issue on today's plan (seedAt) walks today's line, where testing comes before
-// reviewing, so the tester's same move back to reviewing is refused there and moves nothing.
 func TestATaskInAnyOrderGoesBackToAStepBeforeIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -384,11 +355,6 @@ func seedTwoDeploymentSteps(t *testing.T, pool *pgxpool.Pool, key string, genera
 	seedStepsAt(t, pool, key, generation, at, map[string]string{"checker": "testing", "linter": "review"}, "implementer", "checker", "linter")
 }
 
-// A task moves to the place of the row it takes, not to the first place whose step runs as the
-// row's phase: in `implementer checker linter` both checker and linter run as step, so the
-// checker's pass moves the task from step 2 to step 3, still in step, and the linter's pass moves
-// it on to its retro. A move back from step 3 to step 2 stays in step and is a move back all the
-// same: it counts the task a pass under its pair, step-step.
 func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 	t.Parallel()
 	t.Run("two passes", func(t *testing.T) {
@@ -417,11 +383,6 @@ func TestATaskMovesToItsRowsPlaceAndCountsItsReturn(t *testing.T) {
 	})
 }
 
-// The hook a deployment that writes no `hooks:` key runs (config.DefaultHooks: every fifth move
-// back, whatever its pair) fires on the fifth return from one step that runs as step to another,
-// as on any other: in `implementer checker linter`, five moves back from the linter's step 3 to
-// the checker's step 2 prompt the hook's roles once, naming the move step-step, whose pair the
-// daemon counts (phase.MovePairs) and the outbox takes (record.HookPrompt).
 func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -446,10 +407,6 @@ func TestTheFifthReturnFromOneStepOfStepToAnotherFiresTheHook(t *testing.T) {
 	}
 }
 
-// A move of the task puts its running step at the place it moves to on the issue the caller holds.
-// Once the move's writer persists the standing (putScope), a reader of that issue in the same
-// transaction reads the running steps a fresh read of the store gives: the implementer's at the
-// first step, the reviewer's at the second and the implementer's at the retro, which it works.
 func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -498,18 +455,6 @@ func TestAMoveOfTheTaskSetsTheRoleOfItsStep(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A move to verifying is checked as a move to done (moveTask): record.PhaseAt derives no
-// verifying, so the place and state the move names must derive done. On a stored walk of
-// `implementer`, then Legion's retro and merge, the move to verifying of the task running at its
-// first step is refused with the error that names the phase that place runs as, and the issue's
-// own state stands where it stood, none; the move to verifying of the task done at its merge,
-// where it already stands, is taken, and the issue's own state is verifying. That move writes no
-// task, but it reads every task of the plan from the store for the own state it writes
-// (ownStateAfter), so the test seeds the plan, its task a done at its merge.
-//
-// The faults it catches are a move to verifying checked as a phase no place derives (its control:
-// no mapping of verifying to done, which refuses the move at the merge) and a move to verifying
-// not checked at all (its control: no check, which takes the move at the first step).
 func TestAMoveToVerifyingIsCheckedAsAMoveToDone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

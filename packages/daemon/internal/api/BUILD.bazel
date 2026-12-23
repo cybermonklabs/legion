@@ -154,6 +154,7 @@ go_tagged_inner(
     name = "rig_binary",
     of = "api_test",
     data = [],
+    standalone = True,
     tag = "e2e",
     visibility = ["//packages/daemon:__pkg__"],
 )

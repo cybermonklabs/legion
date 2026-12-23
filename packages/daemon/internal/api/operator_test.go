@@ -832,10 +832,6 @@ func (r *sessionAtApply) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	return r.phaseRestarter.Apply(ctx, tx, fact)
 }
 
-// The forget goes before the fact. The start the fact queues is an outbox row a lane runs as soon
-// as the fact commits, so a forget behind the fact races that lane, and a lane that reaches the
-// machine first relaunches the claim on the very session the operator asked to drop — where the
-// forget is ignored, the operator reads a refusal, and the phase runs on in the refused session.
 func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied(t *testing.T) {
 	t.Parallel()
 	facts := &sessionAtApply{}
@@ -1405,11 +1401,6 @@ func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 	}
 }
 
-// The step record the listing shows is the store's, for a claim a machine supervises as much as
-// for one it does not. A machine's own copy of that record is the one it was built with: the
-// daemon writes every step through a narrow call of its own and never reads one back into the
-// machine's claim (supervise's putStep), so a listing served from the published view alone
-// would show an operator the call a claim was in when this daemon booted, or none at all.
 func TestListShowsTheStoredStepOfASupervisedClaim(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1554,16 +1545,6 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 	}
 }
 
-// A step read the store refuses leaves the answer without the record, and never falls back on
-// the machine's own copy of it. That copy is the record as the machine was built with it — at
-// this daemon's boot, for every claim it re-adopted — so serving it here would print the call a
-// worker was in hours ago as the call it is in now, on the very command an operator runs to ask
-// whether that worker is still moving. No record is what the listing already shows for a claim
-// in no open call, and what `legion claims` prints as `-`.
-//
-// The request itself still succeeds: the suspension has already been decided and written, and a
-// 500 over the record beside it would read to an operator as a suspend that did not happen. The
-// failed read is a Warn naming the claim and the error.
 func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesCopy(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

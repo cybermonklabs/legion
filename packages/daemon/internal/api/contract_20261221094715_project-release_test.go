@@ -215,8 +215,6 @@ type projectReleaseWords struct {
 	Ended    []ReleasedClaimEnd          `json:"ended"`
 }
 
-// Plugins reject a release enum value that their contracts schema does not name.
-// Keep the Go rosters beside the fixture read by the contracts suite.
 func TestProjectReleaseWordsGolden(t *testing.T) {
 	t.Parallel()
 	words := projectReleaseWords{
