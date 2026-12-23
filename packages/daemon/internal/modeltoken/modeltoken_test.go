@@ -30,8 +30,7 @@ type childResult struct{ Token, Err string }
 // TestMain runs this binary as the child childConfig describes, where it is set, and runs the tests
 // otherwise. Only TestMain makes that child of a copy a test starts: in a build of these tests
 // without it, such a copy runs the tests, each of which starts copies that run them again.
-// tokenChildCopy refuses to start a copy in such a process (tokenChildCopyRefusal), and
-// TestACopyStartedAsTheChildRunsAsTheChild fails in such a build by name.
+// tokenChildCopy refuses to start a copy in such a process (tokenChildCopyRefusal).
 func TestMain(m *testing.M) {
 	if encoded := os.Getenv(childConfig); encoded != "" {
 		var cfg Config

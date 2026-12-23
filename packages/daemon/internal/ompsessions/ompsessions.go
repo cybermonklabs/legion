@@ -106,8 +106,7 @@ var ErrOpeningMetadata = errors.New("the session database startup metadata has n
 
 // pinned is a transaction inTransaction opened with a whole message from open.go, and the only thing in
 // the package that runs a statement: inTransaction builds the one each try hands its function, and
-// every statement of the package is a call of one of its methods (TestNoStatementRunsOutsideTheHelper
-// holds the package to both).
+// every statement of the package is a call of one of its methods.
 //
 // The session database is shared: each pod's Oh My Pi writes it, and any login that can create in
 // its public schema, or in the database, can plant objects there. Postgres resolves a function or an
@@ -195,7 +194,7 @@ func (p pinned) query(ctx context.Context, sql string, arguments ...any) (pgx.Ro
 // 'T' when its transaction died with it, so it is not refused here: the try opens a new one in its
 // place, and a refusal of that open, which names the database's address and never the URL's password
 // (pgdsn.ConnectError), ends the call, for the caller's own retry. Every call of the repair on the
-// Conn's connection is in this body, which TestNoStatementRunsOutsideTheHelper counts as the helper's.
+// Conn's connection is in this body.
 func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinned) error) error {
 	// Normally use a separate short deadline to let pgx send Terminate. The evidence writer
 	// closes its private socket first so worker shutdown cannot wait on database traffic.
@@ -447,8 +446,7 @@ func ReadDSN(file string) (string, error) {
 // Conn is a connection to the session database, which Connect and ConnectURL open and its caller
 // closes. It holds its connection (pg.SessionStoreConn) unexported, and inTransaction alone runs
 // statements on it, so code outside the package can neither run a statement on it nor hand it to
-// code that would: no other package's interface or function takes a Conn
-// (TestNoStatementRunsOutsideTheHelper holds the package to this). inTransaction puts a new
+// code that would: no other package's interface or function takes a Conn. inTransaction puts a new
 // connection, opened from the old one's configuration, in place of one that ended or that it could
 // not repair, so a caller keeps the *Conn it holds across the close. closed is its holder's Close,
 // which is final. openingVersion is the opening this physical connection selects, read once from

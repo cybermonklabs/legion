@@ -39,8 +39,7 @@ import (
 // the pod's launcher, which installs it once for the pod before any role starts
 // (launchers.serveLeakCheck); it is the image's pin and no deployment's to move;
 // PATH, which the runtime sets as well; and USER, the runtime user's name, legion, which the
-// skill-scenario rig's scripts read. TestImageEnvIsWhatTheWorkerImageSets holds the list to
-// the Dockerfile.
+// skill-scenario rig's scripts read. The list follows the Dockerfile's last stage by hand.
 var ImageEnv = []string{"AWS_CA_BUNDLE", "CGO_ENABLED", "CODEGRAPH_NO_WAL_DEFER", "COREPACK_DEFAULT_TO_LATEST", "DO_NOT_TRACK", "HOME", "LEGION_LEAK_CHECK_TAG", "LEGION_OMP_PATH", "OMP_PROFILE", "PATH", "USER"}
 
 // setter is who sets a variable a worker's Oh My Pi starts with, and whether the operator's pod

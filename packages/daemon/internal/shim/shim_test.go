@@ -55,8 +55,7 @@ const (
 // TestMain runs this binary as the fake OMP where fakeOMPEnv is set, and runs the tests otherwise.
 // Only TestMain makes the fake of a copy a test starts: in a build of these tests without it, such
 // a copy runs the tests, each of which starts copies that run them again. fakeOMPCopy refuses to
-// start a copy in such a process (fakeOMPCopyRefusal), and
-// TestACopyStartedAsTheFakeOMPRunsAsTheFake fails in such a build by name.
+// start a copy in such a process (fakeOMPCopyRefusal).
 func TestMain(m *testing.M) {
 	if os.Getenv(fakeOMPEnv) == "1" {
 		os.Exit(fakeOMP())
@@ -1377,6 +1376,7 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7", "FAKE_OMP_IGNORE_SIGTERM=1")
 	ended, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
 	cfg := config(t, path, child)
 	// A stop grace that leaves the drain its floor, as TestTheWaitForTheWarmUpIsBoundedByTheStopGrace
 	// sets, so the shim's wait for the warm-up is the one wait of shim.MinWarmUpDrain.
@@ -1390,6 +1390,8 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	}
 	clock := newClock()
 	sh := run(t, cfg, clock)
+	// Registered after run's own cleanup, so it runs first: a failed check leaves no warm-up held.
+	t.Cleanup(releaseOnce)
 	p := daemon.accept(t)
 	p.open(t)
 
@@ -1407,7 +1409,7 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 		t.Fatalf("Run returned with the warm-up still running; log:\n%s", sh.log)
 	default:
 	}
-	close(release)
+	releaseOnce()
 	if code := sh.wait(t); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("the shim exited %d, want the child's %d", code, 128+int(syscall.SIGKILL))
 	}

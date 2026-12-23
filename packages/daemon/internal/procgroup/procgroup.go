@@ -301,8 +301,8 @@ func Said(err error, output string) error {
 // does not hold. Every other process passes NoReaper. There is no default: every caller names the
 // one it runs under, so code the launcher or the shim reaches cannot start a child through one it
 // did not choose (internal/launcher's
-// TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt and internal/shim's
-// TestEveryChildTheShimWaitsForStartsThroughItsGuard read every start each process reaches).
+// TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt reads every start the
+// launcher's process reaches).
 type Starter func(cmd *exec.Cmd) (done func(), err error)
 
 // NoReaper is the Starter of a process that reaps no child it did not start itself: cmd.Start,
