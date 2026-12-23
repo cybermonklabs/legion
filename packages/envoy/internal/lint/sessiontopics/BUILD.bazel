@@ -18,7 +18,6 @@ go_library(
 
 go_analysis_test(
     name = "sessiontopics_test",
-    size = "small",
     srcs = ["sessiontopics_test.go"],
     data = glob(["testdata/**"]),
     deps = [

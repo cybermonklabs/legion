@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The Legion daemon reports ready (`GET /readyz` answers 200) a few seconds after it starts, also
+  when its database holds many issues of other projects. At start-up it ran five reads that each
+  fetched the issues of every project in the database, and it used only the issues of the project
+  it serves. With one million issues of another project in the database, each of those reads took
+  7 to 9 s, and `GET /readyz` first answered 200 between 44 and 50 s after the daemon started. Each
+  of these reads now fetches only the issues of the project the daemon serves. With the same
+  million issues, `GET /readyz` first answers 200 about 4 s after the daemon starts.
+time: 2026-12-23T02:08:42Z
+custom:
+    Issue: boot-readyz-30s
