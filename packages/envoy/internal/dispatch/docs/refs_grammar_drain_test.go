@@ -249,10 +249,15 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 		t.Fatalf("write version 1 of the notes: %v", err)
 	}
 	settle(t, database, notes)
+	if indexed, _, _, err := earlierBuild(t, database).indexOwedDocument(ctx, owedDocument{id: notes, version: 1}, nil); err != nil || !indexed {
+		t.Fatalf("index the version as the earlier release does: indexed=%t (%v)", indexed, err)
+	}
+	// The grammar's seed (20261103205042_refs_grammar_seed) queues each document the release
+	// before stored, its own text and its scope, and that release's index leaves the scope settled.
 	if _, err := database.Pool.Exec(ctx, `
-		update document_block_versions set version = 1 where artifact_id = $1
+		insert into refs_grammar_owed (kind, id) values ('artifact', $1::uuid) on conflict (kind, id) do nothing
 	`, notes); err != nil {
-		t.Fatalf("index the version as the earlier release does: %v", err)
+		t.Fatalf("queue the document as the grammar's seed does: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		delete from refs_grammar_owed where id = $1::uuid and kind = 'scope'
