@@ -3231,52 +3231,70 @@ test("in a pane, a Stop whose bridge removed the line of a Send left unknown who
 })
 
 // While a Send's cannot-tell reply is on its way to Dispatch, Dispatch may already hold it, and a
-// withdrawal recorded over it would say Not run of a Send that may have run. So a Stop whose bridge
-// removed the Send's line meanwhile names nothing of it, and once the post's answer comes back the
-// bridge's late withdrawal reply follows it, once.
-test("in a pane, a Stop whose bridge removed the line of a Send left unknown while its cannot-tell reply is on its way names nothing of it, and the bridge's withdrawal reply follows that reply", async () => {
-  const id = messageId(395)
-  const key = `${id}#1`
-  const releaseReply = Promise.withResolvers<void>()
-  const rig = await bridge(undefined, undefined, {
-    receipts: true,
-    restored: {
-      handled: [key],
-      commands: [],
-      rows: [],
-      attempts: [{ key, state: "cannot-tell", cause: "unknown", posted: false, since: 1_000_000 }],
-    },
-    replying: () => releaseReply.promise,
-  })
-  try {
-    const pass = rig.router.recover()
-    await waitFor(async () => rig.replies.length === 1, "the post of the cannot-tell reply")
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await rig.next(0)
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
-    expect(rig.replies).toHaveLength(1)
-    releaseReply.resolve()
-    await pass
-    await waitFor(
-      async () =>
-        (await readUserTurnState(rig.stateFile)).attempts?.find((each) => each.key === key)
-          ?.state === "refused",
-      "the saved record of the bridge's withdrawal reply",
-    )
-    expect(rig.replies).toEqual([
-      expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
-      expect.objectContaining({
-        id,
-        error: bridgeWithdrewReply(`withdrawn by a stop of turn ${TURN}`),
-      }),
-    ])
-    expect((await readUserTurnState(rig.stateFile)).withdrawn ?? []).toEqual([])
-  } finally {
-    releaseReply.resolve()
-    rig.close()
-  }
-})
+// withdrawal recorded over it would say Not run of a Send that may have run. The reply is on its
+// way from the save of its owed answer on. So a Stop whose bridge removed the Send's line meanwhile
+// names nothing of it, and once the post's answer comes back the bridge's late withdrawal reply
+// follows it, once.
+test.each([["while its post waits for Dispatch"], ["while its owed answer saves"]] as const)(
+  "in a pane, a Stop whose bridge removed the line of a Send left unknown whose cannot-tell reply is on its way, %s, names nothing of it, and the bridge's withdrawal reply follows that reply",
+  async (when) => {
+    const id = messageId(395)
+    const key = `${id}#1`
+    const release = Promise.withResolvers<void>()
+    const rig = await bridge(undefined, undefined, {
+      receipts: true,
+      restored: {
+        handled: [key],
+        commands: [],
+        rows: [],
+        attempts: [
+          { key, state: "cannot-tell", cause: "unknown", posted: false, since: 1_000_000 },
+        ],
+      },
+      ...(when === "while its post waits for Dispatch" ? { replying: () => release.promise } : {}),
+    })
+    const owing = Promise.withResolvers<void>()
+    if (when === "while its owed answer saves") {
+      if (rig.state.kind !== "record") throw new Error("a pane beside this bridge keeps records")
+      const oweCannotTell = rig.state.oweCannotTell
+      rig.state.oweCannotTell = async (...args) => {
+        const saving = oweCannotTell(...args)
+        owing.resolve()
+        await release.promise
+        return saving
+      }
+    }
+    try {
+      const pass = rig.router.recover()
+      if (when === "while its owed answer saves") await owing.promise
+      else await waitFor(async () => rig.replies.length === 1, "the post of the cannot-tell reply")
+      const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
+      const stop = await rig.next(0)
+      stop.answer({ ok: true, outcome: "stopped", withdrawn: [id] })
+      expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [], withdrawn_attempts: [] })
+      expect(rig.replies).toHaveLength(when === "while its owed answer saves" ? 0 : 1)
+      release.resolve()
+      await pass
+      await waitFor(
+        async () =>
+          (await readUserTurnState(rig.stateFile)).attempts?.find((each) => each.key === key)
+            ?.state === "refused",
+        "the saved record of the bridge's withdrawal reply",
+      )
+      expect(rig.replies).toEqual([
+        expect.objectContaining({ id, error: NATIVE_WRITE_UNKNOWN_REPLY }),
+        expect.objectContaining({
+          id,
+          error: bridgeWithdrewReply(`withdrawn by a stop of turn ${TURN}`),
+        }),
+      ])
+      expect((await readUserTurnState(rig.stateFile)).withdrawn ?? []).toEqual([])
+    } finally {
+      release.resolve()
+      rig.close()
+    }
+  },
+)
 
 test("a message a Stop could not identify gets the bridge's withdrawal reply once, from the frame of it this process holds when the bridge answers its line", async () => {
   const id = messageId(397)

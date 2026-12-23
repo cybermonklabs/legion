@@ -59,6 +59,7 @@ import {
   type CannotTellCause,
   type CardInput,
   type CommandInput,
+  cannotTellWaits,
   type DecideInput,
   type Decision,
   decide,
@@ -488,6 +489,13 @@ export interface UserTurnRouterOptions {
 }
 
 type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
+
+/** What a host's refusal of a Send's write came to: whether nothing of the Send was written
+ *  (`nothingWritten`), and whether a Stop that took covers the write (`coveredByStop`). */
+interface WriteRefusal {
+  readonly nothing: boolean
+  readonly covered: boolean
+}
 
 interface OwedHandoffRecord {
   step(): Promise<"handed" | "refused" | "held">
@@ -1377,7 +1385,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       writingSends.delete(send)
       settleHeld(send.words)
       try {
-        await state.coverUnanswered(send.key)
+        await state.coverPastBound(send.key)
       } catch (error) {
         warn(`could not save attempt ${send.key} unknown after a Stop: ${messageFor(error)}`)
         continue
@@ -1483,25 +1491,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   const cardOf = (key: string): CardInput =>
     keptAsCard(key) ? "kept" : state.cardReply(key) === undefined ? "none" : "answer-owed"
 
-  const replyDue = (key: string, cause: CannotTellCause): number | undefined => {
-    if (cause === "missing" || cause === "unsynced" || cause === "conflict") return undefined
-    if (awaited.some((row) => row.key === key && takesByWords(row))) return Infinity
-    if ([...uncheckedMarks].some((mark) => mark.key === key)) return Infinity
+  const replyHeld = (key: string): boolean => {
+    if (awaited.some((row) => row.key === key && takesByWords(row))) return true
+    if ([...uncheckedMarks].some((mark) => mark.key === key)) return true
     if (
       state.kind === "receipt" &&
       state
         .inboxHolds()
         .some((hold) => lateWrite(hold) === undefined && settledAttempt(hold) === key)
     ) {
-      return Infinity
+      return true
     }
     const since = state.kind === "record" ? state.record(key)?.since : state.unknownSince(key)
-    return since === undefined ? undefined : since + UNKNOWN_SEND_BOUND_MS
-  }
-
-  const replyWaits = (key: string, cause: CannotTellCause): boolean => {
-    const due = replyDue(key, cause)
-    return due !== undefined && state.now() < due
+    return since !== undefined && state.now() < since + UNKNOWN_SEND_BOUND_MS
   }
 
   const decisionOf = (
@@ -1522,7 +1524,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       ...(paneWordsTake ? { unguardedPane: true } : {}),
       ...(inPane ? {} : { modHost: true }),
       ...(frame === undefined ? {} : { frame }),
-      replyWaits: (cause) => replyWaits(key, cause),
+      replyHeld: replyHeld(key),
     })
   }
 
@@ -1535,7 +1537,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const record = records.record(key)
     const live = liveOf(records, key)
     if (inPane || record?.state !== "handed" || (record.links?.length ?? 0) > 0) return
-    if (live.holds || live.restoreReadPending || !replyWaits(key, "unknown")) return
+    if (live.holds || live.restoreReadPending || !replyHeld(key)) return
     awaitWordsOf(key)
   }
 
@@ -1979,11 +1981,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           () => recordAnswerPosted(records, key, { state: "refused" }),
         )
       })
-    const refusalCovered = async (
+    // Read before the write's row is forgotten, so a Stop still to answer finds the Send held.
+    const refusalOf = async (
       records: RecordTurnState,
-      nothing: boolean,
+      wrote: WriteClass,
       drop?: InboxDrop,
-    ): Promise<boolean> => {
+    ): Promise<WriteRefusal> => {
+      const nothing = nothingWritten(records.record(key), wrote)
+      if (wrote !== "nothing") return { nothing, covered: false }
       if (nothing) {
         await clearHandoff(records, key)
         await records.writeRefused(key, drop).catch((saveError: unknown) => {
@@ -1991,19 +1996,34 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         })
       }
       await options.stopsSettled?.()
-      return records.coveredByStop(key)
+      return { nothing, covered: records.coveredByStop(key) }
     }
-    const settleCovered = async (records: RecordTurnState, drop?: InboxDrop): Promise<void> => {
-      if (drop === undefined) await records.oweRefusal(key)
-      else await records.oweGivenUpReply(key, drop)
-      records.uncover(key)
-      if (drop === undefined) {
-        await postRefusal(records, () => postErrorReply(delivery, NATIVE_WRITE_REFUSED_REPLY))
-        return
+    const settleRefusal = async (
+      records: RecordTurnState,
+      { nothing, covered }: WriteRefusal,
+      drop?: InboxDrop,
+    ): Promise<"kept" | "settled" | "open"> => {
+      if (!nothing) {
+        await keepHanded(records)
+        return "kept"
+      }
+      if (!covered) {
+        records.uncover(key)
+        return "open"
       }
       await actOnAttempt(key, async () => {
-        if (!answeredByStop(key)) await postGivenUpReply(records, delivery, drop)
+        if (drop === undefined) await records.oweRefusal(key)
+        else await records.oweGivenUpReply(key, drop)
+        records.uncover(key)
+        if (answeredByStop(key)) return
+        if (drop !== undefined) await postGivenUpReply(records, delivery, drop)
+        else {
+          await errorReplyRecorded(delivery, NATIVE_WRITE_REFUSED_REPLY, () =>
+            recordAnswerPosted(records, key, { state: "refused" }),
+          )
+        }
       })
+      return "settled"
     }
     const early = await actOnAttempt(key, () =>
       state.withdrawal(key) === undefined ? settleSaved() : undefined,
@@ -2143,8 +2163,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (inbox === undefined) {
         if (state.kind !== "record") throw new Error("a terminal session keeps records")
         let recovered = false
-        let dropped = undefined as string | undefined
-        let keptDrop = undefined as { readonly error: unknown } | undefined
+        let dropped = undefined as { readonly error: unknown } | undefined
         const started = await begin((expected) => {
           writingSends.add(expected)
           return session.deliver({
@@ -2170,13 +2189,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               await landed
             },
             failed: (error) => {
-              const wrote = modWriteClass(error)
-              if (!nothingWritten(state.record(key), wrote)) {
-                forgetRow(expected)
-                keptDrop = { error }
-                return
-              }
-              dropped = messageFor(error)
+              dropped = { error }
             },
           })
         })
@@ -2203,20 +2216,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             })
             throw error
           }
-          const wrote = modWriteClass(error)
-          const nothing = nothingWritten(state.record(key), wrote)
-          const covered = wrote === "nothing" && (await refusalCovered(state, nothing))
+          const refusal = await refusalOf(state, modWriteClass(error))
           forgetRow(started.expected)
           endWrite(started.expected)
-          if (!nothing) {
-            await keepHanded(state)
-            throw error
-          }
-          if (covered) {
-            await settleCovered(state)
-            return "refused"
-          }
-          state.uncover(key)
+          const settled = await settleRefusal(state, refusal)
+          if (settled === "settled") return "refused"
+          if (settled === "kept") throw error
           if (!(error instanceof ComposerSendRefused)) {
             await unhand(state)
             throw error
@@ -2226,19 +2231,13 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await postRefusal(state, () => postErrorReply(delivery, message))
           return "refused"
         }
-        if (keptDrop !== undefined) {
-          endWrite(started.expected)
-          await keepHanded(state)
-          throw keptDrop.error
-        }
         if (dropped !== undefined) {
-          const covered = await refusalCovered(state, true)
+          const refusal = await refusalOf(state, modWriteClass(dropped.error))
           forgetRow(started.expected)
-          if (covered) {
-            endWrite(started.expected)
-            await settleCovered(state)
-            return "refused"
-          }
+          endWrite(started.expected)
+          const settled = await settleRefusal(state, refusal)
+          if (settled === "kept") throw dropped.error
+          if (settled === "settled") return "refused"
         }
         state.uncover(key)
         lateAnswered.delete(key)
@@ -2246,7 +2245,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(started.expected)
           record(row, turn.messageId, "identity", key)
         }
-        const reason = dropped
+        const reason = dropped === undefined ? undefined : messageFor(dropped.error)
         const prompted =
           row !== undefined || recovered
             ? undefined
@@ -2263,7 +2262,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                   )
                 })
               : state.promptTaken(key)
-        endWrite(started.expected, row)
+        if (dropped === undefined) endWrite(started.expected, row)
         if (row !== undefined || recovered) await written?.()
         await prompted
       } else {
@@ -2342,18 +2341,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             error instanceof InboxUnansweredError ||
             (paneWordsTake && error instanceof InboxNotTakenError)
           const drop = error instanceof InboxDropError ? error.drop : undefined
-          let refused = false
-          let nothing = false
-          let covered = false
-          if (
-            state.kind === "record" &&
-            !unanswered &&
-            !(error instanceof InboxLegacyConflictError)
-          ) {
-            refused = true
-            nothing = nothingWritten(state.record(key), "nothing")
-            covered = await refusalCovered(state, nothing, drop)
-          }
+          const refusal =
+            state.kind === "record" && !unanswered && !(error instanceof InboxLegacyConflictError)
+              ? await refusalOf(state, "nothing", drop)
+              : undefined
           forgetRow(started.expected)
           if (paneWordsTake && unanswered && !state.coveredByStop(key)) {
             rememberBoundedEntry(lateAnswered, key, started.expected, AWAITED_ROWS_MAX)
@@ -2374,11 +2365,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
                 warn(`could not save attempt ${key} unanswered: ${messageFor(saveError)}`)
               })
             }
-          } else if (state.kind === "record" && refused && !nothing) {
-            await keepHanded(state)
-          } else if (state.kind === "record" && covered) {
-            await settleCovered(state, drop)
-            return "refused"
+          } else if (state.kind === "record" && refusal !== undefined) {
+            const settled = await settleRefusal(state, refusal, drop)
+            if (settled === "settled") return "refused"
+            if (settled === "open") await unhand(state)
           } else {
             state.uncover(key)
             if (!receiptBridge && !(error instanceof InboxLegacyConflictError)) await unhand(state)
@@ -2735,13 +2725,16 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     cause: CannotTellCause,
   ): Promise<void> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    await records.oweCannotTell(key, cause)
-    const posting = errorReplyRecorded(
-      delivery,
-      NATIVE_WRITE_UNKNOWN_REPLY,
-      () => recordAnswerPosted(records, key, { state: "cannot-tell", cause }),
-      "transcript_unread",
-    )
+    // On its way from before its owed answer saves, so no Stop names the Send during that save.
+    const posting = (async () => {
+      await records.oweCannotTell(key, cause)
+      await errorReplyRecorded(
+        delivery,
+        NATIVE_WRITE_UNKNOWN_REPLY,
+        () => recordAnswerPosted(records, key, { state: "cannot-tell", cause }),
+        "transcript_unread",
+      )
+    })()
     cannotTellPosts.set(key, posting)
     try {
       await posting
@@ -2758,8 +2751,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (decision.pass === "refusal-reply") {
       await records.oweRefusal(key)
-      await errorReplyRecorded(delivery, NATIVE_WRITE_REFUSED_REPLY, () =>
-        recordAnswerPosted(records, key, { state: "refused" }),
+      const late = records.record(key)?.withdrawnLate
+      await errorReplyRecorded(
+        delivery,
+        late === undefined ? NATIVE_WRITE_REFUSED_REPLY : bridgeWithdrewReply(late),
+        () => recordAnswerPosted(records, key, { state: "refused" }),
       )
     } else if (decision.pass === "give-up-reply") {
       await records.oweGivenUpReply(key, decision.drop)
@@ -2810,7 +2806,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
             : state.leftUnknownByStop(key)
               ? "unknown"
               : "conflict"
-        if (replyWaits(key, cause)) return undefined
+        if (cannotTellWaits(cause, replyHeld(key))) return undefined
         const taken = takenReports.get(key)
         if (taken === undefined) {
           await errorReplyRecorded(
@@ -3723,7 +3719,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           await posting?.catch(() => undefined)
           await actOnAttempt(key, async () => {
             if (!postedUnknownMark(state.record(key))) return
-            await state.oweWithdrawnLate(key)
+            await state.oweWithdrawnLate(key, reason)
             await errorReplyRecorded(target, bridgeWithdrewReply(reason), () =>
               recordAnswerPosted(state, key, { state: "refused" }),
             )

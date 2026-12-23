@@ -6438,18 +6438,40 @@ test("a Stop that leaves a terminal Send unknown while its record saves handed k
   }
 })
 
-test.each([
+type OpenWrite = PromiseWithResolvers<ModCallResults["session.message"]>
+
+function openWrite(): OpenWrite {
+  const write = Promise.withResolvers<ModCallResults["session.message"]>()
+  void write.promise.catch(() => undefined)
+  return write
+}
+
+// Each end of a terminal Send's write that proves this write wrote nothing: a dropped prompt, a
+// refused row, the composer's refusal of the guarded prompt, and a request that never left for the
+// mod.
+const NOTHING_WRITTEN: readonly (readonly [string, (write: OpenWrite) => void])[] = [
+  ["drops it as a prompt", (write) => write.resolve(DROPS_THE_PROMPT)],
+  ["refuses its row", (write) => write.resolve(REFUSES_THE_ROW)],
   [
-    "drops it as a prompt",
-    { as: "prompt", deny: "a UserPromptSubmit hook blocked it", wrote: "nothing" },
+    "refuses it at its composer",
+    (write) => write.resolve({ as: "prompt", deny: HOST_STOPPED, wrote: "nothing" }),
   ],
-  ["refuses its row", { as: "row", deny: "the session is busy", wrote: "nothing" }],
-] as const)(
-  "in a terminal session, a Send a Stop covered whose write the mod then refuses where it %s settles failed once with the never-took reply, and is never written again",
-  async (_name, refused) => {
+  ["never got its request", (write) => write.reject(notSent())],
+]
+
+test.each(
+  NOTHING_WRITTEN.flatMap(([name, refuse]) =>
+    (
+      ["before the Send's bound", "past the Send's bound, after its cannot-tell reply"] as const
+    ).map((when) => [name, when, refuse] as const),
+  ),
+)(
+  "in a terminal session, a Send a Stop covered whose write the mod then refuses where it %s, %s, settles failed once with the never-took reply, and is never written again",
+  async (_name, when, refuse) => {
     const key = `${MESSAGE}#1`
-    const write = pendingAnswer()
-    const live = await sameWordsSession([write.answer])
+    let clock = 1_000_000
+    const write = openWrite()
+    const live = await sameWordsSession([() => write.promise], { now: () => clock })
     const channel = stopChannel(live.session)
     try {
       const sending = live.send(MESSAGE).catch(() => "rejected")
@@ -6457,10 +6479,18 @@ test.each([
       const stop = channel.markWaitingPersonMessages()
       expect(await stop.ids?.()).toEqual([])
       expect(await stop.finish([])).toEqual([])
-      write.settle(refused)
+      const cannotTell = when === "before the Send's bound" ? [] : [NATIVE_WRITE_UNKNOWN_REPLY]
+      if (cannotTell.length > 0) {
+        clock += UNKNOWN_SEND_BOUND_MS
+        await live.session.recover()
+        await live.session.router.idle()
+        expect(live.session.replies.map(({ error }) => error)).toEqual(cannotTell)
+      }
+      refuse(write)
       await sending
       await live.session.router.idle()
       expect(live.session.replies.map(({ error, body }) => error ?? body)).toEqual([
+        ...cannotTell,
         NATIVE_WRITE_REFUSED_REPLY,
       ])
       expect(live.session.state.record(key)).toMatchObject({ state: "refused", posted: true })
@@ -6468,10 +6498,56 @@ test.each([
       await live.session.recover()
       await live.session.router.idle()
       expect(handedOver(live)).toEqual([MESSAGE])
-      expect(live.session.replies).toHaveLength(1)
+      expect(live.session.replies).toHaveLength(cannotTell.length + 1)
       const second = channel.markWaitingPersonMessages()
       expect(await second.ids?.()).toEqual([])
       expect(await second.finish([])).toEqual([])
+    } finally {
+      await live.session.close()
+    }
+  },
+)
+
+test.each(NOTHING_WRITTEN)(
+  "in a terminal session, a Send whose first write the mod answered late, and whose second write a Stop covered, keeps the cannot-tell reply it got at its bound and asks Dispatch to clear no handoff when the mod then refuses that write where it %s",
+  async (_name, refuse) => {
+    const key = `${MESSAGE}#1`
+    let clock = 1_000_000
+    const first = lateAnswer()
+    const second = openWrite()
+    const live = await sameWordsSession([first.answer, () => second.promise], {
+      now: () => clock,
+    })
+    const channel = stopChannel(live.session)
+    try {
+      const sending = live.send(MESSAGE).catch(() => "rejected")
+      await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the first write")
+      first.late()
+      await sending
+      expect(live.session.state.record(key)).toMatchObject({ state: "handed", wrote: "unknown" })
+      const resending = live.send(MESSAGE).catch(() => "rejected")
+      await waitFor(async () => live.mod.madeOf("session.message").length === 2, "the second write")
+      const stop = channel.markWaitingPersonMessages()
+      expect(await stop.ids?.()).toEqual([])
+      expect(await stop.finish([])).toEqual([])
+      clock += UNKNOWN_SEND_BOUND_MS
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(cannotTellOn(live, MESSAGE)).toBe(1)
+      refuse(second)
+      await resending
+      await live.session.router.idle()
+      await live.session.recover()
+      await live.session.router.idle()
+      expect(live.session.handoffs).not.toContain(`clear ${key}`)
+      expect(live.session.replies.map(({ error, body }) => error ?? body)).toEqual([
+        NATIVE_WRITE_UNKNOWN_REPLY,
+      ])
+      expect(live.session.state.record(key)).toMatchObject({
+        state: "cannot-tell",
+        posted: true,
+        wrote: "unknown",
+      })
     } finally {
       await live.session.close()
     }
@@ -6796,52 +6872,69 @@ test("in a Legion pane, a Send a Stop left unknown is withdrawn and named by a l
   }
 })
 
-test("in a Legion pane, a Send whose Stop mark's cannot-tell reply posted gets the withdrawn-late reply once a later Stop's bridge removes its line untaken", async () => {
-  const key = `${MESSAGE}#1`
-  let clock = 1_000_000
-  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
-  const line = Promise.withResolvers<never>()
-  void line.promise.catch(() => undefined)
-  const live = await harness({
-    link: fakeMod({}).link,
-    dispatch: pendingReceiptDispatch(),
-    inbox: async (sent) => {
-      lines.push(sent)
-      return line.promise
-    },
-    inboxRows: "message",
-    now: () => clock,
-  })
-  try {
-    const sending = live.router.route(frame(personSends("ship it"))).catch(() => "rejected")
-    await waitFor(async () => lines.length === 1, "the line to the bridge")
-    const first = stopChannel(live, true).markWaitingPersonMessages("turn-1")
-    expect(await first.ids?.()).toEqual([])
-    expect(await first.finish([])).toEqual([])
-    line.reject(new InboxUnansweredError(MESSAGE, new Error("the bridge's connection ended")))
-    await sending
-    await live.router.idle()
-    clock += UNKNOWN_SEND_BOUND_MS + 1
-    await live.recover()
-    await live.router.idle()
-    expect(live.replies.map(({ error }) => error)).toEqual([NATIVE_WRITE_UNKNOWN_REPLY])
-    expect(live.state.record(key)).toMatchObject({ state: "cannot-tell", posted: true })
-    const second = stopChannel(live, true).markWaitingPersonMessages("turn-2")
-    expect(await second.ids?.()).toEqual([])
-    expect(await second.finish([MESSAGE])).toEqual([])
-    await live.router.idle()
-    expect(live.replies.map(({ error }) => error)).toEqual([
-      NATIVE_WRITE_UNKNOWN_REPLY,
-      bridgeWithdrewReply("withdrawn by a stop of turn turn-2"),
-    ])
-    expect(live.state.record(key)).toMatchObject({ state: "refused", posted: true })
-    await live.recover()
-    await live.router.idle()
-    expect(live.replies).toHaveLength(2)
-  } finally {
-    await live.close()
-  }
-})
+test.each([["lands"], ["fails"]] as const)(
+  "in a Legion pane, a Send whose Stop mark's cannot-tell reply posted gets the withdrawn-late reply once a later Stop's bridge removes its line untaken, where that reply's first post %s, and once more from the next pass where it failed",
+  async (first) => {
+    const key = `${MESSAGE}#1`
+    let clock = 1_000_000
+    const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+    const line = Promise.withResolvers<never>()
+    void line.promise.catch(() => undefined)
+    const live = await harness({
+      link: fakeMod({}).link,
+      dispatch: pendingReceiptDispatch(),
+      inbox: async (sent) => {
+        lines.push(sent)
+        return line.promise
+      },
+      inboxRows: "message",
+      now: () => clock,
+      replying: async (index) => {
+        if (first === "fails" && index === 1) throw new Error("Dispatch is unreachable")
+      },
+    })
+    try {
+      const sending = live.router.route(frame(personSends("ship it"))).catch(() => "rejected")
+      await waitFor(async () => lines.length === 1, "the line to the bridge")
+      const firstStop = stopChannel(live, true).markWaitingPersonMessages("turn-1")
+      expect(await firstStop.ids?.()).toEqual([])
+      expect(await firstStop.finish([])).toEqual([])
+      line.reject(new InboxUnansweredError(MESSAGE, new Error("the bridge's connection ended")))
+      await sending
+      await live.router.idle()
+      clock += UNKNOWN_SEND_BOUND_MS + 1
+      await live.recover()
+      await live.router.idle()
+      expect(live.replies.map(({ error }) => error)).toEqual([NATIVE_WRITE_UNKNOWN_REPLY])
+      expect(live.state.record(key)).toMatchObject({ state: "cannot-tell", posted: true })
+      const second = stopChannel(live, true).markWaitingPersonMessages("turn-2")
+      expect(await second.ids?.()).toEqual([])
+      expect(await second.finish([MESSAGE])).toEqual([])
+      await live.router.idle()
+      const reason = "withdrawn by a stop of turn turn-2"
+      const late = [bridgeWithdrewReply(reason)]
+      if (first === "fails") {
+        expect(live.replies.map(({ error }) => error)).toEqual([
+          NATIVE_WRITE_UNKNOWN_REPLY,
+          ...late,
+        ])
+        expect(
+          (await readUserTurnState(live.stateFile)).attempts?.find((each) => each.key === key),
+        ).toMatchObject({ state: "refused", posted: false, withdrawn_late: reason })
+        await live.recover()
+        await live.router.idle()
+        late.push(bridgeWithdrewReply(reason))
+      }
+      expect(live.replies.map(({ error }) => error)).toEqual([NATIVE_WRITE_UNKNOWN_REPLY, ...late])
+      expect(live.state.record(key)).toMatchObject({ state: "refused", posted: true })
+      await live.recover()
+      await live.router.idle()
+      expect(live.replies).toHaveLength(1 + late.length)
+    } finally {
+      await live.close()
+    }
+  },
+)
 
 async function recordingSession(
   order: string[],
