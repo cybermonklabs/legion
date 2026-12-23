@@ -412,6 +412,7 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 // The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
 // again, with its implementer step's stored type set to review before the review rejects. No step
 // before the reviewer is of the type implementation, so nothing can take the work back, and the

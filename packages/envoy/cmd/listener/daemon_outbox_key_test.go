@@ -1,9 +1,3 @@
-// How the listener names a stored copy of a Legion daemon outbox publish, by its outbox key
-// (legion-outbox:<row id>:<created_at>, or the legacy ID-only form) and a hash of its content
-// (bus.MsgIDKey): in the stream's message id,
-// with the subject, and in its own records of a forward. A republish of one row, which carries the
-// same bytes, is stored once; a distinct message under the same key is stored as its own.
-
 package main
 
 import (
@@ -20,16 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// daemonNotice is the body the Legion daemon's outbox publishes a row with (notify.HTTPPublisher):
-// a topic, a summary, a JSON payload in a string, the row's outbox key, and no hand-off, with keep
-// left to the listener's default, true, which PublishKept sends. fields override or add to those, a
-// nil value removing one.
 func daemonNotice(t *testing.T, topic, key, message, payload string, fields map[string]any) string {
 	t.Helper()
 	return messageJSON(t, map[string]any{"topic": topic, "message": message, "payload": payload, "dedupe_key": key, "handoff": false}, fields)
 }
 
-// outboxAnswer is what these rows read of a publish's answer.
 type outboxAnswer struct {
 	status    int
 	raw       string
@@ -39,7 +28,6 @@ type outboxAnswer struct {
 	Duplicate bool   `json:"duplicate"`
 }
 
-// publishOutbox sends body to the publish route of d and reads its answer.
 func publishOutbox(t *testing.T, d *listenerDeps, body string) outboxAnswer {
 	t.Helper()
 	recorder, _ := publishThrough(d, body)
@@ -50,7 +38,6 @@ func publishOutbox(t *testing.T, d *listenerDeps, body string) outboxAnswer {
 	return answer
 }
 
-// require fails unless the answer is status with duplicate.
 func (a outboxAnswer) require(t *testing.T, what string, status int, duplicate bool) {
 	t.Helper()
 	if a.status != status || a.Duplicate != duplicate {
@@ -58,7 +45,6 @@ func (a outboxAnswer) require(t *testing.T, what string, status int, duplicate b
 	}
 }
 
-// storedPayloads is the payload of every message the stream holds on subject, in store order.
 func storedPayloads(t *testing.T, client *bus.Client, subject string) []string {
 	t.Helper()
 	stored, err := readStored(testwait.Context(t), client, subject)
@@ -81,10 +67,6 @@ const (
 	outboxReleased = `{"kind":"released","issue":"LEGION-1","role":"implementer"}`
 )
 
-// The daemon publishes a row again when it stopped between the listener storing the row's message
-// and its own delete of the row, with the same bytes under the same outbox key. The stream stores
-// the worker lane's message once, and the republish is answered 200 with duplicate, as the route
-// answers every repeat of a topic publish the stream recognises (publishHeld).
 func TestADaemonOutboxRowPublishedAgainIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
@@ -101,9 +83,6 @@ func TestADaemonOutboxRowPublishedAgainIsStoredOnce(t *testing.T) {
 	}
 }
 
-// A caller of the route can publish two messages under one outbox key. Each case publishes the
-// first message and then one that shares its key but not its content. The stream holds both,
-// neither answered a duplicate.
 func TestADistinctMessageUnderATakenOutboxKeyIsStoredAsItsOwn(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)
@@ -128,9 +107,6 @@ func TestADistinctMessageUnderATakenOutboxKeyIsStoredAsItsOwn(t *testing.T) {
 	}
 }
 
-// A role notice the daemon publishes again to a live holder leaves one stored copy on the holder's
-// agent subject, whichever listener takes the republish: a second listener holds no record of the
-// first one's forward, so the stream's verdict on the forward's message id is what answers it.
 func TestADaemonRoleNoticePublishedAgainLeavesTheHolderOneCopy(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -151,11 +127,6 @@ func TestADaemonRoleNoticePublishedAgainLeavesTheHolderOneCopy(t *testing.T) {
 	}
 }
 
-// A role message under an outbox key a forward to the same holder already took is forwarded as
-// its own message, on the listener that forwarded the first and on another one alike: neither the
-// route's record of that forward nor the stream's message id takes it for a repeat. So is the
-// daemon's notice after a caller's message under a key spelled as that notice's own content key
-// (bus.MsgIDKey of it), which must name no copy the daemon's notice is then taken for.
 func TestADistinctRoleMessageUnderATakenOutboxKeyReachesTheHolder(t *testing.T) {
 	t.Parallel()
 	type publish struct{ key, message, payload string }
@@ -198,9 +169,6 @@ func TestADistinctRoleMessageUnderATakenOutboxKeyReachesTheHolder(t *testing.T) 
 	}
 }
 
-// A role message under an outbox key, kept for a role nobody holds, is kept once however often it
-// is published with the same bytes, and a distinct message under the same key is kept beside it.
-// The role's next holder is handed each of the two once.
 func TestADistinctMessageUnderATakenOutboxKeyIsKeptAndHandedOn(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
@@ -238,9 +206,6 @@ func TestADistinctMessageUnderATakenOutboxKeyIsKeptAndHandedOn(t *testing.T) {
 	}
 }
 
-// A role notice kept while nobody held the role, and published again once a holder is live, leaves
-// that holder one stored copy: the claim's handover of the kept copy and the route's forward of the
-// republish name it by one message id.
 func TestAKeptDaemonNoticePublishedAgainToItsNewHolderLeavesOneCopy(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

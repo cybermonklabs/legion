@@ -21,18 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The delivery harness names its counters test_messages_*; they are the listener's
-// envoy_messages_delivered_total and envoy_messages_naked_total (main.go) under a test name, so the
-// series below are those two counters' series.
 const (
 	deliveredCounter = "test_messages_delivered"
 	nakedCounter     = "test_messages_naked"
 )
 
-// deliveryRecord is one line of the listener's delivery log, which logging.DeliveryLog writes as
-// JSON: its level and message, the session, topic, event and delivery status every delivery line
-// carries, and the error a line of a failure adds. A field the line does not carry decodes as its
-// zero value.
 type deliveryRecord struct {
 	Level          string `json:"level"`
 	Msg            string `json:"msg"`
@@ -43,9 +36,6 @@ type deliveryRecord struct {
 	Error          string `json:"error"`
 }
 
-// deliveryRecords decodes every line the harness logged whose msg is message. Counting them is how
-// the tests below assert "exactly one": a message settled once, however many times it was
-// delivered.
 func deliveryRecords(t *testing.T, logs, message string) []deliveryRecord {
 	t.Helper()
 	var found []deliveryRecord
@@ -64,7 +54,6 @@ func deliveryRecords(t *testing.T, logs, message string) []deliveryRecord {
 	return found
 }
 
-// metricsBody is the listener's /metrics as an operator reads it, from the harness's own registry.
 func metricsBody(t *testing.T, harness listenerDeliveryHarness) string {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -75,11 +64,6 @@ func metricsBody(t *testing.T, harness listenerDeliveryHarness) string {
 	return recorder.Body.String()
 }
 
-// counterValue reads one counter series out of a metrics body: series is the metric's name with its
-// label set, as /metrics renders it (`test_messages_delivered{delivery_status="delivered"}`), or a
-// bare name for an unlabelled counter. It reports -1 when the body carries no such series, since a
-// label set is written only once it has been incremented - so "never incremented" is the absence of
-// the line, not a zero on it, and the HELP and TYPE lines, which begin with "# ", are never it.
 func counterValue(t *testing.T, body, series string) int64 {
 	t.Helper()
 	for _, line := range strings.Split(body, "\n") {
@@ -96,14 +80,10 @@ func counterValue(t *testing.T, body, series string) int64 {
 	return -1
 }
 
-// deliveredSeries is the delivered counter's series for one delivery_status label.
 func deliveredSeries(status string) string {
 	return fmt.Sprintf(`%s{delivery_status=%q}`, deliveredCounter, status)
 }
 
-// agentWakeProbe subscribes, on the harness's own connection, to the subject the listener's wake
-// reports are published on, so a test reads each report the moment the stream stores it
-// (awaitWake).
 func agentWakeProbe(t *testing.T, harness listenerDeliveryHarness) *natsgo.Subscription {
 	t.Helper()
 	wakes, err := harness.client.Conn.SubscribeSync(bus.LegionWakeTopic)
@@ -117,31 +97,11 @@ func agentWakeProbe(t *testing.T, harness listenerDeliveryHarness) *natsgo.Subsc
 	return wakes
 }
 
-// A delivery to an agent subject reads its target from the session bucket itself when this
-// listener's cache has not seen it, exactly as the send route does
-// (TestSendReadsTheSessionStoreWhileTheCacheIsCold, send_route_acceptance_test.go): the cache
-// follows the bucket through a watcher and so trails it, and a delivery that takes the cache's miss
-// for an answer reports the wake of a session that is registered, whose own consumer holds the
-// message all along. This drives the listener's own delivery handler with a session another
-// listener registered a moment ago, through a listener whose cache was warm before that write and
-// has followed nothing since, which is the same miss a cache still refilling after a reconnect has.
-// The harness sets no agent wait, so a delivery that took the miss for an answer would report the
-// wake at once. The handler reads the bucket on a clock held to the give-up (heldToTheGiveUp), so
-// its read answers however long the bucket takes: a read its bound cut off would leave this
-// delivery, which has no next delivery to decide it, to be decided as one with no record
-// (unreadAgentDelivery), and its wake reported.
-//
-// The negative control is the Get below: if the cache held the target the delivery would prove
-// nothing about reading through to the bucket, since every warm-cache delivery acknowledges it.
 func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	t.Parallel()
 	const target = "ses_cold_cache_delivery_target"
 	harness := unplaceableHarness(t)
 
-	// trailingListeners' arrangement (api_test.go), applied to the delivery harness: the
-	// delivering listener's cache is warmed and its watcher stopped, and the target is registered
-	// through a second registry on the same account, so the record reaches the bucket and never
-	// reaches the cache.
 	if err := harness.sessions.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("warm the delivering listener's session cache: %v", err)
 	}
@@ -170,9 +130,6 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 		harness.handler(&natsgo.Msg{Data: data})
 	})
 
-	// The record only the bucket holds is the session's, so the message is its own consumer's
-	// to relay: an outcome counted skipped, with no wake. A delivery that took the cache's miss for
-	// an answer would have found no record and reported the session's wake.
 	body := metricsBody(t, harness)
 	if got := counterValue(t, body, deliveredSeries("skipped")); got != 1 {
 		t.Fatalf("%s = %d, want 1 - a delivery that read through to the bucket finds the session's record:\n%s", deliveredSeries("skipped"), got, body)
@@ -183,18 +140,9 @@ func TestAgentDeliveryReadsTheSessionStoreWhileTheCacheIsCold(t *testing.T) {
 	if reports := deliveryRecords(t, harness.logs.String(), "listener agent wake reported"); len(reports) != 0 {
 		t.Fatalf("%d wake lines, want none: the bucket holds the target's record:\n%s", len(reports), harness.logs.String())
 	}
-	// A report is stored on the harness's client before the handler returns, so a marker report
-	// published over that client now is read on the probe behind any report the delivery made
-	// (requireNoWake).
 	requireNoWake(t, newWakeReporter(t.Context(), harness.client), wakes, wakeKindAgent, target)
 }
 
-// A delivery whose read of its target's session record did not answer within its bound
-// (deliverySessionReadTimeout) is logged at WARN at that delivery (agentSubjectDelivery), naming
-// the session, the event, the bound and the read's error, beside the line unreadAgentDelivery
-// logs once for the message. A read that answered writes no line: a target the cache holds is
-// read from the cache, here while every bucket read fails, and a target the bucket holds no record
-// of is gone.
 func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const (
@@ -210,7 +158,6 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 	if _, state := harness.sessions.Lookup(cached); !notGone(state) {
 		t.Fatalf("the session cache answers %s as %v: its delivery would read the bucket", cached, state)
 	}
-	// The cache follows nothing from here, so a target it does not hold is read from the bucket.
 	harness.sessions.StopWatch()
 	for _, target := range []string{gone, unread} {
 		if _, err := harness.sessions.Get(target); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -228,8 +175,6 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 	}
 
 	// Not parallel: the subtests are steps on the one harness, in order: the first reads the
-	// bucket before swapSessionBucket makes every read of it fail, and the two after it read it
-	// failing.
 	t.Run("control: the bucket holds no record of the target", func(t *testing.T) {
 		deliver(t, gone)
 		if lines := unreadLines(gone); len(lines) != 0 {
@@ -264,36 +209,14 @@ func TestAnAgentDeliveryLogsAtWarnASessionReadThatDidNotAnswer(t *testing.T) {
 	})
 }
 
-// unplaceableDeliveryRun is one envelope driven through the listener's own
-// jetStreamDeliveryHandler over a real durable consumer. The package's other delivery tests hand
-// the handler a synthetic &natsgo.Msg{Data: data}, which carries no JetStream metadata: the
-// handler can bound its wait by nothing, so it reports at once, and nothing about the wait can be
-// learned from it. Here the server holds the message and performs the redelivery the handler's
-// NAK asks for, as it does in production.
 type unplaceableDeliveryRun struct {
-	harness listenerDeliveryHarness
-	item    contracts.Envelope
-	// exceptions reads the delivery exceptions published for the envelope's own topic.
+	harness    listenerDeliveryHarness
+	item       contracts.Envelope
 	exceptions *natsgo.Subscription
-	// consumer names the run's durable, for a test that reads back what the stream still holds.
-	consumer string
-	// seq is the stream sequence the envelope is stored at, which names it in each answer the
-	// handler sends the server (ackWatch) and in the durable's ack floor (awaitDurableState).
-	seq uint64
+	consumer   string
+	seq        uint64
 }
 
-// unplaceableHarness is the listener the runs below and the Legion hand-off rows drive. Its
-// client's own timers (bus.WithClock) and its bound on the stream's acknowledgement of a stored
-// publish run on clocks held to the give-up (heldToTheGiveUp): the start's hang guard, the bound of
-// each bucket read the bus arms itself (RequestTimeout) and the bound of a publish that names no
-// deadline (publishBound: a run's control exception, startEnvelopeDeliveryThrough) among them, so
-// none of them ends a call a row needs answered, and one the server never answers ends at the
-// shared give-up, where the row fails by name. Its handler configuration and handler read the
-// session's record and bound a wake report (storeAgentWake) on such a clock too, so a record read
-// answers however long the bucket takes and a wake report or marker (requireNoWake) is answered
-// once the stream acknowledges it, however late. Every other publish of a row here is
-// acknowledged, or refused before anything is sent. The client's start's hang guard is
-// startGuardAtGiveUp's.
 func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	t.Helper()
 	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClient(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t))))
@@ -303,27 +226,11 @@ func unplaceableHarness(t *testing.T) listenerDeliveryHarness {
 	return harness
 }
 
-// watchHarnessAcks starts an ackWatch on the account of the test's delivery harness
-// (newListenerDeliveryHarness, unplaceableHarness): testnats.URL gives a test one account however
-// often it asks, the harness's, whose consumers' answers the watch reads.
 func watchHarnessAcks(t *testing.T) *ackWatch {
 	t.Helper()
 	return watchAcks(t, testnats.URL(t))
 }
 
-// startUnplaceableDelivery publishes one envelope for target and then runs a handler built from
-// cfg over target's own durable consumer. It returns once the handler is bound; the deliveries
-// happen on the subscription's goroutine. Several runs may share one harness: each has its own
-// subject, consumer and exception probe, and they report into the one registry and the one log an
-// operator would read. A cfg that carries no clock gets one held to the give-up (heldToTheGiveUp),
-// so the handler's bounds on its read of the session's record and on its wake report's one attempt
-// end at no moment before the give-up: a row reads the report the stream stored and the answer the
-// handler sent however late the stream acknowledges the report. A cfg with a clock of its own
-// keeps it.
-//
-// The subscription is made before the consumer is created, never after: the server pushes a
-// pending message the instant the consumer exists, and a push to an inbox nobody is listening on
-// is lost until AckWait, which would make the first delivery the handler sees its second.
 func startUnplaceableDelivery(t *testing.T, harness listenerDeliveryHarness, cfg listenerDeliveryHandlerConfig, target string) unplaceableDeliveryRun {
 	t.Helper()
 	if cfg.clock == nil {
@@ -332,27 +239,16 @@ func startUnplaceableDelivery(t *testing.T, harness listenerDeliveryHarness, cfg
 	return startDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target)
 }
 
-// startDeliveryThrough is startUnplaceableDelivery with the subscription's handler given whole,
-// for a run that must put something in front of the listener's own handler.
 func startDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string) unplaceableDeliveryRun {
 	t.Helper()
 	return startEnvelopeDeliveryThrough(t, harness, handler, target, listenerTestEnvelope(contracts.LegacyAgentSubject(target), "unplaceable-"+target))
 }
 
-// startEnvelopeDeliveryThrough is startDeliveryThrough with the envelope given whole, for a run
-// whose envelope must carry something the default one does not; item.Topic is target's subject.
-// Its exception probe's control: an exception published on the envelope's own lane before the
-// run reaches the probe, so a run that reads none there reads the listener's silence.
 func startEnvelopeDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target string, item contracts.Envelope) unplaceableDeliveryRun {
 	t.Helper()
 	return startStoredDeliveryThrough(t, harness, handler, target, item.Topic, item, nil)
 }
 
-// startStoredDeliveryThrough is startEnvelopeDeliveryThrough with item stored on subject, which
-// may differ from item's topic, as a role forward's copy is stored on its holder's agent subject
-// (consumer_hold_test.go), and with header on the stored message where header is not nil, as a
-// forward's keep and owed receipt are (consumer_hold_receipt_test.go). The exception probe and the
-// run's durable are on subject.
 func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, handler natsgo.MsgHandler, target, subject string, item contracts.Envelope, header natsgo.Header) unplaceableDeliveryRun {
 	t.Helper()
 	exceptions, err := harness.client.Conn.SubscribeSync(bus.ExceptionTopicPrefix + subject)
@@ -363,7 +259,6 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the exception probe: %v", err)
 	}
-	// The control's exception names the subject the copy is stored on, whose lane the probe reads.
 	control := item
 	control.Topic = subject
 	if err := publishDeliveryException(harness.client, control, "delivery_failed", ""); err != nil {
@@ -405,13 +300,6 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	}
 
 	consumer := "listener-" + strings.ReplaceAll(target, "_", "-")
-	// The run takes the listener's own consumer policy (applyListenerConsumerPolicy) over this one
-	// subject. Its ack wait is an hour, longer than any run of a test, so no row's verdict turns on
-	// how long a delivery's work takes: every redelivery a row reads is one its handler asks for by
-	// NAK, or one the row asks for itself (ackWatch.redeliverNow). An hour is past every guard that
-	// runs these rows, today the 1800 s deadline of the race targets that run the package's untagged
-	// tests, //packages/envoy/cmd/listener:listener_test and its parts listener_group1_test to
-	// listener_group4_test (BUILD.bazel); a guard raised to reach the value moves the value.
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
 	config.AckWait = time.Hour
@@ -422,26 +310,8 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	return unplaceableDeliveryRun{harness: harness, item: item, exceptions: exceptions, consumer: consumer, seq: seq}
 }
 
-// A released Legion role's session loses its record when it stops, while its interest row still
-// names the listener it registered through until the reaper stops or deletes it 10 to 20 minutes
-// later. A copy on its agent subject - a person's answer Dispatch routes to it, say - then takes
-// the path of a session with no record: it waits once for the agent wait, and then this listener
-// reports one wake, which brings the pod back. It is never acknowledged in silence, as a copy
-// whose row names another listener is, and it is never NAKed as a failed delivery. An interest
-// path that failed such a copy as delivery_failed on every redelivery would report no wake, so the
-// pod would stay released and the message would never reach it (#4088).
-//
-// The negative control is the second subtest: the same interest row over a record, one that names
-// no way of receiving, is acknowledged as a skip, with no wait and no wake. So the rig takes the
-// row that names this listener, and the first subtest's wake is the missing record's doing.
 func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesThisListener(t *testing.T) {
 	t.Parallel()
-	// start registers target's interest row naming the harness's own listener and, when entry is
-	// not nil, its record, then drives one envelope on target's agent subject through the
-	// listener's durable handler at an agent wait of capWait, which no row waits out: a row that
-	// needs the delivery after the wait asks the server for it (ackWatch.redeliverNow) once it has
-	// read what the first delivery did. It returns the run, a subscription to the wake reports and
-	// a watch of the handler's answers to the server, both made before anything is delivered.
 	start := func(t *testing.T, target string, entry *session.SessionEntry) (unplaceableDeliveryRun, *natsgo.Subscription, *ackWatch) {
 		t.Helper()
 		harness := unplaceableHarness(t)
@@ -461,13 +331,6 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
 		return startUnplaceableDelivery(t, harness, cfg, target), wakes, acks
 	}
-	// settled fails the test unless the run's message was acknowledged with nothing pending, so
-	// the server delivers it no more, with no line about it but the ones a message on an agent
-	// subject takes (aloneEventLines), no failed delivery, no delivery exception, and no wake report
-	// for target on wakes past the ones the row has read. The last two are read up to a marker the
-	// test publishes over the handler's own client once the message is settled
-	// (requireNoException, requireNoWake): one connection's messages arrive in the order it sent
-	// them, and no later delivery can publish one.
 	settled := func(t *testing.T, run unplaceableDeliveryRun, wakes *natsgo.Subscription, target string) {
 		t.Helper()
 		awaitDurableState(t, run.harness.client, run.consumer, 0, run.seq)
@@ -485,7 +348,6 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		run, wakes, acks := start(t, target, nil)
 		harness := run.harness
 
-		// The first delivery waits: it is sent back for the agent wait, with no line logged.
 		first := acks.answer(t, run.consumer, run.seq, 1)
 		if !first.waited(capWait) {
 			t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
@@ -496,7 +358,6 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		if got := len(deliveryRecords(t, harness.logs.String(), "listener agent wake reported")); got != 0 {
 			t.Fatalf("%d wake lines at the first delivery, want none - the message waits first, whatever its interest row names:\n%s", got, harness.logs.String())
 		}
-		// The redelivery, which the row asks for now, finds no record still, and reports the wake.
 		acks.redeliverNow(t, first)
 		if second := acks.answer(t, run.consumer, run.seq, 2); !second.acknowledged() {
 			t.Fatalf("the handler sent %s to the redelivery, want the acknowledgement of a reported wake", second)
@@ -513,7 +374,6 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		if got := counterValue(t, body, nakedCounter); got != 1 {
 			t.Fatalf("%s = %d, want 1 - the one wait's NAK and no other:\n%s", nakedCounter, got, body)
 		}
-		// The one report, and none after it (settled).
 		awaitWake(t, wakes, wakeKindAgent, target)
 		settled(t, run, wakes, target)
 	})
@@ -536,16 +396,9 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		if got := counterValue(t, metricsBody(t, harness), nakedCounter); got != -1 {
 			t.Fatalf("%s = %d, want no series at all - a session with a record is not waited for", nakedCounter, got)
 		}
-		// No wake report - a session with a record is its consumer's - and no delivery left to
-		// make one (settled).
 		settled(t, run, wakes, target)
 	})
 
-	// The first row's path, with the stream's acknowledgement of the report the redelivery stores
-	// coming late (lateAcknowledgement). The handler waits for it, so the redelivery is acknowledged
-	// and the stream holds one report, however late the acknowledgement. The server's replies are
-	// frozen at the report (freezeRepliesAtWakeReport), so the redelivery's read of the session's
-	// consumer before it is answered.
 	t.Run("a session with no record reports one wake though the stream acknowledges it late", func(t *testing.T) {
 		t.Parallel()
 		const target = "ses_interest_no_record_late"
@@ -570,8 +423,6 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 		}
 	})
 
-	// The failed series' control: a followed topic of a session with no record fails its one
-	// delivery, so the series settled requires none of is the one a failed delivery writes.
 	t.Run("control: a followed topic of a session with no record counts one failed delivery", func(t *testing.T) {
 		t.Parallel()
 		harness := unplaceableHarness(t)
@@ -587,10 +438,6 @@ func TestACopyForASessionWithNoRecordWaitsOnceAndWakesEvenWhenItsInterestNamesTh
 	})
 }
 
-// preloadDeferrals takes n slots of set for messages no test stream will ever number: sequences
-// counted down from the top of the range, far above anything a stream these tests publish to
-// assigns, so a release keyed on a real message's sequence can never give one of them back - only
-// a release that is not keyed on the message can.
 func preloadDeferrals(t *testing.T, set *unplaceableDeferrals, n int) {
 	t.Helper()
 	for i := range n {
@@ -600,26 +447,10 @@ func preloadDeferrals(t *testing.T, set *unplaceableDeferrals, n int) {
 	}
 }
 
-// capWait is an agent wait no test of this file waits out, an hour, longer than any run of a
-// test. A message that waits it is plainly told from one that reports its wake at once, by the
-// delay its NAK asks for (ackWatch), the handler's own record of the wait. A row that needs the
-// delivery after the wait asks the server for it itself (ackWatch.redeliverNow) once it has read,
-// or changed, what it reads or changes during the wait: a short wait the server timed would leave
-// that order to the machine's speed.
 const capWait = time.Hour
 
-// The cap is what keeps this listener's waiting messages from taking the durable's whole pending
-// budget: a message that waits is NAKed rather than ACKed, so it holds one of
-// consumerMaxAckPending slots for the whole wait, and enough of them at once would stall this
-// machine's durable for every topic. At the cap, a message every other bound would hold back
-// reports its wake at once instead. The negative control is the sibling subtest: one slot short of
-// the cap, the same message on the same rig waits, so the report above is the cap's doing and not
-// the rig's.
 func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 	t.Parallel()
-	// start runs target's message at an agent wait of capWait over a set preloaded with preload
-	// slots, and returns the run, the set, a subscription to the wake reports and a watch of the
-	// handler's answers to the server, both made before anything is delivered.
 	start := func(t *testing.T, target string, preload int) (unplaceableDeliveryRun, *unplaceableDeferrals, *natsgo.Subscription, *ackWatch) {
 		t.Helper()
 		harness := unplaceableHarness(t)
@@ -662,8 +493,6 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 		if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 1 {
 			t.Fatalf("%s = %d, want 1:\n%s", deliveredSeries("wake_reported"), got, body)
 		}
-		// The durable holds the message acknowledged with nothing pending, so its ack wait sends
-		// no delivery again, and only then is the exception lane read up to the marker.
 		awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
 		requireNoException(t, run)
 	})
@@ -695,26 +524,8 @@ func TestUnplaceableDeferralsStopAtTheirCap(t *testing.T) {
 	})
 }
 
-// A redelivery gives its slot back. The set (unplaceableDeferrals) holds the messages this
-// listener holds back for the agent wait right now, so a slot that is taken and never released is
-// a slot gone until its expiry (unplaceableDeferralExpiry): after unplaceableDeferralCap waits
-// inside that time the listener would hold back nothing more until the oldest expired, and every
-// message to a session with no record would report its wake at once meanwhile, with nothing
-// saying why. Nothing else pins it: the cap's own test preloads the set and reads it back after
-// one decision, and every other test runs with the set nearly empty, far from the cap.
-//
-// Each run starts one slot under the cap, so the message holds the last slot while it waits, and
-// the set is read at both ends: at the cap while the message waits, and back at the slot below it
-// once the redelivery has settled the message. Without the release the message's slot outlives
-// it. The redelivery is settled two ways: it reports the wake, or the durable acknowledges it
-// before it decodes it, because the session registered during the wait. The wait is capWait, and
-// the row asks the server for the redelivery itself (ackWatch.redeliverNow) once it has read the
-// set during the wait and registered the session, so neither races the redelivery.
 func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 	t.Parallel()
-	// start runs target's message one slot under the cap and returns once its first delivery
-	// waits, holding the last slot: the run, the set, the watch of the handler's answers to the
-	// server and the NAK that began the wait, which the row ends with ackWatch.redeliverNow.
 	start := func(t *testing.T, target string) (unplaceableDeliveryRun, *unplaceableDeferrals, *ackWatch, ackRecord) {
 		t.Helper()
 		harness := unplaceableHarness(t)
@@ -759,11 +570,6 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 		const target = "ses_slot_released_by_registration"
 		run, held, acks, first := start(t, target)
 		harness := run.harness
-		// The session registers during the wait, so the redelivery finds its record in this
-		// listener's cache and is acknowledged unread (agentSubjectNeedsDelivery). The record names
-		// no consumer delivery: one whose consumer held the message would have it held for that
-		// consumer, a new slot taken (decideConsumerCopy), where this row reads the slot the wait
-		// took given back by an acknowledgement before any decode.
 		if err := harness.sessions.Put(target, session.SessionEntry{
 			SelfSubscribed: true, MachineID: "test-machine",
 		}); err != nil {
@@ -789,28 +595,12 @@ func TestARedeliveryGivesItsDeferralSlotBack(t *testing.T) {
 	})
 }
 
-// A redelivery this listener never held back gives no slot back. Only a message this listener
-// held back holds a slot, so only that message's next delivery may return one: a redelivery an
-// expired AckWait produced, or one another reader's NAK asked for, is no sign a slot was ever
-// taken for it. A release on every redelivery gives back slots it never took, until the budget
-// reads empty while the listener is holding its whole cap, and the cap bounds nothing.
-//
-// The NAK here is the run's own, put in front of the listener's handler: it takes the message's
-// first delivery and asks for it again at once, so the handler's first sight of the message is
-// delivery 2, a redelivery it never held back. A later delivery has spent its one wait, so it
-// reports the wake at once and takes no slot, whether or not one is free. The set starts with
-// other messages' slots: a release keyed on the message returns none of them, and the set reads
-// what it started with after the report.
 func TestARedeliveryThisListenerNeverDeferredGivesNoSlotBack(t *testing.T) {
 	t.Parallel()
-	// start runs target's message over a set preloaded with preload slots, with the run's own NAK
-	// in front of the listener's handler, and returns the run, the set and a watch of the
-	// answers to the server, made before anything is delivered.
 	start := func(t *testing.T, target string, preload int) (unplaceableDeliveryRun, *unplaceableDeferrals, *ackWatch) {
 		t.Helper()
 		harness := unplaceableHarness(t)
 		cfg := harness.config
-		// A wait no subtest waits out, so a redelivery that waited would never report.
 		cfg.unplaceableRetryWindow = capWait
 		held := newUnplaceableDeferrals(capWait)
 		preloadDeferrals(t, held, preload)
