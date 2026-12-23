@@ -4,6 +4,7 @@ import Engine.Proofs.R9ADelivery.SwitchExit
 import Engine.Proofs.R9ADelivery.CoveredTypedDuty
 import Engine.Proofs.R9ADelivery.FrozenHistory
 import Engine.Proofs.R9ADelivery.LateSource
+import Engine.Proofs.R9BSilent.TypedProvenance
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -289,12 +290,11 @@ theorem historicalCarryFromLastNativeHandoff (r : Runner Original) (b : Boundary
       IssueFenceAt r key.issue old fence .a2 .a1 → CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false →
       (timed (r.state fence)).current key ∧ DutyOpen (r.state fence) key duty ∧
       DutyOpen (r.state settled) key duty ∧ ¬ IssueReplaced r settled key ∧
-      (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
-      (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
+      (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none) :
     LegacyCarriedDuty r b n key duty := by
   obtain ⟨fence, settled, old, res, ordered, earlier, fenced, before, draining, cutover, _, sameLegacyEra⟩ :=
     runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current (Or.inl legacyMode)
-  obtain ⟨wasCurrent, wasOpen, openAtExit, sameRun, unwritten, uninstalled⟩ :=
+  obtain ⟨wasCurrent, wasOpen, openAtExit, sameRun, unwritten⟩ :=
     atPastSwitch fence settled old ordered earlier fenced cutover
   have thisFence : DutyFenceAt r key.issue old fence := ⟨fenced.1, fenced.2.1, .a1, fenced.2.2⟩
   let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
@@ -309,6 +309,8 @@ theorem historicalCarryFromLastNativeHandoff (r : Runner Original) (b : Boundary
   obtain ⟨_, _, debt, _, _, _, _, _, plannedKey, plannedSince, plannedDeadline, plannedNudge,
     resolution, source, exactKey, since, deadline, nudge⟩ :=
     coveredOpenDutyHasExactCarry r boot configured thisFence ordered frame snapshotKey cutover unwritten openAtExit sameRun
+  have uninstalled := freshFenceHasNoEarlySuccessor r boot configured fenced ordered
+    (fun k lo hi => (draining k lo hi).2) duty.native
   have legacy := (runningArchitectHasLegacyDecider r b boot configured n key id running current legacyMode).1
   exact historicalLegacyCarryAtExactConclusion r b boot (cfg settled) ordered earlier fenced before captured
     snapshotKey (exactKey.trans (plannedKey.symm.trans snapshotKey))
@@ -333,11 +335,7 @@ theorem historicalLateSourceFromLastNativeHandoff (r : Runner Original) (b : Bou
       IssueFenceAt r key.issue old fence .a2 .a1 → CutoverConclusion r settled key.issue (old + 1) .a2 .a1 false →
       (∀ k, settled < k → k ≤ n →
         ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase ≠ .active .a2) →
-      fence ≤ birth ∧ birth ≤ settled)
-    (typedMissing : ∀ k old, (r.state k).native.dutyDrain.snapshots (key.issue, old, duty.native) = none →
-      (r.state k).native.dutyDrain.legacyWorkerCuts (key.issue, old, duty.native) = none →
-      (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
-      (r.state k).native.dutyDrain.successors (key.issue, old, duty.native) = none) :
+      fence ≤ birth ∧ birth ≤ settled) :
     LegacyDutySource r n key duty := by
   obtain ⟨fence, settled, old, res, ordered, earlier, fenced, before, draining, cutover, installed, sameLegacyEra⟩ :=
     runningLegacyArchHasLastNativeHandoff r b boot configured n key id running current (Or.inl legacyMode)
@@ -373,7 +371,8 @@ theorem historicalLateSourceFromLastNativeHandoff (r : Runner Original) (b : Bou
       (r.state k).native.dutyDrain.dispositions (key.issue, old, duty.native) = none ∧
       (r.state k).native.dutyDrain.successors (key.issue, old, duty.native) = none := by
     obtain ⟨snapshotMissing, noProposal⟩ := noSnapshot k lo hi
-    have empty := typedMissing k old snapshotMissing (noLegacyCut k lo hi)
+    have empty := (R9BSilent.typedRowsRequireSnapshot r boot k key.issue old duty.native
+      snapshotMissing (noLegacyCut k lo hi)).2
     exact ⟨snapshotMissing, noProposal, empty⟩
   have preserved := sourceDebtStaysInsideDrain r boot configured (duty := duty) born sameKey (Nat.succ_le_of_lt byInstall)
     (fun j lo hi => (draining j (by omega) (by omega)).2)

@@ -2,6 +2,7 @@ import Engine.Proofs.R9BSilent.TypedWindow
 import Engine.Proofs.R9ADelivery.DrainAlignment
 import Engine.Proofs.R9ADelivery.SwitchExit
 import Engine.Proofs.R9BSilent.DrainNudgeFrame
+import Engine.Proofs.R9BSilent.TypedProvenance
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -189,5 +190,32 @@ theorem sourceDebtStaysInsideDrain (r : Runner Original) (boot : Boots r) {limit
       exact saved
 
 #print axioms sourceDebtStaysInsideDrain
+
+/-- A switch for this issue cannot install a successor before a cut that
+still belongs to the same drain. Other issues' switches do not count. -/
+theorem freshFenceHasNoEarlySuccessor (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {fence last issue old : Nat}
+    {owner target : Mode} (fenced : IssueFenceAt r issue old fence owner target)
+    (later : fence < last)
+    (draining : ∀ k, fence < k → k ≤ last → IssueDrainPhase (r.state k) issue owner target)
+    (duty : NativeDuties.Duty) :
+    (r.state last).native.dutyDrain.successors (issue, old, duty) = none := by
+  let cfg (k : Nat) := (r.configurationIsImmutable k).trans configured
+  obtain ⟨row, found, stamp⟩ := fenceReadsAlignedRow r (cfg fence) fenced
+  apply R9BSilent.freshFenceHasNoSuccessorBeforeConclusion r boot limits cfg fence last issue old duty row found stamp
+    (Nat.le_of_lt later)
+  intro k lower upper exit
+  have label : ∃ gen, Ownership.Concludes (r.state k) (r.event k) issue gen := by
+    rcases exit with ⟨epoch, target, finish⟩ | ⟨epoch, abort⟩ | ⟨attached, route⟩
+    · exact ⟨epoch, Or.inl ⟨epoch, target, finish, rfl⟩⟩
+    · exact ⟨epoch + 1, Or.inr (Or.inl ⟨epoch, abort, rfl⟩)⟩
+    · rcases route with ⟨epoch, target, finish⟩ | ⟨epoch, abort⟩
+      · exact ⟨epoch, Or.inr (Or.inr ⟨attached, Or.inl ⟨epoch, target, finish, rfl⟩⟩)⟩
+      · exact ⟨epoch + 1, Or.inr (Or.inr ⟨attached, Or.inr ⟨epoch, abort, rfl⟩⟩)⟩
+  obtain ⟨gen, selected⟩ := label
+  obtain ⟨_, concluded⟩ := Ownership.certifiedConclusionAt r k issue gen (cfg k) selected
+  exact OpaqueModeDrain.Phase.noConfusion ((draining (k + 1) (by omega) (by omega)).symm.trans concluded.installed.1)
+
+#print axioms freshFenceHasNoEarlySuccessor
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
