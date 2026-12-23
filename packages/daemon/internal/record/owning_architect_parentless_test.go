@@ -7,6 +7,7 @@ import (
 )
 
 func TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot(t *testing.T) {
+	t.Parallel()
 	root, orphan := "LEGION-1", "LEGION-5"
 	tree := map[string]Issue{
 		root:   {Key: root, Tree: root},
@@ -25,6 +26,7 @@ func TestAParentlessChildsCloseAndStatusChangeReachTheTreeRoot(t *testing.T) {
 }
 
 func TestEveryPhaseFinishedStartsAtItsIssue(t *testing.T) {
+	t.Parallel()
 	for _, role := range append([]claim.Role{""}, claim.Roles...) {
 		if NoticeStartsAtParent("phase-finished", role) {
 			t.Errorf("a phase-finished of role %q starts at the issue's parent, want the issue", role)

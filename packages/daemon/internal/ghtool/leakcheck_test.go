@@ -89,6 +89,7 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	argv := []string{"pr", "comment", "5", "-R", "acme/widgets", "--body", "Done."}
 
 	t.Run("the installed check clears the call and gh runs", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 		f.record = record
 		f.answer.host.LeakCheck, f.answer.host.Environ = installedAt(check), daemonEnviron(t)
@@ -106,6 +107,7 @@ func TestACallRunsUnderTheCheckAKubernetesDaemonInstalled(t *testing.T) {
 	})
 
 	t.Run("the daemon's environment resolves none", func(t *testing.T) {
+		t.Parallel()
 		f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 		environ := daemonEnviron(t)
 		f.answer.host.LeakCheck, f.answer.host.Environ = MachineLeakCheck{Environ: environ}, environ
@@ -208,6 +210,7 @@ type noCheck struct{}
 func (noCheck) Check() (path, bytecodeEnv string, err error) { return "", "", nil }
 
 func TestACallWhoseHostAnswersAnEmptyCheckIsRefusedBeforeTheGuardRuns(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, implementer, behaviour{Stdout: "posted\n"})
 	configHome := t.TempDir()
 	pointer := filepath.Join(configHome, "public-leak-check", "path")
@@ -489,6 +492,7 @@ func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T
 	}
 
 	t.Run("a call runs beside the installed pair", func(t *testing.T) {
+		t.Parallel()
 		f, _, installed, state, runs := install(t)
 		check, bytecodeEnv, err := installed.Check()
 		if err != nil || check != filepath.Join(state, leakCheckDir, leakguardtest.CheckName) ||
@@ -519,6 +523,7 @@ func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T
 	})
 
 	t.Run("the immediate installed read refuses a tampered pair", func(t *testing.T) {
+		t.Parallel()
 		f, source, installed, state, _ := install(t)
 		path, _, err := installed.Check()
 		if err != nil {
@@ -552,6 +557,7 @@ func TestAnInstalledBytecodePairIsHeldThroughValidationAndEveryCall(t *testing.T
 	})
 
 	t.Run("each call refuses a tampered pair", func(t *testing.T) {
+		t.Parallel()
 		f, _, installed, _, _ := install(t)
 		if got := f.run(1, argv...); !got.Ran || got.Exit != 0 {
 			t.Fatalf("the call before tampering = %+v; want it to run", got)

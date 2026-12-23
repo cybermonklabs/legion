@@ -196,7 +196,6 @@ go_test(
         anchored(CHECK_STATES_TESTS),
     ],  # keep
     data = _INTAKE_TEST_DATA,  # keep
-    deadline = 300,  # keep
     embed = [":intake"],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since 55 of
     # its pool tests run in parallel; the rows that need a server of their own start one in the test

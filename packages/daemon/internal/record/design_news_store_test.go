@@ -23,6 +23,7 @@ func raisedTo(versions map[DesignStep]int) []NewsItem {
 }
 
 func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -88,6 +89,7 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 }
 
 func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -125,6 +127,7 @@ func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
 }
 
 func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -182,6 +185,7 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 }
 
 func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -214,6 +218,7 @@ func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 }
 
 func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -247,6 +252,7 @@ func TestOneReconcileOfATreesNewsStandsQueued(t *testing.T) {
 }
 
 func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -280,6 +286,7 @@ func TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff(t *testing.T) {
 }
 
 func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -303,6 +310,7 @@ func TestAReconcileAQueueFindsWaitingIsClaimedOnlyOnceItsWriterEnds(t *testing.T
 }
 
 func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -358,6 +366,7 @@ func TestChangeSetsAreRecordedPerPairAndAReadOneIsFinal(t *testing.T) {
 }
 
 func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -411,6 +420,7 @@ func TestAChangeSetKeepsWhetherItIsUnchangedAndWhereEachRunStands(t *testing.T) 
 }
 
 func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -472,6 +482,7 @@ func TestAnUnreadReviewHistoryIsRecordedPerQuestionUntilItIsRead(t *testing.T) {
 }
 
 func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -523,6 +534,7 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 }
 
 func TestTheNewsFactsReadAMergeIntoAnotherIssuesBranchAsNoMergeOfTheMember(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

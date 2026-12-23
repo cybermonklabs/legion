@@ -9,6 +9,8 @@ import (
 )
 
 func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
+	t.Parallel()
+	// The line as RankLine orders it: A-3 in the decision's first band, A-1 in a later one.
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-5"}, Part: PartStarting},
@@ -39,6 +41,7 @@ func TestCoversReturnedReadsEachBandsReturnedKeysInTheLinesOrder(t *testing.T) {
 }
 
 func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
+	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-3"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-2"}, Part: PartReturned},
@@ -82,7 +85,10 @@ func TestRankLineKeepsReturnedAgeOrder(t *testing.T) {
 	}
 }
 
+// An entry the decision does not rank, in the part it ranks it in, follows the ranked ones in the
+// line's own order with no band or place; a key the line no longer holds takes no place.
 func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
+	t.Parallel()
 	line := []LineEntry{
 		{Issue: Issue{Key: "A-1"}, Part: PartReturned},
 		{Issue: Issue{Key: "A-2"}, Part: PartStarting},
@@ -122,6 +128,7 @@ func TestRankLineLeavesWhatTheDecisionDoesNotRankLast(t *testing.T) {
 }
 
 func TestRankLineRefusesALineOrDecisionItCannotRead(t *testing.T) {
+	t.Parallel()
 	line := []LineEntry{{Issue: Issue{Key: "A-1"}, Part: PartReturned}, {Issue: Issue{Key: "A-2"}, Part: PartStarting}}
 	band := func(label string, returned, starting []string) RankBand { return RankBand{label, returned, starting} }
 	r, s := []string{"A-1"}, []string{"A-2"}
@@ -151,6 +158,7 @@ func TestRankLineRefusesALineOrDecisionItCannotRead(t *testing.T) {
 }
 
 func TestRankLineAcceptsEmptyLine(t *testing.T) {
+	t.Parallel()
 	for _, decision := range []RankDecision{
 		{Setting: PriorityFirst},
 		{Setting: BoardRankAlone},
@@ -164,6 +172,7 @@ func TestRankLineAcceptsEmptyLine(t *testing.T) {
 }
 
 func TestAdmissionBlockAlwaysEncodesRank(t *testing.T) {
+	t.Parallel()
 	for _, block := range []AdmissionBlock{{}, {Rank: AdmissionRank{ReadAt: new(time.Time)}}} {
 		encoded, err := json.Marshal(block)
 		if err != nil {

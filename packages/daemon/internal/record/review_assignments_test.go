@@ -24,6 +24,7 @@ func readReviewAssignment(t *testing.T, records *Postgres, tx pgx.Tx, issue stri
 }
 
 func TestAReviewAssignmentReplacesTheIssuesLastOne(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -61,6 +62,7 @@ func TestAReviewAssignmentReplacesTheIssuesLastOne(t *testing.T) {
 }
 
 func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
@@ -104,6 +106,7 @@ func TestEachClearOfAGenerationDeletesTheReviewAssignment(t *testing.T) {
 }
 
 func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -133,6 +136,7 @@ func TestAReviewAssignmentIsOfItsGeneration(t *testing.T) {
 }
 
 func TestAReviewAssignmentIsOfItsTreesRun(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -162,6 +166,7 @@ func TestAReviewAssignmentIsOfItsTreesRun(t *testing.T) {
 }
 
 func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -199,6 +204,7 @@ func TestARenameWritesTheNewNameOverAReviewAssignment(t *testing.T) {
 }
 
 func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	for _, tc := range []struct {
@@ -242,6 +248,7 @@ func TestAReviewAssignmentOfAPullRequestARecordNamesReadsNone(t *testing.T) {
 }
 
 func TestAnIncompleteReviewAssignmentIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

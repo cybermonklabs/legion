@@ -41,7 +41,6 @@ go_test(
     data = [
         "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
     ],
-    deadline = 300,  # keep
     embed = [":ghtool"],
     # One model turn's calls run at once and share the gh help they have read, and the daemon
     # installs the leak check while those calls read it.

@@ -79,7 +79,7 @@ filegroup(
 
 go_test(
     name = "launcher_test",
-    size = "large",  # keep
+    size = "medium",  # keep
     srcs = [
         "claude_opening_test.go",
         "claude_test.go",
@@ -155,11 +155,11 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":launcher"],
     env = {"LEGION_TEST_LAUNCHER_SHORT_SCRATCH": "1"},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
+    shards = 8,  # keep
     tags = [
         "requires-userns",
         "x86_64",

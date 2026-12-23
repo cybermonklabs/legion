@@ -32,7 +32,6 @@ go_test(
     data = [
         "//packages/daemon/cmd/legion",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":stream"],
     # Its integration tests run the legion Bazel built, which LEGION_TEST_BUILT_LEGION names
     # (integration_test.go's buildLegion), so they compile nothing and run no go: they run in the

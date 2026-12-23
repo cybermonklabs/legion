@@ -12,6 +12,7 @@ import (
 )
 
 func TestALateCountIsFoundByTheLaunchItAwaits(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	store := NewStore()
 	const agent claim.Token = "legion-legion-legion-209-planner"
