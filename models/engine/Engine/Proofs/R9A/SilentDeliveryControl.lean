@@ -83,6 +83,48 @@ theorem deliveryStartsSilenceClock (merge : OpaqueMerge.State) :
     (∀ out, ¬ Step {} (delivered merge) .daemon (.replaceSilent 4 8) out) :=
   ⟨intake merge, rfl, rfl, rfl, tooEarlyAfterDelivery merge⟩
 
+private def ticked (s : State) : State :=
+  let f := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet := f, native := s.native.captureFleet s.fleet .tick f }
+
+private theorem tick (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
+    (quiet : s.native.pendingInput = none) : Step {} s .daemon (.fleet .tick) (ticked s) := by
+  have mode : s.keepsMode (ticked s).fleet := by simp [State.keepsMode, unattached]
+  have native : ({} : Rules).permitsNativeFleet s .tick (ticked s).fleet := by
+    cases cfg : s.native.limits <;> simp [Rules.permitsNativeFleet, Rules.allowsNormal, cfg, quiet]
+  have drain : ({} : Rules).permitsDrainFleet s .tick (ticked s).fleet := by
+    unfold Rules.permitsDrainFleet
+    split
+    · trivial
+    · refine ⟨fun i r h => ⟨r, h, rfl, rfl⟩, ?_, ?_⟩
+      · rintro i ⟨kind, id⟩ effect impossible
+        cases kind <;> cases impossible
+      · rintro i ⟨kind, id⟩ impossible
+        cases kind <;> cases impossible
+  exact .fleet s (.native (.tick _)) mode gap trivial (Or.inl rfl) native drain
+
+/-- No new nudge is needed after late delivery. Three actual ticks exhaust
+the three-sample grace and enable replacement of exactly the delivered attempt. -/
+theorem deliveredSilenceCanReplace (merge : OpaqueMerge.State) :
+    ∃ first second third out,
+      Step {} (delivered merge) .daemon (.fleet .tick) first ∧
+      Step {} first .daemon (.fleet .tick) second ∧
+      Step {} second .daemon (.fleet .tick) third ∧
+      third.fleet.now = 12 ∧ Step {} third .daemon (.replaceSilent 4 8) out ∧
+      (NativeDuties.world out.fleet).dispatch.obligations 4 = some owed ∧
+      (NativeDuties.world out.fleet).daemon.nudged 4 = some 5 ∧
+      (NativeDuties.world out.fleet).daemon.attempts 8 = some ⟨key, .architect, .ended⟩ := by
+  let first := ticked (delivered merge)
+  let second := ticked first
+  let third := ticked second
+  have waiting : ¬ (NativeDuties.world third.fleet).openPersonWait key := waitingOnNoPerson merge
+  have replaced : Step {} third .daemon (.replaceSilent 4 8) _ :=
+    .replaceSilent _ 4 8 owed limits 5 rfl rfl rfl (current merge) ⟨rfl, rfl⟩ rfl waiting
+      (Or.inl ⟨9, rfl, rfl, show max 5 9 + 3 ≤ 12 by decide⟩) rfl
+  exact ⟨first, second, third, _, tick _ rfl rfl rfl, tick _ rfl rfl rfl, tick _ rfl rfl rfl,
+    rfl, replaced, rfl, rfl, rfl⟩
+
+#print axioms deliveredSilenceCanReplace
 #print axioms noReplacementBeforeDelivery
 #print axioms removedGuardReplacesBeforeDelivery
 #print axioms deliveryStartsSilenceClock
