@@ -128,6 +128,7 @@ theorem todoFenceWorkersRemainCovered (r : Runner Original) (boot : Boots r) (li
         (freezeWorkerTableUnchangedAtTodo r boot limits config fence issue epoch row found todo)
   intro m after
   unfold NativeDrain.State.workerCovered
+  dsimp only
   rw [generation m after, workerCutStaysAtSameEpoch r limits config (fence+1) m issue epoch after
     (fun k lower _ => rows k lower), table, prior]
   intro worker impossible
