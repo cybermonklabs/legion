@@ -324,11 +324,11 @@ func r4TextTreeFills(ctx context.Context, q r4FactReader) (string, error) {
 // on an event they stored: to them that is a reset of the log. The keyword fill's cursor row keeps
 // the created_at of the event at its cursor (search_text_versions_fill.event_at), and its next
 // batch reads the log as reset where that event carries another (events.EventLogWasReset, read in
-// textversions/fill.go checkHoldAndLog, :671-689 at W 6cece6d2 and :675-693 at B 222d669e and H):
+// textversions/fill.go checkHoldAndLog, :671-689 at W 6cece6d2 and :724-742 at B ccd91893 and H):
 // it empties its tables and writes its cursor row again at no event, with a new token (empty,
-// :694-703 at W and :698-707 at B and H), and forgets the server's horizon (:246 at W, :247 at B
+// :694-703 at W and :747-756 at B and H), and forgets the server's horizon (:246 at W, :259 at B
 // and H), whose next observation a second or more after its last write writes event_horizon again
-// (its persist step and persistHorizonSQL, events/horizon.go:839 and :183-188 at W, :877 and :193-198
+// (its persist step and persistHorizonSQL, events/horizon.go:839 and :183-188 at W, :988 and :335-340
 // at B and H); until then the row's safe_at is no created_at of the log. Each of those writes lands in
 // whichever window is open when the fill next wakes. The reading is empty once the fill's cursor
 // stands at the newest event with the created_at the log holds there, and event_horizon's safe_at is

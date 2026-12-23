@@ -5324,7 +5324,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 // document credits, here its creator alone, as a routed session (outbox/recipients.go:45-55 and
 // :100-112, outbox/write_recipients.go:100-103 at B); and its one mention, which the comment's write
 // opens as attempt 1, pending (api/comment_create.go:1159-1161), and whose send waits behind the
-// case's staged event, is that session's attempt (api/write_recipients.go:342-357). The fixture
+// case's staged event, is that session's attempt (api/write_recipients.go:350-365). The fixture
 // sessions follow no topic, so nobody is subscribed, and nobody else wrote in the comment's thread,
 // so no Inbox is named.
 func r4OutputsHeldRecipients(creator, mentioned, delivery, comment string, event int64) expectedWriteRecipients {
@@ -5682,7 +5682,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 // r4OutputsAskOpenedPrediction is the write_recipients B names for a person's ask, naming nobody
 // to ask, on an issue r4NativeCreateIssue made: its ask.opened event, and the Inbox of the person
 // B asks it of, the seed project's default assignee, the fixture person (askedOfPersonExpression,
-// api/ask_rows.go:101 at B).
+// api/ask_rows.go:102 at B).
 func r4OutputsAskOpenedPrediction() identifierWToBPrediction {
 	return wtobPredictEvents(wtobPredictedEventOf("ask.opened")).Person(idRefPersonEmail)
 }
@@ -6739,7 +6739,7 @@ func r4AwaitTextTreeFill(t *testing.T, s *identifierRoleStack) (release func()) 
 }
 
 // r4CommentListWarmSource is the comment-list warm-up a starting Dispatch process runs
-// (warmCommentLists, started at startup_late_background.go:80), in a build that has one: B 222d669e
+// (warmCommentLists, started at startup_late_background.go:80), in a build that has one: B ccd91893
 // and H hold it, W 6cece6d2 does not.
 const r4CommentListWarmSource = "packages/envoy/internal/dispatch/api/comment_list_warm.go"
 

@@ -151,10 +151,10 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		},
 	},
 	loneCRClaimReleaseCase(1, "issue_claim.go:831", "r01-delete-api-v1-issues-key-claim-actor-id", false),
-	loneCRClaimReleaseCase(2, "v2_issues.go:918", "r01-delete-api-v2-issues-key-claim-actor-id", true),
+	loneCRClaimReleaseCase(2, "v2_issues.go:946", "r01-delete-api-v2-issues-key-claim-actor-id", true),
 	{
 		name: "POST /api/v1/issues/{key}/messages actor.id", entryID: "r01-post-api-v1-issues-key-messages-actor-id",
-		row12:      loneCRTriples("1", "default", "messages.go:99", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "default", "messages.go:104", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", keyed: true, ordinaryStatus: http.StatusCreated,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-WRITER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -410,9 +410,9 @@ func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneC
 // The delivery retries run on a server whose listener holds session s1 live.
 var loneCRRow1DeliveryCases = []loneCRFieldCase{
 	loneCRMessageRetryCase(1, "message_delivery.go:51", "r01-post-api-v1-messages-id-deliveries-actor-id"),
-	loneCRMessageRetryCase(2, "v2_threads.go:808", "r01-post-api-v2-messages-id-deliveries-actor-id"),
+	loneCRMessageRetryCase(2, "v2_threads.go:823", "r01-post-api-v2-messages-id-deliveries-actor-id"),
 	loneCRCommentRetryCase(1, "comment_delivery.go:1711", "r01-post-api-v1-comments-id-deliveries-actor-id"),
-	loneCRCommentRetryCase(2, "v2_threads.go:500", "r01-post-api-v2-comments-id-deliveries-actor-id"),
+	loneCRCommentRetryCase(2, "v2_threads.go:514", "r01-post-api-v2-comments-id-deliveries-actor-id"),
 }
 
 func loneCRMessageRetryCase(version int, symbol, entry string) loneCRFieldCase {
@@ -470,7 +470,7 @@ func loneCRCommentRetryCase(version int, symbol, entry string) loneCRFieldCase {
 var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	{
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} actor.id own-session", entryID: "r01-delete-api-v1-issues-key-subscribers-session-id-actor-id-own-session",
-		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:413", "bearerSessionActor"),
+		row12:      loneCRTriples("1", "own-session", "subscriptionRemover", "subscribers.go:414", "bearerSessionActor"),
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND", ordinaryStatus: http.StatusNoContent,
 		refuses: loneCRThreeRefused, compat: loneCROnlyCompat("ACTOR_KIND"), base: "SIDEAAA-SUBSCRIBER",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, sent string) loneCRFieldAttempt {
@@ -490,7 +490,7 @@ var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	},
 	{
 		// A personal token naming the path's own session in its body returns on the same-session
-		// branch (sessionOrPersonActor, ask_followers.go:190, from subscribers.go:414) before
+		// branch (sessionOrPersonActor, ask_followers.go:190, from subscribers.go:415) before
 		// actingPerson reads ?session=, so a lone CR there changes nothing.
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} own-session with an unused ?session",
 		base: "SIDEAAA-UNUSED",
@@ -585,10 +585,10 @@ type loneCRActRoute struct {
 	name, branch        string
 	via                 []string
 	viaBody, personOnly bool
-	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
+	// actorFirst: the handler resolves the body actor before the act session (asks.go:522, :557).
 	actorFirst bool
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
-	// (v2_asks.go:934, :985), so the warning build takes any body actor.id there, a broker
+	// (v2_asks.go:957, :1013), so the warning build takes any body actor.id there, a broker
 	// token's interior CR and another session's id included.
 	skipsCompare bool
 	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.

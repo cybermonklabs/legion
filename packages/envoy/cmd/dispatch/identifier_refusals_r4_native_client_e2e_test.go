@@ -679,7 +679,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 // attempt's error; its role windows, d27-rnk-pref's and d27-rnk-bare's, also hold the wait for the
 // attempt to await the role holder and the aged retry's send. A send the stand-in refuses with a
 // failure the product holds retryable (retryableDeliveryFailure,
-// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :379 at B 222d669e, :398 at H) runs the
+// internal/dispatch/api/envoy_resolve.go:279 at W 6cece6d2, :379 at B ccd91893, :398 at H) runs the
 // product's listener take-over retry, whose last try starts at most r4ListenerTakeoverWindow after
 // its first (takeoverRetry.again, :397 at W, :497 at B, :516 at H) and is answered at once: the
 // prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which the listener client takes as
@@ -689,7 +689,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 const (
 	// r4ListenerTakeoverWindow is the product's listenerTakeoverWindow (envoy_resolve.go:246 at W,
 	// :346 at B, :365 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
-	// (cmd/dispatch/boot_config_testing.go:28 at the three), and this case's stack leaves it unset.
+	// (cmd/dispatch/boot_config_testing.go:29 at the three), and this case's stack leaves it unset.
 	r4ListenerTakeoverWindow   = 12 * time.Second
 	r4ListenerReasonHolderWait = 10 * time.Second
 	r4ListenerReasonErrorWait  = 25 * time.Second
@@ -1319,7 +1319,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
 		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
-		// boot_config_testing.go:34 at W 6cece6d2, :37 at B 222d669e and H, set by
+		// boot_config_testing.go:34 at W 6cece6d2, :38 at B ccd91893 and H, set by
 		// startup_delivery.go:45-46 at all three into RunJittered, whose ticks run leasedPass,
 		// reconcile.go:166 and :177-178 at W, :168 and :179-180 at B and H), is skipped until the
 		// prclose window gives the lease back for exactly one pass of the product's own loop
@@ -1946,7 +1946,7 @@ func r4NativeOutageWToB(cfg r4ComparisonConfig, plans map[string][]identifierWTo
 // (outbox/recipients.go:45-55, outbox/write_recipients.go:100-103 at B), then the role the comment
 // mentions, held by the session the case seeded as its holder, whose attempt 1 the comment's write
 // opens pending in the comment's own mode (api/comment_create.go:1159-1161,
-// api/write_recipients.go:234-405 at B). B's rows at the end of the window hold the attempt as its
+// api/write_recipients.go:236-413 at B). B's rows at the end of the window hold the attempt as its
 // send left it, queued, and the send's comment.delivery event, which the write's answer predates.
 // comment and event are the side's own comment id and comment.created event id.
 func r4NativeHandoverRecipients(creator, role, holder, delivery, comment string, event int64) expectedWriteRecipients {

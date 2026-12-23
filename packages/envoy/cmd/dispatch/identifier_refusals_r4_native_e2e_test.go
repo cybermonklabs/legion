@@ -162,8 +162,8 @@ func r4NativeMessageWritePrediction(messageID string, created bool, target, sess
 // r4NativeCommentWritePrediction is the write_recipients B's answer to a person's comment commentID
 // names: its comment.created event; the sessions its event's routes reach (routed), first; then
 // the planned attempts of its one mention, to target for session (r4NativeAttemptedItem). The
-// answer names the request's own events alone (nameWriteRecipients, api/write_recipients.go:108-121
-// at B 222d669e and H): a receipt the mention sender appends, detached from the request, is not one.
+// answer names the request's own events alone (nameWriteRecipients, api/write_recipients.go:110-123
+// at B ccd91893 and H): a receipt the mention sender appends, detached from the request, is not one.
 func r4NativeCommentWritePrediction(commentID string, routed []string, target, session string, plans ...identifierWToBPlannedAttempt) identifierWToBPrediction {
 	attempts := make([]expectedRecipientAttempt, len(plans))
 	for i, plan := range plans {
@@ -2013,7 +2013,7 @@ func init() {
 
 // r4NativeInterestsHoldBound is how long a case holds a write answer's interests read for the
 // mention sender's settle (r4NativeHoldMentionAnswer): inside the window Dispatch gives every
-// listener call (envoy.CallWindow, internal/dispatch/envoy/client.go:380 at B 222d669e, :382 at H),
+// listener call (envoy.CallWindow, internal/dispatch/envoy/client.go:380 at B ccd91893, :382 at H),
 // past which Dispatch's read ends with ErrCallWindow and the answer goes on to read the attempt
 // row in no fixed order. No identifier stack sets DISPATCH_TEST_ENVOY_CALL_DEADLINE, the only
 // other end of that window (boot_config_testing.go:83).
@@ -2029,14 +2029,14 @@ const r4NativeMentionReceiptSQL = `SELECT payload->>'comment_id' FROM events
 // that makes s's answer name the mention's attempt as the mention sender settled it, and returns
 // the check to run once the answer named the comment. B and H name a write's recipients from the
 // attempt row as it stands when the answer is written (addRecordedWriteRecipients,
-// api/write_recipients.go:342-353 at B 222d669e and H), while the mention sender settles that
+// api/write_recipients.go:350-361 at B ccd91893 and H), while the mention sender settles that
 // attempt detached from the request: an attempt 1 whose resolution left a resolve error is
 // decided, sent once, fails with that error and is settled failed under its comment.delivery
 // receipt (deliverResolvedCommentMention, api/comment_delivery.go:1161-1162 and :1241-1244;
 // sendResolvedDelivery :259-260; completeCommentDelivery :824-851), with no listener call. The
 // answer reads the interests of its event's owner subjects, the issue's legacy subject first,
 // after the write committed and before it reads that row (writeRecipients,
-// api/write_recipients.go:263-291; OwnerSubjects, outbox/publisher.go:1346-1351 and :1941-1946 at B). Holding
+// api/write_recipients.go:265-293; OwnerSubjects, outbox/publisher.go:1346-1351 and :1941-1946 at B). Holding
 // that read until the receipt is stored makes every answer read the settled row. W names no
 // recipients, so nothing is held on it. The check fails the case by name where no interests read
 // came, where its wait ended without the receipt, or where the receipt is another comment's.
@@ -3536,7 +3536,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		start := time.Now().UTC()
 		keepFalse := false
 		// Record the empirical native-capture finding: source:"dispatch" with keep:false
-		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1798 at B, :1799 at H.
+		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1894 at B, :1895 at H.
 		var dispObs, envObs identifierObservedAnswer
 		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
@@ -3595,7 +3595,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	hDisp, hEnvoy, hObs, hLogs := probe(head)
 	r4NativeLogCompare(t, raw, "r4/native/slot-d/publish/"+form.name, wLogs, bLogs, hLogs, nil)
 	if hDisp.status != http.StatusBadRequest {
-		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1799), got %d", hDisp.status)
+		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1895), got %d", hDisp.status)
 	}
 	if hEnvoy.status != http.StatusNotFound {
 		t.Fatalf("H slot-d/publish source:envoy status=%d, want 404", hEnvoy.status)
@@ -4372,12 +4372,12 @@ const (
 
 // r4NativeMovedRoleOffPathReads are the reads a listener makes beside a moved-role send, off the
 // send's path, which a cut may find answered or in flight without moving where it falls. The send's
-// own reads, at W 6cece6d2 and B 222d669e alike, are the role's claim from the role bucket stream's
+// own reads, at W 6cece6d2 and B ccd91893 alike, are the role's claim from the role bucket stream's
 // leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
-// role_keep.go:1503-1506 at W, api.go:1160 and role_keep.go:1947-1950 at B), the same claim again by
+// role_keep.go:1503-1506 at W, api.go:1233 and role_keep.go:1980-1983 at B), the same claim again by
 // the resolution from the leaders (send_role.go:67 at W and :68 at B, role_holder.go:126-127 and
 // internal/roles/roles.go:266 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
-// :1968-1969 at B; internal/store/roles.go:1198-1200 at W and :1231-1233 at B), and then the
+// :2001-2002 at B; internal/store/roles.go:1198-1200 at W and :1231-1233 at B), and then the
 // holder's session record from the session bucket stream's leader, the target read
 // (internal/roles/roles.go:274 at both; role_holder.go:110-111 and :271-274 at W, :110-111 and
 // :281-284 at B; internal/session/registry.go:1512-1514 at W and :1887-1889 at B). Nothing the
@@ -4450,7 +4450,7 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 
 // r4NativeMovedRoleBackgroundStreamInfos are the reads of a stream's state a listener sends on its
 // own timers beside a moved-role send, each by its whole subject, with the worker that sends it at
-// W 6cece6d2 and B 222d669e; none sends a body. Each KV watcher reads its bucket's stream every 2 s
+// W 6cece6d2 and B ccd91893; none sends a body. Each KV watcher reads its bucket's stream every 2 s
 // (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:20, :206-212 and :221-235
 // at B, :18, :202-208 and :217-231 at W; confirmStream, :119-132 at B, :115-128 at W; armed at
 // each watch's install, kvwatch.go:627 at W and :666 at B) through bus.KeyValue.ReadStreamState
@@ -4464,8 +4464,8 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 // :254 at W, :19, :156 and :372 at B), which a listener that is no edge runs, since it owns the
 // stream (cmd/listener/edge_nats.go:62 at W, :72 at B), and by the read of its subjects every 60 s
 // (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and
-// :1518-1522 at W, :1535, :1769 and :1701-1705 at B; readStreamSubjects, stream.go:819-820 at W,
-// :902-903 at B), both through a legacy StreamInfo with no request options, which sends none
+// :1518-1522 at W, :1536, :1770 and :1702-1706 at B; readStreamSubjects, stream.go:819-820 at W,
+// :947-948 at B), both through a legacy StreamInfo with no request options, which sends none
 // (jsm.go:987-1006 of W's nats.go, :988-1007 of B's).
 var r4NativeMovedRoleBackgroundStreamInfos = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_roles",
@@ -4496,9 +4496,9 @@ func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen, durable string) bool
 
 // r4NativeRetentionDurableRead is the subject of the read of the notification stream's retention
 // durable that B's and H's listener sends with no body. Its start holds the stream's retention
-// (client.HoldRetention, cmd/listener/main.go:2431-2435 at 222d669e), so each keeper pass every
+// (client.HoldRetention, cmd/listener/main.go:2442-2446 at ccd91893), so each keeper pass every
 // 30 s (internal/bus/keeper.go:149-154) and each start's or reconnect's ensure (:168-174,
-// internal/bus/nats.go:1649-1651) first ensures the durable (createRetentionDurableFirst,
+// internal/bus/nats.go:1650-1652) first ensures the durable (createRetentionDurableFirst,
 // internal/bus/retention_durable.go:260-276), which reads it.
 func r4NativeRetentionDurableRead(durable string) string {
 	return "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS." + durable
@@ -4507,7 +4507,7 @@ func r4NativeRetentionDurableRead(durable string) string {
 // r4NativeRetentionDurable is the notification stream's retention durable as s's own NATS holds it,
 // by its name there, and "" where it holds none, as a stack whose listener makes no retention steps
 // does. B's and H's listener names it keep-to-max-age-g and the stream's generation
-// (retentionDurableName, internal/bus/retention_durable.go:22-29 at 222d669e); NATS holding more
+// (retentionDurableName, internal/bus/retention_durable.go:22-29 at ccd91893); NATS holding more
 // than one names none the case can give the listener, and fails the case.
 func r4NativeRetentionDurable(t *testing.T, s *identifierRoleStack) string {
 	t.Helper()
@@ -4557,13 +4557,13 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 
 // r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
 // the send (its status and its body's error) for role, whose holder holder the listener's build
-// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B 222d669e and
+// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B ccd91893 and
 // H, but for the holder's shown form.
 //
 //   - r4NativeMissHolderLapsed, a 404: the target read answered before the listener's client read
 //     its connection as down, and the resolution found no live holder, so the send's refusal of a
 //     role with no live holder (roleHolderRefusal, cmd/listener/role_holder.go:151-162 at W and B,
-//     :152-163 at H) with noSourceSessionSendNotKept (confirmed.go:369-371).
+//     :152-163 at H) with noSourceSessionSendNotKept (confirmed.go:376-378).
 //   - r4NativeMissClaimReadLost: the listener read the role's claim again after the cut, and the
 //     drop took that read: a claim read's "read role %s's claim: %w" (internal/store/roles.go:1139,
 //     :1161 and :1203 at W, :1155, :1177, :1194 and :1236 at B and H) of the lost request, or, on
@@ -4586,7 +4586,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //     r4NativeTargetRefusedBadKey, a path the case does not expect, and names no miss.
 //
 // The last four are 503s of writeBusUnavailable, the bus-unanswered prefix
-// (contracts.BusUnansweredPrefix, generated.go:903 at W, :1002 at B and H) and the error
+// (contracts.BusUnansweredPrefix, generated.go:903 at W, :1010 at B and H) and the error
 // (cmd/listener/api.go:413 at W, :425 at B, :426 at H). The lost request is a JetStream call's
 // (internal/bus/kv.go:759 at W, :1132 at B and H) ErrRequestLostWithConnection (request_lost.go:36
 // at W, :69 at B and H). Any other answer names no miss.
@@ -4637,7 +4637,7 @@ func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool
 }
 
 // r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1283 at B
-// 222d669e and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
+// ccd91893 and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
 // a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
 // ".", letters and digits.
 func r4NativeNATSKeyValid(key string) bool {
@@ -5650,7 +5650,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		if code != "ENVOY_UNAVAILABLE" {
 			t.Errorf("H %s: code=%q, want ENVOY_UNAVAILABLE", name, code)
 		}
-		// Non-leader readInterest formats "read <id>'s interest record:" without "from the stream's leader" (internal/store/interest_reads.go:224 at B, :225 at H).
+		// Non-leader readInterest formats "read <id>'s interest record:" without "from the stream's leader" (internal/store/interest_reads.go:230 at B, :231 at H).
 		if strings.Contains(hErr, "from the stream's leader") {
 			t.Errorf("H %s: error came from leader read, not non-leader readInterest", name)
 		}

@@ -1110,7 +1110,7 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 // identifierBackfillPrints reports whether walkWindowed, reading a backfill window as [since,
 // until - 1s], asks for f's printed bounds: the window whole or, where halved is true, a window it
 // halves down to once the window's total passes githubResultCap (delivery/windowed.go
-// walkWindowed, :71 and :75 at W 6cece6d2, :81 and :85 at B 222d669e and H): mid = lo +
+// walkWindowed, :71 and :75 at W 6cece6d2, :81 and :85 at B ccd91893 and H): mid = lo +
 // (hi - lo) / 2 in Go's integer duration arithmetic, the first half [lo, mid] and the second
 // [mid + 1s, hi], and a window under two seconds wide halved no further.
 func identifierBackfillPrints(window identifierSampleInterval, f identifierWindowFragment, halved bool) bool {
@@ -1354,7 +1354,7 @@ func identifierFragmentPaths(path string, value any, found map[string]bool) {
 }
 
 // identifierHeldLimitPattern is the text of a request the client held behind a rate limit
-// (githubapp/deliveries.go:186): the limit's scope and its github_rate_limits.updated_at as the
+// (githubapp/deliveries.go:185): the limit's scope and its github_rate_limits.updated_at as the
 // client read it (ratelimit.Store.Wait), formatted RFC3339Nano in UTC.
 var identifierHeldLimitPattern = regexp.MustCompile(`GitHub rate limit on (\S+) recorded at (\S+) is in force; the request was not sent`)
 
