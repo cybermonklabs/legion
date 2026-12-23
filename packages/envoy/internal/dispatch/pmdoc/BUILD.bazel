@@ -23,6 +23,7 @@ CACHE_HEAP = [
 COUNTED = [
     "TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments",
     "TestBareURLShapesParseAndRenderLinearly",
+    "TestCountedOverlayWindows",
     "TestDisplayBodyIsLinearInItsComments",
     "TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter",
     "TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength",
@@ -398,9 +399,9 @@ go_test_part(
     shared = True,
 )
 
-# The counted rows read one coverage binary and its package-to-module map from runfiles. The first
-# row to take the binary refuses one that does not count the bytes the standard library's searches
-# read or the statements of strings, bytes and unicode/utf8 (counted_std_test.go's countedStdLive).
+# Runtime and builtin counters must see no work from other goroutines; standard-library statement
+# counters measure the whole process's operation window. The first row validates both readers and
+# the exact countedStdPackages selection (countedStdLive).
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
@@ -423,9 +424,9 @@ go_test_part(
 
 # Build the counted binary from exactly the Go sources and workspace files it reads. It also counts
 # the statements of std_coverpkg, counted_std_test.go's countedStdPackages, which countedStdLive
-# holds this list to. genbytealg/cmd writes the overlay that compiles the SDK's internal/bytealg
-# from the Go form of each search, which counts the bytes it reads, and adds genbytealg.Reader to
-# this package's tests, which reads that count.
+# holds this list to. genbytealg/cmd writes the SDK overlay for per-goroutine runtime and builtin
+# counts and the uninstrumented process-wide standard-library statement window. The overlay also
+# adds the reader and the package lists from go list to this package's tests.
 # keep
 go_coverage_test_binary(
     name = "pmdoc_counted_binary",
@@ -440,7 +441,38 @@ go_coverage_test_binary(
     overlay_tool = "//packages/envoy/internal/dispatch/pmdoc/genbytealg/cmd",
     std_coverpkg = [
         "bytes",
+        "encoding/base32",
+        "encoding/base64",
+        "encoding/binary",
+        "encoding/hex",
+        "encoding/json",
+        "encoding/json/internal/jsonwire",
+        "encoding/json/jsontext",
+        "encoding/json/v2",
+        "errors",
+        "fmt",
+        "hash/maphash",
+        "html",
+        "internal/fmtsort",
+        "internal/strconv",
+        "internal/stringslite",
+        "internal/sync",
+        "io",
+        "log/slog",
+        "maps",
+        "math/rand/v2",
+        "net/netip",
+        "net/url",
+        "reflect",
+        "regexp",
+        "regexp/syntax",
+        "slices",
+        "sort",
+        "strconv",
         "strings",
+        "sync",
+        "time",
+        "unicode/utf16",
         "unicode/utf8",
     ],
 )

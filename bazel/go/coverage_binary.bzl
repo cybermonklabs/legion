@@ -31,11 +31,9 @@ standard-library packages to the -coverpkg that modules derives; the modules fil
 only non-standard packages. overlay_tool names a tool, built for the platform that runs the
 action, which the action runs in the package's directory of its tree before go test -c, as
 `<tool> <GOROOT> <file>`, with the SDK's directory as GOROOT: it writes at <file> the JSON that go
-test -c then reads by -overlay, and beside it the files that JSON names. A file of the tree that
-the JSON names is among the srcs. The SDK's directory is outside the action's GOMODCACHE, beneath
-which go refuses to overlay a file. pmdoc's counted binary sets both: its tool
-(pmdoc/genbytealg/cmd) replaces the SDK's internal/bytealg with a form that counts the bytes its
-searches read, and adds to the package's tests the file that reads that count.
+test -c then reads by -overlay, and beside it a private SDK at goroot/. The action sets GOROOT
+to that SDK so the cover subprocess, which opens source paths without applying -overlay, sees
+real replacement and added files. A repository file the JSON names is among the srcs.
 
 A target that sets neither runs _BUILD with no argument for either: their shell and their
 arguments are _BUILD_EXTENDED's alone. A change to them thus leaves the key of that target's
@@ -80,6 +78,8 @@ if [ -n "$tool" ]; then
   overlay=$tmp/overlay/overlay.json
   mkdir "$tmp/overlay"
   "$tool" "$goroot" "$overlay"
+  goroot=$tmp/overlay/goroot
+  export GOROOT="$goroot"
 fi
 """ + _TEST + ' ${overlay:+"-overlay=$overlay"} .\n'
 
@@ -163,7 +163,7 @@ go_coverage_test_binary = rule(
         "covermode": attr.string(default = "atomic", values = ["atomic", "count"], doc = "The Go coverage counter mode."),
         "coverpkg": attr.string_list(doc = "The packages whose statements the binary counts, go test's -coverpkg."),
         "modules": attr.output(doc = "Instead of coverpkg, count every non-standard dependency and write the package to module mapping to this file."),
-        "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs in the package's directory before go test -c, as `<tool> <GOROOT> <file>`: it writes at <file> the JSON of go's -overlay, and beside it the files that JSON names."),
+        "overlay_tool": attr.label(executable = True, cfg = "exec", doc = "A tool the action runs as `<tool> <GOROOT> <file>` before go test -c: it writes go's overlay JSON at <file> and a private SDK at <directory of file>/goroot, which the action selects as GOROOT."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl), //:go_work and each file overlay_tool's overlay adds."),
         "std_coverpkg": attr.string_list(doc = "Standard-library packages the binary also counts, added to the -coverpkg that modules derives."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),

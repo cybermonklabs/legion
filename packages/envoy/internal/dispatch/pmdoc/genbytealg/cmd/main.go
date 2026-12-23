@@ -4,11 +4,12 @@
 //
 //	genbytealg GOROOT OVERLAY
 //
-// It writes OVERLAY, the JSON go test -c then reads by -overlay, and beside it the files that JSON
-// names (genbytealg.Write).
+// It writes OVERLAY for the added package tests and prepares a private SDK at
+// <directory of OVERLAY>/goroot, which the build selects through GOROOT.
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -22,7 +23,7 @@ func main() {
 	}
 	pmdoc, err := os.Getwd()
 	if err == nil {
-		err = genbytealg.Write(os.Args[1], os.Args[1], pmdoc, os.Args[2])
+		err = genbytealg.Write(context.Background(), os.Args[1], pmdoc, os.Args[2])
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "genbytealg:", err)

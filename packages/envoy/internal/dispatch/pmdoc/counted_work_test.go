@@ -139,23 +139,29 @@ var countedRows = map[string]func() []countedShape{
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
 }
 
-// countedStages keeps the five independent readings around the operation, not its preparation.
-// Std, the bytes the standard library's searches read, is counted in the counted build alone.
+// Runtime and builtin stages are goroutine-local; StdStatements is process-wide window growth.
 type countedStages struct {
-	Parse, Render, Update, Scan, Std uint64
+	Parse, Render, Update, Scan, Std, Moved, Compared, Cleared, MapSteps, MapHashed, Spawned uint64
+	StdStatements                                                                            uint64
 }
 
-// readCountedStages reads the process counters in the isolated child.
 func readCountedStages() countedStages {
-	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork(), Std: countedStdSearched()}
+	work := countedBuiltinRead()
+	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork(),
+		Std: work[0], Moved: work[1], Compared: work[2], Cleared: work[3], MapSteps: work[4], MapHashed: work[5], Spawned: work[6]}
 }
 
-// countedMeasurement is what one child's operation reports apart from the coverage snapshots.
+// countedMeasurement is what one child's operation reports apart from the coverage snapshots. The
+// child of stdCheckMode also reports the standard-library packages the counted build lists.
 type countedMeasurement struct {
 	Size, Units, Characters int
 	Bytes                   uint64
 	Stages                  countedStages
 	Outcome                 string
+	StdImported             []string              `json:",omitempty"`
+	StdImports              map[string][]string   `json:",omitempty"`
+	Checks                  map[string][7]uint64  `json:",omitempty"`
+	Buffers                 []countedBufferResult `json:",omitempty"`
 }
 
 // countedBuild keeps the covered binary and the startup baseline for the life of this test binary.
@@ -226,9 +232,10 @@ func countedCommand(t *testing.T, what string, env []string, binary string, args
 
 // buildCounted takes the binary and module map Bazel built (pmdoc_counted_binary), or, under go
 // test outside Bazel, builds the same binary itself: count mode over every non-standard dependency
-// and countedStdPackages, with internal/bytealg from genbytealg's overlay (countedStdToolchain).
-// Either way it refuses a binary whose standard-library counts are dead (countedStdLive). The
-// command-line -race=false overrides GOFLAGS, including when cgo is disabled.
+// and countedStdPackages, with internal/bytealg, the runtime, its map and SHA-256's block from
+// genbytealg's overlay (countedStdToolchain). Either way it refuses a binary whose standard-library
+// or builtin counts are dead or credit another goroutine's work (countedStdLive). The command-line
+// -race=false overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
 	if os.Getenv("TEST_SRCDIR") != "" {
@@ -497,7 +504,9 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 		units: measured.Units, characters: measured.Characters, operation: operation, withPreparation: withPreparation,
 		operationByModule: op.byModule, countedBytes: measured.Bytes, invokingBytes: plain.Bytes,
 		searchedBytes: measured.Stages.Parse + measured.Stages.Render, scanBytes: measured.Stages.Scan, stdBytes: measured.Stages.Std,
-		stdStatements: op.std, updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
+		stdStatements: measured.Stages.StdStatements, updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
+		moved: measured.Stages.Moved, compared: measured.Stages.Compared, cleared: measured.Stages.Cleared,
+		mapSteps: measured.Stages.MapSteps, mapHashed: measured.Stages.MapHashed, spawned: measured.Stages.Spawned,
 	}
 }
 
@@ -579,6 +588,9 @@ const countedWindowMemoryLimit = 256 << 20
 // The operation asks for none of these bytes. A timer it starts is still counted; only the
 // heap's growth is left out.
 func measureCountedOperation(t *testing.T, measured countedMeasurement, run func() countedResult) countedMeasurement {
+	if err := countedStatementsPrepare(countedStdPackages); err != nil {
+		t.Fatalf("prepare standard-library statement window: %v", err)
+	}
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
 	defer func(rate int) { runtime.MemProfileRate = rate }(runtime.MemProfileRate)
 	runtime.MemProfileRate = 1
@@ -589,9 +601,13 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
+	countedBuiltinStart()
 	start := readCountedStages()
+	stdStart := countedStatementsRead()
 	result := callCountedOperation(run)
+	stdEnd := countedStatementsRead()
 	end := readCountedStages()
+	countedBuiltinStop()
 	runtime.ReadMemStats(&after)
 	// The memory profile shows an allocation once a collection has completed after it.
 	runtime.GC()
@@ -603,7 +619,10 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	}
 	measured.Bytes = allocated - bookkeeping
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
-		Update: end.Update - start.Update, Scan: end.Scan - start.Scan, Std: end.Std - start.Std}
+		Update: end.Update - start.Update, Scan: end.Scan - start.Scan, Std: end.Std - start.Std,
+		Moved: end.Moved - start.Moved, Compared: end.Compared - start.Compared, Cleared: end.Cleared - start.Cleared,
+		MapSteps: end.MapSteps - start.MapSteps, MapHashed: end.MapHashed - start.MapHashed, Spawned: end.Spawned - start.Spawned}
+	measured.Stages.StdStatements = countedStatementGrowth(t, stdStart, stdEnd)
 	measured.Outcome = result.outcome(t)
 	return measured
 }
@@ -664,26 +683,26 @@ func printCountedMeasurement(t *testing.T, result countedMeasurement) {
 	fmt.Printf("%s%s\n", countedMark, encoded)
 }
 
-// countedProfile keeps the weighted statement total of pmdoc and its modules, that of
-// countedStdPackages apart, and the blocks in the producer's order.
+// Exit profiles retain every raw block for package validation and the counter-wrap guard.
+// Only non-standard statements use cross-child subtraction.
 type countedProfile struct {
-	total, std uint64
-	blocks     []countedProfileBlock
+	total  uint64
+	blocks []countedProfileBlock
 }
 
 type countedProfileBlock struct {
-	position, module  string
-	statements, count uint64
-	std               bool
+	position, pkg, module string
+	statements, count     uint64
+	std                   bool
 }
 
-// countedProfileDifference keeps the work after subtracting preparation, in all and by module, and
-// the statements of countedStdPackages apart. It also keeps the block whose operation count is
-// nearest to wrapping.
+// countedProfileDifference keeps non-standard work after subtracting preparation, in all and by
+// module. Its busiest raw block includes both children's standard-library and preparation work:
+// the wrap guard must see counters before any subtraction.
 type countedProfileDifference struct {
-	total, std, busiest uint64
-	byModule            map[string]uint64
-	busiestBlock        string
+	total, busiest uint64
+	byModule       map[string]uint64
+	busiestBlock   string
 }
 
 // countedWorkBetween compares profiles from the same binary. The testing package emits every
@@ -692,23 +711,20 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 	if len(prepared.blocks) != len(whole.blocks) {
 		return countedProfileDifference{}, fmt.Errorf("the prepare-only and whole profiles have %d and %d blocks", len(prepared.blocks), len(whole.blocks))
 	}
-	if whole.std < prepared.std {
-		return countedProfileDifference{}, fmt.Errorf("the whole profile counts %d statements of %s, fewer than the prepare-only profile's %d",
-			whole.std, strings.Join(countedStdPackages, ", "), prepared.std)
-	}
-	op := countedProfileDifference{std: whole.std - prepared.std, byModule: make(map[string]uint64)}
+	op := countedProfileDifference{byModule: make(map[string]uint64)}
 	for i, after := range whole.blocks {
 		before := prepared.blocks[i]
 		if before.position != after.position || before.statements != after.statements {
 			return countedProfileDifference{}, fmt.Errorf("the prepare-only profile has %s (%d statements), but the whole profile has %s (%d statements) at block %d",
 				before.position, before.statements, after.position, after.statements, i+1)
 		}
-		if after.std {
-			// Each child's work after the operation, the report of its measurement among it, runs
-			// these packages too, and need not run the same blocks in both: only their totals compare.
-			if after.count > before.count && after.count-before.count > op.busiest {
-				op.busiest, op.busiestBlock = after.count-before.count, after.position
+		for _, count := range [2]uint64{before.count, after.count} {
+			if count > op.busiest {
+				op.busiest, op.busiestBlock = count, after.position
 			}
+		}
+		if after.std {
+			// Process-wide standard-library growth comes from the whole child's operation window.
 			continue
 		}
 		if after.count < before.count {
@@ -719,9 +735,6 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 		work := after.statements * count
 		op.total += work
 		op.byModule[after.module] += work
-		if count > op.busiest {
-			op.busiest, op.busiestBlock = count, after.position
-		}
 	}
 	return op, nil
 }
@@ -729,9 +742,8 @@ func countedWorkBetween(prepared, whole countedProfile) (countedProfileDifferenc
 // countedPosition matches the start and end positions after a file name in a coverage profile.
 var countedPosition = regexp.MustCompile(`^[0-9]+\.[0-9]+,[0-9]+\.[0-9]+$`)
 
-// parseCountedProfile reads a count-mode coverage profile and sums statements times executions,
-// those of countedStdPackages apart. It refuses unknown packages and counts outside the
-// nonnegative signed 64-bit range.
+// Standard-library blocks retain raw counts for validation and wrap checks, not exit totals.
+// Unknown packages and counts outside the nonnegative signed 64-bit range are refused.
 func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile, error) {
 	lines := bufio.NewScanner(r)
 	if !lines.Scan() && lines.Err() != nil {
@@ -773,16 +785,14 @@ func parseCountedProfile(r io.Reader, modules map[string]string) (countedProfile
 		if err != nil {
 			return countedProfile{}, err
 		}
-		sum := &result.total
-		if std {
-			sum = &result.std
+		if !std {
+			hi, work := bits.Mul64(statements, count)
+			if hi != 0 || work > math.MaxUint64-result.total {
+				return countedProfile{}, fmt.Errorf("profile line %q: statement total overflows uint64", line)
+			}
+			result.total += work
 		}
-		hi, work := bits.Mul64(statements, count)
-		if hi != 0 || work > math.MaxUint64-*sum {
-			return countedProfile{}, fmt.Errorf("profile line %q: statement total overflows uint64", line)
-		}
-		*sum += work
-		result.blocks = append(result.blocks, countedProfileBlock{position: block, module: module, statements: statements, count: count, std: std})
+		result.blocks = append(result.blocks, countedProfileBlock{position: block, pkg: pkg, module: module, statements: statements, count: count, std: std})
 	}
 	if err := lines.Err(); err != nil {
 		return countedProfile{}, err

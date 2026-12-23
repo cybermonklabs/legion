@@ -1,12 +1,29 @@
 package pmdoc
 
-import _ "unsafe" // for go:linkname
+import _ "unsafe"
 
-// stdSearchedBytes is internal/bytealg.SearchedBytes, which only genbytealg's overlay declares, so
-// only the counted build compiles this file, which that overlay adds to pmdoc's tests
-// (genbytealg.Write).
+//go:linkname stdCountedStart runtime.pmdocCountedStart
+func stdCountedStart()
+
+// The counts come back by value: a pointer through these function variables would move the
+// caller's array to the heap inside the measured window, which the bytes allocated would count.
 //
-//go:linkname stdSearchedBytes internal/bytealg.SearchedBytes
-func stdSearchedBytes() uint64
+//go:linkname stdCountedRead runtime.pmdocCountedRead
+func stdCountedRead() [7]uint64
 
-func init() { countedStdSearched = stdSearchedBytes }
+//go:linkname stdCountedStop runtime.pmdocCountedStop
+func stdCountedStop() [7]uint64
+
+//go:linkname stdStatementsPrepare internal/coverage/cfile.pmdocPrepareStatements
+func stdStatementsPrepare(selected []string) error
+
+//go:linkname stdStatementsRead internal/coverage/cfile.pmdocReadStatements
+func stdStatementsRead() [2]uint64
+
+func init() {
+	countedBuiltinStart = stdCountedStart
+	countedBuiltinRead = stdCountedRead
+	countedBuiltinStop = stdCountedStop
+	countedStatementsPrepare = stdStatementsPrepare
+	countedStatementsRead = stdStatementsRead
+}

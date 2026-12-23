@@ -1,8 +1,28 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "genbytealg",
-    srcs = ["genbytealg.go"],
+    srcs = [
+        "bytes.go",
+        "coverage.go",
+        "genbytealg.go",
+        "goroot.go",
+        "runtime.go",
+        "sha256.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/genbytealg",
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "genbytealg_test",
+    srcs = [
+        "bytes_test.go",
+        "coverage_test.go",
+        "genbytealg_test.go",
+        "goroot_test.go",
+    ],
+    embed = [":genbytealg"],
+    # The tests read the sources of the GOROOT that the declared go names.
+    tools = ["go"],  # keep
 )
