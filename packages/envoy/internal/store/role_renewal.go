@@ -44,15 +44,36 @@ type RoleRenewal struct {
 	// compare-and-swap, one refused as superseded, and one whose read or write failed, which the
 	// error RenewRoleClaims returns beside it names.
 	Renewed []string
-	// Superseded is the roles of Set the renewal refused as superseded, sorted: the registration
-	// stated a holder epoch for each (RenewRoleClaims' epochs) and its claim carries a later one,
-	// so the renewal wrote nothing for it. A registration that states no epoch refuses none. The
-	// caller logs each refusal at the level of the registration path it chose, as it logs Dropped.
-	Superseded []string
+	// Superseded is each role of Set the renewal refused as superseded, in Set's order, with the
+	// holder epoch of the claim that refused it: the registration stated a holder epoch for the
+	// role (RenewRoleClaims' stated), and the claim read before the write, or from the leader
+	// after a write that lost its compare-and-swap, carries a later one, so the renewal wrote
+	// nothing for it. Under a statement a renewal earlier in the same request judged
+	// (HolderStatement.JudgedBy) it is that renewal's refusals, answered again. A registration
+	// that states no epoch refuses none. The caller logs each refusal at the level of the
+	// registration path it chose, as it logs Dropped.
+	Superseded []SupersededRenewal
 	// Dropped is each renewal of Set a claim landed under between the renewal's read and its
 	// write, which renewRoleClaim drops rather than retries, in Set's order. The caller logs
 	// each event at the level of the registration path it chose.
 	Dropped []DroppedRenewal
+}
+
+// SupersededRoles is the roles of r.Superseded, in its order.
+func (r RoleRenewal) SupersededRoles() []string {
+	var roles []string
+	for _, refused := range r.Superseded {
+		roles = append(roles, refused.Role)
+	}
+	return roles
+}
+
+// SupersededRenewal is one renewal of a role's claim refused as superseded (renewRoleClaim): Role,
+// and HolderEpoch, the epoch of the claim that refused it, later than the one the registration
+// stated.
+type SupersededRenewal struct {
+	Role        string
+	HolderEpoch uint64
 }
 
 // DroppedRenewal is one renewal of a role's claim that a claim landed under between the renewal's
@@ -61,6 +82,18 @@ type DroppedRenewal struct {
 	Role         string
 	ReadRevision uint64
 }
+
+// renewalSuperseded is renewRoleClaim's errRoleEffectSuperseded, carrying holderEpoch, the epoch
+// of the claim that refused the renewal (the record writeRoleClaim stopped at), which
+// RenewRoleClaims answers beside the role.
+type renewalSuperseded struct {
+	holderEpoch uint64
+}
+
+func (renewalSuperseded) Error() string { return errRoleEffectSuperseded.Error() }
+
+// Is reports target as errRoleEffectSuperseded, the refusal it carries the epoch of.
+func (renewalSuperseded) Is(target error) bool { return target == errRoleEffectSuperseded }
 
 // RenewRoleClaims stamps the moment clientInstanceID's process last answered on every claim
 // sessionID holds that names that process (RoleClaim.RenewedAt), which is what makes a claim's
@@ -155,10 +188,13 @@ type DroppedRenewal struct {
 // leader for every decision of its renewal, and is not renewed where its claim carries a later
 // epoch than the stated one, before the write or in the leader's read made once more after a
 // write that lost its compare-and-swap (writeRoleClaim): such a role is answered in
-// RoleRenewal.Superseded, and is neither a failure nor recorded as one. A role it states no
-// epoch for, or maps to 0, and a claim whose holder its holder test does not show, are renewed
-// as the paragraphs above say and are never refused as superseded (HolderStatement.of,
-// renewRoleClaim).
+// RoleRenewal.Superseded with the epoch of that claim, and is neither a failure nor recorded as
+// one. A role it states no epoch for, or maps to 0, and a claim whose holder its holder test does
+// not show, are renewed as the paragraphs above say and are never refused as superseded
+// (HolderStatement.of, renewRoleClaim). A statement a renewal earlier in the same request judged
+// (HolderStatement.JudgedBy) judges nothing again: each role that renewal refused is answered as
+// it refused it, with no read or write of its claim, and every other role is renewed as a role
+// stated with no refusal.
 func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanceID string, record Interest, registeredAt int64, holds func(role string) bool, stated HolderStatement) (RoleRenewal, error) {
 	// A view that cannot be served leaves the record's roles alone and is no failure of the renewal.
 	set, _ := r.weighedRoles(sessionID, record.Topics)
@@ -169,9 +205,14 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 			continue
 		}
 		renewal.Set = append(renewal.Set, role)
+		if epoch, refused := stated.refused[role]; refused {
+			renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: epoch})
+			continue
+		}
 		renewed, dropped, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, stated.of(role))
-		if errors.Is(err, errRoleEffectSuperseded) {
-			renewal.Superseded = append(renewal.Superseded, role)
+		var superseded renewalSuperseded
+		if errors.As(err, &superseded) {
+			renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: superseded.holderEpoch})
 			continue
 		}
 		if err != nil {
@@ -437,9 +478,9 @@ func roleOfTopic(topic string) (string, bool) {
 // reads the claim from the role bucket stream's leader, refuses a claim that carries a later
 // epoch before the write, and after a write that lost its compare-and-swap reads the claim once
 // more from the leader rather than only reporting the lost write (writeRoleClaim): either refusal
-// writes nothing and answers errRoleEffectSuperseded, which is no renewal failure and is not
-// recorded as one. The zero statement states none: its claim is read with a direct get and is
-// never refused as superseded.
+// writes nothing and answers errRoleEffectSuperseded as a renewalSuperseded carrying the epoch of
+// the claim that refused it, which is no renewal failure and is not recorded as one. The zero
+// statement states none: its claim is read with a direct get and is never refused as superseded.
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each
@@ -456,7 +497,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 		r.renewalFailures.record(r.now(), key, err)
 		return false, nil, err
 	}
-	outcome, _, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
+	outcome, standing, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
 		role:     role,
 		attempts: 1,
 		stated:   stated,
@@ -502,7 +543,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 		r.renewalFailures.clear(key)
 		return true, nil, nil
 	case outcome == roleClaimWriteSuperseded:
-		return false, nil, errRoleEffectSuperseded
+		return false, nil, renewalSuperseded{holderEpoch: standing.HolderEpoch()}
 	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
 		return false, &DroppedRenewal{Role: role, ReadRevision: claim.Revision}, nil
 	}

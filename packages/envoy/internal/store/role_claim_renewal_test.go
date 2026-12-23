@@ -561,6 +561,63 @@ func TestARenewalThatLosesItsCompareAndSwapWritesNothingAndIsNotRetried(t *testi
 	}
 }
 
+// A renewal refused as superseded answers, beside its role, the holder epoch of the claim that
+// refused it (SupersededRenewal), which the registration route logs as the refusal's
+// holder_epoch: the claim the renewal read, where that read already carries a later epoch than
+// the one stated, and the claim the leader holds once the renewal's write lost its
+// compare-and-swap to a grant made under it. Neither refusal writes the claim or is a failure.
+func TestARenewalRefusedAsSupersededAnswersTheStandingClaimsEpoch(t *testing.T) {
+	t.Parallel()
+	const (
+		role   = "renewal-superseded"
+		holder = "ses_renewal_superseded"
+		winner = "ses_renewal_superseded_winner"
+	)
+	t.Run("refused before its write", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		granted := storedRoleClaim(t, reg, role)
+		stated := granted.HolderEpoch() - 1
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, nil, NewHolderStatement(HolderEpochs{role: stated}, nil))
+
+		want := []SupersededRenewal{{Role: role, HolderEpoch: granted.HolderEpoch()}}
+		if err != nil || len(renewal.Renewed) != 0 || !slices.Equal(renewal.Superseded, want) {
+			t.Fatalf("the renewal stating epoch %d over the claim at %d renewed %v and refused %+v with %v, want %+v refused and no error",
+				stated, granted.HolderEpoch(), renewal.Renewed, renewal.Superseded, err, want)
+		}
+		if after := storedRoleClaim(t, reg, role); after.Revision != granted.Revision {
+			t.Fatalf("the refused renewal moved the claim from revision %d to %d, want it written by none", granted.Revision, after.Revision)
+		}
+		assertNoRenewalFailure(t, reg, role, holder)
+	})
+	t.Run("refused at the leader's read after its write lost", func(t *testing.T) {
+		t.Parallel()
+		reg, _ := renewableRoleClaim(t, role, holder, roleClaimInstance)
+		granted := storedRoleClaim(t, reg, role)
+		racing := raceFirstMarkWith(reg, func() {
+			winning := RoleClaimRequest{SessionID: winner, MachineID: "example-host", ClientInstanceID: roleClaimSecondInstance, Role: role}
+			if _, _, err := reg.SetRoleWithPrevious(context.Background(), winning); err != nil {
+				t.Errorf("the grant that lands between the renewal's read and its write: %v", err)
+			}
+		})
+
+		renewal, err := reg.RenewRoleClaims(testwait.Context(t), holder, roleClaimInstance, registeredRow(t, reg, holder), 0, nil, NewHolderStatement(HolderEpochs{role: granted.HolderEpoch()}, nil))
+
+		won := storedRoleClaim(t, reg, role)
+		if racing.updates != 1 || won.HolderSessionID != winner || won.HolderEpoch() <= granted.HolderEpoch() {
+			t.Fatalf("UNKNOWN: the renewal made %d conditional updates and the leader holds %+v, not one update lost to %s's grant above epoch %d, so the row tests nothing",
+				racing.updates, won, winner, granted.HolderEpoch())
+		}
+		want := []SupersededRenewal{{Role: role, HolderEpoch: won.HolderEpoch()}}
+		if err != nil || len(renewal.Renewed) != 0 || !slices.Equal(renewal.Superseded, want) {
+			t.Fatalf("the renewal stating epoch %d whose write lost to the claim at %d renewed %v and refused %+v with %v, want %+v refused and no error",
+				granted.HolderEpoch(), won.HolderEpoch(), renewal.Renewed, renewal.Superseded, err, want)
+		}
+		assertNoRenewalFailure(t, reg, role, holder)
+	})
+}
+
 // The hand-back a client built before a release named its process sends: it names the role's
 // own lane topic and states no process, so it frees no claim (RoleReleaseAuthority.frees) and
 // marks the claim handed back instead. The defect this guards is what followed such a release

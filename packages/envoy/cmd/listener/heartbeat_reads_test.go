@@ -156,6 +156,22 @@ func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[s
 	return want
 }
 
+// statedHeartbeatRequests is what one unchanged heartbeat of sessionID sends that states a holder
+// epoch for each role of superseded and renewed (store.HolderStatement): the update of its entry,
+// the two leader reads of its known-session record, a leader read of the claim of each stated role,
+// and a conditional write of the claim of each of renewed, while superseded's, whose renewal was
+// refused, are written by none.
+func statedHeartbeatRequests(sessionID string, superseded, renewed []string) map[string]int {
+	want := unchangedHeartbeatRequests(sessionID, nil, nil)
+	for _, role := range slices.Concat(superseded, renewed) {
+		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	for _, role := range renewed {
+		want["write "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	return want
+}
+
 // requireHeartbeatRequests sends s's heartbeat, which must take the unchanged path, and requires
 // its window on the wire to hold no CONSUMER.INFO, no STREAM.INFO, and exactly want; it answers
 // the heartbeat's answer and what the window held.

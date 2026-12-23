@@ -65,12 +65,14 @@ type RoleReleaseAuthority struct {
 	handsBack bool
 }
 
-// errRoleEffectSuperseded is the answer of a release, or of its hand-back's mark, refused on one
-// role because the claim its conditional write would be made over carries a later holder epoch
-// than the one the request stated (roleClaimWriteSuperseded). Nothing of that role was written.
-// The release of many roles (releaseRoleClaims, releaseAllRoleClaims) reads it as that role's
-// refusal, keeps the role's lane topic and goes on to the next role; it never leaves this
-// package, since only a release that states epochs can meet it.
+// errRoleEffectSuperseded is the answer of an effect refused on one role because the claim its
+// conditional write would be made over carries a later holder epoch than the one the request
+// stated (roleClaimWriteSuperseded): a release, its hand-back's mark, or a renewal, whose answer
+// carries the epoch of that claim (renewalSuperseded). Nothing of that role was written. The
+// release of many roles (releaseRoleClaims, releaseAllRoleClaims) and the renewal
+// (RenewRoleClaims) each read it as that role's refusal and go on to the next role, and the
+// release keeps the role's lane topic. It never leaves this package, since only an effect that
+// states epochs can meet it.
 var errRoleEffectSuperseded = errors.New("the role's claim carries a later holder epoch than the request states")
 
 // frees reports whether this release may delete claim, the stored claim of a role the release

@@ -4735,8 +4735,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 	// registrationAnswer renews the role claims and assembles the response on both paths, under
 	// the one statement the request's holder_epochs make (holderStatement): a stated epoch is
 	// weighed only where an answer could name the claim's holder, so no refusal tells the session
-	// an epoch it may not see.
-	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession, stated store.HolderStatement, statedNames map[string]string) (listenerwire.SubscribeResponse, map[string]struct{}) {
+	// an epoch it may not see. It answers the renewal too, whose judgement of those epochs the
+	// full path renews under where it follows the unchanged one (store.HolderStatement.JudgedBy).
+	registrationAnswer := func(ctx context.Context, body listenerwire.SubscribeRequest, requested []string, hold *edgeTopicHold, released []string, registered registeredSession, stated store.HolderStatement, statedNames map[string]string) (listenerwire.SubscribeResponse, map[string]struct{}, store.RoleRenewal) {
 		item, plan, delivery := registered.row, registered.plan, registered.delivery
 		// A topic this registration did not store, and one it stored that no stream subject
 		// captures yet, is named in a warning, with the rest of the registration stored, rather
@@ -4885,17 +4886,22 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
 				slog.Uint64("read_revision", dropped.ReadRevision))
 		}
-		for _, role := range renewal.Superseded {
-			logger.LogEvent(level, "registry refused a role claim renewal stating an older holder epoch than the claim's",
-				slog.String("role", role), slog.String("session_id", body.SessionID),
-				slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
-				slog.Uint64("stated_holder_epoch", stated.Epoch(role)))
+		// A statement an earlier renewal of the request judged answers that renewal's refusals,
+		// which it logged, so each refusal is logged once per request.
+		if !stated.Judged() {
+			for _, refused := range renewal.Superseded {
+				logger.LogEvent(level, "registry refused a role claim renewal stating an older holder epoch than the claim's",
+					slog.String("role", refused.Role), slog.String("session_id", body.SessionID),
+					slog.String("client_instance_id", strings.TrimSpace(body.ClientInstanceID)),
+					slog.Uint64("stated_holder_epoch", stated.Epoch(refused.Role)),
+					slog.Uint64("holder_epoch", refused.HolderEpoch))
+			}
 		}
 		logger.LogEvent(slog.LevelDebug, "listener subscribe weighed the session's role claims",
 			slog.String("session_id", body.SessionID),
 			slog.Any("roles", renewal.Set),
 			slog.Any("renewed", renewal.Renewed),
-			slog.Any("superseded", renewal.Superseded))
+			slog.Any("superseded", renewal.SupersededRoles()))
 		if err != nil {
 			logger.Warn("listener subscribe left a role claim unrenewed",
 				slog.String("session_id", body.SessionID),
@@ -4939,7 +4945,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				warnings = append(warnings, warning)
 			}
 		}
-		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.Superseded, statedNames), SubagentDirect: true}, uncaptured
+		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.SupersededRoles(), statedNames), SubagentDirect: true}, uncaptured, renewal
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -5025,9 +5031,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		// One statement serves both paths, so the request's stated epochs are judged by the same
-		// rules whichever path renews. A stated epoch the private rule cannot judge for want of
-		// the list is the outage's 503 before anything of the session changes, as a topic that
-		// needs the list is (answerRepositoryOutage).
+		// rules whichever path renews, and once where both do (below). A stated epoch the private
+		// rule cannot judge for want of the list is the outage's 503 before anything of the session
+		// changes, as a topic that needs the list is (answerRepositoryOutage).
 		stated, statedNames, err := holderStatement(r, d, body.SessionID, body.HolderEpochs)
 		if err != nil {
 			hold.answerRepositoryOutage(ctx, w, d.registry, d.sessions, machineID, outageOfStatedEpoch, err)
@@ -5183,7 +5189,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
-			answer, _ := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+			answer, _, renewal := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 			fenceCtx, cancelFence := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
 			holds := d.known.LeaderHoldsAdmission(fenceCtx, body.SessionID, admission)
 			cancelFence()
@@ -5197,6 +5203,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				return
 			}
 			d.consumers.registrations.mark(body.SessionID)
+			// The full path renews the session's claims again, at the registration time its own
+			// entry write stamps, under this path's judgement of the stated epochs: the request
+			// judged each against the claim as it found it, and a claim this path's renewal
+			// adopted at a raised epoch is no claim the request is refused over.
+			stated = stated.JudgedBy(renewal)
 		}
 		// A registration whose admission cleared another principal was counted on the full path
 		// as that clear began (session.KnownSessions.AdmitRegistration).
@@ -5223,7 +5234,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}
-		answer, uncaptured := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
+		answer, uncaptured, _ := registrationAnswer(ctx, body, requested, hold, released, registered, stated, statedNames)
 		// The answer goes through answerRegistration, which writes the session's known-session
 		// record first, fenced on the admission above, and the registration's "listener subscribe"
 		// line just before its 200; its comment states the rule every answer of this route keeps,
