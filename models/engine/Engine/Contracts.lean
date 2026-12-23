@@ -1002,13 +1002,11 @@ def CutoverTerminalExit {rules : Rules} (r : Runner rules) (m : Nat) (key : Esca
         (addr = (.start, effect.id) ∧ r.event k = .drain (.cancelStart key.issue effect.id))) ∧
       ((r.state (k + 1)).native.drain.rows key.issue).dispositions addr = some disposition ∧
       (disposition = .completed → ∃ stamp, rows.receipts addr = some stamp)
-/-- If a fence cancels the pending wake ticket, the answer is still owed.
-The exact drain must conclude on the same slot, or end that run and release
-the reservation. A carry proposal alone does not discharge the answer. -/
-def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
-    (key : EscalationKey) (id ask owed : Nat) (record : OwedRecord) : Prop :=
-  r.owner k = .daemon ∧ r.event k = .drain (.cancelStart key.issue id) ∧
-  ∃ epoch res debt, res ∈ (fleet (r.state n)).occupied ∧
+/-- The same open answer debt exits an exact active drain through handling,
+carry and installation, or a terminal outcome and release of its slot. -/
+def WakeAnswerDrainExit {rules : Rules} (r : Runner rules) (k epoch : Nat) (key : EscalationKey)
+    (res : Admission.Reservation) (ask owed : Nat) (record : OwedRecord) : Prop :=
+  ∃ debt,
     (r.state (k + 1)).native.dutyDrain.snapshots (key.issue, epoch, .work owed) = some debt ∧
     debt.key = key ∧ debt.since = record.since ∧ debt.deadline = record.deadline ∧
     ∃ m > k,
@@ -1039,6 +1037,38 @@ def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
                     (world (r.state j)).currentArchitect key attempt ∧ ActiveDeliveryReader (r.state j) key attempt)) ∨
                   CutoverTerminalExit r j key (epoch + 2) res)))))
 
+/-- Explicit cancellation settles its exact ticket without losing the answer
+debt or introducing an unrelated drain. -/
+def WakeCancellationCutover {rules : Rules} (r : Runner rules) (n k : Nat)
+    (key : EscalationKey) (id ask owed : Nat) (record : OwedRecord) : Prop :=
+  r.owner k = .daemon ∧ r.event k = .drain (.cancelStart key.issue id) ∧
+  ∃ epoch res, res ∈ (fleet (r.state n)).occupied ∧ WakeAnswerDrainExit r k epoch key res ask owed record
+
+/-- An actual queue expiry or first-turn timeout settles only the exact
+pending ticket. The same answer debt continues through the active or
+installed cutover; neither result is an answer delivery. -/
+def WakePendingClockSettlement {rules : Rules} (r : Runner rules) (n k : Nat)
+    (key : EscalationKey) (id ask owed : Nat) (ticket : StartClock) (record : OwedRecord) : Prop :=
+  let before := r.state k
+  let after := r.state (k + 1)
+  r.owner k = .daemon ∧ (timed after).starts id = some ticket ∧
+  (world after).daemon.attempts id = some ⟨key, .architect, .ended⟩ ∧
+  ((r.event k = .queueExpired id ∧ (timed before).sent id = none ∧
+    (timed after).results id = some (.queueExpired (timed before).now)) ∨
+   (Seen r k (.timeout id) ∧ (timed before).sent id = some () ∧
+    (timed after).results id = some (.timedOut (timed before).now))) ∧
+  after.native.duties.sources owed = some (.answer ask, key) ∧
+  (world after).dispatch.obligations owed = some record ∧ DutyOpen after key (.work owed) ∧
+  ∃ res, (res.route = .alreadyWorking ∨ ∃ reply, (fleet (r.state n)).grantReplies res.id = some (.committed reply)) ∧
+    (∀ j, n ≤ j → j ≤ k + 1 → ∃ epoch, CutoverRunAt (r.state j) key epoch res) ∧
+    ((∃ epoch, WakeAnswerDrainExit r k epoch key res ask owed record) ∨
+      ∃ fence installed epoch, n ≤ fence ∧ installed ≤ k ∧
+        CutoverConclusion r installed key.issue epoch .a2 .a1 false ∧
+        LegacyWakeAnswerOrigin r fence installed (k + 1) key ask owed record ∧
+        ∀ j, installed < j → j ≤ k + 1 → CutoverRunAt (r.state j) key epoch res ∧
+          ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).phase = .active .a1 ∧
+          ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch)
+
 def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (ask : Nat) : Prop :=
   ∃ id ticket owed record, (timed (r.state n)).pending id ticket ∧ ticket.key = key ∧
@@ -1052,7 +1082,8 @@ def WakePendingStart {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
               (ArchitectOwed (r.state (k + 1)) key ∨
                 WakeCancellationCutover r n k key id ask owed record ∨
                 ∃ wait, CurrentWait (r.state (k + 1)) key wait ∧
-                  (world (r.state (k + 1))).dispatch.personAnswers wait = none))))))
+                  (world (r.state (k + 1))).dispatch.personAnswers wait = none)))) ∨
+        WakePendingClockSettlement r n k key id ask owed ticket record))
 
 def TerminalEffect (req : TerminalRequest) (w : World) : Prop :=
   match req with
