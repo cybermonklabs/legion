@@ -371,6 +371,11 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
+Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
+Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
+
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
 arrives there once, as the mention, when the mention reached it; when the mention's send fails,
 the session still gets the comment on its own inbox topic, as the route, a follower, an author or
@@ -1605,15 +1610,14 @@ wait, or does not answer it. While the stream is missing, each try logs `notific
 held by the NATS server, and an edge listener may not create it; retrying until a shared listener
 creates it` at `ERROR`: only a shared listener creates the stream.
 
-`GET /readyz` needs no credential either. It answers whether /v1 can serve, and a load balancer's
-health check reads it: `503 {"status":"starting"}` until the /v1 gate opens; after that
-`503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, the check
-that turns `/healthz` `503`, and `200 {"status":"serving"}` otherwise, again as soon as the bus
-answers. It reads no store. It is the path for a balancer that sends requests to `/v1`, such as
-the edge listener's, since `/healthz` is the pod's readiness probe and reads more than `/v1`
-needs, the active pod's durable consumer among them. It also takes a listener whose bus is cut
-out of the balancer's backends, which the pod's readiness does not: GKE's standalone network
-endpoint groups keep an endpoint whose readiness fails.
+`GET /readyz` needs no credential.
+It answers `503 {"status":"starting"}` until `/v1` opens.
+A listener with a GitHub webhook also answers `503` with `error: "ci cache refilling"` until it has a usable copy of the CI record bucket.
+Readiness then answers `503 {"status":"unavailable","error":"nats unavailable"}` while the bus does not answer, and `200 {"status":"serving"}` otherwise.
+Use `/readyz` for the load balancer's traffic probe. In Kubernetes, `/healthz`
+also reports pod state, including whether the listener is active or on standby.
+GKE standalone network endpoint groups can keep an endpoint even when its pod
+readiness probe fails.
 
 After a NATS reconnect the listener rebuilds the key-value watches its caches read through. A
 rebuild that fails is tried again within seconds, so one that fails and then succeeds inside that
