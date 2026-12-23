@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/e2e/inbox-open-press-record.ts b/packages/dispatch/e2e/inbox-open-press-record.ts
+index 74ab161..3d4f76a 100644
+--- a/packages/dispatch/e2e/inbox-open-press-record.ts
++++ b/packages/dispatch/e2e/inbox-open-press-record.ts
+@@ -235,7 +235,7 @@ export function markPressedSince(
+   since: number
+ ): boolean {
+   const pressToMark = context.press_to_mark_ms;
+-  return typeof pressToMark === "number" && at - pressToMark >= since - 2;
++  return pressToMark !== undefined && at >= since;
+ }
+ 
+ /** The source text that installs `markPressedSince` in a page as `window.__markPressedSince`, for

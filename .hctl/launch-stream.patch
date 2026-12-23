@@ -1,0 +1,47 @@
+diff --git a/packages/dispatch/e2e/acceptance/timing-job-launch.sh b/packages/dispatch/e2e/acceptance/timing-job-launch.sh
+index 8ea3096..201eaa2 100644
+--- a/packages/dispatch/e2e/acceptance/timing-job-launch.sh
++++ b/packages/dispatch/e2e/acceptance/timing-job-launch.sh
+@@ -72,7 +72,7 @@
+ #   75 unknown         the manager or the store did not answer; read again
+ # wait reads each <dir>'s status every TIMING_POLL_SECONDS (60) until each launch is collected,
+ # partial or never admitted, whatever any runner process did. At that end it keeps the stored pod
+-# log in <dir>, and the last placement line of the log as <dir>/placement.json, deletes
++# log and artifacts in <dir>, and the last placement line of the log as <dir>/placement.json, deletes
+ # the Job on the manager and writes the line to <dir>/outcome. A placement that never ended takes
+ # the end of the manager's record of the Job there (a Failed condition's lastTransitionTime, the
+ # completionTime, a Complete condition's lastTransitionTime, or the first read that found the Job
+@@ -270,7 +270,7 @@ launch() {
+ 
+ # Sets status_line for the launch in $1 and returns its code (the header's table). A launch's
+ # follower and a caller's wait can read one launch at once, so each process keeps its error output
+-# in a file of its own and replaces manager.json and pod.log whole.
++# in a file of its own and replaces manager.json, pod.log and artifacts.tar.gz whole.
+ status_of() {
+   status_read "$1"
+   local code=$?
+@@ -349,18 +349,13 @@ status_read() {
+   # A command that ended before its record, as a build that failed or a spec that wrote no run.json,
+   # leaves a log and an archive too: only the record, with the placement it ended, is a measurement.
+   if $stored; then
+-    # The record is read from the stored archive as it streams, and the archive is never copied:
+-    # a two-build Job's is gigabytes, and nothing after collection reads it here. The rest of the
+-    # stream is drained once tar has the record, so the store's exit is the store's own answer.
+-    gcloud storage cat "$base/artifacts.tar.gz" 2>"$err" |
+-      { tar -xzOf - "${artifacts##*/}/$record" 2>/dev/null; cat >/dev/null; } |
+-      jq -e '.placement.endedAt | type == "string"' >/dev/null 2>&1
+-    local piped=("${PIPESTATUS[@]}")
+-    if ((piped[0] != 0)); then
+-      status_line="unknown job=$job run=$run manager=$said: the read of $base/artifacts.tar.gz failed: $(head -c 300 "$err")"
++    fetch "$dir" "$base" artifacts.tar.gz "$err" || {
++      status_line="unknown job=$job run=$run manager=$said: the copy of $base/artifacts.tar.gz failed: $(head -c 300 "$err")"
+       return 75
+-    fi
+-    ((piped[2] == 0)) || missing+=("the placement in $record")
++    }
++    tar -xzOf "$dir/artifacts.tar.gz" "${artifacts##*/}/$record" 2>/dev/null |
++      jq -e '.placement.endedAt | type == "string"' >/dev/null 2>&1 ||
++      missing+=("the placement in $record")
+   else
+     missing+=(artifacts.tar.gz)
+   fi

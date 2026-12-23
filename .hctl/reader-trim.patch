@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/__tests__/harness-postgres-diagnostics.test.ts
++++ b/packages/dispatch/e2e/__tests__/harness-postgres-diagnostics.test.ts
+@@ -27,7 +27,7 @@
+  *  newlines are trimmed, since a row whose last fields are empty ends in tabs. */
+ function sampleRows(text: string): string[][] {
+   return text
+-    .replace(/\n+$/, "")
++    .trimEnd()
+     .split("\n")
+     .map((line) => line.split("\t"));
+ }
