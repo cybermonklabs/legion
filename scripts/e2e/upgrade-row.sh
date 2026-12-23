@@ -63,6 +63,20 @@
 #   B3 as B0, upgraded: S1's row is taken by its words and its write saved, and
 #      the restart, while the case's Dispatch proxy holds S1's write receipt, starts this checkout's
 #      claude-bridge, which takes receipts; S1 is judged by the receipt gate (run_case_B3).
+#   TW as T with no restart: Claude Code stopped by its pid past the mod's held poll, then W, whose
+#      every offer fails not sent; over two offers W waits, each offer's handoff record cleared, and
+#      the card reads the waiting line; then Claude Code continues (run_case_TW).
+#   TC as TW, the stopped Claude Code then killed by the same pid after two offers, so the session
+#      goes with the record cleared and W reads "Not delivered" (run_case_TC).
+#   TG as T with no restart: S handed over and written, Claude Code killed while the case's proxy
+#      holds S's write receipt, so the session goes with S's handoff recorded (run_case_TG).
+#   VG as TG on B0's rig: the released bridge writes S, and that bridge is killed (run_case_VG).
+#   VN on B0's rig: G held by the released bridge behind F's held turn, F released at once; where
+#      the bridge answers G not taken, G runs at most once (run_case_VN).
+#   VB as VN, F held past B's bound, so B's cannot-tell posts while its write is open; F's release
+#      lets the bridge answer B taken, and the plugin posts the taken status (run_case_VB).
+#   TC, TG and VG end their session for real, so the listener and Dispatch run with short session
+#      windows, and no daemon case runs beside them.
 # Sends, each a person's through Dispatch with a token of its own: an anchor before the upgrade
 # (A0), S1 and S2 at the relaunch as each case says, and an anchor after (A1); in T, B1 and B2, the
 # Send whose turn is held (S0, S2) is judged by the one-run gate, and B1, B2 and B3 send no A0.
@@ -70,11 +84,11 @@
 # table.md in the evidence holds the per-Send and per-case table.
 #
 # Inputs: UPGRADE_ROW_PIN (2.1.310 or 2.1.311), UPGRADE_ROW_OLD_ROOT (for C, D, N and O, a checkout
-# of main's merge base with HEAD; for B0, B1, B2 and B3, a checkout whose claude-bridge takes no
-# receipts and names no attempt rows; T needs none), UPGRADE_ROW_LEGACY_TGZ (a published
-# claude-envoy package held to its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2 for F),
-# UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read only
-# where no tmux is on PATH),
+# of main's merge base with HEAD; for B0, B1, B2, B3, VN, VB and VG, a checkout whose claude-bridge
+# takes no receipts and names no attempt rows; T, TW, TC and TG need none), UPGRADE_ROW_LEGACY_TGZ (a
+# published claude-envoy package held to its sha256: 7.3.0 for A, M, P, R and W, 8.3.3 for E, 9.0.2
+# for F), UPGRADE_ROW_EVIDENCE (kept), UPGRADE_ROW_TMUX_SRC (tmux sources for lib/build-tmux.sh, read
+# only where no tmux is on PATH),
 # LEGION_TEST_PG_DSN (a loopback PostgreSQL the run creates and drops its databases on).
 set -Eeuo pipefail
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh disable=SC1091 # followed under shellcheck -x
@@ -124,6 +138,8 @@ export LEGION_E2E_RUN=$work
 daemons=()
 tmux_servers=()
 databases=()
+# The watchers and samplers a case of a Send no restart decides runs until it ends (end_watchers).
+case_watchers=()
 case_name='' cdir='' cev='' state='' token='' session='' cli='' ptoken='' judged=''
 cleanup() {
   local status=$? name
@@ -161,6 +177,7 @@ cleanup() {
   stop_pid "${natsd_pid:-}"
   stop_pid "${case_proxy_pid:-}"
   stop_pid "${case_bridge_pid:-}"
+  for name in "${case_watchers[@]}"; do stop_pid "$name"; done
   for name in "${!keeper_pids[@]}"; do stop_pid "${keeper_pids[$name]}"; done
   stop_marked_processes "$work" || echo "the sweep of the run's processes failed" >&2
   for name in "${databases[@]}"; do
@@ -196,24 +213,35 @@ if [ -n "$legacy_tgz" ]; then
   [ -n "$legacy_version" ] || fail "UPGRADE_ROW_LEGACY_TGZ (sha256 $legacy_sum) is none of the published claude-envoy packages ${!package_sha256[*]}"
 fi
 IFS=, read -r -a wanted <<<"$cases"
+ends_session=
 for name in "${wanted[@]}"; do
   case $name in
     A | C | D | E | F | M | N | O | P | R | W) [ -d "$old_root/packages/daemon" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the daemon that starts the pane" ;;
-    B0 | B1 | B2 | B3)
+    B0 | B1 | B2 | B3 | VN | VB | VG)
       [ -d "$old_root/packages/daemon/internal/claudebridge" ] || fail "case $name needs UPGRADE_ROW_OLD_ROOT, a checkout of the claude-bridge that runs the pane"
       # The plugin writes a line under its message's tag only to a bridge that takes no receipts and
       # names no attempt rows, as every released bridge does.
       ! grep -q -s -E 'LEGION_CLAUDE_INBOX_(RECEIPTS|ATTEMPT_ROWS)' "$old_root"/packages/daemon/internal/claudebridge/*.go ||
         fail "case $name needs a claude-bridge that takes no receipts and names no attempt rows; the one at UPGRADE_ROW_OLD_ROOT names LEGION_CLAUDE_INBOX_RECEIPTS or LEGION_CLAUDE_INBOX_ATTEMPT_ROWS"
       ;;
-    T) ;;
-    *) fail "'$name' is no case; the cases are A, B0, B1, B2, B3, C, D, E, F, M, N, O, P, R, T and W" ;;
+    T | TW | TC | TG) ;;
+    *) fail "'$name' is no case; the cases are A, B0, B1, B2, B3, C, D, E, F, M, N, O, P, R, T, TC, TG, TW, VB, VG, VN and W" ;;
   esac
+  case $name in TC | TG | VG) ends_session=1 ;; esac
   package=
   case $name in A | M | P | R | W) package=7.3.0 ;; E) package=8.3.3 ;; F) package=9.0.2 ;; esac
   [ -z "$package" ] || [ "$legacy_version" = "$package" ] ||
     fail "case $name needs UPGRADE_ROW_LEGACY_TGZ, the claude-envoy $package tarball; it is ${legacy_version:-not given}"
 done
+if [ -n "$ends_session" ]; then
+  for name in "${wanted[@]}"; do
+    case $name in
+      A | C | D | E | F | M | N | O | P | R | W)
+        fail "case $name runs a daemon's pane, whose server beats too seldom for the short session windows cases TC, TG and VG run under; run those cases apart from it"
+        ;;
+    esac
+  done
+fi
 if command -v tmux >/dev/null; then
   tmux_bin=$(command -v tmux)
 else
@@ -294,8 +322,20 @@ provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs
 )
 dispatch_identity_start
 listener_port='' dispatch_port=''
+# A case that ends its session for real (TC, TG, VG) reads what Dispatch's own gone deadline leaves
+# of its Send, so the listener and Dispatch take the session windows claude-served-rows.sh gives
+# them: a session that beats every second, as each R2 case's server does (ENVOY_HEARTBEAT_MS),
+# reads live, gone 30 s after its last beat, and Dispatch's gone deadline is that horizon. The
+# listener reaps every second.
+session_windows=() reap_window=() gone_horizon_ms=3600000
+if [ -n "$ends_session" ]; then
+  session_windows=(ENVOY_SESSION_LIVE_WINDOW=10s ENVOY_SESSION_GONE_HORIZON=30s)
+  reap_window=(ENVOY_SESSION_REAP_INTERVAL=1s)
+  gone_horizon_ms=30000
+fi
 listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" ENVOY_API_TOKEN="$(cat "$work/envoy-token")"
-  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="upgrade-row-$$" NATS_URLS="$nats_url" "${dispatch_identity_listener_env[@]}")
+  ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="upgrade-row-$$" NATS_URLS="$nats_url" "${session_windows[@]}" "${reap_window[@]}"
+  "${dispatch_identity_listener_env[@]}")
 setting_flags "${listener_settings[@]}"
 start_held listener listener_port ENVOY_LISTEN_FD "${setting_flags[@]}" --env 'PORT={port}' -- "$work/bin/envoy-listener"
 envoy_url=http://127.0.0.1:$listener_port
@@ -308,12 +348,25 @@ run_database_url_env dispatch_dsn LEGION_TEST_PG_DSN "$dispatch_database" "the r
 dispatch_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" DATABASE_URL="$dispatch_dsn"
   DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_IDENTITY=header:X-Dispatch-User
   DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-  ENVOY_URL="$envoy_url" ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" "${dispatch_identity_dispatch_env[@]}")
+  ENVOY_URL="$envoy_url" ENVOY_TOKEN="$(cat "$work/envoy-token")" NATS_URLS="$nats_url" "${session_windows[@]}"
+  "${dispatch_identity_dispatch_env[@]}")
 setting_flags "${dispatch_settings[@]}"
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" --env 'DISPATCH_PORT={port}' \
   --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$work/bin/dispatch"
 dispatch_url=http://127.0.0.1:$dispatch_port
 until_true 120 Dispatch sh -c 'curl -fsS --max-time 2 "$1/healthz" | jq -e ".ok and .nats"' _ "$dispatch_url"
+# The windows each service runs with, read from its own environment: the setup fact of each case
+# that ends its session (sendCaseVerdict in upgrade-row-r2.ts).
+if [ -n "$ends_session" ]; then
+  jq -n --arg live "$(env_of "$listener_pid" ENVOY_SESSION_LIVE_WINDOW || true)" \
+    --arg gone "$(env_of "$listener_pid" ENVOY_SESSION_GONE_HORIZON || true)" \
+    --arg reap "$(env_of "$listener_pid" ENVOY_SESSION_REAP_INTERVAL || true)" \
+    --arg dispatchLive "$(env_of "$dispatch_pid" ENVOY_SESSION_LIVE_WINDOW || true)" \
+    --arg dispatchGone "$(env_of "$dispatch_pid" ENVOY_SESSION_GONE_HORIZON || true)" \
+    '{listener: {ENVOY_SESSION_LIVE_WINDOW: $live, ENVOY_SESSION_GONE_HORIZON: $gone, ENVOY_SESSION_REAP_INTERVAL: $reap},
+      dispatch: {ENVOY_SESSION_LIVE_WINDOW: $dispatchLive, ENVOY_SESSION_GONE_HORIZON: $dispatchGone}}' >"$evidence/session-windows.json"
+  note "session windows: $(jq -c . "$evidence/session-windows.json")"
+fi
 start_process provider bun "$root/scripts/e2e/upgrade-row.ts" provider --log "$evidence/provider.jsonl" --port-file "$work/provider.port"
 until_true 30 "the Messages stand-in" test -s "$work/provider.port"
 provider_url=http://127.0.0.1:$(cat "$work/provider.port")
@@ -1290,13 +1343,18 @@ terminal_kill() {
   proc_descendants "$claude_pid" "${started_at[$claude_pid]}" >>"$cev/killed.txt" || true
   kill_frozen "$claude_pid" || true
 }
-run_case_T() {
-  local s0 s1 id setting
-  r2_setup T
-  tmux_servers+=("$cdir/tmux|ur-T")
+# terminal_case NAME lays out case NAME (r2_setup) and starts its terminal session on T's rig.
+terminal_case() {
+  local setting
+  r2_setup "$1"
+  tmux_servers+=("$cdir/tmux|ur-$1")
   pane_env=()
-  for setting in "${case_env[@]}" TERM=xterm-256color ENVOY_SESSION_TITLE="Upgrade row case T"; do pane_env+=(-e "$setting"); done
+  for setting in "${case_env[@]}" TERM=xterm-256color ENVOY_SESSION_TITLE="Upgrade row case $1"; do pane_env+=(-e "$setting"); done
   terminal_start --session-id "$session"
+}
+run_case_T() {
+  local s0 s1 id
+  terminal_case T
   anchor A0
   s0=$(token_of T S0)
   delay "$s0" 600000
@@ -1438,6 +1496,291 @@ run_case_B3() {
   soft_wait 180 "Dispatch to hold S1's receipt after the restart" written "$id" || true
   anchor A1
   quiet 60 300
+  r2_collect
+  bridge_kill
+  exec {shim}>&-
+  stop_pid "$case_proxy_pid"
+}
+
+# ---- the R2 cases of a Send no restart decides ------------------------------------------------------
+# TW, TC and TG run on T's rig, and VN, VB and VG on B0's, each with no restart. Each case's judged
+# Send is read by its gate in upgrade-row-r2.ts (SEND_GATES): Dispatch's record of it, read through
+# the case (watch-attempt) and at named points (snapshot), and the card's own rule over those reads;
+# Dispatch's log of the session's posts of it, and the case's proxy's exchanges; and what the driver
+# recorded (facts.json), the servers' stderr and, in VN, VB and VG, the bridge's log. TC, TG and VG
+# end their session for real, so Dispatch's own gone deadline decides what the Send reads, under the
+# short session windows the run gives its listener and Dispatch for them.
+now_ms() { date +%s%3N; }
+# fact NAME JSON sets NAME in the case's facts.json.
+fact() {
+  [ -s "$cev/facts.json" ] || printf '{}\n' >"$cev/facts.json"
+  jq --arg name "$1" --argjson value "$2" '.[$name] = $value' "$cev/facts.json" >"$cev/facts.json.next"
+  mv -f "$cev/facts.json.next" "$cev/facts.json"
+}
+# watch_attempt LABEL ID records each change of Dispatch's record of the Send ID, and of whether
+# Dispatch lists the session, in watch/attempt-LABEL.jsonl until the case's end_watchers.
+watch_attempt() {
+  start_process attempt_watch bun "$root/scripts/e2e/upgrade-row-r2.ts" watch-attempt --dispatch "$dispatch_url" \
+    --user "$person" --id "$2" --session "$session" --out "$cev/watch/attempt-$1.jsonl"
+  case_watchers+=("$attempt_watch_pid")
+}
+# sample_procs NAME PID START… records each change of each named process's state, held to its start,
+# in procs.jsonl until the case's end_watchers.
+sample_procs() {
+  local specs=()
+  while [ $# -ge 3 ]; do
+    specs+=(--pid "$2:$3:$1")
+    shift 3
+  done
+  start_process proc_sample bun "$root/scripts/e2e/upgrade-row-r2.ts" sample-procs --out "$cev/procs.jsonl" "${specs[@]}"
+  case_watchers+=("$proc_sample_pid")
+}
+end_watchers() {
+  local pid
+  for pid in "${case_watchers[@]}"; do stop_pid "$pid"; done
+  case_watchers=()
+}
+# snapshot LABEL ID POINT reads Dispatch's record of the Send ID, and whether it lists the session,
+# into snapshot-LABEL-POINT.json: the read the gate judges the card's rule over at POINT.
+snapshot() {
+  bun "$root/scripts/e2e/upgrade-row-r2.ts" snapshot --dispatch "$dispatch_url" --user "$person" --id "$2" \
+    --session "$session" --out "$cev/snapshot-$1-$3.json" || fail "Dispatch's record of $1 could not be read at its $3 point"
+}
+latest_is() {
+  curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/messages/$1" | jq -e ".message.deliveries[-1] | $2" >/dev/null
+}
+dispatch_forgot() {
+  curl -fsS --max-time 5 -H "X-Dispatch-User: $person" "$dispatch_url/api/v1/agents" |
+    jq -e --arg s "$1" '(if type == "array" then . else (.agents // []) end) | all(.session_id != $s)' >/dev/null
+}
+# end_session KILL ends the session for real with KILL (terminal_kill, bridge_kill), so its server
+# beats no more, records the time, and waits for Dispatch to stop listing the session: the session
+# gone, as the card reads it.
+end_session() {
+  killed_at=$(now_ms)
+  "$1"
+  fact killedAt "$killed_at"
+  if soft_wait 150 "Dispatch to stop listing the session $session" dispatch_forgot "$session"; then
+    fact goneAt "$(now_ms)"
+  fi
+}
+# past_gone_deadline waits for Dispatch's gone deadline of a Send whose session ended at killed_at to
+# pass: twice the gone horizon and 15 s on, as claude-served-rows.sh's gone rows wait.
+past_gone_deadline() {
+  local left=$((killed_at + 2 * gone_horizon_ms + 15000 - $(now_ms)))
+  [ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
+}
+
+# ---- cases TW and TC: a terminal session whose mod polls no more ------------------------------------
+# stop_mod stops the terminal's Claude Code by its exact pid (freeze_if … STOP), so its mod polls no
+# more while the claude-envoy server below it runs on, samples both, and waits past the mod's held
+# poll (MOD_POLL_HOLD_MS, 5 s): the held poll has answered empty, and a request then waits in the
+# link's queue, where it fails not sent at MOD_REQUEST_TIMEOUT_MS, 30 s (ModRequestNotSentError,
+# packages/claude-envoy/src/mod-link.ts). A request handed to a held poll goes at once, and would
+# fail unanswered instead.
+stop_mod() {
+  local server pid start args
+  while read -r pid start; do
+    process_args "$pid" args || continue
+    case " ${args[*]} " in *"/dist/envoy-channel.js "*) server="$pid $start" && break ;; esac
+  done < <(proc_descendants "$claude_pid" "${started_at[$claude_pid]}")
+  [ -n "${server:-}" ] || fail "no claude-envoy server runs below the terminal's Claude Code $claude_pid"
+  server_pid=${server% *}
+  freeze_if "$claude_pid" "${started_at[$claude_pid]}" STOP || fail "the terminal's Claude Code $claude_pid is not the process its pane started"
+  stopped_at=$(now_ms)
+  fact stoppedAt "$stopped_at"
+  fact processes "$(jq -cn --argjson claude "$claude_pid" --arg claudeStart "${started_at[$claude_pid]}" \
+    --argjson server "$server_pid" --arg serverStart "${server#* }" \
+    '{claude: {pid: $claude, start: $claudeStart}, server: {pid: $server, start: $serverStart}}')"
+  sample_procs claude "$claude_pid" "${started_at[$claude_pid]}" server "$server_pid" "${server#* }"
+  sleep 5.5
+}
+# not_sent_count prints how many frames the case's server logged failed because their mod request
+# never left the link's queue.
+not_sent_count() {
+  local count
+  count=$(grep -c 'was not sent before its [0-9]* ms timeout$' "$cev/plugin-stderr-$server_pid.log" 2>/dev/null) || true
+  printf '%s\n' "${count:-0}"
+}
+# await_not_sent COUNT SECONDS waits, reading every 0.1 s, for the COUNTth such failure: the clear of
+# that offer's record goes out as its refusal arrives, before the frame fails, and the next offer
+# comes only after the listener's nak delay, at least a second later.
+await_not_sent() {
+  local deadline=$((SECONDS + $2))
+  until [ "$(not_sent_count)" -ge "$1" ]; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      note "NOTE: ${2}s passed and $(not_sent_count) of $1 offers failed not sent"
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+# unpolled_send LABEL: the Send of TW and TC, past the mod's held poll.
+unpolled_send() {
+  local tok
+  tok=$(token_of "$case_name" "$1")
+  fact sentAt "$(now_ms)"
+  send_now "$(spec "$1" "$tok" "Upgrade row case $case_name, Send $1, sent once the mod polls no more: reply with $tok." "$session")" "$1"
+  watch_attempt "$1" "$(jq -r .id "$cev/sends/$1.json")"
+}
+# TW: over two offers the Send waits, each offer's record cleared, and the card reads the waiting
+# line while the session lives; then Claude Code continues, by the same pid, and what it does with
+# the Send is recorded, so a later run counts it once.
+run_case_TW() {
+  local id
+  terminal_case TW
+  anchor A0
+  stop_mod
+  unpolled_send W
+  id=$(jq -r .id "$cev/sends/W.json")
+  await_not_sent 2 150 || true
+  snapshot W "$id" waiting
+  fact continuedAt "$(now_ms)"
+  freeze_if "$claude_pid" "${started_at[$claude_pid]}" CONT || fail "the terminal's Claude Code $claude_pid could not be continued"
+  soft_wait 120 "W's write receipt after Claude Code continued" latest_is "$id" '.write_receipt == "written"' || true
+  quiet 30 180
+  end_watchers
+  r2_collect
+  terminal_kill
+  stop_pid "$case_proxy_pid"
+  term kill-server >/dev/null 2>&1 || true
+}
+# TC: as TW for two offers, then the stopped Claude Code is killed by the same pid, with the server
+# below it, as the second offer's frame fails, so the session goes with that offer's record cleared
+# and Dispatch's gone deadline fails the Send "Not delivered".
+run_case_TC() {
+  local id
+  terminal_case TC
+  anchor A0
+  stop_mod
+  unpolled_send W
+  id=$(jq -r .id "$cev/sends/W.json")
+  await_not_sent 2 150 || true
+  end_session terminal_kill
+  soft_wait 90 "Dispatch's gone deadline to fail W" latest_is "$id" '.state == "failed"' || past_gone_deadline
+  snapshot W "$id" gone
+  end_watchers
+  r2_collect
+  stop_pid "$case_proxy_pid"
+  term kill-server >/dev/null 2>&1 || true
+}
+
+# ---- cases TG and VG: a Send handed over, its session then ended for good ----------------------------
+# handed_then_gone KILL: S goes while the session is idle and runs; the case's Dispatch proxy holds
+# its write receipt, so the host had it and no receipt reached Dispatch, and KILL ends the session
+# then, with nothing started again. Past Dispatch's gone deadline the Send reads what its recorded
+# handoff leaves it.
+handed_then_gone() {
+  local s id held
+  hold_receipts
+  s=$(token_of "$case_name" S)
+  send_now "$(spec S "$s" "Upgrade row case $case_name, Send S, handed over before its session ends for good: reply with $s." "$session")" S
+  id=$(jq -r .id "$cev/sends/S.json")
+  watch_attempt S "$id"
+  until_true 180 "the case's Dispatch proxy to hold S's write receipt" held_receipt_of "$id"
+  fact heldAt "$(now_ms)"
+  end_session "$1"
+  held=$(drop_receipts) || fail "the case's Dispatch proxy did not drop what the receipt fault held"
+  receipt_rule=''
+  fact dropped "$held"
+  past_gone_deadline
+  snapshot S "$id" gone
+  end_watchers
+  r2_collect
+  stop_pid "$case_proxy_pid"
+}
+# TG: the mod writes S, and Claude Code is ended by its exact pid, with the server below it.
+run_case_TG() {
+  terminal_case TG
+  anchor A0
+  handed_then_gone terminal_kill
+  term kill-server >/dev/null 2>&1 || true
+}
+# VG: the released bridge writes S, and that bridge is ended with Claude Code and the server below.
+run_case_VG() {
+  local shim
+  r2_setup VG
+  mkfifo "$cdir/shim"
+  exec {shim}<>"$cdir/shim"
+  bridge_start --session-id "$session"
+  handed_then_gone bridge_kill
+  exec {shim}>&-
+}
+
+# ---- cases VN and VB: a Send the released bridge holds behind F's held turn ---------------------------
+# behind_held_turn LABEL: F's turn is held at the stand-in; LABEL's Send goes during it, which the
+# released bridge holds for its next step, a step of F's turn, and the driver records that hold and
+# the Send's id in HELD_ID.
+behind_held_turn() {
+  local f tok line
+  f=$(token_of "$case_name" F)
+  delay "$f" 600000
+  send_now "$(spec F "$f" "Upgrade row case $case_name, Send F, whose turn is held: reply with $f." "$session")" F
+  until_true 90 "F's turn to reach the stand-in" requested "$f"
+  tok=$(token_of "$case_name" "$1")
+  send_now "$(spec "$1" "$tok" "Upgrade row case $case_name, Send $1, held by the released bridge behind F's turn: reply with $tok." "$session")" "$1"
+  held_id=$(jq -r .id "$cev/sends/$1.json")
+  watch_attempt "$1" "$held_id"
+  until_true 60 "the plugin to accept $1" accepted "$held_id"
+  until_true 60 "the old bridge to hold $1's line for its next step" grep -q "Envoy delivery $held_id waits for the next step" "$cev/bridge.log"
+  line=$(grep -m1 "Envoy delivery $held_id waits for the next step" "$cev/bridge.log")
+  fact queued "$(jq -cn --arg line "$line" --argjson at "$(now_ms)" '{line: $line, at: $at}')"
+  held_turn=$f
+}
+release_held_turn() {
+  delay "$held_turn" 0
+  fact releasedAt "$(now_ms)"
+}
+# VN: F is released at once, so F's step ends and the bridge writes G as its next step; where the
+# bridge then answers G not taken, G must run at most once and settle with its words row's receipt
+# or the cannot-tell at its bound.
+run_case_VN() {
+  local shim
+  r2_setup VN
+  mkfifo "$cdir/shim"
+  exec {shim}<>"$cdir/shim"
+  bridge_start --session-id "$session"
+  behind_held_turn G
+  release_held_turn
+  soft_wait 120 "Dispatch to hold G's outcome" latest_is "$held_id" \
+    '(.write_receipt == "written" or .write_receipt == "taken" or .reply_reason != null or .reply_id != null or .state == "failed")' || true
+  quiet 60 300
+  end_watchers
+  r2_collect
+  bridge_kill
+  exec {shim}>&-
+  stop_pid "$case_proxy_pid"
+}
+# VB: F stays held past B's bound, so the cannot-tell posts while B's write to the bridge is open;
+# then F is released, the bridge writes B and answers it taken, and the plugin's taken receipt is
+# held at the proxy, sent on alone, and read as Dispatch stores it, before any later receipt lands.
+run_case_VB() {
+  local shim
+  r2_setup VB
+  mkfifo "$cdir/shim"
+  exec {shim}<>"$cdir/shim"
+  bridge_start --session-id "$session"
+  behind_held_turn B
+  if soft_wait 90 "B's cannot-tell at its bound" latest_is "$held_id" '.reply_reason == "transcript_unread"'; then
+    fact untoldSeenAt "$(now_ms)"
+  fi
+  hold_receipts
+  release_held_turn
+  if soft_wait 90 "the plugin's write receipt of B after F's release" held_receipt_of "$held_id"; then
+    held_now=$(curl -fsS "$proxy_control/held?rule=$receipt_rule") || held_now=null
+    fact receiptHeld "$held_now"
+    jq -cn --arg rule "$receipt_rule" '{rule: $rule}' |
+      curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/forward" >/dev/null ||
+      fail "the case's Dispatch proxy did not send B's held receipt on"
+    soft_wait 15 "Dispatch to store B's receipt" latest_is "$held_id" '.write_receipt != "pending"' || true
+    snapshot B "$held_id" taken
+  fi
+  jq -cn --arg rule "$receipt_rule" '{rule: $rule}' |
+    curl -fsS -X POST -H 'content-type: application/json' --data @- "$proxy_control/end" >/dev/null ||
+    fail "the case's Dispatch proxy did not end its hold of receipts"
+  receipt_rule=''
+  quiet 30 180
+  end_watchers
   r2_collect
   bridge_kill
   exec {shim}>&-
