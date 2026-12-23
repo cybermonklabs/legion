@@ -13,6 +13,8 @@ repo_root="$(cd "${package_dir}/../.." && pwd)"
 readonly repo_root
 # shellcheck source-path=SCRIPTDIR source=../../envoy/scripts/lib/nats-host.sh
 source "${repo_root}/packages/envoy/scripts/lib/nats-host.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/nats-server.sh
+source "${repo_root}/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
 source "${repo_root}/scripts/e2e/lib/host-tools.sh"
 
@@ -22,21 +24,9 @@ fail() {
   exit 1
 }
 
-if ! command -v nats-server >/dev/null 2>&1; then
-  PATH="$(go env GOPATH 2>/dev/null)/bin:${PATH}"
-  export PATH
-fi
-nats_build="GOWORK=off go -C \"${repo_root}/packages/envoy\" build -o \"\$(go env GOPATH)/bin/nats-server\" github.com/nats-io/nats-server/v2"
-for tool in bun curl jq go nats-server git jj; do
-  command -v "$tool" >/dev/null 2>&1 ||
-    fail "$tool is required (nats-server: ${nats_build})"
+for tool in bun curl jq go git jj; do
+  command -v "$tool" >/dev/null 2>&1 || fail "$tool is required"
 done
-nats_version=$(nats-server --version 2>/dev/null | sed -n 's/^nats-server: \(v\{0,1\}[0-9][^[:space:]]*\).*$/\1/p')
-[[ -n "$nats_version" ]] || fail "could not read nats-server's version from '$(nats-server --version 2>&1)'"
-floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
-  fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
-[[ "$floor_verdict" == taken$'\t'* ]] ||
-  fail "$(command -v nats-server): ${floor_verdict##*$'\t'}: ${nats_build}"
 
 workdir="$(mktemp -d /tmp/claude-session-title.XXXXXX)"
 readonly workdir
@@ -55,6 +45,16 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+nats_version=$(GOWORK=off go -C "${repo_root}/packages/envoy" list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) ||
+  fail "go list could not read the nats-server version packages/envoy/go.mod requires"
+readonly nats_bin="${workdir}/nats-server"
+build_nats_server "${repo_root}/packages/envoy" "$nats_version" "$nats_bin" >"${workdir}/nats-build.log" 2>&1 ||
+  fail "nats-server ${nats_version}, the module packages/envoy links, did not build: $(cat "${workdir}/nats-build.log")"
+floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
+  fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
+[[ "$floor_verdict" == taken$'\t'* ]] ||
+  fail "nats-server ${nats_version}, the one packages/envoy links: ${floor_verdict##*$'\t'}"
+
 host_bin=$(host_tools "${workdir}/host-bin" bun) || fail "bun has no path of its own; host_tool said why above"
 PATH="${host_bin}:${PATH}"
 
@@ -66,7 +66,7 @@ claim_nats_host "$workdir" || fail "no loopback address could be claimed for nat
 
 start_nats() {
   local log="${workdir}/$1.log" pid port
-  nats-server -js -a "$nats_host" -p -1 -sd "${workdir}/$1" >"$log" 2>&1 &
+  "$nats_bin" -js -a "$nats_host" -p -1 -sd "${workdir}/$1" >"$log" 2>&1 &
   pid=$!
   service_pids+=("$pid")
   for _ in $(seq 60); do

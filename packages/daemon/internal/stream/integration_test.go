@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -250,9 +251,8 @@ func buildLegion(t *testing.T) string {
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}
-		out, err := build.CombinedOutput()
-		if err != nil {
-			legionErr = fmt.Errorf("go build cmd/legion: %v\n%s", err, out)
+		if _, err := testgo.Output(build); err != nil {
+			legionErr = fmt.Errorf("go build cmd/legion: %v", err)
 		}
 	})
 	if legionErr != nil {
