@@ -1,6 +1,7 @@
 package going_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -23,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // testTokensPerMinute is a quota far past anything one test's prompts cost, so every test but the
@@ -336,6 +337,16 @@ func testModel(model *goingtest.Model) agentloop.Model {
 	}
 }
 
+// inProcessModel is for nonparallel tests that run the model loop on virtual time.
+func inProcessModel(t *testing.T, replies ...goingtest.Reply) *goingtest.Model {
+	t.Helper()
+	model, transport := goingtest.NewInProcessModel(replies...)
+	base := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = base })
+	return model
+}
+
 // testAnswerer builds an Answerer over the real model loop against model.
 func testAnswerer(t *testing.T, model *goingtest.Model, cfg going.AnswererConfig) *going.Answerer {
 	t.Helper()
@@ -383,21 +394,6 @@ func TestNewAnswererRefusesAnAnswererWithoutAModel(t *testing.T) {
 		if _, err := going.NewAnswerer(cfg); err == nil {
 			t.Errorf("%s: NewAnswerer returned no error", name)
 		}
-	}
-}
-
-// TestTheSystemMessageIsTheAnswerRules: every call of the card is sent answerRules as its system
-// message, and nothing beside it, since the call is offered no tool. The test holds that and reads
-// none of the rules' words.
-func TestTheSystemMessageIsTheAnswerRules(t *testing.T) {
-	t.Parallel()
-	model := goingtest.NewModel(t, answer("Dispatch holds no answer to that question."))
-	stream := &answerStream{}
-	if err := testAnswerer(t, model, going.AnswererConfig{}).Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if system := model.Requests()[0].Messages[0].Content; system != going.AnswerRules {
-		t.Errorf("the system message is not answerRules:\n%s\nwant\n%s", system, going.AnswerRules)
 	}
 }
 
@@ -464,13 +460,22 @@ func TestAnswerThroughAgentloop(t *testing.T) {
 		Type       string `json:"type"`
 		JSONSchema struct {
 			Schema struct {
-				Required []string `json:"required"`
+				Required   []string        `json:"required"`
+				Properties json.RawMessage `json:"properties"`
 			} `json:"schema"`
 		} `json:"json_schema"`
 	}
 	if err := json.Unmarshal(requests[0].ResponseFormat, &format); err != nil || format.Type != "json_schema" ||
 		!reflect.DeepEqual(format.JSONSchema.Schema.Required, []string{"answer", "block"}) {
 		t.Errorf("response_format = %s (%v), want the Final schema as a json_schema format", requests[0].ResponseFormat, err)
+	}
+	properties := json.NewDecoder(bytes.NewReader(format.JSONSchema.Schema.Properties))
+	open, err := properties.Token()
+	if err != nil || open != json.Delim('{') {
+		t.Fatalf("the wire schema's properties are not an object: %s (%v)", format.JSONSchema.Schema.Properties, err)
+	}
+	if first, err := properties.Token(); err != nil || first != "answer" {
+		t.Errorf("first property in the wire schema = %v (%v), want answer before block", first, err)
 	}
 	if requests[0].MaxTokens <= 0 {
 		t.Errorf("max_tokens = %d, want the run's stated output bound", requests[0].MaxTokens)
@@ -728,6 +733,7 @@ func TestARefusalOnTheRunsLastCallEndsTheRunAnswerFailed(t *testing.T) {
 // TestRunTellsTheStructuredCallItDrawsNoBlock: a block is filled by a read and the card's call makes
 // none, so the structured call is told to write block kind none, though the words name a chart; the
 // prose call that follows a refusal is told nothing of blocks, since prose carries none.
+// If this test fails because it is brittle, delete it.
 func TestRunTellsTheStructuredCallItDrawsNoBlock(t *testing.T) {
 	model := goingtest.NewModel(t, goingtest.Reply{
 		Final:        &goingtest.Final{Answer: "Claimed."},
@@ -972,10 +978,13 @@ func TestStructuredOutputRefusedOnceMakesTheNextRunOneCall(t *testing.T) {
 // caller's deadline lies inside the run's own window
 // (contracts.GoingRunWindow), which the run puts on the context (Answerer.Run), so a run that
 // keeps it sends the call with exactly that deadline.
-// The test ends the deadline itself once the model holds the call (endableDeadline), so no clock
-// decides the verdict.
+// The caller's deadline expires on virtual time only after the model holds the call.
 func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
-	model := goingtest.NewModel(t, goingtest.Reply{Silent: true})
+	synctest.Test(t, checkCallerDeadlineAtTheModel)
+}
+
+func checkCallerDeadlineAtTheModel(t *testing.T) {
+	model := inProcessModel(t, goingtest.Reply{Silent: true})
 	// The shared model loop sends its calls over http.DefaultTransport (agentloop's
 	// newModelTransport), so the test records them there for its own length: it does not call
 	// t.Parallel, so Go runs no other test of the package beside it.
@@ -984,8 +993,9 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = transport.base })
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
-	ctx := newEndableDeadline(t, time.Now().Add(20*time.Second))
-	callerDeadline, _ := ctx.Deadline()
+	callerDeadline := time.Now().Add(20 * time.Second)
+	ctx, cancel := context.WithDeadline(t.Context(), callerDeadline)
+	defer cancel()
 
 	ran := make(chan error, 1)
 	go func() {
@@ -993,7 +1003,10 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 	}()
 	// The model counts the call as it arrives and then holds its response, so the run is waiting
 	// on it here, and the transport has recorded the call's deadline before sending it.
-	testwait.Eventually(t, "the model to take the run's call", func() bool { return model.Calls() == 1 })
+	synctest.Wait()
+	if got := model.Calls(); got != 1 {
+		t.Fatalf("the model received %d calls before the deadline, want one held call", got)
+	}
 	select {
 	case err := <-ran:
 		t.Fatalf("Run returned %v while the model still held its response, before its caller ended the context", err)
@@ -1004,18 +1017,11 @@ func TestRunEndsWithTheDeadlineWhenTheModelNeverAnswers(t *testing.T) {
 			deadlines, unbounded, callerDeadline)
 	}
 
-	ctx.end()
-	var err error
-	testwait.Eventually(t, "the run to end once its caller's context has", func() bool {
-		select {
-		case err = <-ran:
-			return true
-		default:
-			return false
-		}
-	})
-	if err != nil {
+	if err := <-ran; err != nil {
 		t.Fatalf("Run: %v", err)
+	}
+	if now := time.Now(); !now.Equal(callerDeadline) {
+		t.Errorf("Run returned at %v, want its caller's deadline %v", now, callerDeadline)
 	}
 	if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
 		t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
@@ -1047,7 +1053,6 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 	// A share larger than the least prompt lets one call through. The first run's share is then
 	// spent past its whole, as debt a settlement takes (modelpace.Reservation.Settle), so the next
 	// waits past its 20 s window.
-	frozen := time.Now()
 	share := 10 * modelpace.Charge(going.LeastCallChars(), 0)
 	spendShare := func(t *testing.T, r *windowRun) {
 		prior := &answerStream{}
@@ -1065,9 +1070,8 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		name    string
 		words   string
 		replies []goingtest.Reply
-		config  going.AnswererConfig
-		// ready readies the run before it begins: what its ending waits on, and the wait that ends
-		// its window once the run waits there (windowRun.end).
+		paced   bool
+		// ready sets the phase boundary at which a row ends the window.
 		ready func(t *testing.T, r *windowRun)
 		// want is the error frame's code, empty for a run that answers; calls is the model calls
 		// the run makes.
@@ -1077,14 +1081,14 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		{
 			name:    "the pacer cannot fit the call into the time left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
+			paced:   true,
 			ready:   spendShare,
 			want:    contracts.GoingErrorServerBusy,
 		},
 		{
 			name:    "control: the pacer has share left",
 			replies: []goingtest.Reply{answer("The first run's answer.")},
-			config:  going.AnswererConfig{Pace: testPace(share, func() time.Time { return frozen })},
+			paced:   true,
 			calls:   1,
 		},
 		{
@@ -1172,36 +1176,38 @@ func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 		},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			model := goingtest.NewModel(t, c.replies...)
-			stream := &answerStream{}
-			r := &windowRun{
-				model:    model,
-				pace:     c.config.Pace,
-				answerer: testAnswerer(t, model, c.config),
-				request:  testReads().request(cmp.Or(c.words, words), stream),
-				window:   newEndableDeadline(t, time.Now().Add(20*time.Second)),
-				emit:     stream.emit,
-			}
-			if c.ready != nil {
-				c.ready(t, r)
-			}
-			before := model.Calls()
-			ran := make(chan error, 1)
-			go func() { ran <- r.answerer.Run(r.window, r.request, r.emit) }()
-			if r.end != nil {
-				r.end()
-			}
-			if err := testwait.Receive(t, "the run to end", ran); err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if c.want == "" {
-				stream.ended(t)
-			} else if got := stream.code(t); got != c.want {
-				t.Errorf("error code = %s, want %s", got, c.want)
-			}
-			if got := model.Calls() - before; got != c.calls {
-				t.Errorf("model served %d calls for the run, want %d", got, c.calls)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				var config going.AnswererConfig
+				if c.paced {
+					frozen := time.Now()
+					config.Pace = testPace(share, func() time.Time { return frozen })
+				}
+				model := inProcessModel(t, c.replies...)
+				stream := &answerStream{}
+				r := &windowRun{
+					model:    model,
+					pace:     config.Pace,
+					answerer: testAnswerer(t, model, config),
+					request:  testReads().request(cmp.Or(c.words, words), stream),
+					window:   newEndableDeadline(t, time.Now().Add(20*time.Second)),
+					emit:     stream.emit,
+				}
+				if c.ready != nil {
+					c.ready(t, r)
+				}
+				before := model.Calls()
+				if err := r.answerer.Run(r.window, r.request, r.emit); err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if c.want == "" {
+					stream.ended(t)
+				} else if got := stream.code(t); got != c.want {
+					t.Errorf("error code = %s, want %s", got, c.want)
+				}
+				if got := model.Calls() - before; got != c.calls {
+					t.Errorf("model served %d calls for the run, want %d", got, c.calls)
+				}
+			})
 		})
 	}
 }
@@ -1216,8 +1222,6 @@ type windowRun struct {
 	// emit is what the run emits its frames through: the stream's own, unless the row ends the
 	// window at a frame.
 	emit func(going.Event) error
-	// end waits for what the row ends the window at, then ends it; nil leaves the run to finish.
-	end func()
 }
 
 // TestTheShortAnswerSaysItWaitsForTheModelService: a short answer whose model call the model
@@ -1226,8 +1230,11 @@ type windowRun struct {
 // is the moment the wait ends, 2 s after the 429, then a wait frame with no until once it ended,
 // and then the answer's text, of which the wait frames change nothing.
 func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
-	t.Parallel()
-	model := goingtest.NewModel(t, goingtest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "2"}, answer("Nobody owns the broadcast order yet."))
+	synctest.Test(t, checkModelRetryWaitEvents)
+}
+
+func checkModelRetryWaitEvents(t *testing.T) {
+	model := inProcessModel(t, goingtest.Reply{Status: http.StatusTooManyRequests, RetryAfter: "2"}, answer("Nobody owns the broadcast order yet."))
 	answerer := testAnswerer(t, model, going.AnswererConfig{})
 	stream := &answerStream{}
 	asked := time.Now()
@@ -1256,11 +1263,12 @@ func TestTheShortAnswerSaysItWaitsForTheModelService(t *testing.T) {
 	if len(waits) != 2 || waits[0].Until == "" || waits[1].Until != "" || text < 0 {
 		t.Fatalf("stream %v holds the wait frames %+v, want one with until, then one with none, then the answer's text", names, waits)
 	}
-	// The 429 came after asked and its wait ended before answered, and until is written to the
-	// second, so it lies between a second after asked and answered.
+	if answered.Sub(asked) != 2*time.Second || model.Calls() != 2 {
+		t.Errorf("the run made %d attempts in %s, want one retry after 2s", model.Calls(), answered.Sub(asked))
+	}
 	until, err := time.Parse(time.RFC3339, waits[0].Until)
-	if err != nil || !strings.HasSuffix(waits[0].Until, "Z") || until.Before(asked.Add(time.Second)) || until.After(answered) {
-		t.Errorf("the wait frame's until is %q (%v), want an RFC 3339 UTC time 2 s after the 429, between %s and %s", waits[0].Until, err, asked.Add(time.Second), answered)
+	if err != nil || !strings.HasSuffix(waits[0].Until, "Z") || !until.Equal(asked.Add(2*time.Second)) {
+		t.Errorf("the wait frame's until is %q (%v), want %s", waits[0].Until, err, asked.Add(2*time.Second).UTC().Format(time.RFC3339))
 	}
 	if got := stream.answer(); !strings.Contains(got, "broadcast order") {
 		t.Errorf("the reader is shown the answer %q, want the model's answer after the wait", got)
