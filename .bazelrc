@@ -23,6 +23,7 @@ test --test_env=HOME=
 test --run_under=//bazel/sh:test_path
 test:ci --run_under=//bazel/sh:test_path_ci
 test --test_output=errors
+test --test_tag_filters=-nightly-model
 
 build:ci --verbose_failures
 build:ci --lockfile_mode=error
@@ -32,6 +33,10 @@ build:ci --local_resources=memory=9600
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
 test:ci --test_timeout=60,300,900,4200
+test:nightly --config=ci
+test:nightly --test_tag_filters=nightly-model
+test:nightly --test_size_filters=enormous
+test:nightly --test_timeout=60,300,900,21000
 test:ci --test_env=CI
 test:ci --test_env=GITHUB_ACTIONS
 test:ci --test_env=LEGION_PLATFORM

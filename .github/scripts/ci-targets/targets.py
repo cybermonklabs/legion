@@ -508,7 +508,7 @@ def population(universe):
 
 def left_out(tags, route, job="", event=None):
     """Why the route leaves out a test with these tags, or None where it selects it."""
-    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG):
+    for tag in (AUDIT_TAG, SHARED_IMAGE_TAG, CI_EXCLUDED_TAG, "nightly-model"):
         if tag in tags:
             return tag
     if (route == "group" or (route == "full" and event == "workflow_dispatch")) and "merge-group-excluded" in tags:
