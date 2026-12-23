@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -153,7 +154,6 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
-	CIStamps    api.CIStamps
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -285,13 +285,9 @@ type AppContextOptions struct {
 	// OutboxPublishes is that an outbox publishes this deployment's events (cmd/dispatch: every
 	// deployment but DISPATCH_NATS_DISABLED=1's); see api.Deps.OutboxPublishes.
 	OutboxPublishes bool
-	// CIRecords is the check states settler's reader of the listener's CI record bucket
-	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
-	// api.Deps.CIRecords.
-	CIRecords api.CIRecords
-	// CheckStatesCurrentHeadExpiry is on where NATS is on and no CI reconcile pass runs
-	// (cmd/dispatch: no GitHub App private key); see api.Deps.CheckStatesCurrentHeadExpiry.
-	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself (cmd/dispatch: dispatchChecks, of
+	// DISPATCH_VERDICT_APP_ID and the approval check); see api.Deps.DispatchChecks.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry (cmd/dispatch's /metrics); see api.Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads this process serves for the keyword fill's pause,
@@ -385,7 +381,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Identity:                 opts.Identity,
 		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
-		CIStamps:                 opts.CIStamps,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -438,7 +433,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
 		OutboxPublishes:          opts.OutboxPublishes,
-		CIRecords:                opts.CIRecords,
+		DispatchChecks:           opts.DispatchChecks,
 		Metrics:                  opts.Metrics,
 		AnswersLatency:           opts.AnswersLatency,
 		DashboardEntry:           opts.DashboardEntry,
@@ -447,8 +442,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
 		Telemetry:                opts.Telemetry,
-
-		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)

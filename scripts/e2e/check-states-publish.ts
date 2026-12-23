@@ -319,7 +319,7 @@ function issuePath(rest = ""): string {
 
 /** Records `verdict` of `check` at `commit` with `dispatch result`, as the tester: the run's
  *  session holds the tester role of ACME-1, and Dispatch stores the role its recording session
- *  holds on the issue. A pass states its negative control, which a `before_merge` pass needs. */
+ *  holds on the issue. A pass states its negative control, which Dispatch requires of every pass. */
 async function recordResult(
   check: string,
   verdict: "pass" | "fail",

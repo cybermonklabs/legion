@@ -25,6 +25,12 @@
 # the server reads as DISPATCH_GITHUB_API_BASE and the driver sets each cell's delay, faults and gate
 # on), the server, and the capturing proxy between the client and the server
 # (results-many-heads-proxy.ts), which records each answer's status, its bytes and whether it ended.
+# A head cell's stack also runs the head's real Envoy listener on that NATS, with GitHub's webhooks
+# and the CI copies on (packages/dispatch/e2e/run-github-listener.sh), and a webhook secret made for
+# the run: the head build reads a check CI proves only from Dispatch's CI record, which its CI
+# intake fills from those copies, so the driver records in the cell's database an activation of the
+# CI lane dated long before the case's CI, and posts the case's CI runs to the listener as GitHub
+# delivers them before the cell's reads, while the baseline lists the same runs at the fake GitHub.
 # The driver beside this script (results-many-heads.ts) seeds the case once, on the baseline server,
 # and runs and judges each cell; the cells are its `cells` list.
 #
@@ -47,8 +53,8 @@
 # given, each refused when something already answers on it or when it lies inside the machine's
 # ephemeral port range (lib/port-range.sh; a gVisor pod's is 16000-65535). The run
 # exits non-zero when a head cell fails, an oracle read fails, or a negative control of cell 3 or
-# cell 8 does not fail. No credential is printed: the agent token and the App key are minted for the
-# run and reach only its own processes.
+# cell 8 does not fail. No credential is printed: the agent token, the App key and the webhook
+# secret are minted for the run and reach only its own processes.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -106,6 +112,7 @@ stack_dir=''
 nats_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
+listener_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
 # The keeper of the server's port (keep_port), when the run holds it; cleanup stops it last.
@@ -117,10 +124,11 @@ dispatch_kept=''
 stop_stack() {
   stop_pid "$dispatch_proxy_pid"
   stop_pid "$dispatch_pid"
+  stop_pid "$listener_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
-  nats_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' dispatch_proxy_pid=''
+  nats_pid='' fake_envoy_pid='' fake_github_pid='' listener_pid='' dispatch_pid='' dispatch_proxy_pid=''
   if [ -n "$stack_dir" ]; then
     rm -rf "${stack_dir:?}/nats-store" "${stack_dir:?}/web-dist" "${stack_dir:?}/tmp"
   fi
@@ -202,7 +210,12 @@ base_bin=$work/bin/envoy-dispatch-base
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
+# run-github-listener.sh takes the fixturebuckets beside the listener it starts.
+go -C "$root/packages/envoy" build -o "$work/bin/listener" ./cmd/listener ||
+  fail "the head's ./cmd/listener did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
+note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 # The baseline is fetched by name into a repository of the run's own, so the checkout's own clone
 # takes no object of it, and only its packages/envoy is taken out of it.
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
@@ -276,18 +289,21 @@ if [ -z "$dispatch_port" ]; then
   keep_port dispatch_port_keeper dispatch_port
   dispatch_kept=yes
 fi
+webhook_secret=$(openssl rand -hex 32)
 dispatch_url=http://127.0.0.1:$dispatch_port
 note "every stack's server serves $dispatch_url"
 pass
 
 # start_stack DIR SERVER DATABASE starts one cold stack whose logs, exchanges and stack.json go
 # under DIR: natsd, the fake Envoy, the fake GitHub (seeded with the case once the seed wrote it),
-# the server SERVER on the database whose connection string DATABASE holds, and the proxy. The
-# fake Envoy, the fake GitHub and the proxy bind port 0 unless the run was given their ports, and
-# each one's own line names the port it got (lib/report-port.sh); stack.json names them.
+# the server SERVER on the database whose connection string DATABASE holds, for the head server the
+# head's real listener with the CI copies on, and the proxy. The fake Envoy, the fake GitHub and the
+# proxy bind port 0 unless the run was given their ports, and each one's own line names the port it
+# got (lib/report-port.sh); stack.json names them.
 start_stack() {
   local dir=$1 server=$2 db=$3 port nats_address nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
+  local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
   [ -n "$dispatch_kept" ] || fixed+=("$dispatch_port")
   stack_dir=$dir
@@ -324,6 +340,26 @@ start_stack() {
     curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' \
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
       fail "the fake GitHub did not take the case's seed"
+  fi
+  # The head's listener, before the server, as a deployment starts them: run-github-listener.sh
+  # sweeps every other variable, provisions this NATS with the buckets a listener copies, and runs
+  # it on a loopback port of the kernel's, with GitHub's webhooks and the CI copies on and the
+  # run's webhook secret, which reaches it through its environment alone.
+  if [ "$server" = "$head_bin" ]; then
+    start_with_settings listener \
+      PATH="$PATH" \
+      TMPDIR="$dir/tmp" \
+      DISPATCH_E2E_LISTENER_BIN="$work/bin/listener" \
+      DISPATCH_E2E_NATS_URLS="$nats_url" \
+      DISPATCH_E2E_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
+      -- bash "$root/packages/dispatch/e2e/run-github-listener.sh"
+    await_start listener "$listener_pid" 60 "the listener to report its address" \
+      grep -qE '"msg":"envoy-listener listening".*"addr":"127\.0\.0\.1:[0-9]+"' "$dir/logs/listener.log"
+    listener_address=$(grep -m1 -oE '"addr":"127\.0\.0\.1:[0-9]+"' "$dir/logs/listener.log")
+    listener_address=${listener_address#'"addr":"'}
+    listener_url=http://${listener_address%'"'}
+    await_start listener "$listener_pid" 60 "the listener's /healthz to report it healthy" \
+      bash -c 'curl -fsS --max-time 2 "$1/healthz" | grep -qF "\"status\":\"healthy\""' _ "$listener_url"
   fi
   # The server gets this environment and nothing else, as verification-results.sh starts it: the
   # dev sign-in, an insecure cookie, the agent token minted for the run, and a throwaway App key
@@ -374,18 +410,19 @@ start_stack() {
   await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to listen" port_answers "$stack_proxy_port"
   proxy_url=http://127.0.0.1:$stack_proxy_port
   jq -n --arg dispatch "$dispatch_url" --arg proxy "$proxy_url" --arg github "$github_url" \
-    --arg nats "$nats_url" --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" \
-    --arg cell "$dir" \
+    --arg nats "$nats_url" --arg listener "$listener_url" --arg log "$dir/logs/dispatch.log" \
+    --arg exchanges "$dir/exchanges" --arg cell "$dir" \
     '{dispatch_url: $dispatch, proxy_url: $proxy, github_url: $github, nats_url: $nats,
-      server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
+      listener_url: $listener, server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
 }
 
-# driver ARG... runs results-many-heads.ts with the run's token, work and evidence directories, and
-# the connection string driver_db holds, all through its environment.
+# driver ARG... runs results-many-heads.ts with the run's token, webhook secret, work and evidence
+# directories, and the connection string driver_db holds, all through its environment.
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
     RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
     bun "$root/scripts/e2e/results-many-heads.ts" "$@"

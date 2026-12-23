@@ -1,5 +1,6 @@
 /** Whether this run starts the real GitHub webhook listener and a JetStream server of its own for
- *  the signed-event rows of `e2e/github-snippet-cache.multiprocess.e2e.ts`.
+ *  the signed-event rows of `e2e/github-snippet-cache.multiprocess.e2e.ts` and
+ *  `e2e/verification-ci.multiprocess.e2e.ts`.
  *
  *  `DISPATCH_E2E_GITHUB_EVENTS=1` is the harness-only profile that turns it on, in the verified
  *  OIDC two-process run alone (`DISPATCH_E2E_PROCESSES=2`, `DISPATCH_E2E_SIGNIN=oidc`): the pool

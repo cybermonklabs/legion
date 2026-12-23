@@ -42,7 +42,7 @@ func TestAResultCountsAfterOnlyItsChecksBranchesChange(t *testing.T) {
 			if row.missing {
 				rig.upload(t, rig.issue, block(row.before))
 			}
-			route, _ := newRouteServer(t, rig)
+			route := newRouteServer(t, rig)
 			writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
 			pass := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
 			assertWordsMoved(t, "before edit", checkOf(t, readResults(t, route, rig.issue), id), pass, false)
@@ -174,7 +174,7 @@ func TestEachResultOfACheckIsJudgedAgainstItsOwnVersion(t *testing.T) {
 		return checkStatesBlock(id, `surface="cli" run="`+run+`"`+branches, "The server builds.")
 	}
 	rig := newCheckStatesRig(t, block("go test ./...", ""))
-	route, _ := newRouteServer(t, rig)
+	route := newRouteServer(t, rig)
 	writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
 	older := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
 	rig.upload(t, rig.issue, block("go test ./api", ""))
@@ -205,7 +205,7 @@ func TestARecordedCheckTextReadErrorDoesNotPublishAState(t *testing.T) {
 		return checkStatesBlock(id, `surface="cli" run="go test ./..."`+branches, "The server builds.")
 	}
 	rig := newCheckStatesRig(t, block(""))
-	route, _ := newRouteServer(t, rig)
+	route := newRouteServer(t, rig)
 	writeBranchCheckHead(t, headRuleRig{database: rig.database, issue: rig.issue}, 1, partRef, ciJobCommit, nil)
 	pass := recordStored(t, rig.handler, rig.issue, id, ciJobCommit)
 	settleOwed(t, rig)

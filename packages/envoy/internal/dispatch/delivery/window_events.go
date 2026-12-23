@@ -3,14 +3,17 @@ package delivery
 // The merge window's journal of GitHub's events (merge_window_events, source github): a row for
 // each event of a window repository that can change a pull request's verdict, with GitHub's own
 // time and identity where the payload carries them, written as the intake takes the envelope
-// (Intake.route). The migration's triggers write the rows of Dispatch's own changes, and the
-// window's passes fill each row's decision.
+// (Intake.route), and for a check run as the CI intake records the window's view of its head
+// (journalWindowCheckRuns). The migration's triggers write the rows of Dispatch's own changes, and
+// the window's passes fill each row's decision.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +21,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -71,13 +76,11 @@ type windowEvent struct {
 //     at its submitted_at, and a dismissal (review_dismissed), each at the payload's head with the
 //     review id as source_id;
 //   - a push to the default branch (main_push), as number 0, with the pushed sha as head and
-//     source_id;
-//   - each concluded run of a required check in the settlement's per-App view, except the bot's
-//     and window's own checks, when the settlement names the open pull request's current head
-//     (check_run, windowCheckRunEvents).
+//     source_id.
 //
-// A row the journal holds is not written again (writeWindowEvent).
-func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, ci CIRecords, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
+// A row the journal holds is not written again (writeWindowEvent). The check runs of a required
+// check come from Dispatch's CI record instead (journalWindowCheckRuns).
+func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp.Client, repos []string, p map[string]string, fields map[string]json.RawMessage, formerBase string) error {
 	repo, ok := windowRepoOf(repos, p["repo"])
 	if !ok {
 		return nil
@@ -92,8 +95,6 @@ func RecordWindowEvents(ctx context.Context, pool *store.Pool, github *githubapp
 		journal, err = windowPullRequestEvents(ctx, github, e, formerBase)
 	case "review":
 		journal, err = windowReviewEvents(e)
-	case "checks":
-		journal, err = windowCheckRunEvents(ctx, pool, ci, e)
 	case "push":
 		journal, err = windowMainPush(ctx, pool, e)
 	}
@@ -276,87 +277,56 @@ func windowMainPush(ctx context.Context, pool *store.Pool, e windowEnvelope) ([]
 	return []windowEvent{{head: after, kind: "main_push", id: after, at: envelopeTime(e.p["pushed_at"])}}, nil
 }
 
-// windowCheckRunEvents journals concluded runs in the settlement's per-App view (windowAppRuns).
-// It takes required checks that are not merge outputs (mergewindow.IsMergeOutputCheck), at the
-// current head of an open pull request. Each row uses the run's completed_at from the CI record
-// (windowRunsCompleted). If the record is absent or unreadable, the row uses its write time, and a
-// read failure is returned beside the rows.
-func windowCheckRunEvents(ctx context.Context, pool *store.Pool, ci CIRecords, e windowEnvelope) ([]windowEvent, error) {
-	number, err := e.number()
-	if err != nil {
-		return nil, err
-	}
-	settlement, err := decodeWindowSettlement(e.fields)
-	if err != nil {
-		return nil, err
-	}
-	head := e.p["sha"]
+// journalWindowCheckRuns journals the check runs of record, Dispatch's CI record of repo's pull
+// request number at head, as the CI intake records the window's view of that head: the newest run
+// of each name by each App (the highest id of each name and App) that has concluded, of a check the
+// repository requires (merge_window_repositories.required_checks) that is no merge output
+// (mergewindow.IsMergeOutputCheck), where head is the head the pull request's facts hold and its
+// head row is open. Each row takes GitHub's completed_at as the record holds it, and the time it is
+// written where the record holds none.
+func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
 	var required []string
-	err = pool.QueryRow(ctx, `
+	err := pool.QueryRow(ctx, `
 		select w.required_checks from merge_window_repositories w
 		join pull_request_window_facts f on f.repo = w.repo
 		where w.repo = $1 and f.number = $2 and f.head_sha = $3
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
-		e.repo, number, head).Scan(&required)
+		repo, number, head).Scan(&required)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var runs []uint64
-	for _, run := range windowAppRuns(settlement) {
-		if run.Conclusion != "" && slices.Contains(required, run.Name) && !mergewindow.IsMergeOutputCheck(run.Name) {
-			runs = append(runs, run.ID)
+	type appRun struct {
+		name string
+		app  int64
+	}
+	newest := map[appRun]cievidence.CheckRun{}
+	for _, run := range record.Runs {
+		k := appRun{run.Name, run.AppID}
+		if held, found := newest[k]; !found || run.ID > held.ID {
+			newest[k] = run
 		}
 	}
-	if len(runs) == 0 {
-		return nil, nil
-	}
-	completed, err := windowRunsCompleted(ctx, ci, e.p["repo"], e.p["number"], head)
-	journal := make([]windowEvent, 0, len(runs))
-	for _, run := range runs {
-		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatUint(run, 10)}
-		if at, ok := completed[run]; ok {
+	keys := slices.SortedFunc(maps.Keys(newest), func(a, b appRun) int {
+		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.app, b.app))
+	})
+	for _, k := range keys {
+		run := newest[k]
+		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, run.Name) || mergewindow.IsMergeOutputCheck(run.Name) {
+			continue
+		}
+		event := windowEvent{number: number, head: head, kind: "check_run", id: strconv.FormatInt(run.ID, 10)}
+		if !run.CompletedAt.IsZero() {
+			at := run.CompletedAt
 			event.at = &at
 		}
-		journal = append(journal, event)
-	}
-	return journal, err
-}
-
-// windowRunsCompleted is GitHub's completed_at of each completed run the listener's CI record of
-// repo's pull request number at head holds, by run id. The record's ObservedAt of a run holds its
-// completed_at once it has completed, from the webhook (contracts.GithubCIObservation) and from the
-// CI reconcile's read of GitHub alike. repo and number are the settlement's, which name the
-// record's key. An absent record answers none.
-func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head string) (map[uint64]time.Time, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
-	if err != nil {
-		return nil, err
-	}
-	state, _, err := ci.Head(ctx, owner, name, number, head)
-	if err != nil {
-		return nil, fmt.Errorf("read the CI record of %s#%s at %s, so its runs are journalled at the time written: %w", repo, number, head, err)
-	}
-	completed := map[uint64]time.Time{}
-	for _, check := range state.Checks {
-		if check.Status == "completed" {
-			if at := envelopeTime(check.ObservedAt); at != nil {
-				completed[uint64(check.CheckRunID)] = *at
-			}
+		if err := writeWindowEvent(ctx, pool, repo, event); err != nil {
+			return err
 		}
 	}
-	for _, runs := range state.ChecksByApp {
-		for _, run := range runs {
-			if run.Status == "completed" {
-				if at := envelopeTime(run.ObservedAt); at != nil {
-					completed[uint64(run.CheckRunID)] = *at
-				}
-			}
-		}
-	}
-	return completed, nil
+	return nil
 }
 
 // writeWindowEvent writes one row of the journal for repo, which notifies the window's evaluator
@@ -364,9 +334,9 @@ func windowRunsCompleted(ctx context.Context, ci CIRecords, repo, number, head s
 // whose event carries no GitHub time takes the time it is written as its event_at, the instant of
 // its recorded_at, and the same event delivered again would take another time, so it is written
 // only where no row of its identity (kind, pull request, head and source_id) is held. So is a
-// check run whatever its time: each settlement of a head names its latest runs again, and a run
-// journalled at the time written, while its record could not be read, is no second event once a
-// later settlement reads its completed_at.
+// check run whatever its time: each batch that changes a head's record journals its newest runs
+// again, and a run journalled at the time written, while the record held no completed_at of it, is
+// no second event once a later batch brings one.
 func writeWindowEvent(ctx context.Context, pool *store.Pool, repo string, event windowEvent) error {
 	_, err := pool.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)

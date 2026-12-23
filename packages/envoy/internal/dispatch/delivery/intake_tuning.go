@@ -136,11 +136,6 @@ type intakeTuning struct {
 	// The loop arms a retry timer only after Pass returns. A test must observe the clock itself
 	// to synchronize with timer arming. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
-	// recordWatchAttached, when set, runs each time the CI record watch has started its watch of
-	// the bucket and before it marks every issue with an open head (recordWatch.watch), so a test
-	// writes between the two or waits for an attach rather than for a span of the clock. Nil
-	// outside tests.
-	recordWatchAttached atomic.Pointer[func()]
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger
 	// as it is at that moment, which is what those lines went to before, so a program that sets

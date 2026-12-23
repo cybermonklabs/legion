@@ -19,6 +19,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -258,9 +260,9 @@ func (s *server) answerRole(issueKey, named string, stored issueActorRole, sessi
 // POST /api/v1/issues/{key}/results/dry-run  (any authenticated actor)
 //
 // The record's dry run: it takes the record's body, makes every refusal the record makes before
-// it opens its transaction (readResultRequest) and refuses a pass of a before_merge check whose
-// negative_control is empty or whitespace (refuseMissingNegativeControl, which the record judges
-// again under its locks after the closed-issue refusal), and answers the pull-request body line
+// it opens its transaction (readResultRequest) and refuses a pass whose negative_control is empty
+// or whitespace (refuseMissingNegativeControl, which the record judges again under its locks after
+// the closed-issue refusal), and answers the pull-request body line
 // the record would answer, writing nothing. The refusals the record makes under its locks alone -
 // a closed issue, a screenshot of another issue, a check a document version rewords at every
 // attempt - stay the record's. It is a path of its own, not a flag on the record's, because a
@@ -282,7 +284,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if err := refuseMissingNegativeControl(request.check.BlockID, request.check.Attributes.When, request.input); err != nil {
+	if err := refuseMissingNegativeControl(request.check.BlockID, request.input); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -304,14 +306,13 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	}, request.words)})
 }
 
-// refuseMissingNegativeControl refuses a pass of a before_merge check whose negative_control is
-// absent, empty or whitespace alone. The dry run asks it of the resolved check, and the record
-// asks it again under its locks, after the closed-issue refusal, against the check version those
-// locks confirm.
-func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
-	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
+// refuseMissingNegativeControl refuses a pass whose negative_control is absent, empty or
+// whitespace alone, whatever its check's when. The dry run asks it once the check resolves, and
+// the record asks it again under its locks, after the closed-issue refusal.
+func refuseMissingNegativeControl(blockID string, input checkResultInput) error {
+	if input.Verdict == "pass" && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
+			"negative_control is required: a pass of %s states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
@@ -410,7 +411,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	// repository do.
 	var checkRepo *string
 	if s.deps.GitHub != nil {
-		checkRepo, _ = checkIssueRepository(r.Context(), pool, check.IssueKey)
+		checkRepo = checkIssueRepository(r.Context(), pool, check.IssueKey).repo
 	}
 
 	// Asked here for the reason resolveCheck is asked here, before the transaction opens: it is
@@ -608,11 +609,11 @@ func (s *server) recordResultUnderOwnerLocks(
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
 	// A control must break the behaviour proved, not merely fail on unrelated invalid input.
-	// A pass states the removed rule or property, or an input that rule must refuse. An after_merge or
-	// default_branch check and any fail may leave it empty, and a row stored with an empty one
-	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
-	// so a closed issue answers ISSUE_CLOSED whatever the result states.
-	if err := refuseMissingNegativeControl(check.BlockID, resolved.Attributes.When, input); err != nil {
+	// A pass of a check of any when states the removed rule or property, or an input that rule must
+	// refuse. A fail may leave it empty, and a row stored with an empty one before this rule reads
+	// back as it was stored. It is judged after the closed-issue refusal, so a closed issue answers
+	// ISSUE_CLOSED for a check that runs before the merge whatever the result states.
+	if err := refuseMissingNegativeControl(check.BlockID, input); err != nil {
 		return recordedCheckResult{}, indexedCheck{}, err
 	}
 	if err := s.refuseResultScreenshots(ctx, tx, issueKey, check.IssueKey, input.Screenshots); err != nil {
@@ -687,22 +688,21 @@ type issueCheckResults struct {
 // issue has no pull request there its `ci` is the case no_head and names that repository.
 //
 // ?at=<commit> replaces what every check is compared with by the one commit the reader names.
-// The only reads of GitHub it leaves are for a check CI proves: its check runs, and, where the
-// issue has no open pull request, the read of a merged one Dispatch holds no time of merge for
-// (fillMergeTimes), which orders the merged heads. The check runs are read at each head of the
-// check a read naming no commit selects, and at the named commit too in each repository where it
-// heads an open or a merged pull request of the issue (issueCIHeads), of the check's repository alone
-// where it names one in `ci_repo`: the derived result of each is that head's, and stands at the
-// named commit only where that commit is the head. Where no pull request is open and Dispatch
-// cannot order the merged ones, issueCIHeads returns before it joins the named commit's heads, so
-// Dispatch reads no check run at any head or at the named commit, and every check CI proves of
-// those rows answers unread for the case read_failed. The check's `ci` is the read at the first
+// The only reads of GitHub it leaves are, where the issue has no open pull request, the read of a
+// merged one Dispatch holds no time of merge for (fillMergeTimes), which orders the merged heads.
+// A check CI proves is read from Dispatch's CI record, never from GitHub (deriveCIResults), at each
+// head of the check a read naming no commit selects, and at the named commit too in each repository
+// where it heads an open or a merged pull request of the issue (issueCIHeads), of the check's
+// repository alone where it names one in `ci_repo`: the derived result of each is that head's, and
+// stands at the named commit only where that commit is the head. Where no pull request is open and
+// Dispatch cannot order the merged ones, issueCIHeads returns before it joins the named commit's
+// heads, so Dispatch decides no check at any head or at the named commit, and every check CI proves
+// of those rows answers unread for the case read_failed. The check's `ci` is the read at the first
 // head the named commit is, and its pass_stands, not its `ci`, is the verdict at that commit, read
 // from every head of the check the commit is (namedCommitStands). Where the commit is none of the
 // check's heads, `ci` holds no result there for the case not_derived_at, which names each head the
 // check is derived at and no other (ciAt), and where the check's rows hold no open or merged pull
-// request head at all, no result for the case no_head (deriveCIResults): either way Dispatch reads
-// no check run at that commit.
+// request head at all, no result for the case no_head (deriveCIResults).
 //
 // At a cut the read reads the checks of the Verification document's version then, makes no read
 // of GitHub and writes nothing (results_as_of.go), and refuses ?at=.
@@ -725,7 +725,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
+	body, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -741,24 +741,40 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
 // asks which kind of nothing a check that compared with nothing met (comparisonReader.repositoryOf).
-// An issue with no Verification document answers no check and a nil reader. snapshot is the merge
-// bot gate's evidence of the pull request at at, from which the read answers each check CI proves
-// and lists no check run (deriveCIResults); nil for every other read, which lists them. The count
-// it answers is the number of heads the read selected for its checks CI proves, 0 where it has
-// none. trees is the request's own reader of the checks' trees, nil for a caller that asked for
-// none (checkBlocksIn); the caller resolves it. At a cut it reads the checks of the Verification
-// document's version then (checkBlocksAtTheCut), reads nothing from GitHub, derives nothing and
-// compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snapshot *ciSnapshotEvidence, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
-	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+// The reader holds the issue's repository from the read of its Verification document
+// (verificationDocumentOfRead), so no comparison and no check's repo resolves it again.
+// An issue with no Verification document answers no check and a nil reader. The results routes
+// call it with gate and claims nil. The merge bot gate (GateReader.ResultsAt) calls it at the head
+// commit of the pull request it judges, with gate set and claims naming that pull request: each
+// check CI proves is then decided at that commit alone, a check the record cannot decide reads
+// record_undecided (deriveCIResults), and the open heads of the pull request's repository come
+// from the issue's explicit claims (gateOpenHeads). A read that is no gate's is a results route's:
+// every call it makes to GitHub counts under the caller kind results (resultsCaller), where the
+// route's own kind tags it. trees is the request's own reader of the checks' trees, nil for a
+// caller that asked for none (checkBlocksIn); the caller resolves it. At a cut it reads the checks
+// of the Verification document's version then (checkBlocksAtTheCut), reads nothing from GitHub,
+// derives nothing and compares nothing, and answers a nil reader (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, error) {
+	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
+		ctx = githubrate.WithCaller(ctx, resultsCaller)
+	}
+	_, atCut := asof.CutFrom(ctx)
+	var artifact model.Artifact
+	var held bool
+	var repo repositoryAnswer
+	var err error
+	if atCut {
+		artifact, held, err = s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
+	} else {
+		artifact, held, repo, err = s.verificationDocumentOfRead(ctx, issueKey)
+	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	body := issueCheckResults{Checks: []displaymodel.CheckBlock{}, Issue: issueKey, VerificationArtifactID: artifact.ID}
 	if !held {
-		return body, nil, 0, nil
+		return body, nil, nil
 	}
-	_, atCut := asof.CutFrom(ctx)
 	var checks []displaymodel.CheckBlock
 	if atCut {
 		checks, err = s.checkBlocksAtTheCut(ctx, artifact, trees)
@@ -766,15 +782,15 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 		checks, err = s.checkBlocksOf(ctx, s.deps.Store.Pool, artifact, trees)
 	}
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	recorded, err := loadCheckResults(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	retracted, err := loadCheckResultRetractions(ctx, s.deps.Store.Pool, artifact.ID)
 	if err != nil {
-		return issueCheckResults{}, nil, 0, err
+		return issueCheckResults{}, nil, err
 	}
 	for index := range checks {
 		results := recorded[checks[index].BlockID]
@@ -792,22 +808,21 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	// The reader shares one merge-time fill across the comparison and every CI head. A read at a
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
-	ciHeads := 0
 	if !atCut {
 		if s.deps.GitHub != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 			defer func() { <-s.resultsReads }()
 		}
-		reader = newComparisonReader(ctx, s, at)
+		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
 		reader.gateHeads = claims
 		reader.learn(ctx, checks)
-		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, snapshot)
+		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
-			return issueCheckResults{}, nil, 0, err
+			return issueCheckResults{}, nil, err
 		}
-		reader.headCI, ciHeads = headCI, heads
+		reader.headCI = headCI
 	}
 	// Each result's observed text is registered for its tree once no check's results are replaced
 	// any more (deriveCIResults), since what is registered is a pointer into the row.
@@ -821,12 +836,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 	} else {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
-				return issueCheckResults{}, nil, 0, err
+				return issueCheckResults{}, nil, err
 			}
 		}
 	}
 	body.Checks = checks
-	return body, reader, ciHeads, nil
+	return body, reader, nil
 }
 
 // refusal is every refusal a result's own fields earn, before anything is read. The three counts
@@ -919,8 +934,9 @@ func (s *server) requireIssueExists(ctx context.Context, key string) error {
 // release before this one created during the rolling deploy carries no role until the next
 // version written under its row repairs it (documentRole), and the slug is meanwhile the only
 // thing that says what the document is. Every reader of an issue's Verification document in
-// this package goes through here — the results routes, the check resolver and the approval
-// request's second document.
+// this package reads it here — the check resolver, the approval request's second document and the
+// results read at a cut — or by the same predicate in verificationDocumentOfRead, the results
+// read's.
 func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, slug string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `
 		select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+`
@@ -934,6 +950,39 @@ func (s *server) verificationDocument(ctx context.Context, q queryer, issueKey, 
 		return model.Artifact{}, false, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
 	}
 	return artifact, true, nil
+}
+
+// verificationDocumentOfReadQuery is verificationDocument's statement for the one issue $1, with
+// the issue's repository columns after the document's: the walk of refs.IssueRepository over the
+// issue's parent chain and its project's default (refs.IssueRepoTerms, refs.IssueRepoColumns). For
+// a key no issue row holds the left join leaves them null and not too deep, no repository, as
+// refs.IssueRepository answers for one.
+var verificationDocumentOfReadQuery = `
+	with recursive subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `
+	select ` + docs.ArtifactColumns + `, issue_repo.own, issue_repo.resolved, coalesce(issue_repo.too_deep, false)
+	from artifacts` + docs.ArtifactDeletionJoin + `
+	left join (
+		select ` + refs.IssueRepoColumns + ` from issues i ` + refs.IssueRepoJoin + ` where i.key = $1
+	) issue_repo (own, resolved, too_deep) on true
+	where issue_key = $1 and ` + verificationRolePredicate + `
+	limit 1`
+
+// verificationDocumentOfRead is the results read's verificationDocument of issueKey, with the
+// repository the issue resolves to as checkIssueRepository answers it (repoScan.answer), read in the
+// same statement. The read compares its checks with that repository and names it on each check
+// (comparisonReader.answer), and a read at a commit (?at=) needs it for nothing else, so a resolve
+// of its own would add a statement to that read. An issue with no Verification document has no
+// check to name it on, and answers no repository.
+func (s *server) verificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, repositoryAnswer, error) {
+	var repo repoScan
+	artifact, err := docs.ScanArtifact(s.deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return model.Artifact{}, false, repositoryAnswer{}, nil
+	}
+	if err != nil {
+		return model.Artifact{}, false, repositoryAnswer{}, fmt.Errorf("read the Verification document of %s: %w", issueKey, err)
+	}
+	return artifact, true, repo.answer(issueKey), nil
 }
 
 func unknownCheck(value string) error {

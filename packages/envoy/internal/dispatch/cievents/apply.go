@@ -64,6 +64,7 @@ const (
 const (
 	RefusedSubject   = "subject"
 	RefusedDuplicate = "duplicate"
+	RefusedReceipt   = "receipt"
 )
 
 // Refusal is the error of a message that is refused, with the reason (Refused*).
@@ -81,7 +82,7 @@ func subjectRefusal(raw Raw) *Refusal {
 	tokens := strings.Split(raw.Subject, ".")
 	if (len(tokens) == 6 || len(tokens) == 7) && tokens[0] == "notifications" && tokens[1] == "github" &&
 		tokens[2] != "" && tokens[3] != "" && tokens[4] == "ci" {
-		if len(tokens) == 6 && tokens[5] == contracts.GithubCIRepair {
+		if len(tokens) == 6 && (tokens[5] == contracts.GithubCIRepair || tokens[5] == contracts.GitHubCIReceiptKind) {
 			return nil
 		}
 		if len(tokens) == 7 && tokens[6] != "" {
@@ -124,7 +125,8 @@ func alreadyApplied(ctx context.Context, tx pgx.Tx, id string, handlers []Handle
 // Result is what applying one message did: the kind it was applied or parked under, what the
 // intake does with it after the commit, the reason it was parked or refused ("" where it was not)
 // with the error that parked, refused or handed it back, whether it was a replay message
-// (contracts.RepairReplay), and what each handler that applied it changed.
+// (contracts.RepairReplay), the repair or backfill answer it carried (nil for a delivery), and what
+// each handler that applied it changed.
 type Result struct {
 	Kind    string
 	Outcome Outcome
@@ -132,6 +134,7 @@ type Result struct {
 	Refused string
 	Err     error
 	Replay  bool
+	Repair  *contracts.CIRepair
 	Applied []Applied
 }
 
@@ -157,10 +160,24 @@ func Decode(raw Raw) (Message, error) {
 	if err := json.Unmarshal(raw.Data, &msg.Envelope); err != nil {
 		return msg, fmt.Errorf("cievents: decode the envelope: %w", err)
 	}
+	if msg.Kind == contracts.GitHubCIReceiptKind {
+		r, err := contracts.DecodeGitHubCIReceipt(raw.Subject, msg.Envelope)
+		if err != nil {
+			return msg, &Refusal{Reason: RefusedReceipt, Err: err}
+		}
+		if r.RawSequence >= msg.StreamSeq || msg.StreamEpoch <= 0 {
+			return msg, &Refusal{Reason: RefusedReceipt, Err: errors.New("receipt does not follow its raw copy")}
+		}
+		msg.Receipt = &r
+		return msg, nil
+	}
 	msg.ID = msg.Envelope.SourceEventID
 	if msg.Kind == contracts.GithubCIRepair {
 		if kind := payloadKind(msg.Envelope.Payload); kind != "" {
 			msg.Kind = kind
+		}
+		if msg.Kind == contracts.GithubLaneControlKind {
+			return decodeLaneControl(msg)
 		}
 		repair, err := contracts.DecodeCIRepair([]byte(msg.Envelope.Payload))
 		if err != nil {
@@ -185,6 +202,25 @@ func Decode(raw Raw) (Message, error) {
 	if msg.ID == "" {
 		return msg, errors.New("cievents: the message names no message id to claim its apply by")
 	}
+	return msg, nil
+}
+
+// decodeLaneControl decodes a lane control message (contracts.CILaneControl): only on the lane
+// control subject (contracts.CILaneControlSubject), from the lane control source, with its message
+// id its source event id. Any other is an error, which parks it as undecodable.
+func decodeLaneControl(msg Message) (Message, error) {
+	if msg.Subject != contracts.CILaneControlSubject() || msg.Envelope.Source != contracts.CILaneControlSource {
+		return msg, fmt.Errorf("cievents: a lane control on %s from %q, not on %s from %s",
+			msg.Subject, msg.Envelope.Source, contracts.CILaneControlSubject(), contracts.CILaneControlSource)
+	}
+	control, err := contracts.DecodeCILaneControl([]byte(msg.Envelope.Payload))
+	if err != nil {
+		return msg, err
+	}
+	if msg.ID != control.MessageID() {
+		return msg, fmt.Errorf("cievents: a lane control's message id %q is not %q", msg.ID, control.MessageID())
+	}
+	msg.LaneControl = &control
 	return msg, nil
 }
 
@@ -272,7 +308,10 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 		result := Result{Kind: msg.Kind, Parked: ParkedUndecodable, Err: err}
 		return result, parkOn(ctx, tx, msg, raw.Data, ParkedUndecodable, err)
 	}
-	result := Result{Kind: msg.Kind, Replay: msg.Replayed}
+	result := Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
+	if msg.Receipt != nil {
+		return result, applyReceipt(ctx, tx, msg)
+	}
 	handlers := registry.Handlers(msg.Kind)
 	duplicate, err := alreadyApplied(ctx, tx, msg.ID, handlers)
 	if err != nil {
@@ -298,6 +337,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	switch {
 	case applyErr == nil:
+		if err := finishReceipt(ctx, savepoint, msg, applied); err != nil {
+			return result, err
+		}
 		if err := savepoint.Commit(ctx); err != nil {
 			return result, err
 		}
@@ -429,7 +471,7 @@ func parkOn(ctx context.Context, tx pgx.Tx, msg Message, data []byte, reason str
 		return fmt.Errorf("cievents: park the message at %d:%d as %s: %w", msg.StreamEpoch, msg.StreamSeq, reason, err)
 	}
 	if msg.Repair != nil && msg.Repair.IsRead() {
-		if err := RecordParkedRead(ctx, savepoint, msg.Repair, msg.PublishedAt); err != nil {
+		if err := RecordParkedRead(ctx, savepoint, msg); err != nil {
 			return fmt.Errorf("cievents: record the parked repair answer's read: %w", err)
 		}
 	}

@@ -945,8 +945,20 @@ func (r *failNthCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObser
 	return r.Record(ctx, o)
 }
 
+func (r *failNthCIRecorder) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error {
+	return nil
+}
+
+func (r *failNthCIRecorder) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
+	return nil, nil
+}
+
 func (r *failNthCIRecorder) RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error) {
 	return nil, nil
+}
+
+func (r *failNthCIRecorder) RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error) {
+	return 0, nil
 }
 
 func TestGitHubCIOutcomeCountsOnlySuccessfulStores(t *testing.T) {

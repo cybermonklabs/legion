@@ -5,13 +5,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -21,244 +18,21 @@ import (
 func waitRecordFieldsRevision(t *testing.T, s *Store, revision uint64) {
 	t.Helper()
 	testwait.Until(t, "the cache to hold the record fields' revision", func() (cachedRecord, bool) {
-		row, ok := s.cached(verifyRecordKey)
+		row, ok := s.cached(recordRunsKey)
 		return row, ok && row.Revision >= revision
 	})
 }
 
-// recordFieldsRequests counts successful request puts, including a redundant put within one pass.
-// Reads, claim writes and deletes still go through the real bucket.
-type recordFieldsRequests struct {
-	natsgo.KeyValue
-	puts atomic.Int64
-}
-
-func (kv *recordFieldsRequests) Put(key string, value []byte) (uint64, error) {
-	revision, err := kv.KeyValue.Put(key, value)
-	if err == nil && key == verifyKeyPrefix+"."+verifyRecordKey {
-		kv.puts.Add(1)
-	}
-	return revision, err
-}
-
-// An unchanged read by a field-preserving writer keeps the current verified claim and its one
-// request. A status that changes and returns after settlement requires a new claim and answer,
-// even when the final snapshot equals the one the earlier answer verified.
-func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T) {
-	for _, scenario := range []string{
-		"unchanged runs settle on one answer",
-		"a status returning to success needs one more answer",
-	} {
-		t.Run(scenario, func(t *testing.T) {
-			conn, cleanup := connectNATS(t)
-			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
-			requests := &recordFieldsRequests{KeyValue: s.watcher.KV().Legacy()}
-			useKV(t, s, requests)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
-			afterWriter := func() {
-				t.Helper()
-				_, revision := recordRunsStored(t, s)
-				waitRecordFieldsRevision(t, s, revision)
-			}
-			runs := []contracts.CIObservation{
-				recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z"),
-				recordRunsCheck("test", 2, "completed", "success", "2026-11-22T00:05:00Z"),
-			}
-			for i := range runs {
-				runs[i].AppID = "15368"
-				if err := s.Record(t.Context(), runs[i]); err != nil {
-					t.Fatalf("record %s: %v", runs[i].CheckName, err)
-				}
-			}
-			waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
-			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-			var statusAt string
-			if scenario == "a status returning to success needs one more answer" {
-				statusAt = "2026-11-22T00:05:00Z"
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", statusAt)); err != nil || !changed {
-					t.Fatalf("record the initial success: changed %v, %v", changed, err)
-				}
-				afterWriter()
-			}
-			z, pub := testSummarizer(s, 0), &recPub{}
-			pass := func() {
-				z.pass(t.Context(), pub, logging.New("test"), fake.Now().UnixMilli())
-			}
-			captureRequest := func() (State, contracts.CIVerifyRequest) {
-				t.Helper()
-				request := asked(t, z)
-				claimed, _ := recordRunsStored(t, s)
-				if claimed.Claim == nil || claimed.Claim.ID == "" || !claimed.Claim.Verify ||
-					claimed.Claim.Generation != claimed.Generation || claimed.Claim.Hash != claimed.Hash() ||
-					claimed.Claim.ClaimedAt != fake.Now().UnixMilli() {
-					t.Fatalf("the current listener left no identified verified claim of its snapshot: %+v", claimed)
-				}
-				wait, held := waiting(z)
-				if !held || wait.claimID != claimed.Claim.ID || wait.generation != claimed.Generation ||
-					wait.hash != claimed.Claim.Hash || wait.claimedAt != claimed.Claim.ClaimedAt {
-					t.Fatalf("the wait %+v does not name the current claim %+v", wait, claimed.Claim)
-				}
-				entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyKeyPrefix+"."+verifyRecordKey)
-				if err != nil {
-					t.Fatalf("read the claim's request: %v", err)
-				}
-				var wire verifyRequest
-				if err := json.Unmarshal(entry.Value(), &wire); err != nil {
-					t.Fatalf("decode the claim's request: %v", err)
-				}
-				if entry.Revision() != request || wire.Kind != verifyKeyPrefix || wire.ClaimID != claimed.Claim.ID ||
-					wire.Generation != claimed.Generation || wire.Owner != h.owner || wire.Repo != h.repo || wire.Number != h.number || wire.SHA != h.sha {
-					t.Fatalf("request at %d names %+v, want claim %+v of %s", entry.Revision(), wire, claimed.Claim, verifyRecordKey)
-				}
-				listed := testwait.Until(t, "Dispatch to list the current claim's request", func() ([]contracts.CIVerifyRequest, bool) {
-					listed, err := writer.VerifyRequests(t.Context())
-					if err != nil {
-						t.Fatalf("list the claim's request: %v", err)
-					}
-					return listed, len(listed) == 1 && listed[0].Revision == request
-				})
-				if listed[0].Head != verifyHead || listed[0].Episode != claimed.Generation || listed[0].Stream != streamOf(t, writer) {
-					t.Fatalf("Dispatch listed the wrong head, episode or stream: %+v", listed[0])
-				}
-				return claimed, listed[0]
-			}
-			finish := func(claimed State, request contracts.CIVerifyRequest, settlements int, asks int64) State {
-				t.Helper()
-				if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || changed {
-					t.Fatalf("Dispatch reads the unchanged runs: changed %v, %v", changed, err)
-				}
-				if changed, err := writer.MarkVerified(t.Context(), request.Head, request.Revision, request.Stream); err != nil || !changed {
-					t.Fatalf("answer the captured request: changed %v, %v", changed, err)
-				}
-				if err := writer.DoneVerifying(t.Context(), request.Head, request.Revision); err != nil {
-					t.Fatalf("finish the captured request: %v", err)
-				}
-				afterWriter()
-				answered, revision := recordRunsStored(t, s)
-				if answered.VerifiedRev != request.Revision || answered.VerifiedStream != request.Stream || answered.VerifiedRev >= revision ||
-					answered.Generation != claimed.Generation || !reflect.DeepEqual(answered.Claim, claimed.Claim) {
-					t.Fatalf("the answer lost its request's provenance or moved the claim: %+v", answered)
-				}
-				pass()
-				pass()
-				if pub.count() != settlements || requests.puts.Load() != asks {
-					t.Fatalf("one answer: settlements %d, requests %d; want %d, %d", pub.count(), requests.puts.Load(), settlements, asks)
-				}
-				if wait, held := waiting(z); held {
-					t.Fatalf("a settled head still waits: %+v", wait)
-				}
-				if revision, held := heldRequest(t, s); held {
-					t.Fatalf("a settled head still holds a request at %d", revision)
-				}
-				st, _ := recordRunsStored(t, s)
-				if !st.SettledEmitted || st.Claim != nil || st.EmittedCount != uint64(settlements) || st.Generation != claimed.Generation ||
-					st.SettledHash != claimed.Claim.Hash || st.SettledHash != st.Hash() ||
-					st.VerifiedRev != request.Revision || st.VerifiedStream != request.Stream {
-					t.Fatalf("the verified claim was not marked exactly once at its snapshot: %+v", st)
-				}
-				env := pub.last()
-				if err := env.Validate(); err != nil {
-					t.Fatalf("invalid settlement envelope: %v", err)
-				}
-				if env.Topic != "notifications.github.example-org.example-repo.pr.42.checks" {
-					t.Fatalf("settlement topic %q, want the head's checks topic", env.Topic)
-				}
-				sum, _ := lastSettlement(t, pub)
-				if sum.Kind != "checks" || sum.Repo != h.owner+"/"+h.repo || sum.Number != h.number || sum.SHA != h.sha ||
-					sum.Generation != claimed.Generation || sum.Snapshot != claimed.Claim.Hash {
-					t.Fatalf("the settlement does not name its verified head and snapshot: %+v", sum)
-				}
-				wantRuns := []CheckRunRef{{Name: "build", ID: 1, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 2, Conclusion: "success", AppID: 15368}}
-				if !slices.Equal(sum.CheckRuns, wantRuns) || sum.Passed.Count != 2 || !slices.Equal(sum.Passed.Checks, []string{"build", "test"}) ||
-					sum.Failed.Count != 0 || sum.Running.Count != 0 || sum.Queued.Count != 0 || sum.Cancelled.Count != 0 || sum.Skipped.Count != 0 || len(sum.FailingChecks) != 0 {
-					t.Fatalf("the settlement lost the exact successful runs: %+v", sum)
-				}
-				var wantStatuses []StatusRef
-				if statusAt != "" {
-					wantStatuses = []StatusRef{{Context: "ci/x", State: "success", CreatedAt: statusAt}}
-				}
-				if !slices.Equal(sum.Statuses, wantStatuses) {
-					t.Fatalf("settlement statuses %+v, want %+v", sum.Statuses, wantStatuses)
-				}
-				wantSuperseded := ""
-				if settlements > 1 {
-					wantSuperseded = "true"
-				}
-				if sum.SupersededSettlement != wantSuperseded {
-					t.Fatalf("superseded settlement %q, want %q", sum.SupersededSettlement, wantSuperseded)
-				}
-				return st
-			}
-			pass()
-			firstClaim, first := captureRequest()
-			if storedRequest(t, s) != first.Revision || requests.puts.Load() != 1 || pub.count() != 0 {
-				t.Fatalf("first claim: requests %d, settlements %d; want one unanswered request", requests.puts.Load(), pub.count())
-			}
-			fake.Advance(time.Second)
-			if changed, err := writer.RecordRuns(t.Context(), runs); err != nil || changed {
-				t.Fatalf("Dispatch records the unchanged runs: changed %v, %v", changed, err)
-			}
-			afterWriter()
-			after, _ := recordRunsStored(t, s)
-			if after.Generation != firstClaim.Generation || !reflect.DeepEqual(after.Claim, firstClaim.Claim) || after.LastEventAt != firstClaim.LastEventAt {
-				t.Fatalf("Dispatch's unchanged runs moved the claim or quiet period: before %+v, after %+v", firstClaim, after)
-			}
-			pass()
-			if asked(t, z) != first.Revision || storedRequest(t, s) != first.Revision {
-				t.Fatal("unchanged runs replaced the claim's request")
-			}
-			settled := finish(firstClaim, first, 1, 1)
-			if scenario == "unchanged runs settle on one answer" {
-				return
-			}
-			for _, state := range []string{"failure", "success"} {
-				fake.Advance(time.Second)
-				statusAt = fake.Now().Format(time.RFC3339)
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", state, statusAt)); err != nil || !changed {
-					t.Fatalf("record %s: changed %v, %v", state, changed, err)
-				}
-				st, _ := recordRunsStored(t, s)
-				if st.SettledHash != "" || st.SettledEmitted || st.Generation <= settled.Generation || st.LastEventAt != fake.Now().UnixMilli() {
-					t.Fatalf("status %s did not clear verified settlement and re-arm before a listener pass: %+v", state, st)
-				}
-				afterWriter()
-			}
-			pass()
-			secondClaim, second := captureRequest()
-			if second.Revision <= first.Revision || storedRequest(t, s) != second.Revision || requests.puts.Load() != 2 || pub.count() != 1 ||
-				secondClaim.Claim.ID == firstClaim.Claim.ID || secondClaim.Generation <= firstClaim.Generation || secondClaim.Hash() != settled.Hash() {
-				t.Fatalf("returning to success: claim %+v, request %d, asks %d, settlements %d; want a new claim and request for the same snapshot", secondClaim.Claim, second.Revision, requests.puts.Load(), pub.count())
-			}
-			// Replaying the earlier read must neither answer nor delete the new claim's request.
-			if changed, err := writer.MarkVerified(t.Context(), first.Head, first.Revision, first.Stream); err != nil || changed {
-				t.Fatalf("replay the earlier answer: changed %v, %v", changed, err)
-			}
-			if err := writer.DoneVerifying(t.Context(), first.Head, first.Revision); err != nil {
-				t.Fatalf("finish the earlier request again: %v", err)
-			}
-			afterWriter()
-			pass()
-			pass()
-			if asked(t, z) != second.Revision || storedRequest(t, s) != second.Revision || requests.puts.Load() != 2 || pub.count() != 1 {
-				t.Fatalf("before the new answer: asks %d, settlements %d; want the second request still waiting", requests.puts.Load(), pub.count())
-			}
-			finish(secondClaim, second, 2, 2)
-		})
-	}
-}
-
-// The fields are seeded for preservation; each operation uses the real bucket, including the
-// listener's claim-refresh CAS, rather than testing JSON marshaling alone.
-func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
-	for _, operation := range []string{"a verify answer", "a newer status in the same state", "a listener claim refresh"} {
+// A newer status in the same state keeps a run's App, its merge-window mark and the held claim,
+// and moves neither the generation nor the quiet period. The fields are seeded for preservation;
+// the write uses the real bucket rather than testing JSON marshaling alone.
+func TestANewerStatusKeepsTheRunsAppItsWindowMarkAndTheClaim(t *testing.T) {
+	for _, operation := range []string{"a newer status in the same state"} {
 		t.Run(operation, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			fake := stampFake()
+			s := openStampingStore(t, conn, fake)
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			run := recordRunsCheck("merge-window", 2, "completed", "success", "2026-11-22T00:05:00Z")
 			run.AppID = "5341305"
@@ -267,33 +41,21 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 				st.Suites = nil
 				st.Statuses = map[string]Status{"ci/x": {Context: "ci/x", State: "success", CreatedAt: "2026-11-22T00:05:00Z"}}
 				st.LastEventAt = fake.Now().Add(-time.Minute).UnixMilli()
-				st.SettledHash = st.Hash()
-				st.Claim = &SettlementClaim{ID: "holder-identity", Hash: st.Hash(), Generation: st.Generation, ClaimedAt: fake.Now().UnixMilli(), Verify: true}
+				st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: fake.Now().UnixMilli()}
 			})
 			before, revision := recordRunsStored(t, s)
 			waitRecordFieldsRevision(t, s, revision)
 			wantClaimedAt := before.Claim.ClaimedAt
 			fake.Advance(time.Second)
-			switch operation {
-			case "a verify answer":
-				answer(t, writer, 1, s)
-			case "a newer status in the same state":
-				if changed, err := writer.RecordStatus(t.Context(), h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
-					t.Fatalf("newer status: changed %v, %v", changed, err)
-				}
-			case "a listener claim refresh":
-				claimedAt, refreshed, err := s.refreshClaim(verifyRecordKey, before.Generation, before.Hash(), before.Claim.ID, before.Claim.ClaimedAt)
-				if err != nil || !refreshed || claimedAt != fake.Now().UnixMilli() {
-					t.Fatalf("refresh the claim: timestamp %d, refreshed %v, %v", claimedAt, refreshed, err)
-				}
-				wantClaimedAt = claimedAt
+			if changed, err := s.recordStatus(t.Context(), h.status("ci/x", "success", "2026-11-22T00:06:00Z")); err != nil || !changed {
+				t.Fatalf("newer status: changed %v, %v", changed, err)
 			}
 			after, written := recordRunsStored(t, s)
 			if written <= revision {
 				t.Fatal("the preservation row made no write")
 			}
 			check := after.Checks["merge-window"]
-			if check.AppID != run.AppID || !check.MergeWindow || after.Claim == nil || after.Claim.ID != "holder-identity" || after.SettledHash != before.SettledHash {
+			if check.AppID != run.AppID || !check.MergeWindow || after.Claim == nil {
 				t.Fatalf("the write lost preserved record fields: before %+v, after %+v", before, after)
 			}
 			if after.Claim.ClaimedAt != wantClaimedAt {
@@ -302,7 +64,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			if after.Generation != before.Generation || after.LastEventAt != before.LastEventAt {
 				t.Fatalf("a preservation write moved the generation or quiet period: before %+v, after %+v", before, after)
 			}
-			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), verifyRecordKey)
+			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), recordRunsKey)
 			if err != nil {
 				t.Fatalf("read the durable preservation write: %v", err)
 			}
@@ -314,16 +76,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			if err := json.Unmarshal(wire["checks"], &checks); err != nil {
 				t.Fatalf("decode the durable checks: %v", err)
 			}
-			var claim map[string]any
-			if err := json.Unmarshal(wire["claim"], &claim); err != nil {
-				t.Fatalf("decode the durable claim: %v", err)
-			}
-			var settledHash string
-			if err := json.Unmarshal(wire["settled_hash"], &settledHash); err != nil {
-				t.Fatalf("decode the durable settled_hash: %v", err)
-			}
-			if checks["merge-window"]["app_id"] != run.AppID || checks["merge-window"]["merge_window"] != true ||
-				claim["id"] != "holder-identity" || settledHash != before.SettledHash {
+			if checks["merge-window"]["app_id"] != run.AppID || checks["merge-window"]["merge_window"] != true {
 				t.Fatalf("the durable write lost compatible wire fields: %s", entry.Value())
 			}
 		})
@@ -342,7 +95,7 @@ func TestARunsMergeWindowMarkFollowsItsCheckRunID(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			s := openVerifyingStore(t, conn, verifyFake())
+			s := openStampingStore(t, conn, stampFake())
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			putRecord(t, s, h, func(st *State) {
 				st.Checks = map[string]Check{"merge-window": {Name: "merge-window", CheckRunID: 2, AppID: "5341305", MergeWindow: true, Status: "in_progress", ObservedAt: "2026-11-22T00:05:00Z"}}
@@ -363,42 +116,36 @@ func TestARunsMergeWindowMarkFollowsItsCheckRunID(t *testing.T) {
 func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	fake := verifyFake()
-	s := openVerifyingStore(t, conn, fake)
-	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+	fake := stampFake()
+	s := openStampingStore(t, conn, fake)
 	run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 	if err := s.Record(t.Context(), run); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
-	claimed, ok, err := s.ClaimSettlement(verifyRecordKey, st.Hash(), st.Generation, fake.Now().UnixMilli(), 0)
-	if err != nil || !ok || claimed.Claim == nil || claimed.Claim.ID == "" || !claimed.Claim.Verify {
+	claimed, ok, err := s.ClaimSettlement(recordRunsKey, st.Hash(), st.Generation, fake.Now().UnixMilli(), 0)
+	if err != nil || !ok || claimed.Claim == nil {
 		t.Fatalf("claim the head: state %+v, claimed %v, %v", claimed, ok, err)
 	}
-	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
-	putRecord(t, s, h, func(st *State) {
-		*st = claimed
-		st.SettledHash = st.Hash()
-	})
 	before, revision := recordRunsStored(t, s)
 	fake.Advance(time.Minute)
 	run.AppID = "15368"
-	if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+	if changed, err := s.recordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
 		t.Fatalf("restore the App: changed %v, %v", changed, err)
 	}
 	after, written := recordRunsStored(t, s)
 	if written <= revision || after.Checks["build"].AppID != run.AppID {
 		t.Fatalf("the App was not written: revision %d -> %d, check %+v", revision, written, after.Checks["build"])
 	}
-	if after.Generation != before.Generation || !reflect.DeepEqual(after.Claim, before.Claim) || after.LastEventAt != before.LastEventAt || after.SettledHash != before.SettledHash || after.Hash() != before.Hash() {
+	if after.Generation != before.Generation || !reflect.DeepEqual(after.Claim, before.Claim) || after.LastEventAt != before.LastEventAt || after.Hash() != before.Hash() {
 		t.Fatalf("restoring the App moved settlement or quiet period: before %+v, after %+v", before, after)
 	}
 }
 
-func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
+func TestOnlyRearmingChangesReArmASettledHead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		clears bool
+		rearms bool
 	}{
 		{"a new check run", true},
 		{"a changed check run", true},
@@ -410,14 +157,12 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 		{"a suite listing alone", false},
 		{"a status newer in the same state", false},
 		{"a runs App alone", false},
-		{"a verify answer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
-			writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
+			fake := stampFake()
+			s := openStampingStore(t, conn, fake)
 			h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 			run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
 			putRecord(t, s, h, func(st *State) {
@@ -426,7 +171,6 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				st.Statuses = map[string]Status{"ci/x": {Context: "ci/x", State: "success", CreatedAt: "2026-11-22T00:05:00Z"}}
 				st.LastEventAt = fake.Now().UnixMilli()
 				st.SettledEmitted = true
-				st.SettledHash = st.Hash()
 			})
 			before, _ := recordRunsStored(t, s)
 			fake.Advance(time.Second)
@@ -443,7 +187,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a runs App alone":
 					run.AppID = "15368"
 				}
-				if changed, err := writer.RecordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
+				if changed, err := s.recordRuns(t.Context(), []contracts.CIObservation{run}); err != nil || !changed {
 					t.Fatalf("record the run: changed %v, %v", changed, err)
 				}
 			case "a suite in a new state", "a suite newer in the same state", "a suite listing alone":
@@ -455,7 +199,7 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				case "a suite listing alone":
 					suite.SuiteListsNoPullRequest = true
 				}
-				if changed, err := writer.RecordSuite(t.Context(), suite); err != nil || !changed {
+				if changed, err := s.recordSuite(t.Context(), suite); err != nil || !changed {
 					t.Fatalf("record the suite: changed %v, %v", changed, err)
 				}
 			case "a status in a new state", "a new status context", "a status newer in the same state":
@@ -465,20 +209,18 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 				} else if tc.name == "a new status context" {
 					status.Context = "ci/y"
 				}
-				if changed, err := writer.RecordStatus(t.Context(), status); err != nil || !changed {
+				if changed, err := s.recordStatus(t.Context(), status); err != nil || !changed {
 					t.Fatalf("record the status: changed %v, %v", changed, err)
 				}
-			case "a verify answer":
-				answer(t, writer, 1, s)
 			default:
 				t.Fatalf("unknown row %q", tc.name)
 			}
 			after, _ := recordRunsStored(t, s)
-			if tc.clears {
-				if after.SettledHash != "" || after.SettledEmitted || after.Generation != before.Generation+1 || after.LastEventAt != fake.Now().UnixMilli() {
-					t.Fatalf("the change did not re-arm and clear settled_hash: before %+v, after %+v", before, after)
+			if tc.rearms {
+				if after.SettledEmitted || after.Generation != before.Generation+1 || after.LastEventAt != fake.Now().UnixMilli() {
+					t.Fatalf("the change did not re-arm: before %+v, after %+v", before, after)
 				}
-			} else if after.SettledHash != before.SettledHash || !after.SettledEmitted || after.Generation != before.Generation || after.LastEventAt != before.LastEventAt {
+			} else if !after.SettledEmitted || after.Generation != before.Generation || after.LastEventAt != before.LastEventAt {
 				t.Fatalf("the non-rearming write moved settlement or quiet period: before %+v, after %+v", before, after)
 			}
 		})
@@ -486,9 +228,9 @@ func TestOnlyRearmingChangesClearTheSettledHash(t *testing.T) {
 }
 
 // A coalesced failure and success restore the snapshot before sealRecord compares it with the
-// stored hash. Each observation must clear SettledHash even when that final comparison sees no
-// change. The held write restores only an ordinary run's App, so it cannot clear the hash first.
-func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
+// stored hash. The failure re-arms the settled head even though that final comparison sees no
+// change. The held write restores only an ordinary run's App, so it re-arms nothing first.
+func TestACoalescedReturnToTheSameSnapshotReArmsTheSettledHead(t *testing.T) {
 	for _, kind := range []string{"a check conclusion", "a suite conclusion", "a commit status"} {
 		t.Run(kind, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -504,10 +246,9 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 				st.Statuses = map[string]Status{"ci/x": {Context: "ci/x", State: "success", CreatedAt: run.ObservedAt}}
 				st.LastEventAt = s.clock.Now().Add(-time.Minute).UnixMilli()
 				st.SettledEmitted = true
-				st.SettledHash = st.Hash()
 			})
 			before := getRecord(t, s, h.key())
-			if !before.state.SettledEmitted || before.state.SettledHash != before.state.Hash() {
+			if !before.state.SettledEmitted {
 				t.Fatalf("the seed must be settled at its snapshot: %+v", before.state)
 			}
 			run.AppID = "15368"
@@ -543,8 +284,7 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 				t.Fatalf("got %d writes, want the App restoration followed by one coalesced failure and success", len(writes))
 			}
 			restored := writes[0]
-			if restored.Checks["build"].AppID != run.AppID || restored.Hash() != before.state.Hash() ||
-				restored.SettledHash != before.state.SettledHash || !restored.SettledEmitted ||
+			if restored.Checks["build"].AppID != run.AppID || restored.Hash() != before.state.Hash() || !restored.SettledEmitted ||
 				restored.Generation != before.state.Generation || restored.LastEventAt != before.state.LastEventAt {
 				t.Fatalf("the held App-only write moved settlement or quiet period: before %+v, restored %+v", before.state, restored)
 			}
@@ -552,35 +292,34 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 			if after.revision <= before.revision || after.state.Hash() != before.state.Hash() || after.state.Checks["build"].AppID != run.AppID {
 				t.Fatalf("the durable record did not restore the original snapshot with its App: before %+v, after %+v", before, after)
 			}
-			if after.state.SettledHash != "" || after.state.SettledEmitted ||
+			if after.state.SettledEmitted ||
 				after.state.Generation != before.state.Generation+1 || after.state.LastEventAt != s.clock.Now().UnixMilli() {
-				t.Fatalf("the coalesced return did not re-arm and clear settled_hash: before %+v, after %+v", before.state, after.state)
+				t.Fatalf("the coalesced return did not re-arm: before %+v, after %+v", before.state, after.state)
 			}
 		})
 	}
 }
 
-func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
+func TestSealRecordAdvancesTheGenerationWhenAnExistingSnapshotMoves(t *testing.T) {
 	for _, tc := range []struct {
 		name                             string
 		existing, moved, generationMoved bool
 	}{
 		{"a moved snapshot advances the generation", true, true, false},
 		{"a moved snapshot keeps an already advanced generation", true, true, true},
-		{"an unchanged snapshot keeps its settled hash", true, false, false},
+		{"an unchanged snapshot keeps its generation", true, false, false},
 		{"a new record keeps its fields", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := State{Owner: recordRunsOwner, Repo: recordRunsRepo, Number: recordRunsNumber, SHA: recordRunsSHA, Generation: 7, Checks: map[string]Check{"build": {Name: "build", CheckRunID: 1, Status: "completed", Conclusion: "success"}}}
 			hash := st.Hash()
-			st.SettledHash = hash
 			if tc.moved {
 				delete(st.Checks, "build")
 			}
 			if tc.generationMoved {
 				st.Generation++
 			}
-			raw, err := sealRecord(verifyRecordKey, &st, tc.existing, hash, 7)
+			raw, err := sealRecord(recordRunsKey, &st, tc.existing, hash, 7)
 			if err != nil {
 				t.Fatalf("seal the record: %v", err)
 			}
@@ -588,12 +327,12 @@ func TestSealRecordClearsSettledHashWhenAnExistingSnapshotMoves(t *testing.T) {
 			if err := json.Unmarshal(raw, &written); err != nil {
 				t.Fatalf("decode the sealed record: %v", err)
 			}
-			wantHash, wantGeneration := hash, uint64(7)
+			wantGeneration := uint64(7)
 			if tc.existing && tc.moved {
-				wantHash, wantGeneration = "", 8
+				wantGeneration = 8
 			}
-			if written.SettledHash != wantHash || written.Generation != wantGeneration {
-				t.Fatalf("sealed hash %q, generation %d; want %q, %d", written.SettledHash, written.Generation, wantHash, wantGeneration)
+			if written.Generation != wantGeneration {
+				t.Fatalf("sealed generation %d; want %d", written.Generation, wantGeneration)
 			}
 		})
 	}
@@ -611,14 +350,6 @@ func TestRecordMetadataLeavesTheSnapshotUnchanged(t *testing.T) {
 	}
 	if st.Hash() != before {
 		t.Fatal("the runs' App IDs moved the snapshot")
-	}
-	st.Claim = &SettlementClaim{ID: "holder-identity"}
-	if st.Hash() != before {
-		t.Fatal("the claim ID moved the snapshot")
-	}
-	st.SettledHash = before
-	if st.Hash() != before {
-		t.Fatal("the saved settled hash moved the snapshot")
 	}
 }
 

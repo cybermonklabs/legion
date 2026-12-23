@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch repairs its CI record by reading from GitHub only the one CI object a later event proves
+  the record owes (`ci_repair_needs`, run by the delivery reconcile's pass before its settings gate),
+  at most 100 requests a pass under the caller kind `ci_repair`, and publishes each answer on the CI
+  lane for the CI intake to apply. A read with no body about an object the record lacks leaves a
+  stub row; `workflow_job` deliveries now keep each job in `ci_workflow_jobs`. `envoy-dispatch
+  ci-backfill` reads the CI of the heads whose record holds no row or is not whole, paced to an
+  allowance it computes from the installations' readings. `envoy_dispatch_ci_repair_answers_total`
+  and `envoy_dispatch_ci_repair_gave_up_objects` count the repair's answers and give-ups.
+time: 2026-12-20T03:56:55Z
+custom:
+  Issue: INFRA-3663

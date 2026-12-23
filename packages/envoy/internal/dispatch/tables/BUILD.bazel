@@ -71,6 +71,8 @@ go_test_part(
     ],
     data = [
         "//:dispatch_architecture",
+        # The architecture note claims the CI checks map, so it must be a file in the sandbox.
+        "//:.dispatch/ci-checks.yaml",
         "//:go_work",
         "//packages/envoy:tree",
     ],

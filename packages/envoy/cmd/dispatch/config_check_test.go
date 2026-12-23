@@ -93,7 +93,7 @@ func TestConfigCheckIgnoresVariablesOutsideTheTable(t *testing.T) {
 	requireConfigCheck(t, map[string]string{
 		"PATH": "unrelated-path", "KUBERNETES_SERVICE_HOST": "service", "PGPORT": "free",
 		"AWS_REGION": "free", "GOMAXPROCS": "2", "TZ": "free", "ENVOY_UNRELATED": "free",
-		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch",
+		"ENVOY_STREAM_MAX_BYTES": "no longer a byte count", "DISPATCH_MERGE_BOT_CI": "dispatch", "DISPATCH_REVIEWER_APP_ID": "5341243",
 	}, 0, "OK")
 }
 
@@ -216,11 +216,8 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_RECONCILE_AT_START":             {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP":            {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START":   {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CI_RECONCILE_AT_START":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_MERGE_BOT_FAST":                 {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_CI_RECONCILE_INTERVAL":          {"invalid-secret", nil},
-	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE":     {"invalid-secret", nil},
 	"DISPATCH_TEST_ROOM_QUERY_DEADLINE":            {"invalid-secret", nil},
 	"DISPATCH_TEST_INTAKE_TAKE_DEADLINE":           {"invalid-secret", nil},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE":            {"invalid-secret", nil},
@@ -277,6 +274,9 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT":          {"http://outside.example", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key", "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE":          {"", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": "40000"}},
 	"DISPATCH_TEST_MODELS_ANTHROPIC_TOKENS_PER_MINUTE": {"invalid-secret", map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic", "DISPATCH_TEST_MODELS_ANTHROPIC_ENDPOINT": gatewayEndpoint, "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE": "/var/run/model-gateway-key/key"}},
+
+	// The row of the delivery reconcile's pass deadline, which a test process sets.
+	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": {"invalid-secret", nil},
 }
 
 // groupWithout is group with the setting name left out, for a case that sets that setting itself.
@@ -294,7 +294,7 @@ func groupWithout(group map[string]string, name string) map[string]string {
 var configCheckFreeText = strings.Fields(`
 ENVOY_ALLOW_REMOTE_NATS
 DISPATCH_NATS_DISABLED ENVOY_TOKEN DISPATCH_NEW_ISSUE_LABEL DISPATCH_NEW_ISSUE_SESSION
-DISPATCH_APP_CLIENT_ID DISPATCH_REVIEWER_APP_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
+DISPATCH_APP_CLIENT_ID DISPATCH_APP_SLUG DISPATCH_APP_NAME
 DISPATCH_INSECURE_COOKIE DISPATCH_WEB_DIST DISPATCH_TEST_HOOKS
 DISPATCH_RUM_APPLICATION_ID DISPATCH_RUM_CLIENT_TOKEN DISPATCH_RUM_SITE DISPATCH_RUM_ENV
 DISPATCH_GITHUB_LINK_CLIENT_SECRET DISPATCH_LEGION_STATE_TOKEN_DIR DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD

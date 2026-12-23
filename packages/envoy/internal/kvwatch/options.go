@@ -39,8 +39,7 @@ func WithRequestWait(d time.Duration) Option {
 // `>` the rest, in place of every key of the bucket (jetstream.AllKeys). Every read and every
 // record this package's docs name is then one of those keys alone: a read delivers each of them the
 // bucket holds, its completion removes from the cache what it did not find among them, and no other
-// key reaches the cache. Dispatch's watch of the CI verify requests watches their keys alone
-// (cistore.VerifyWatch).
+// key reaches the cache.
 func WithKeys(keys string) Option {
 	return func(w *Watcher) { w.keys = keys }
 }
@@ -181,7 +180,7 @@ func WithScheduledRead(interval time.Duration) Option {
 }
 
 // WithStaleBound sets the longest stale episode served, in place of the 2-minute default: for tests,
-// and for a copy that is safe to follow a bucket unconfirmed for longer (cistore.VerifyWatch). A
+// and for a copy that is safe to follow a bucket unconfirmed for longer. A
 // stream with a MaxAge still caps it at half that MaxAge.
 func WithStaleBound(bound time.Duration) Option {
 	return func(w *Watcher) { w.staleBound = bound }

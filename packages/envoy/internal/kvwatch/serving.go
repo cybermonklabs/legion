@@ -70,8 +70,8 @@ func (w *Watcher) WaitComplete(ctx context.Context) error {
 
 // WaitFollowing blocks until the copy follows its bucket (Following), and then returns nil: a caller
 // that must answer from a copy a read has confirmed since the copy last stopped following, not from
-// one served through a stale episode, waits on this rather than on WaitComplete
-// (cistore.VerifyWatch's listing, right after a repair or a re-read began a read). It returns early,
+// one served through a stale episode, waits on this rather than on WaitComplete (right after a
+// repair or a re-read began a read). It returns early,
 // as WaitComplete does, on the current watcher's terminal error (Err) and on a stop, and with ctx's
 // error when ctx ends first.
 func (w *Watcher) WaitFollowing(ctx context.Context) error {

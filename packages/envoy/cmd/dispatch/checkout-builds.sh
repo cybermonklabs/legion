@@ -35,7 +35,9 @@
 # from the declared tree (GOPROXY=file://, GOSUMDB off: go.sum pins each): no step reaches the
 # network. Each build takes -trimpath, since the copy is in a fresh mktemp directory, and
 # -buildvcs=false, as cmdtest's builds do: the copy is a git repository, whose state go build would
-# otherwise record in the binary.
+# otherwise record in the binary. Each is a testhooks build (-tags testhooks), as a go test run's
+# build of a test server is (serverTag): the tests set DISPATCH_TEST_* settings, which a build
+# without the tag refuses at boot.
 set -euo pipefail
 # The commit's git steps run in a command substitution, which keeps set -e only with this.
 shopt -s inherit_errexit
@@ -93,7 +95,7 @@ build() {
   fi
 }
 
-build -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
+build -tags testhooks -ldflags "-X main.buildCommit=$commit" -o "$output/envoy-dispatch-observations" .
 printf '%s\n' "$commit" >"$output/COMMIT"
 
 # The overlay's manifest is encoded as raisedManifest's json.Marshal of a map encodes it: keys
@@ -103,7 +105,7 @@ printf '%s\n' "$commit" >"$output/COMMIT"
 "$jq" -S -c -j '.version += 1 | .types += [{name: "newer", content: "paragraph+", render: "host",
   attributes: {}, since: .version, creatable_since: .version}]' "$ws/$schema" >"$output/newer-blocks.json"
 printf '{"Replace":{"%s":"%s"}}\n' "$ws/$schema" "$output/newer-blocks.json" >"$work/overlay.json"
-build -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
+build -tags testhooks -overlay "$work/overlay.json" -o "$output/envoy-dispatch-newer" .
 
 # The inactive cases' server: bot.go with the log line overlayFlags adds for a go test run after
 # its one b.Step(ctx). The builds share this action's GOCACHE, so this one reuses each package the
@@ -114,5 +116,5 @@ bot=$ws/packages/envoy/internal/dispatch/mergebot/bot.go
     .[0] + "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")" + .[1]
   end' "$bot" >"$work/inactive-bot.go"
 printf '{"Replace":{"%s":"%s"}}\n' "$bot" "$work/inactive-bot.go" >"$work/inactive.json"
-build -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
+build -tags testhooks -overlay "$work/inactive.json" -ldflags "-X main.buildCommit=$commit" \
   -o "$output/envoy-dispatch-runtime-inactive" .

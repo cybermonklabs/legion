@@ -58,7 +58,7 @@ func TestBothIntakesKeepTheirSubscriptions(t *testing.T) {
 			clients = append(clients, client)
 		}
 		return client, err
-	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -190,7 +190,7 @@ func TestStartIntakesCreatesTheDeliveryDurableByProductionsTuning(t *testing.T) 
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -265,7 +265,7 @@ func TestAMessageInItsHandlerAtShutdownIsAcknowledged(t *testing.T) {
 	// holds production's values and clock and the test's logger.
 	stop, err := startIntakes(runCtx, tuningFor(t), func(string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithLogger(logger))
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -352,7 +352,7 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	stop, err := startIntakes(runCtx, tuning, func(string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL})
-	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), github, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -401,81 +401,56 @@ func TestAHandlerTheStopGivesUpIsRedeliveredAtOnce(t *testing.T) {
 	}
 }
 
-// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything. With
-// no connect, or no pool, StartIntakes opens no connection at all and its stop returns at once.
-// With both, it opens one connection, the CI record watch's (dispatch-ci-record-watch), takes the
-// watch's own hold (ciRecordWatchHoldName) and neither the delivery durable's nor the job
-// durable's, creates neither durable, and its stop releases the hold and closes the connection.
-// It fails at main, whose StartIntakes opens nothing without the App.
+// TestIntakesWithoutTheAppConnectNothing: with no GitHub App neither intake reads anything, so
+// StartIntakes opens no connection, takes no hold, creates neither durable, and its stop returns
+// at once, whether or not it is given a connect and a pool: the CI record watch that once ran
+// without the App is gone, since the CI-lane intake marks the check states owed as it changes
+// Dispatch's CI record. The holds are read after StartIntakes returns and before its stop, since an
+// intake's stop releases every hold the intake took, so the read catches a hold StartIntakes takes
+// before it returns. An intake started in the background could take its hold after that read;
+// StartIntakes connects each intake before it starts one, so the refusing connect is what catches
+// such a start. Mutant: the watch-only start back (it connects; fails).
 func TestIntakesWithoutTheAppConnectNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	refuse := func(string) (*bus.Client, error) {
-		t.Error("connected a client for intakes that have no GitHub App and no pool")
+		t.Error("connected a client for intakes that have no GitHub App")
 		return nil, errors.New("no connection here")
 	}
-	for _, start := range []struct {
-		what    string
-		connect func(string) (*bus.Client, error)
-		pool    *store.Pool
-	}{
-		{"intakes with no GitHub App and no connect", nil, pool},
-		{"intakes with no GitHub App and no pool", refuse, nil},
-	} {
-		stop, err := StartIntakes(ctx, start.connect, start.pool, IntakeLeases{}, nil, nil, nil, nil, NewAttributor(), nil, nil, nil)
-		if err != nil {
-			t.Fatalf("start %s: %v", start.what, err)
-		}
-		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
-	}
-
-	natsURL := testnats.URL(t)
 	publisher := intakeTestClient(t)
-	var names []string
-	var clients []*bus.Client
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop, err := StartIntakes(runCtx, func(name string) (*bus.Client, error) {
-		names = append(names, name)
-		client, err := bus.Connect([]string{natsURL}, bus.WithName(name))
-		if err == nil {
-			clients = append(clients, client)
-		}
-		return client, err
-	}, pool, deliveryTestIntakeLeases(t, pool), nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
-	if err != nil {
-		t.Fatalf("start the intakes with no GitHub App: %v", err)
-	}
-	t.Cleanup(stop)
-	if want := []string{ciRecordWatchConnectionName}; !slices.Equal(names, want) {
-		t.Fatalf("StartIntakes with no GitHub App connected as %q, want %q", names, want)
-	}
-	holders := func() string {
+	leases := deliveryTestIntakeLeases(t, pool)
+	held := func() string {
+		t.Helper()
 		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name`)
 		if err != nil {
 			t.Fatalf("read the holds: %v", err)
 		}
-		held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 		if err != nil {
 			t.Fatalf("read the holds: %v", err)
 		}
-		return strings.Join(held, ",")
+		return strings.Join(names, ",")
 	}
-	waitFor(t, func() bool { return holders() == ciRecordWatchHoldName }, func() string {
-		return fmt.Sprintf("the holds held are %q, want the CI record watch's alone", holders())
-	})
+	for _, start := range []struct {
+		what string
+		pool *store.Pool
+	}{
+		{"intakes with no GitHub App and no pool", nil},
+		{"intakes with no GitHub App and a pool", pool},
+	} {
+		stop, err := StartIntakes(ctx, refuse, start.pool, leases, nil, events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
+		if err != nil {
+			t.Fatalf("start %s: %v", start.what, err)
+		}
+		if holds := held(); holds != "" {
+			t.Errorf("the holds %q are held once StartIntakes of %s returned, want none", holds, start.what)
+		}
+		testwait.Returns(t, "the stop of "+start.what+" to return", stop)
+	}
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
 		if _, err := publisher.JS().ConsumerInfo(bus.Stream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 			t.Errorf("%s with no GitHub App: %v, want no such durable", durable, err)
 		}
-	}
-	cancel()
-	testwait.Returns(t, "the stop of the CI record watch to return", stop)
-	if !clients[0].Conn.IsClosed() {
-		t.Error("the CI record watch's client is open after stop")
-	}
-	if held := holders(); held != "" {
-		t.Errorf("the holds %q are held after stop, want the CI record watch's released", held)
 	}
 }
 
@@ -497,7 +472,7 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 		var err error
 		first, err = bus.Connect([]string{natsURL})
 		return first, err
-	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil, nil)
+	}, pool, deliveryTestIntakeLeases(t, pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), nil, nil, NewAttributor(), nil, nil)
 	if !errors.Is(err, refused) {
 		t.Fatalf("start the intakes = %v, want the job intake's connect error", err)
 	}

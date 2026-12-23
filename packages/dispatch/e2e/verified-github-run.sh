@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # //packages/dispatch:e2e_verified_github: the verified GitHub rows in the two-process OIDC profile.
-# The UI and account rows run beside the cache rows. Each has its own stack and one worker.
-# Only the cache stack needs JetStream and the Postgres notification relay
+# The UI and account rows run beside the cache rows and the Verification tab's rows of a check CI
+# proves. Each set has its own stack and one worker. Only the cache stack needs JetStream, the
+# Postgres notification relay and the real webhook listener with the CI copies on
 # (DISPATCH_E2E_GITHUB_EVENTS=1). List both sets of rows first; neither retries a row.
 #
 # Each stack's Postgres starts from the PostgreSQL 18 tree the target declares: its tool sets PGBIN
@@ -30,7 +31,7 @@ run() {
 }
 
 ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)
-cache=(e2e/github-snippet-cache.multiprocess.e2e.ts)
+cache=(e2e/github-snippet-cache.multiprocess.e2e.ts e2e/verification-ci.multiprocess.e2e.ts)
 
 export DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
 TEST_UNDECLARED_OUTPUTS_DIR= run --list "${ui[@]}"

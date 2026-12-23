@@ -16,6 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
+	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -45,8 +47,8 @@ import (
 // The settler (checkStatesSettler) is woken on that channel in every process. A settle of one
 // issue runs under the issue's own lease, so one settle at a time computes its states: it reads
 // the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
-// their results and retractions, the stored pull request heads and former heads) and from the
-// listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
+// their results and retractions, the stored pull request heads and former heads) and from
+// Dispatch's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
 // with the one it published last (check_states), and in one transaction under the issue's owner
 // lock appends one event for each difference, stores what it published and deletes the marks it
 // read. Changes that land between two computes count as one change, and the event carries the
@@ -90,21 +92,14 @@ import (
 // check at a head is the results route's rule for one subject (subjectState, passAndFailCommits),
 // over results placed by stored data alone (checkStatesPlacement).
 // The results route (GET /api/v1/issues/{key}/results, which `dispatch results` reads) reads a
-// check CI proves from GitHub (readCIRuns), where a settle reads the listener's record: so where
-// GitHub and the record differ at a head, `dispatch results` and the stored state can name two
-// states of one check there, and the stored state follows the record.
-// Both read a run of ci-ok's (ci-ok, or ci-ok (<why>)) that started at or after
-// contracts.CIOKEvidenceEnd as no run, the case absent, since a check names the job or the test
-// target that proves it, and ci-ok, which judges every job of its run, names neither; of a head's
-// runs of ci-ok's, the newest that started before then decides, whatever later run of the name the
-// head holds. The route compares GitHub's started_at, and a settle the run's start as the
-// listener's record holds it (cistore.Check.StartedAt, from the webhook's and the CI reconcile's
-// started_at); a record a listener or Dispatch of an earlier release wrote holds none, and a settle
-// then compares the time the record last observed the run, its completion for a completed run,
-// which is never before its start. The record keeps the newest completed run of ci-ok's that began
-// before the instant beside a later run of the name (cistore.Check.BeforeCIOKEnd); taking it
-// re-arms the record, and a listener or Dispatch of an earlier release drops it at its next write,
-// after which a settle reads the check as having no run (checkStatesCIAt).
+// check CI proves from the same record by the same selection (cichecks.Select), so `dispatch
+// results` and the stored state name one state of a check at a head once the settle that the
+// record's last change marked has run. The selection reads a run of ci-ok's (ci-ok, or ci-ok
+// (<why>)) that started at or after contracts.CIOKEvidenceEnd, or that holds no start, as no run,
+// the case absent, since a check names the job or the test target that proves it, and ci-ok,
+// which judges every job of its run, names neither, and decides among the runs of ci-ok's that
+// started before then, whatever later run of the name the head holds. The record keeps every run
+// of the name, so a later run does not hide the one from before the instant.
 
 // CheckStatesOwedChannel is the Postgres channel check_states_owe notifies each time it marks an
 // issue's check states owed, and the trigger check_states_owed_notify_later (migration
@@ -144,21 +139,19 @@ type checkStatesHooks struct {
 	waiting func(at time.Time, ok bool)
 }
 
-// checkStatesSettler settles the issues whose check states are owed. ciRecords is the read
-// interface of the listener's CI record and nothing that writes it; heads reads the stored pull
-// request heads alone (Attributor.HeadsAttributedTo with no answers). currentHeadExpiry is on in a
-// process that runs no CI reconcile pass (Deps.CheckStatesCurrentHeadExpiry), where the settler
-// itself wakes when the record of a current head leaves the bucket.
+// checkStatesSettler settles the issues whose check states are owed. evidence reads Dispatch's CI
+// record and nothing that writes it; heads reads the stored pull request heads alone
+// (Attributor.HeadsAttributedTo with no answers).
 type checkStatesSettler struct {
-	pool              *store.Pool
-	events            *events.Broker
-	docs              docs.API
-	ciRecords         delivery.CIRecords
-	heads             *delivery.Attributor
-	currentHeadExpiry bool
-	leases            duty.Leases
-	schedule          checkStatesSchedule
-	hooks             checkStatesHooks
+	pool     *store.Pool
+	events   *events.Broker
+	docs     docs.API
+	evidence cievents.Reader
+	dispatch cievents.DispatchChecks
+	heads    *delivery.Attributor
+	leases   duty.Leases
+	schedule checkStatesSchedule
+	hooks    checkStatesHooks
 	// backlog is what run read at its start (readBacklog); nil before, and then no event is quiet.
 	backlog *checkStatesBacklog
 	// buildCommit is the commit this process serves (Deps.BuildCommit): a settle of an issue the
@@ -219,8 +212,7 @@ func (r *refusedIssues) list() []string {
 // of the lease pool. It takes from deps what a settle reads and nothing else.
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, ciRecords: deps.CIRecords, heads: deps.Attributor,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry, leases: leases,
+		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
@@ -580,9 +572,6 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
 		}
-		if err := c.recordCIExpiry(ctx, &computed); err != nil {
-			return false, err
-		}
 		published, err = c.publish(ctx, issue, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
@@ -626,7 +615,7 @@ func (c *checkStatesSettler) dueMarkLeft(ctx context.Context, issue string) (boo
 // dueMarksOf is the ids of issue's due marks (due_at <= now() on the database's own clock, so the
 // snapshot of the read alone decides which marks are due) and the most failures any of them
 // counts. A settle deletes exactly the marks it read here. A mark due later, such as the one a
-// settle leaves to read a record again once it leaves the bucket, is not read until it falls due.
+// settle leaves to try a failed read again, is not read until it falls due.
 func dueMarksOf(ctx context.Context, pool *store.Pool, issue string) ([]int64, int64, error) {
 	var marks []int64
 	var failures int64
@@ -679,23 +668,12 @@ type checkStateAt struct {
 }
 
 // checkStatesComputed is one compute of an issue: the Verification document's id (nil where the
-// issue has none), the states at each head, whether a read of the CI record failed in a way a
-// later read may mend (ciReadSettles), and the expiry of every record a read of it found
-// (subjects). expiresAt is the earliest expiry after which a settle must read a record again with
-// no write to mark it (recordCIExpiry), zero for none.
+// issue has none), the states at each head, and whether a read of the CI record or of the CI checks
+// maps failed, which a later read may mend.
 type checkStatesComputed struct {
-	artifact  *string
-	heads     []headStates
-	retry     bool
-	expiries  []checkStateExpiry
-	expiresAt time.Time
-}
-
-// checkStateExpiry is the expiry of the records one read of a subject found: the subject's
-// repository and commit, and each pull request's (ciExpiry).
-type checkStateExpiry struct {
-	repo, head string
-	byPR       map[checkStatePRRow]prExpiry
+	artifact *string
+	heads    []headStates
+	retry    bool
 }
 
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
@@ -712,7 +690,8 @@ type checkStateSubject struct {
 // GitHub: the `before_merge` checks of its Verification document with their results and
 // retractions, its pull request heads as stored (open ones are subjects, merged ones a basis a
 // result is placed at), the former heads of its open pull requests, the repository it resolves
-// to, and the CI record of each subject.
+// to, the version of the CI checks map of each subject's repository, in one statement, where a
+// subject holds a check CI proves (cichecks.ReadHeads), and the CI record of each subject.
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
 	artifact, held, err := verificationOf(ctx, c.pool, issue)
@@ -746,37 +725,45 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	// subject's own state takes its own run alone, so another repository's pass at the commit
 	// never makes a subject whose own run has not ended yes.
 	type subjectCI struct {
-		checks []displaymodel.CheckBlock
-		cis    map[string]checkStateCI
+		checks, ciChecks []displaymodel.CheckBlock
+		cis              map[string]checkStateCI
 	}
 	reads := make([]subjectCI, len(subjects))
-	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
+	var mapRepos []string
 	for index, subject := range subjects {
+		// A check has a state at a subject where it applies to a pull request at it, by the pull
+		// request's branch (checkapply.ChecksForPR); its CI is read there where its `ci_repo` reads
+		// as a repository or names none (checkapply.RepoScope).
 		applicable := make(map[string]bool, len(checks))
 		for _, pr := range subject.pullRequests {
 			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
 				applicable[id] = true
 			}
 		}
-		var scoped, ciChecks []displaymodel.CheckBlock
 		for _, check := range checks {
 			if !applicable[check.BlockID] {
 				continue
 			}
-			scoped = append(scoped, check)
+			reads[index].checks = append(reads[index].checks, check)
 			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
-				ciChecks = append(ciChecks, check)
+				reads[index].ciChecks = append(reads[index].ciChecks, check)
 			}
 		}
-		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: ciChecks, pullRequests: subject.pullRequests})
-		if err != nil && !ciReadSettles(err) {
+		if key := refs.RepoKey(subject.repo); !slices.Contains(mapRepos, key) && slices.ContainsFunc(reads[index].ciChecks, func(check displaymodel.CheckBlock) bool {
+			return validCICheck(check, len(check.Results) > 0)
+		}) {
+			mapRepos = append(mapRepos, key)
+		}
+	}
+	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
+	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
+	for index, subject := range subjects {
+		cis, err := checkStatesCIAt(ctx, c.evidence, c.dispatch, checkStateHead{repo: subject.repo, sha: subject.head,
+			checks: reads[index].ciChecks, pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed})
+		if err != nil {
 			computed.retry = true
 		}
 		reads[index].cis = cis
-		if len(expiry.byPR) > 0 {
-			computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.repo, head: subject.head, byPR: expiry.byPR})
-		}
 		for block, read := range cis {
 			if read.result == nil {
 				continue
@@ -1127,49 +1114,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 	return placed
 }
 
-// recordCIExpiry stores, before the settle's transaction opens, when the records of each current
-// head's pull request leave the CI bucket, on the pull request's row under every spelling of its
-// row's repository: pull_request_heads.ci_record_expires_at, moved later only (greatest), which the
-// CI reconcile pass reads to read a current head again once its record expires. The row is the one
-// the pull request is keyed under (checkStatePRRow.repo), which for a pull request of a fork's parent is
-// the parent's while the record is the fork's, the subject's; for every other pull request it is
-// the subject's repository. It then sets
-// computed.expiresAt to the earliest expiry of a record that no write will mark once it goes: a
-// record of a former head, which no reconcile pass reads again; one of a pull request whose
-// record is under more than one key, of which one can go while another stays; one of a pull
-// request whose read GitHub refused for good (ci_gave_up_sha at its head), which the reconcile
-// pass reads no more; and, in a process that runs no reconcile pass (currentHeadExpiry), every
-// one. A settle at that time reads the record again, with no call to GitHub.
-func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
-	for _, subject := range computed.expiries {
-		for row, pr := range subject.byPR {
-			givenUp := false
-			if !pr.isFormer && !pr.latest.IsZero() {
-				rows, err := c.pool.Query(ctx, `
-					update pull_request_heads
-					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
-					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-				answers, err := pgx.CollectRows(rows, pgx.RowTo[bool])
-				if err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-				givenUp = slices.Contains(answers, true)
-			}
-			if pr.earliest.IsZero() || !(pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
-				continue
-			}
-			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
-				computed.expiresAt = pr.earliest
-			}
-		}
-	}
-	return nil
-}
-
 // checkStateKey is one row of check_states: a check at a head of a repository.
 type checkStateKey struct {
 	repo, head, check string
@@ -1208,10 +1152,13 @@ func (p publishedCheckState) sameState(state checkStateAt) bool {
 
 // noResultYet reports whether state is no for no result while no CI run of its check has ended at
 // the head (cicase.Ended): an ordinary check's, or that of a check CI proves whose run has not
-// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled) is a
-// change a follower acts on.
+// concluded or is absent. A run that ended and proved nothing (neutral, skipped, cancelled), and
+// runs that ended and give no one outcome, are a change a follower acts on.
 func noResultYet(state checkStateAt) bool {
-	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
+	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult &&
+		!cicase.Ended(state.ciCase) &&
+		// cicase counts ambiguous as not ended, but it comes only once the counting runs ended.
+		state.ciCase != cichecks.CaseAmbiguous
 }
 
 // readyByRemoval reports whether the checks a head's set lost, from before (the set stored), made
@@ -1249,9 +1196,7 @@ func readyByRemoval(head headStates, before []string, published map[checkStateKe
 // Where a read of the CI record failed in a way a later read may mend (computed.retry), the
 // states it read publish unknown for read_failed, the marks read are deleted all the same, and one
 // new mark is left, due as retryAfter answers, with one more failure than the marks read counted.
-// Where a record no write will mark once it leaves the bucket was read (computed.expiresAt), one
-// mark is left due a second after it goes, unless one is already due by then. Each of those marks
-// notifies CheckStatesOwedChannel at the commit, through the trigger
+// That mark notifies CheckStatesOwedChannel at the commit, through the trigger
 // check_states_owed_notify_later, so the settler of every process reads its due time (nextDue)
 // and holds a timer for it, and the mark is settled when it falls due though this process stops
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
@@ -1397,18 +1342,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			insert into check_states_owed (issue_key, due_at, failures) values ($1, now() + make_interval(secs => $2), $3)`,
 			issue, c.retryAfter(failures).Seconds(), failures+1); err != nil {
 			return nil, fmt.Errorf("leave a mark of %s to read its CI record again: %w", issue, err)
-		}
-	}
-	if !computed.expiresAt.IsZero() {
-		if _, err := tx.Exec(ctx, `
-			with due as (select greatest($2::timestamptz, now()) + interval '1 second' as at)
-			insert into check_states_owed (issue_key, due_at)
-			select $1, due.at from due
-			where not exists (
-				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`,
-			issue, computed.expiresAt); err != nil {
-			return nil, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

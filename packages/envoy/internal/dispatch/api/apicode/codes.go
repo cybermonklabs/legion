@@ -536,10 +536,9 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
-	// before_merge check whose input carries an empty negative_control, or one of whitespace
-	// alone: a passing before_merge result states the negative control that would have caught its
-	// failure.
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass whose
+	// input carries an empty negative_control, or one of whitespace alone, whatever its check's
+	// when: a pass states the negative control that would have caught its failure.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)

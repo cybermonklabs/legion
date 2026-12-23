@@ -31,6 +31,7 @@ go_library(
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",

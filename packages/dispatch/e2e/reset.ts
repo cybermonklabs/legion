@@ -65,6 +65,30 @@ const tables = [
   "ci_event_parked",
   "ci_event_gaps",
   "ci_event_held",
+  // The CI record of check suites, their workflow runs' attempts and workflow jobs (migration
+  // 20261223055133_ci_suites): no foreign key reaches them, and a row a scenario left would serve as
+  // the next scenario's suite, attempt or job of the same id, and so its count and its gaps.
+  "ci_check_suites",
+  "ci_workflow_runs",
+  "ci_workflow_jobs",
+  // The CI record of commit statuses (migration 20261220005643_ci_commit_statuses): no foreign key
+  // reaches it, and a row a scenario left would serve as the next scenario's status of the same
+  // head and context.
+  "ci_commit_statuses",
+  // Each repository's CI checks map, its versions and the version its default branch names, with
+  // ci_check_map_heads, which the closure below reaches through its foreign key into it (migration
+  // 20261223064545_ci_check_maps): a version a scenario left would name the CI App and the trusted
+  // status creator of the next scenario's repository of the same name.
+  "ci_check_maps",
+  // The CI lane's activations and suspensions (migration 20261223055238_ci_lane_controls), with the
+  // covers and holds the closure below reaches through their foreign keys into it: a control a row
+  // left would read the next row's CI record as active or suspended from a time that row never
+  // set, and a cover or hold would read its head as whole or held. A row that reads CI records the
+  // activation it needs (activateCILane, e2e/github-events.ts).
+  "ci_lane_controls",
+  // Durable receipts and recovery cursors have no foreign keys to the CI lane tables.
+  "ci_receipt_debts",
+  "ci_loss_recovery",
   // The issues whose check states are due to settle (migration 20261206090012_check_states). No
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
@@ -499,7 +523,7 @@ const kept: Readonly<Record<string, string>> = {
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
-    "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+    "the deleted CI reconcile's past passes, which no process writes now and the ci-reconcile passes routes read, keyed by no row a scenario writes",
   ci_event_positions:
     "a live process's position on its CI-lane durable (migration 20261222141718_ci_check_runs), keyed by no row a scenario writes: emptied, the intake's next gap check would read the stream it already read as one it never read",
   ci_event_projections:

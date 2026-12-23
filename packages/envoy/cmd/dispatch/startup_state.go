@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -118,15 +117,10 @@ type startupState struct {
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
 
-	recordGitHubRead       githubreads.Recorder
-	gitHubReadCopy         *githubreads.Copy
-	sweeper                *redeliver.Sweeper
-	ciReconcileInterval    time.Duration
-	ciInstance             *registeredInstance
-	reconciler             *cireconcile.Reconciler
-	windowRecords          delivery.CIRecords
-	windowReconcileRecords delivery.CIRecords
-	reconcile              *delivery.Reconcile
+	recordGitHubRead githubreads.Recorder
+	gitHubReadCopy   *githubreads.Copy
+	sweeper          *redeliver.Sweeper
+	reconcile        *delivery.Reconcile
 
 	waitIntakes func()
 	waitFill    func()
@@ -139,8 +133,6 @@ type startupState struct {
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
 }
 
 type startupLeases struct {
@@ -154,10 +146,8 @@ type startupLeases struct {
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
 	redeliver               duty.Leases
-	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases
 	maintenanceSweep        duty.Leases

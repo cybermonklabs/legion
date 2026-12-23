@@ -64,7 +64,7 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 		t.Fatal(err)
 	}
 	// Each subtest takes the external broker afresh. Its cleanup resets consumers and streams
-	// only after this case's daemon and Dispatch have stopped and their clients have closed.
+	// only after this case's daemon, Dispatch and listener have stopped and their clients have closed.
 	f.natsURL = testnats.URL(t)
 	js, err := jetstream.New(testnats.Connect(t, f.natsURL))
 	if err != nil {
@@ -73,6 +73,7 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 	testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	f.graph = newDoneByChecksGitHub(t)
 	f.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: r.root, natsURL: f.natsURL, github: f.dispatchGitHub(), log: evidenceFile(t, filepath.Join(f.evidence, "dispatch.log"))})
+	activateCILaneLongAgo(t, f.scratch.database)
 	f.person("POST", "/api/v1/projects", map[string]string{"key": f.project, "name": "Same-read reasons"}, 201, nil)
 	f.person("PUT", "/api/v1/projects/"+f.project+"/default-repository", map[string]string{"repo": liveRepo}, 200, nil)
 	f.person("PUT", "/api/v1/settings/delivery", map[string]any{"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"}, "pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson}}, 200, nil)

@@ -1,0 +1,323 @@
+// results_ci_record_reads_test.go holds both results routes (GET /api/v1/issues/{key}/results and
+// GET /api/v2/issues/{key}/checks) to what their read of Dispatch's CI record does beside its
+// answers: each call the read makes to GitHub counts under the caller kind results, its request
+// line counts the heads it read by how whole the record of each was, a gap of the record leaves
+// the names it touches unread and decides every other name, and a run Dispatch writes itself
+// proves no check.
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+// ciReadsRoute is one of the two results routes: name for a failure message, pattern as its
+// access-log line names it, and path, its request path for an issue.
+type ciReadsRoute struct {
+	name, pattern string
+	path          func(issue string) string
+}
+
+// ciReadsRoutes are the two results routes.
+var ciReadsRoutes = []ciReadsRoute{
+	{"v1 results", "/api/v1/issues/{key}/results", func(issue string) string { return "/api/v1/issues/" + issue + "/results" }},
+	{"v2 checks", "/api/v2/issues/{key}/checks", func(issue string) string { return "/api/v2/issues/" + issue + "/checks" }},
+}
+
+// checks is each check of issue as route answers it, by block id.
+func (route ciReadsRoute) checks(t *testing.T, handler http.Handler, issue string) map[string]displaymodel.CheckBlock {
+	t.Helper()
+	var read issueResults
+	if route.pattern == ciReadsRoutes[0].pattern {
+		read = readResults(t, handler, issue)
+	} else {
+		read = readChecksV2(t, handler, issue)
+	}
+	checks := make(map[string]displaymodel.CheckBlock, len(read.Checks))
+	for _, check := range read.Checks {
+		checks[check.BlockID] = check
+	}
+	return checks
+}
+
+// gitHubCallKinds is the caller kind of each call to GitHub a githubrate.Counter told it of
+// (githubrate.Counter.SetRecorder), in the order of the calls.
+type gitHubCallKinds struct {
+	mu      sync.Mutex
+	callers []string
+}
+
+func (k *gitHubCallKinds) record(call githubrate.Call) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.callers = append(k.callers, call.Caller)
+}
+
+// since is the caller kind of each call after the first n.
+func (k *gitHubCallKinds) since(n int) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.callers[n:])
+}
+
+func (k *gitHubCallKinds) count() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.callers)
+}
+
+// TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind: on a server of its own for each
+// results route, whose GitHub client counts its calls on a githubrate.Counter, the issue holds c1,
+// a check CI proves that Dispatch's record passes at #7's head, and k1, whose recorded pass is at
+// an older commit, which the read compares with the head through GitHub. The read makes at least one
+// call to GitHub (else the counter shows nothing of it and the test fails rather than pass on an
+// empty count), and every call it makes counts under the caller kind results (resultsCaller), none
+// under api (GitHubCaller, the route table's kind), so the rate reading and /metrics tell the
+// results reads apart. The calls the test's own writes made before the read are left out. Mutant:
+// readIssueChecks no longer tagging its context with resultsCaller (its calls count as api; fails).
+func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
+	t.Parallel()
+	for _, route := range ciReadsRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			kinds := &gitHubCallKinds{}
+			options, _ := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.githubRate = githubrate.NewCounter()
+			options.githubRate.SetRecorder(kinds.record)
+			options.ciRecord = newCIRecordRig(t)
+			handler, database, _, _ := newRegisteredTestServer(t, options)
+			issue := issueInRepository(t, handler, "RESCK", "acme/widgets", "The results read's GitHub calls")
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
+			if recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil)); recorded.Code != http.StatusCreated {
+				t.Fatalf("record k1's pass at %s: status=%d body=%s", headCommit, recorded.Code, recorded.Body.String())
+			}
+			writeHead(t, database, "acme/widgets", 7, newHeadCommit, "open", issue.Key)
+			deliverCIRuns(t, options.ciRecord, "acme/widgets", newHeadCommit, []map[string]any{completedRun(71, ciCheckRun, "success")})
+
+			before := kinds.count()
+			checks := route.checks(t, handler, issue.Key)
+			if ci := checks["c1"].CI; ci == nil || ci.State != model.CIStatePass {
+				t.Fatalf("%s: c1's ci is %+v, want the pass Dispatch's record holds", route.name, ci)
+			}
+			callers := kinds.since(before)
+			if len(callers) == 0 {
+				t.Fatalf("%s: the read made no call to GitHub that the counter saw, so it cannot say under which kind the read's calls count", route.name)
+			}
+			for _, caller := range callers {
+				if caller != resultsCaller {
+					t.Fatalf("%s: the read's calls to GitHub count under %q; want every one under %q", route.name, callers, resultsCaller)
+				}
+			}
+		})
+	}
+}
+
+// failingCIEvidence is a reader of Dispatch's CI record whose every read fails (Deps.CIEvidence).
+type failingCIEvidence struct{}
+
+func (failingCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
+	return cievents.Head{}, errors.New("the database did not answer")
+}
+
+// TestAFailedReadOfTheRecordReadsUnreadInBothRoutes: a read Dispatch could not make is no verdict.
+// On a server whose every read of its CI record fails (Deps.CIEvidence), c1, a check CI proves at
+// #70's head, reads unread for read_failed in both routes, its detail naming the head and the
+// read's error, with no result and a pass that stands unknown, never a pass and never a fail; GitHub
+// is asked for no CI in its place. Mutants: a failed read of the record taken for a head with no
+// runs (c1 absent; fails); a failed read answered from GitHub (a CI read of GitHub; fails).
+func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
+	t.Parallel()
+	options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.ciEvidence = failingCIEvidence{}
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	probeGitHubOf(t, served, "acme/widgets")
+	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "A record that cannot be read")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	head := ciRecordSHA(70)
+	writeHead(t, database, "acme/widgets", 70, head, "open", issue.Key)
+	for _, route := range ciReadsRoutes {
+		c1 := route.checks(t, handler, issue.Key)["c1"]
+		assertCI(t, c1, ciCheckRun, model.CIStateUnread, ciCaseReadFailed, ciUnconcludedLineOf("c1", ciCheckRun, ciCaseReadFailed))
+		for _, words := range []string{"Dispatch could not read its CI record of acme/widgets#70 at " + head, "the database did not answer"} {
+			if !strings.Contains(c1.CI.Detail, words) {
+				t.Fatalf("%s: c1's detail %q does not carry %q", route.name, c1.CI.Detail, words)
+			}
+		}
+		if len(c1.Results) != 0 || c1.PassStands.Answer != model.PassStandsUnknown {
+			t.Fatalf("%s: c1 holds %+v and pass_stands %+v, want no result and pass_stands unknown", route.name, c1.Results, c1.PassStands)
+		}
+	}
+	requireNoCIReadOfGitHub(t, github, "the reads of a record that cannot be read")
+}
+
+// TestAResultsReadLogsTheCIHeadsItRead: c1, a check CI proves, is read at three open heads: #70 at
+// H1, whose record is whole; #71 at H2, whose record holds a passing run of a suite that never
+// completed, a gap; and #72 at H3, which the record holds no row of. Each route's request line names
+// ci_heads_whole=1, ci_heads_not_whole=1, ci_heads_unknown=1 and ci_heads_failed=0
+// (accesslog.NoteCIHeads). On a server whose every read of the record fails, the line of a read of
+// one head names ci_heads_failed=1 and 0 for the rest. Mutants: readCIRecordAt not calling
+// accesslog.NoteCIHeads (no such field on the line; fails); a head with a gap counted whole, or a
+// head with no row counted not whole (fails).
+func TestAResultsReadLogsTheCIHeadsItRead(t *testing.T) {
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
+	logged := captureLog(t)
+	lineOf := func(t *testing.T, handler http.Handler, route ciReadsRoute, issue string) []string {
+		t.Helper()
+		before := len(accessLines(t, logged))
+		if response := dispatchRequest(t, handler, http.MethodGet, route.path(issue), nil, "alice"); response.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", route.name, response.Code, response.Body.String())
+		}
+		return strings.Fields(requestLineSince(t, logged, before, http.MethodGet, route.pattern))
+	}
+	wantFields := func(t *testing.T, route ciReadsRoute, fields []string, want ...string) {
+		t.Helper()
+		for _, field := range want {
+			if !slices.Contains(fields, field) {
+				t.Errorf("%s: the request line names no %s: %s", route.name, field, strings.Join(fields, " "))
+			}
+		}
+	}
+
+	t.Run("a whole head, a head with a gap and a head with no row", func(t *testing.T) {
+		handler, database, rig, _ := resultsGitHubCI(t)
+		issue := issueInRepository(t, handler, "RESCH", "acme/widgets", "The CI heads a read logs")
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+		h1, h2, h3 := ciRecordSHA(70), ciRecordSHA(71), ciRecordSHA(72)
+		writeHead(t, database, "acme/widgets", 70, h1, "open", issue.Key)
+		writeHead(t, database, "acme/widgets", 71, h2, "open", issue.Key)
+		writeHead(t, database, "acme/widgets", 72, h3, "open", issue.Key)
+		deliverCIRuns(t, rig, "acme/widgets", h1, []map[string]any{completedRun(701, ciCheckRun, "success")})
+		deliverCIRunsAlone(t, rig, "acme/widgets", h2, []map[string]any{completedRun(711, ciCheckRun, "success")})
+		for _, route := range ciReadsRoutes {
+			wantFields(t, route, lineOf(t, handler, route, issue.Key),
+				"ci_heads_whole=1", "ci_heads_not_whole=1", "ci_heads_unknown=1", "ci_heads_failed=0")
+		}
+	})
+
+	t.Run("a head whose record read fails", func(t *testing.T) {
+		options, _ := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+			func(string, string) (int, string) { return http.StatusOK, "diverged" })
+		options.ciEvidence = failingCIEvidence{}
+		handler, database, _, _ := newRegisteredTestServer(t, options)
+		issue := issueInRepository(t, handler, "RESCF", "acme/widgets", "A failed read of the record")
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+		writeHead(t, database, "acme/widgets", 70, ciRecordSHA(70), "open", issue.Key)
+		for _, route := range ciReadsRoutes {
+			wantFields(t, route, lineOf(t, handler, route, issue.Key),
+				"ci_heads_whole=0", "ci_heads_not_whole=0", "ci_heads_unknown=0", "ci_heads_failed=1")
+		}
+	})
+}
+
+// TestAGapReadsUnreadAtTheNamesItTouchesAlone: at #7's head Dispatch's record holds a passing
+// go-test run of GitHub Actions suite 41, whole, and a passing lint run of suite 42, whose suite
+// never completed: a gap of suite 42. In both routes c2 (ci_check lint) reads unread for
+// read_failed, its detail naming the gap (Dispatch's CI record does not hold every fact of the runs
+// named lint, as check suite 42 has not completed), with no result, while c1 (ci_check go-test),
+// whose name only the whole suite holds, passes from its run. Mutants: a gap read head-wide, every
+// name of the head unread (c1 fails to pass; fails); the gap left out of the selection (c2 passes
+// from lint's run; fails).
+func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
+	t.Parallel()
+	handler, database, rig, github := resultsGitHubCI(t)
+	issue := issueInRepository(t, handler, "RESGP", "acme/widgets", "A gap of one name")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		ciCheckBlock("c1", ciCheckKept)+"\n"+ciCheckBlock("c2", `negative_control="`+ciCheckNegativeControl+`" ci_check="lint"`))
+	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+	suite := func(run map[string]any, id int64) map[string]any {
+		run["check_suite"] = map[string]any{"id": id}
+		return run
+	}
+	deliverCIRuns(t, rig, "acme/widgets", headCommit, []map[string]any{suite(completedRun(411, ciCheckRun, "success"), 41)})
+	deliverCIRunsAlone(t, rig, "acme/widgets", headCommit, []map[string]any{suite(completedRun(421, "lint", "success"), 42)})
+	for _, route := range ciReadsRoutes {
+		checks := route.checks(t, handler, issue.Key)
+		c1, c2 := checks["c1"], checks["c2"]
+		assertCI(t, c1, ciCheckRun, model.CIStatePass, "success", ciVerdictLineOf("c1", ciCheckRun, "pass", headCommit))
+		if len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:411" {
+			t.Fatalf("%s: c1 holds %+v, want the one result derived from go-test's run 411", route.name, c1.Results)
+		}
+		assertCI(t, c2, "lint", model.CIStateUnread, ciCaseReadFailed, ciUnconcludedLineOf("c2", "lint", ciCaseReadFailed))
+		for _, words := range []string{"does not hold every fact of the runs named lint", "check suite 42 has not completed"} {
+			if !strings.Contains(c2.CI.Detail, words) {
+				t.Fatalf("%s: c2's detail %q does not name the gap (%q)", route.name, c2.CI.Detail, words)
+			}
+		}
+		if len(c2.Results) != 0 || c2.PassStands.Answer == model.PassStandsYes {
+			t.Fatalf("%s: c2 holds %+v and pass_stands %+v, want no result and no pass", route.name, c2.Results, c2.PassStands)
+		}
+	}
+	requireNoCIReadOfGitHub(t, github, "the reads of a head with a gap")
+}
+
+// ciApprovalCheck is the approval check of production's settings: the run Legion verification of
+// the one Legion App that writes it, App 5341240.
+var ciApprovalCheck = mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}
+
+// TestTheApprovalChecksOwnRunIsNoCIEvidence: c1's ci_check is Legion verification, and the CI
+// checks map of acme/widgets gives that name App 5341240 (apps), so a run of that App is the one
+// the selection reads for it. At #7's head Dispatch's record holds a Legion verification success of
+// App 5341240, whole. On a server whose Dispatch checks name that App's run as the approval check
+// (testServerOptions.dispatchChecks), both routes read c1 absent, no result and no pass, its detail
+// ending "a run Dispatch writes proves no check."; on a server that names none, the same record
+// passes c1 from that run, so the absence is the list's alone. Mutant: SelectionInput keeping the
+// runs Dispatch writes (c1 passes on the first server; fails).
+func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		dispatch cievents.DispatchChecks
+		written  bool
+	}{
+		{"the approval check named as Dispatch's", cievents.DispatchChecks{Approval: ciApprovalCheck}, true},
+		{"no check named as Dispatch's", cievents.DispatchChecks{}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			options, github := resultsGitHubCountedOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
+				func(string, string) (int, string) { return http.StatusOK, "diverged" })
+			options.ciRecord, options.dispatchChecks = newCIRecordRig(t), row.dispatch
+			handler, database, _, served := newRegisteredTestServer(t, options)
+			probeGitHubOf(t, served, "acme/widgets")
+			issue := issueInRepository(t, handler, "RESAP", "acme/widgets", "The approval check's own run")
+			uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+				ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+ciApprovalCheck.Name+`"`))
+			storeCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
+			writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
+			run := completedRun(81, ciApprovalCheck.Name, "success")
+			run["app"] = map[string]any{"id": ciApprovalCheck.AppID, "slug": "legion-verification"}
+			deliverCIRuns(t, options.ciRecord, "acme/widgets", headCommit, []map[string]any{run})
+			for _, route := range ciReadsRoutes {
+				c1 := route.checks(t, handler, issue.Key)["c1"]
+				if !row.written {
+					if c1.CI == nil || c1.CI.State != model.CIStatePass || len(c1.Results) != 1 || c1.Results[0].ID != "ci-run:81" {
+						t.Fatalf("%s: c1 reads ci %+v with results %+v, want the pass of App %d's run 81",
+							route.name, c1.CI, c1.Results, ciApprovalCheck.AppID)
+					}
+					continue
+				}
+				assertCI(t, c1, ciApprovalCheck.Name, model.CIStateNoResult, ciCaseAbsent, ciUnconcludedLineOf("c1", ciApprovalCheck.Name, ciCaseAbsent))
+				if !strings.HasSuffix(c1.CI.Detail, "a run Dispatch writes proves no check.") {
+					t.Fatalf("%s: c1's detail %q does not end saying a run Dispatch writes proves no check", route.name, c1.CI.Detail)
+				}
+				if len(c1.Results) != 0 || c1.PassStands.Answer == model.PassStandsYes {
+					t.Fatalf("%s: c1 holds %+v and pass_stands %+v, want no result and no pass", route.name, c1.Results, c1.PassStands)
+				}
+			}
+			requireNoCIReadOfGitHub(t, github, "the reads of the approval check's own run")
+		})
+	}
+}

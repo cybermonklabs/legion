@@ -277,6 +277,13 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case method == "POST" && path == runtimeRepoPath+"/check-runs":
 		var check runtimeCheck
 		_ = json.Unmarshal(body, &check)
+		// GitHub sets the status of a check run created with a conclusion to completed, and of one
+		// created with neither to queued, so a listing of it always names a status.
+		if check.Status == "" && check.Conclusion != "" {
+			check.Status = "completed"
+		} else if check.Status == "" {
+			check.Status = "queued"
+		}
 		h.nextCheck++
 		check.ID = h.nextCheck
 		// A check run posted with a token the broker issued is the broker's App's, and one posted
@@ -311,6 +318,10 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
+	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
+		// The delivery reconcile's CI-results repair lists the CI-results workflows' runs each pass,
+		// with or without delivery settings; the merge bot's runs are of ci.yaml, so it lists none.
+		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
@@ -736,4 +747,10 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
+}
+
+// runtimeCIResultsListing is the path of the listing of workflow file's runs in the runtime
+// repository, as the delivery reconcile's CI-results repair asks it.
+func runtimeCIResultsListing(file string) string {
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
 }

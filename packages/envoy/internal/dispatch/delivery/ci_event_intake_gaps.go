@@ -9,13 +9,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // ciGapsLost is the ERROR line of a gap the CI intake's watch found (D6, "Gaps and lag"): messages
 // of the stream that left it before Dispatch fetched them, which W2-E1A's alert and
 // envoy-dispatch ci-backfill answer.
-const ciGapsLost = "dispatch ci intake: messages left the stream before Dispatch read them"
+const ciGapsLost = cievents.CIIntakeGapAlertMessage
 
 // The reasons a gap is recorded, as its ERROR line names them: the oldest uncommitted message
 // older than the stream's MaxAge (the time rule), a durable deleted and created again, and a
@@ -66,10 +68,12 @@ type ciGap struct {
 // ciGapFinding is what one watch makes of a reading against the stored position: the position to
 // store, whether it is the first, whether the stream was created again, and the gaps it finds.
 type ciGapFinding struct {
-	position  ciPosition
-	first     bool
-	recreated bool
-	gaps      []ciGap
+	position         ciPosition
+	first            bool
+	recreated        bool
+	gaps             []ciGap
+	recoveryUnknown  string
+	recoveryFirstSeq uint64
 }
 
 // findCIGaps evaluates the stored oldest-uncommitted time before advancing it.
@@ -156,9 +160,29 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read
 	}
 	// The position lock also prevents a fetch from advancing while this reading is evaluated.
 	finding := findCIGaps(stored, reading, now)
+	if stored.stored {
+		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, durable, stored.epoch,
+			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
+				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+			})
+		if err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+			finding.recoveryFirstSeq = stored.lastAppliedSeq + 1
+		}
+	}
 	inserted, counted, err := storeCIGaps(ctx, tx, finding)
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	// A gap row inserted or extended moves the latest gap's end, which every open head's record
+	// reads (a status from before it reads status_before_lane_gap), with no fact of a head: mark
+	// every issue with an open head owed, in this transaction, so the settler reads them again.
+	if len(finding.gaps) > 0 {
+		if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
+		}
 	}
 	rows, err := countCIGaps(ctx, tx, now, inserted)
 	if err != nil {

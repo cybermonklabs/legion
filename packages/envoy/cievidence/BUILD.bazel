@@ -15,7 +15,6 @@ go_library(
         "names.go",
         "order.go",
         "record.go",
-        "revision.go",
     ],
     importpath = "github.com/sjawhar/envoy/cievidence",
     visibility = ["//visibility:public"],
@@ -29,7 +28,6 @@ go_test(
         "names_test.go",
         "order_test.go",
         "record_test.go",
-        "revision_test.go",
     ],
     args = [
         "-test.skip",

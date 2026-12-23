@@ -31,6 +31,8 @@ type runtimeControl struct {
 
 const runtimeBot = "packages/envoy/internal/dispatch/mergebot/"
 const runtimeWorker = "packages/envoy/internal/dispatch/mergewindow/conflicts/stage.go"
+const runtimeResultsCI = "packages/envoy/internal/dispatch/api/results_ci.go"
+const runtimeCISelection = "packages/envoy/internal/dispatch/cievents/selection.go"
 
 // Controls change the executable, not the expected result, the recorded verdict or the oracle.
 var runtimeControls = map[string]runtimeControl{
@@ -83,12 +85,45 @@ var runtimeControls = map[string]runtimeControl{
 	// with no /: the bot's two-level staging ref starts no run, and the staging ends cancelled thrice
 	// with no run bound.
 	"push-trigger-one-level": {"refs", "", "workflow", []runtimeMutation{{".github/workflows/ci.yaml", "    branches: ['automation/merge-bot/**']", "    branches: ['automation/merge-bot/*']"}}},
-	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
-	"results-lists-github": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/gate_results.go", "&ciSnapshotEvidence{repo: repo, checks: checks}", "nil"}}},
-	// The gate reads a check run the window's view holds failed as one that passed.
-	"snapshot-failed-is-pass": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/results_ci.go", "status: ciRunCompleted, conclusion: \"failure\"}", "status: ciRunCompleted, conclusion: \"success\"}"}}},
-	"unnamed-check-nowhere":   {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
-	"named-check-everywhere":  {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
+	// c-gate-surface's planted faults, each failing its own assertion of TestMergeBotResultsReadsRuntime.
+	//
+	// The gate's selection takes each run's App for the App of the run's name, so a run of any App
+	// counts, as the window's names counted at the base.
+	"results-any-app": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
+		"at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)",
+		"ciMap := ciMaps[refs.RepoKey(head.Repo)]\n\t\tapps := map[string]int64{}\n\t\tmaps.Copy(apps, ciMap.Apps)\n\t\tfor _, run := range recorded.Runs {\n\t\t\tapps[run.Name] = run.AppID\n\t\t}\n\t\tciMap.Apps = apps\n\t\tat.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMap, asked, ciOpenCurrent(head, attributed), head)"}}},
+	// The gate's read at a head reads the map's default App and none of its entries.
+	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked",
+		"ciSelect(recorded, s.deps.DispatchChecks, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
+	// The gate's ordinary read takes a check the record cannot decide for a read that failed.
+	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "unreadCase = ciCaseRecordUndecided",
+		"unreadCase = ciCaseRecordUndecided\n\t\t\t\t\tif reader.at == noCommitNamed {\n\t\t\t\t\t\tunreadCase = ciCaseReadFailed\n\t\t\t\t\t}"}}},
+	// The gate's read at a head takes a check the record cannot decide for a read that failed.
+	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "unreadCase = ciCaseRecordUndecided",
+		"unreadCase = ciCaseRecordUndecided\n\t\t\t\t\tif reader.at != noCommitNamed {\n\t\t\t\t\t\tunreadCase = ciCaseReadFailed\n\t\t\t\t\t}"}}},
+	// The gate's read at a head also lists the head's check runs at GitHub, as a results read did
+	// before it read Dispatch's CI record alone.
+	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil && reader.at != noCommitNamed {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	// The gate's ordinary read also lists the head's check runs at GitHub, as it did before it read
+	// the record.
+	"results-ordinary-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)",
+		"if owner, name, split := strings.Cut(head.Repo, \"/\"); split && gate != nil && reader.at == noCommitNamed {\n\t\t\tif token, tokenErr := s.deps.GitHub.RepositoryToken(ctx, owner, name); tokenErr == nil {\n\t\t\t\t_, _ = s.deps.GitHub.CommitCheckRuns(ctx, token, owner, name, head.HeadSHA, 1, nil)\n\t\t\t}\n\t\t}\n\t\trecorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)"}}},
+	// The gate logs nothing of a check the record cannot decide.
+	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
+		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {",
+		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, answers map[string]cichecks.Answer) {\n\treturn"}}},
+	// A head Dispatch's CI record holds no row of reads absent at every name, as a head that holds
+	// no run of it does, rather than unread: the gate reads its check no pass and logs nothing.
+	"results-no-row-absent": {"results", "", "server", []runtimeMutation{{runtimeCISelection, "if !h.Known {", "if false && !h.Known {"}}},
+	// The gate logs nothing of an ambiguous answer whose earlier attempts the record does not hold.
+	"results-no-attempts-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "case answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:",
+		"case false && answer.Case == cichecks.CaseAmbiguous && answer.AttemptsUnrecorded:"}}},
+	// A check that names no branch applies to no pull request, not even one whose branch no check
+	// of its document names.
+	"unnamed-check-nowhere": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if !doc.named.Matches(repo, branch) {", "if false {"}}},
+	// A check that names branches applies to every pull request of its issue.
+	"named-check-everywhere": {"results", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/checkapply/checkapply.go", "if c.branches.Matches(repo, branch) {", "if true {"}}},
 }
 
 // runtimeMergePath is the path of GitHub's merge of a pull request, and of a stack through its top

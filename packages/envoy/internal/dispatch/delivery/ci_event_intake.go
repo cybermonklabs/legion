@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,8 +23,7 @@ import (
 
 // Dispatch's CI intake is the one writer of its CI record. It reads the notification stream
 // through its own durable in batches of up to ciFetchMax messages. Each batch is committed before
-// its messages are acknowledged. One process holds the intake lease at a time; it creates a missing
-// durable but never deletes or updates an existing one.
+// its messages are acknowledged. One process holds the intake lease at a time.
 // The holder replays the parked messages of the kinds this build handles at
 // each bind and after each fetch that brought a message (cievents.Replayer), and checks the stream
 // for gaps at each bind and after each fetch, one that brings no message too; no timer runs either.
@@ -44,14 +44,16 @@ func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
 
 // StartCIIntake runs the CI intake until ctx ends, on a NATS client of its own that connect opens
 // under ciIntakeConnectionName, applying by the build's registry (cievents.Default) and counting on
-// registry. Its stop, called once ctx has ended, waits for the intake to wait for its held work (up to
-// its stop budget) and release its hold, and closes its client.
-func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, registry *metrics.Registry) (stop func(), err error) {
+// registry, and recording the merge window's view of each window head a batch changed by window
+// (CIWindow.RecordHead). Its stop, called once ctx has ended, waits for the intake to wait for its
+// held work (up to its stop budget) and release its hold, and closes its client.
+func StartCIIntake(ctx context.Context, connect func(name string) (*bus.Client, error), pool *store.Pool, leases DurableLeases, registry *metrics.Registry, window CIWindow) (stop func(), err error) {
 	client, err := connect(ciIntakeConnectionName)
 	if err != nil {
 		return nil, fmt.Errorf("connect the CI intake: %w", err)
 	}
 	intake := newCIIntake(newCIIntakeTuning(), client, pool, leases, cievents.Default(), registry)
+	intake.window = window
 	var running sync.WaitGroup
 	running.Go(func() { intake.Run(ctx) })
 	return sync.OnceFunc(func() {
@@ -71,6 +73,11 @@ type CIIntake struct {
 	metrics  *ciIntakeMetrics
 	holder   uuid.UUID
 	durable  string
+	// window is the merge window's settings the intake records the window's view of a head by
+	// after each committed batch (recordWindow), none until StartCIIntake sets them; windowFailures
+	// counts the heads it could not record.
+	window         CIWindow
+	windowFailures *metrics.Counter
 
 	// epoch is the stream's epoch as the last bind or watch read it, which each fetched message is
 	// stored with.
@@ -104,6 +111,8 @@ func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, l
 	}
 	intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
 	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = met.NewCounter("envoy_dispatch_ci_intake_window_failures_total",
+		"Heads whose merge window view the CI intake could not record after a committed batch; the window's reconcile reads each again")
 	return intake
 }
 
@@ -195,6 +204,18 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.releaseNow(hold)
 		return nil
 	}
+	// The holder before has stopped applying, and a build before this one writes the record with no
+	// mark of its own: once the durable is bound, and before this process applies a message, mark
+	// every issue with an open head, so the settler reads those heads again. A bind that fails
+	// before here marks nothing, so a retry every bindEvery through a NATS outage writes no mark.
+	marking, cancelMark := context.WithTimeout(ctx, takeOverCallTimeout)
+	err = cievents.MarkOpenHeadsOwed(marking, c.pool)
+	cancelMark()
+	if err != nil {
+		c.tuning.log.Error("dispatch ci intake: mark the open heads owed", "error", err)
+		c.releaseNow(hold)
+		return nil
+	}
 	c.gone.Store(false)
 	if err := c.watch(ctx); err != nil {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
@@ -214,8 +235,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 	return hold
 }
 
-// ensureCIDurable binds an existing consumer without changing it. A missing consumer resumes at
-// the recorded fetch position; only a stream epoch with no position starts with new messages.
+// A missing consumer resumes at the fetched position, or starts with new messages on first bind.
 func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	state, err := c.consumerInfo(ctx)
 	if err != nil {
@@ -223,10 +243,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	}
 	want := bus.DispatchCIDurableConfig()
 	if state.Exists {
-		if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
-			c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
-		}
-		return nil
+		return c.bindCIDurableConfig(ctx, state, want)
 	}
 	stream, err := c.nats.NotificationStreamInfo(ctx)
 	if err != nil {
@@ -256,9 +273,38 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 		if !state.Exists {
 			return errors.New("durable disappeared after concurrent create")
 		}
-		if differences := bus.CIDurableDifferences(state.Config, want); len(differences) != 0 {
-			c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
+		return c.bindCIDurableConfig(ctx, state, want)
+	}
+	return nil
+}
+
+func (c *CIIntake) bindCIDurableConfig(ctx context.Context, state bus.CIConsumerState, want nats.ConsumerConfig) error {
+	got := state.Config
+	if slices.Contains(want.FilterSubjects, contracts.GitHubCIReceiptFilter) && !slices.Contains(got.FilterSubjects, contracts.GitHubCIReceiptFilter) {
+		old := slices.DeleteFunc(slices.Clone(want.FilterSubjects), func(s string) bool { return s == contracts.GitHubCIReceiptFilter })
+		filters := slices.Clone(got.FilterSubjects)
+		if got.FilterSubject != "" {
+			filters = append(filters, got.FilterSubject)
 		}
+		slices.Sort(old)
+		slices.Sort(filters)
+		if !slices.Equal(old, filters) {
+			return fmt.Errorf("the CI durable has unexpected filters and cannot safely add the receipt filter")
+		}
+		// Only extend the filters. Recreating the durable could leave a delivered raw copy behind.
+		got.FilterSubject, got.FilterSubjects = "", want.FilterSubjects
+		info, err := c.nats.JS().UpdateConsumer(bus.Stream, &got, nats.Context(ctx))
+		if err != nil {
+			return fmt.Errorf("add the receipt filter without replacing the CI durable: %w", err)
+		}
+		if info.Created.UnixMicro() != state.Created || info.AckFloor.Stream < state.AckFloorStreamSeq ||
+			!slices.Contains(info.Config.FilterSubjects, contracts.GitHubCIReceiptFilter) {
+			return fmt.Errorf("the receipt filter update did not preserve the CI durable and its position")
+		}
+		got = info.Config
+	}
+	if differences := bus.CIDurableDifferences(got, want); len(differences) != 0 {
+		c.tuning.log.Warn("dispatch ci intake: durable differs from declaration", "durable", c.durable, "settings", differences)
 	}
 	return nil
 }
@@ -319,7 +365,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 		for _, msg := range messages {
 			stale = stale || msg.ConsumerSeq <= lastConsumerSeq
 		}
-		if stale {
+		// The existing watch must observe the locked checkpoint before this
+		// fetch can commit past the broker's first retained sequence.
+		checked := stale || len(messages) > 0
+		if checked {
 			epoch := c.epoch.Load()
 			if err := c.watch(delivering); err != nil {
 				if delivering.Err() == nil {
@@ -330,9 +379,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 				return
 			}
 			stale = false
-			if failed && c.epoch.Load() != epoch {
+			if c.epoch.Load() != epoch {
 				handBack(messages)
 				messages = nil
+				lastConsumerSeq = 0
 			}
 		}
 		if len(messages) > 0 {
@@ -343,8 +393,10 @@ func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {
 			c.pause(delivering)
 		}
 		if delivering.Err() == nil {
-			if err := c.watch(delivering); err != nil && delivering.Err() == nil {
-				c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
+			if !checked {
+				if err := c.watch(delivering); err != nil && delivering.Err() == nil {
+					c.tuning.log.Error("dispatch ci intake: watch the stream", "error", err)
+				}
 			}
 			c.checkParked(delivering, len(messages) > 0)
 		}
@@ -518,9 +570,12 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	for i, result := range results {
 		c.settle(messages[i], result, epoch)
 	}
+	c.recordWindow(ctx, results)
 }
 
-// commit applies raws in one transaction, writes the position by greatest, and commits.
+// commit applies raws in one transaction, marks owed the check states of the issues at each head the
+// batch changed (cievents.MarkOwed, check_states_owe_commit), writes the position by greatest, and
+// commits: the marks commit with the change they mark, and a batch rolled back marks nothing.
 func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -535,6 +590,13 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 		}
 		results = []cievents.Result{result}
 	} else if results, err = cievents.ApplyBatch(ctx, tx, c.registry, raws); err != nil {
+		return nil, err
+	}
+	var applied []cievents.Applied
+	for _, result := range results {
+		applied = append(applied, result.Applied...)
+	}
+	if err := cievents.MarkOwed(ctx, tx, applied); err != nil {
 		return nil, err
 	}
 	if hook := c.tuning.beforeCommit.Load(); hook != nil {
@@ -567,6 +629,9 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 		if result.Refused == cievents.RefusedDuplicate {
 			c.tuning.log.Warn(ciDuplicate, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
 				"subject", msg.Subject)
+		} else if result.Refused == cievents.RefusedReceipt {
+			c.tuning.log.Error("dispatch ci intake: refused a CI receipt", "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
+				"subject", msg.Subject, "error", result.Err)
 		} else {
 			c.tuning.log.Error(ciRefused, "reason", result.Refused, "stream_epoch", epoch, "stream_seq", msg.StreamSeq,
 				"subject", msg.Subject, "error", result.Err)
@@ -579,6 +644,9 @@ func (c *CIIntake) settle(msg bus.CIMessage, result cievents.Result, epoch int64
 	}
 	if len(result.Applied) > 0 && result.Outcome == cievents.Acknowledge {
 		c.metrics.applied.Inc([2]string{"kind", result.Kind})
+	}
+	if result.Outcome == cievents.Acknowledge {
+		cievents.CountRepairAnswer(c.metrics.repairAnswers, result)
 	}
 	switch result.Outcome {
 	case cievents.Hold:
@@ -753,6 +821,9 @@ func readCIStream(ctx context.Context, hub ciStreamReads, durable string, quiet 
 	if err != nil {
 		return ciStreamReading{}, consumer, fmt.Errorf("read the stream's clock: %w", err)
 	}
+	if after.Epoch != 0 && after.Epoch != stream.Epoch {
+		return ciStreamReading{}, consumer, fmt.Errorf("the notification stream changed during its position watch")
+	}
 	return ciStreamReading{
 		firstSeq: stream.FirstSeq, lastSeq: stream.LastSeq, firstTime: stream.FirstTime, lastTime: stream.LastTime,
 		epoch: stream.Epoch, delivered: consumer.DeliveredStreamSeq, consumerCreated: consumer.Created,
@@ -790,6 +861,12 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		// The messages left open belong to the stream that is gone.
 		c.open.clear()
 	}
+	if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, checked.epoch, finding.recoveryFirstSeq, checked.firstSeq-1)
+	} else if finding.recoveryUnknown != "" {
+		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
+			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
+	}
 	if len(finding.gaps) > 0 && consumer.NumPending == 0 && consumer.NumAckPending == 0 {
 		c.open.forgetLostHandbacks()
 	}
@@ -798,6 +875,10 @@ func (c *CIIntake) watch(ctx context.Context) error {
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
 			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
 			"gap_from", gap.from, "gap_to", gap.to)
+		if c.durable == bus.DispatchCIDurable && gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
+			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
+				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
+		}
 	}
 	c.metrics.lag.Set(int64(consumer.NumPending))
 	oldest := int64(0)
