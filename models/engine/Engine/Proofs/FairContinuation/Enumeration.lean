@@ -27,14 +27,14 @@ private theorem pairsInjective {a b c d : Nat} (same : pairCode a b = pairCode c
     have order : (a + b + 1) * (a + b + 1) ≤ (c + d) * (c + d) :=
       Nat.mul_le_mul (by omega) (by omega)
     have near := codeBeforeNextSquare a b
-    unfold pairCode at same
+    unfold pairCode at same near
     omega
   have notLater : ¬ c + d < a + b := by
     intro earlier
     have order : (c + d + 1) * (c + d + 1) ≤ (a + b) * (a + b) :=
       Nat.mul_le_mul (by omega) (by omega)
     have near := codeBeforeNextSquare c d
-    unfold pairCode at same
+    unfold pairCode at same near
     omega
   have totals : a + b = c + d := by omega
   unfold pairCode at same
@@ -49,7 +49,7 @@ noncomputable def pairs : Enumeration (Nat × Nat) where
     classical
     refine ⟨pairCode p.1 p.2, ?_⟩
     have existsPair : ∃ q : Nat × Nat, pairCode q.1 q.2 = pairCode p.1 p.2 := ⟨p, rfl⟩
-    simp only [dif_pos existsPair]
+    simp only [dite_eq_left existsPair]
     have chosen := pairsInjective (Classical.choose_spec existsPair)
     exact congrArg some (Prod.ext chosen.1 chosen.2)
 

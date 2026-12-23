@@ -20,7 +20,7 @@ private theorem sampleIndex {entries : Nat → Option Input} {takes : Nat → Bo
   split at arrived
   · rename_i accepted
     have enables : takes n = true ∧ (entries n).isSome = true := by
-      cases takes n <;> cases (entries n).isSome <;> simp_all
+      cases want : takes n <;> cases found : (entries n).isSome <;> simp [want, found] at accepted ⊢
     exact ⟨(Option.some.inj arrived).symm, enables⟩
   · cases arrived
 
@@ -29,13 +29,17 @@ theorem sampleScriptDelivers {entries : Nat → Option Input} {takes : Nat → B
     ∀ index entry, (sampleScript entries takes limits).script index = some entry → ¬ ResponseInput entry →
       ∃ n, (sampleScript entries takes limits).arrival n = some index := by
   intro index entry listed input
-  exact ⟨index, by simp [sampleScript, listed, mandatory index entry listed input]⟩
+  change entries index = some entry at listed
+  refine ⟨index, ?_⟩
+  change (if takes index && (entries index).isSome then some index else none) = some index
+  rw [mandatory index entry listed input, listed] <;> rfl
 
 theorem sampleScriptListed {entries : Nat → Option Input} {takes : Nat → Bool} {limits : Limits} :
     ∀ n j, (sampleScript entries takes limits).arrival n = some j →
       (sampleScript entries takes limits).script j ≠ none := by
   intro n j arrived
-  obtain ⟨rfl, _, available⟩ := sampleIndex arrived
+  obtain ⟨same, _, available⟩ := sampleIndex arrived
+  subst j
   intro missing
   change entries n = none at missing
   rw [missing] at available
@@ -49,13 +53,14 @@ theorem sampleScriptOrdered {entries : Nat → Option Input} {takes : Nat → Bo
   exact prior
 
 theorem sampleScriptMatches {entries : Nat → Option Input} {good bad : Nat → Bool} {limits : Limits}
-    {cut : Nat} {temporal : Bool} (prefix : ∀ n ≤ cut, good n = bad n)
+    {cut : Nat} {temporal : Bool} (pre : ∀ n ≤ cut, good n = bad n)
     (mandatory : ∀ n entry, entries n = some entry → ¬ ResponseInput entry → good n = bad n) :
     MatchedArrivals (sampleScript entries good limits) (sampleScript entries bad limits) cut temporal := by
   refine ⟨rfl, rfl, ?_, ?_⟩
   · intro n early
-    simp only [sampleScript, prefix n early]
+    simp only [sampleScript, pre n early]
   · intro _ n index entry listed required
+    change entries index = some entry at listed
     constructor
     · intro a
       obtain ⟨same, _, _⟩ := sampleIndex a
