@@ -87,7 +87,6 @@ export function dismissedThreads(count: number, from = 1): MyReplyRow[] {
   );
 }
 
-/** The row id of `dismissedThreads`' thread `d<n>`. */
 export function dismissedId(n: number): string {
   return `reply:d${n}`;
 }

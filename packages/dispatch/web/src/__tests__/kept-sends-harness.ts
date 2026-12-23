@@ -8,8 +8,6 @@ import {
 } from "../features/writes/write-storage";
 import { plainWrite } from "../features/writes/write-store";
 
-/** A browser's kept upload files, in memory: what IndexedDB holds for the page across a reload,
- *  with `rows` the files it holds now. */
 export interface MemoryFiles extends KeptFiles {
   readonly rows: Map<string, File>;
 }
@@ -40,8 +38,6 @@ export function memoryFiles(): MemoryFiles {
   };
 }
 
-/** A `beforeunload` target that counts its listeners: the page asks to confirm leaving exactly
- *  while it holds one. */
 export class UnloadTarget extends EventTarget {
   listeners = 0;
 
@@ -63,7 +59,6 @@ export class UnloadTarget extends EventTarget {
     super.removeEventListener(type, listener, options);
   }
 
-  /** Whether leaving now asks the reader to confirm: a listener cancelled the event. */
   asks(): boolean {
     const leaving = new Event("beforeunload", { cancelable: true });
     this.dispatchEvent(leaving);
@@ -71,15 +66,10 @@ export class UnloadTarget extends EventTarget {
   }
 }
 
-/** One browser tab's sessionStorage, which a reload keeps, and the pages it holds in turn: each
- *  `page` is the kept writes of one load of the app, the last one after a reload. */
 export interface KeptTab {
   readonly storage: Storage;
-  /** The kept writes of the next page load, asking on `unload` to confirm leaving. */
   page: (unload?: EventTarget) => WriteStorage;
-  /** What the tab keeps for the write under `key`, as written. */
   kept: (key: string) => unknown;
-  /** Ends every page, its kept sends with it. */
   close: () => void;
 }
 
@@ -117,9 +107,6 @@ export function keptTab(): KeptTab {
   };
 }
 
-/** Moves the press of the write `tab` keeps under `key` back past the five minutes in which a
- *  reload makes it again on its own (`KEPT_SEND_RESUME_MS`), as a page that reloads that late
- *  finds it: it shows refused, with Retry and Discard. */
 export function pressedLongAgo(tab: KeptTab, key: string): void {
   const kept = tab.kept(key) as object;
   tab.storage.setItem(
@@ -128,11 +115,6 @@ export function pressedLongAgo(tab: KeptTab, key: string): void {
   );
 }
 
-/** A write of alice's that the page's own tab keeps under `key` (`window.sessionStorage`),
- *  pressed longer ago than a page makes one again on its own: labelled `label`, doing `made` once
- *  it lands, its key having carried `carried` - `null` where no request went out under it - and
- *  standing where `state` says it stood when the page went. A store takes it up once alice signs
- *  in (`Writes.resume`). */
 export function keptLongAgo(
   key: string,
   label: string,
@@ -162,13 +144,9 @@ export function keptLongAgo(
   );
 }
 
-/** The words every same-key Retry ends with, of a write that does `made` once it lands: the
- *  agreed sentence written out here rather than read from `sameKeyRetryNote`, so a row that reads
- *  it pins the words themselves. */
 export const sameKeyRetryWords = (made: string): string =>
   `Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be ${made} twice.`;
 
-/** The names of the writes the page's own tab keeps across a reload, in its `sessionStorage`. */
 export function keptWrites(): string[] {
   return Array.from({ length: window.sessionStorage.length }, (_, index) =>
     window.sessionStorage.key(index)
@@ -190,8 +168,6 @@ export function reloadKeepingWrites(leave: () => void, pressedAgo = 0): void {
   for (const [name, write] of kept) window.sessionStorage.setItem(name, JSON.stringify(write));
 }
 
-/** A v7 key minted at `at`, as `newSendKey` mints one: its first twelve hex digits are that
- *  millisecond, which `keyExpired` reads back. */
 export function keyMinted(at: number): string {
   const hex = at.toString(16).padStart(12, "0");
   return `${hex.slice(0, 8)}-${hex.slice(8)}-7abc-9def-0123456789ab`;
