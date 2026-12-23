@@ -30,11 +30,13 @@ private theorem workCommitFinishes {duty : DispatchDuty} {s t : World}
     · split at check
       · have updated := Option.some.inj check
         subst record
-        exact ⟨d.work, by simp [EngineDuty.completed, DispatchDuty.effect, put]⟩
+        exact ⟨d.work, by simp [put]⟩
       · split at check
         · have preserved := Option.some.inj check
           subst record
-          exact ⟨_, by assumption⟩
+          rename_i old stored _
+          refine ⟨old, ?_⟩
+          simpa only [ite_eq_left rfl] using stored
         · cases check
     · cases check
 
