@@ -103,6 +103,8 @@ go_test(
         "verdict_time_test.go",
         "version_repair_test.go",
         "window_caller_test.go",
+        "window_checks_outside_selection_test.go",
+        "window_ci_events_test.go",
         "window_lease_test.go",
         "window_test.go",
     ],
@@ -120,10 +122,13 @@ go_test(
     shards = 4,  # keep
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/duty",

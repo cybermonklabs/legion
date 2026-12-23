@@ -6,7 +6,10 @@
 # daemon's route, and the count's `collect` then reads Dispatch, the run's GitHub stand-in and the
 # DECOY mergers' transcripts. The driver runs `collect` itself, because the Dispatch and the
 # GitHub it reads live inside the driver's own process; this script runs `resolve` after it and
-# judges each project's summary, line by line.
+# judges each project's summary, line by line. ACME-2's CI reaches Dispatch as GitHub's webhooks
+# deliver it, through the real Envoy listener the driver starts with the CI copies on
+# (ENVOY_GITHUB_CI_COPIES): Dispatch reads CI only from its own CI record, which those copies fill,
+# and the stand-in fails the run on any request for check runs.
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/forward-count-control.sh [--control unread|no-failure|blocked|captured]
@@ -19,7 +22,7 @@
 #
 #   --control unread      `resolve` is given no readings. ACME and DECOY must read `verdict:
 #                         unknown`, and every return of theirs `pending`.
-#   --control no-failure  the stand-in reports the check run `unit-limits` passing at ACME-2's
+#   --control no-failure  GitHub's deliveries report the check run `unit-limits` passing at ACME-2's
 #                         head. ACME-2 must read `unexplained`, where it reads `exempt:ci`.
 #   --control blocked     DECOY-2's timeline holds a removal from the merge queue at its head,
 #                         after the transcript time of its `clear` answer. DECOY-2 must read

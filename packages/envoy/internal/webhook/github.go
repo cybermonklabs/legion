@@ -50,14 +50,19 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx. Record
-// and RecordSuite take a delivery that names the record's pull request; RecordHeld takes one that
-// names no pull request and folds it into every record the store already holds of its commit,
-// answering those records' heads (cistore.Store.RecordHeld).
+// CIRecorder folds check-run, check-suite and commit status observations, and what a workflow_run
+// delivery says of its check suite, into CI state, each within ctx. Record and RecordSuite take a
+// delivery that names the record's pull request; RecordHeld takes one that names no pull request
+// and folds it into every record the store already holds of its commit, answering those records'
+// heads (cistore.Store.RecordHeld); RecordStatusHeld does the same with a commit status, answering
+// how many records it changed (cistore.Store.RecordStatusHeld).
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
+	RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error
+	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]contracts.CIHead, error)
 	RecordHeld(context.Context, contracts.CIObservation) ([]contracts.CIHead, error)
+	RecordStatusHeld(context.Context, contracts.StatusObservation) (int, error)
 }
 
 // MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
@@ -131,8 +136,11 @@ var (
 // App can hold a head, GitHub Actions' or one naming no App (contracts.GithubSuiteCanHold). That
 // App is the signed body's check_suite.app.id, never the delivery's target headers: the signature
 // does not cover them, and one signed suite can reach the listener through several Apps' webhooks
-// or a repository's, so the webhook that delivered it cannot say whose suite it is. Each handler
-// remembers the failed deliveries it has logged (failedDeliveries).
+// or a repository's, so the webhook that delivered it cannot say whose suite it is. A `status`
+// delivery is recorded only where the webhook of the App WithStatusApp names delivered it
+// (GitHubAppWebhook), the same gate its copy on GitHub's lane passes; any other, and every one
+// without that option, is answered 200 as ignored and recorded nowhere. Each handler remembers the
+// failed deliveries it has logged (failedDeliveries).
 func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publisher, ci CIRecorder, bodies *bodybudget.BodyBudget, opts ...GitHubOption) http.HandlerFunc {
 	failures := newFailedDeliveries(githubFailuresKept, githubFailureAge)
 	options := githubHandlerOptions(opts)
@@ -273,12 +281,61 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
+		// A workflow_run names its check suite's event, workflow file and attempt. Dispatch reads
+		// those facts from the CI record. Fold them before publishing the run, into either the
+		// pull requests it lists or the records already held for its commit. A permanent refusal
+		// is logged but does not stop publication: redelivery cannot resolve it.
+		recordedEvents := 0
+		logSuiteEvent := func(o contracts.SuiteEventObservation, number string) {
+			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(o.SHA), githubLogBodyField(number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
+			recordedEvents++
+		}
+		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
+			var err error
+			if o.Number == "" {
+				var heads []contracts.CIHead
+				heads, err = ci.RecordSuiteEventHeld(answer, o)
+				for _, head := range heads {
+					logSuiteEvent(o, head.Number)
+				}
+			} else {
+				err = ci.RecordSuiteEvent(answer, o)
+			}
+			if errors.Is(err, bus.ErrRefused) {
+				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
+				continue
+			} else if err != nil {
+				failures.deliveryFailed(w, "github ci suite event record", err, failedOn{delivery: delivery, event: event})
+				return
+			}
+			if o.Number != "" {
+				logSuiteEvent(o, o.Number)
+			}
+		}
+		// A held write that a record past its bounds refuses meets the same refusal on every
+		// redelivery, as every write of that record does: the refusal is logged on the line the
+		// webhook-refused alarm counts, and the delivery goes on. Any other failed held write
+		// answers the delivery as a failed attributed write does, and nothing is published.
+		heldFailed := func(action string, err error) bool {
+			on := failedOn{delivery: delivery, event: event}
+			if errors.Is(err, bus.ErrTooLarge) {
+				failures.logFailure(action, err, on)
+				return false
+			}
+			if err != nil {
+				failures.deliveryFailed(w, action, err, on)
+				return true
+			}
+			return false
+		}
 		// A CI delivery that names no pull request goes onto every record the store already holds
 		// of its commit (contracts.GithubCIUnattributed): GitHub lists only open pull requests on
 		// a check run, so a run that ends, or is rerun, after its pull request merges names none.
 		// It makes no record, and a finished default-branch Actions job is published below all the
 		// same.
-		var held []contracts.CIHead
+		heldRecords := 0
 		if o, ok := contracts.GithubCIUnattributed(event, payload, verdictAppID); ok && (o.CheckName == "" || githubVerdictKept(o, verdictAppID)) {
 			heads, err := ci.RecordHeld(answer, o)
 			for _, head := range heads {
@@ -290,17 +347,27 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if o.CheckName == "" {
 				recordAction = "github ci suite record"
 			}
-			// A record past its bounds refuses the run, as it refuses every run of that record, so
-			// a redelivery would meet the same refusal: it is logged on the line the
-			// webhook-refused alarm counts, and the delivery goes on to the envelope below.
-			on := failedOn{delivery: delivery, event: event}
-			if errors.Is(err, bus.ErrTooLarge) {
-				failures.logFailure(recordAction, err, on)
-			} else if err != nil {
-				failures.deliveryFailed(w, recordAction, err, on)
+			if heldFailed(recordAction, err) {
 				return
 			}
-			held = heads
+			heldRecords = len(heads)
+		}
+		// A commit status names a commit and no pull request either. One the webhook of the
+		// listener's App delivered goes onto every record the store already holds of its commit,
+		// where the record keeps its state (cistore.Store.RecordStatusHeld); any other is recorded
+		// nowhere.
+		if event == "status" && GitHubAppWebhook(targetType, targetID, options.statusApp) {
+			if o, ok := contracts.GithubStatusEventObservation(payload); ok {
+				records, err := ci.RecordStatusHeld(answer, o)
+				if records > 0 {
+					// A commit status has one state and no conclusion.
+					logRecorded(contracts.CIObservation{SHA: o.SHA, Status: o.State}, false)
+				}
+				if heldFailed("github ci status record", err) {
+					return
+				}
+				heldRecords = records
+			}
 		}
 		trigger := mentionTrigger
 		if trigger == "" {
@@ -360,11 +427,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		switch {
 		case len(items) > 0 || laneStored || (copied && copyIsThePublish(event)):
 			effect = "published"
-		case len(held) > 0:
+		case recordedEvents > 0 || heldRecords > 0:
 			effect = "ci-recorded"
 		}
-		if effect == "ci-recorded" {
-			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, len(held))
+		if effect == "ci-recorded" && heldRecords > 0 {
+			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q records=%d", delivery, targetID, effect, heldRecords)
 		} else {
 			log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		}

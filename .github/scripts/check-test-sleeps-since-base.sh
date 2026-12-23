@@ -24,7 +24,6 @@ refuse() {
 envoy_packages=(
   awsbody
   cievidence
-  cievidence/kvask
   cmd/natsprobe
   cmd/natstail
   consumernames

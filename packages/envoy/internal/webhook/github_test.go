@@ -9,12 +9,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"log"
@@ -1584,4 +1586,100 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 			t.Errorf("the payload on %s gives event %q of run %q, want schedule of run 46014564776", message.Subject, payload["event"], payload["run_id"])
 		}
 	}
+}
+
+// A workflow_run delivery is folded into the CI record of each pull request it lists, with its
+// suite, workflow file, event, run id and attempt with its start, before its envelopes are
+// published, and the fold publishes no envelope of its own: the handler publishes what it publishes
+// for the delivery with no fold. A fold that fails answers 503 and publishes nothing, so GitHub's
+// redelivery is folded again.
+func TestAWorkflowRunIsFoldedIntoTheRecordOfEachPullRequestItLists(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	run["run_attempt"] = 2
+	run["run_started_at"] = "2026-12-10T23:21:56Z"
+	run["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	wantTopics := []string{}
+	for _, item := range contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "workflow_run", Delivery: "delivery-fold", Body: payload}, "@legion") {
+		wantTopics = append(wantTopics, item.Topic)
+	}
+
+	recorder, publisher := &mockRecorder{}, &mockPublisher{}
+	postDelivery(t, GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)), "workflow_run", "delivery-fold", raw, nil)
+	want := contracts.SuiteEventObservation{Owner: "example-org", Repo: "example-repo", SHA: "2222222222222222222222222222222222222222",
+		SuiteID: "131569172323", Event: "pull_request", Path: ".github/workflows/ci.yml", RunID: "3001", Attempt: 2, RunStartedAt: "2026-12-10T23:21:56Z"}
+	if len(recorder.eventCalls) != 2 || recorder.eventCalls[0].Number != "42" || recorder.eventCalls[1].Number != "43" {
+		t.Fatalf("folded %+v, want the suite's facts for #42 and #43", recorder.eventCalls)
+	}
+	for _, got := range recorder.eventCalls {
+		expected := want
+		expected.Number = got.Number
+		if got != expected {
+			t.Errorf("folded %+v, want %+v", got, expected)
+		}
+	}
+	gotTopics := []string{}
+	for _, item := range publisher.published {
+		gotTopics = append(gotTopics, item.Topic)
+	}
+	if strings.Join(gotTopics, " ") != strings.Join(wantTopics, " ") {
+		t.Fatalf("published %q, want only the delivery's own envelopes %q", gotTopics, wantTopics)
+	}
+
+	failing, untouched := &mockRecorder{eventErr: errors.New("the CI bucket is unreachable")}, &mockPublisher{}
+	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+	req.Header.Set("X-GitHub-Delivery", "delivery-fold-fails")
+	req.Header.Set("X-GitHub-Event", "workflow_run")
+	req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+	rec := httptest.NewRecorder()
+	GitHubHandler("s", "@legion", "", untouched, failing, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)).ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || len(untouched.published) != 0 {
+		t.Fatalf("a fold that failed answered %d and published %d envelopes, want 503 and none", rec.Code, len(untouched.published))
+	}
+}
+
+// A workflow_run the CI record refuses to fold for good, as a record at its bound refuses it, which
+// every redelivery meets again, is still published as with no fold: the CI lane takes the pull
+// request's run, and the delivery answers 200. The control is a handler that stops at the refusal:
+// it answers 422 and the lane takes nothing.
+func TestAWorkflowRunTheRecordRefusesIsStillPublished(t *testing.T) {
+	body := githubFixture(t, "workflow-run-with-pr")
+	run := body["workflow_run"].(map[string]any)
+	run["check_suite_id"] = 131569172323
+	run["event"] = "pull_request"
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusing, lane := &mockRecorder{eventErr: bus.ErrTooLarge}, &recordingLane{}
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, refusing, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithCILane(lane, metrics.New().NewCounter(ciLaneCounter, "test")))
+	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+	req.Header.Set("X-GitHub-Delivery", uuid.NewString())
+	req.Header.Set("X-GitHub-Event", "workflow_run")
+	req.Header.Set("X-Hub-Signature-256", githubSign("s", raw))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if len(refusing.eventCalls) != 1 || rec.Code != http.StatusOK || len(lane.published) != 1 {
+		t.Fatalf("a run whose fold the record refused was folded %d times, answered %d and reached the CI lane %d times, want once, 200 and once",
+			len(refusing.eventCalls), rec.Code, len(lane.published))
+	}
+}
+
+// recordingLane is a CI lane that stores each envelope it is given.
+type recordingLane struct{ published []contracts.Envelope }
+
+func (l *recordingLane) PublishCI(_ context.Context, envelope contracts.Envelope) (bus.StoredAck, error) {
+	l.published = append(l.published, envelope)
+	return bus.StoredAck{Sequence: uint64(len(l.published))}, nil
 }

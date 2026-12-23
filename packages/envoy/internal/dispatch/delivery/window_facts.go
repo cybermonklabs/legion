@@ -3,8 +3,8 @@ package delivery
 // The merge window's facts: what the window reads beside pull_request_heads, recorded from
 // GitHub's events here and from the reconcile's reads (window_reconcile.go). Five tables hold
 // them, and each carries the statement triggers merge_window_notify, which notify
-// mergewindow.MergeWindowChannel for each statement that changes a row. A head's checks are reduced apart,
-// by head (window_checks.go).
+// mergewindow.MergeWindowChannel for each statement that changes a row. A head's checks are kept
+// apart, by head (window_checks.go).
 
 import (
 	"context"
@@ -20,8 +20,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -56,10 +56,11 @@ type PullRequestReview struct {
 // merge queue's answer, and QueueHead is the head the last queue read found it queued at, ""
 // where none did; a queue move no read has answered since, a failed queue read of a queued row, or
 // a queued row's QueueHead that differs from the head row's head adds mergewindow.UnreadQueue to
-// Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a checks
-// settlement or a CI record of that head was read, and "" while none was; FailedChecks are every
-// failed check name there, PassedChecks every name that passed and RunningChecks every name still
-// running (window_checks.go, windowCheckResults), and Unread holds mergewindow.UnreadChecks while
+// Unread, so Ready finds no queued basis on it. ChecksHead is the head row's head when a view of
+// that head's checks taken from Dispatch's CI record was read, and "" while none was; FailedChecks
+// are every failed check name there, PassedChecks every name that passed, RunningChecks every name
+// still running and NotPassedChecks, by name, why each name that reads neither passed nor failed
+// does (cievents.WindowChecks, windowCheckLists), and Unread holds mergewindow.UnreadChecks while
 // the last read of that head's CI record failed or found none. The stack is known at a head when
 // StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
@@ -73,10 +74,9 @@ type PullRequestReview struct {
 // UNKNOWN clears that affirmative answer but retains a known conflict. The window's conflict
 // worker checks against the current base.
 // SuccessfulChecks keeps strict GitHub successes separately from the window's PassedChecks,
-// which can also include neutral and skipped runs. StatusContexts are the contexts of the
-// commit statuses of that view, sorted, each once, nil where it holds none. CheckRuns are the
-// view's newest run of each check name by each App, each with its App and failed by its own
-// conclusion (windowPullRequestCheckRuns).
+// which can also include neutral and skipped runs. CheckRuns are the view's newest run of each
+// check name by each App, each with its App and failed by its own conclusion
+// (windowPullRequestCheckRuns).
 // approvalCheck is the reconcile's last read of the approval check, and approvalCheckAnswered
 // is the greatest run id of that check a read has answered. windowApprovalCheck reads them with
 // checkRuns, the check runs of the view ChecksHead's checks are read from. ReviewDecision is
@@ -92,7 +92,7 @@ type WindowFacts struct {
 	PassedChecks          []string
 	RunningChecks         []string
 	SuccessfulChecks      []string
-	StatusContexts        []string
+	NotPassedChecks       map[string]string
 	CheckRuns             []mergewindow.CheckRun
 	ChecksHead            string
 	StackHead, StackBase  string
@@ -105,7 +105,7 @@ type WindowFacts struct {
 	ReviewDecision        string
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
-	checkRuns             []cistore.CheckRunRef
+	checkRuns             []cievents.RunRef
 }
 
 func (f *WindowFacts) addCause(fact, cause string) {
@@ -269,17 +269,15 @@ func windowStoredCause(cause string) string {
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
-// kinds pr, review, checks, merge_group and push. Pushes can update the default branch's head
-// or invalidate lists on any base branch. It answers whether it wrote a row. Intake.route records
-// the already decoded payload (recordWindowFields) with the process's approval check, whose runs
-// a settlement may ask the reconcile to read. RecordWindowEnvelope asks for no approval check.
+// kinds pr, review, merge_group and push. Pushes can update the default branch's head or invalidate
+// lists on any base branch. It answers whether it wrote a row. Intake.route records the payload it
+// has decoded already (recordWindowFields). A head's checks come from Dispatch's CI record
+// (window_checks.go), never from an envelope of this intake.
 //
 // A pr event that applies, and every review the window records, touches the pull request's facts
 // row (writeWindowFacts), so its updated_at is the time of the newest event and a reconcile read
 // that began before it writes nothing over it (WindowReconcile). A row an event creates has its
-// state unread until an event or a read gives its draft flag: a review says nothing of it. A
-// checks settlement reduces into its head's checks (window_checks.go), which a newer or older
-// read of the same head's CI record reduces into by the same order.
+// state unread until an event or a read gives its draft flag: a review says nothing of it.
 func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
 	if len(repos) == 0 {
 		return false, nil
@@ -288,7 +286,7 @@ func RecordWindowEnvelope(ctx context.Context, pool *store.Pool, repos []string,
 	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
 		return false, err
 	}
-	return recordWindowFields(ctx, pool, repos, mergewindow.ApprovalCheck{}, flatPayload(fields), fields)
+	return recordWindowFields(ctx, pool, repos, flatPayload(fields), fields)
 }
 
 // windowEnvelope is one envelope a repository of the window's sent: the repository as the setting
@@ -309,9 +307,9 @@ func (e windowEnvelope) number() (int, error) {
 }
 
 // recordWindowFields is RecordWindowEnvelope over a payload already decoded: fields, and p, their
-// flat string map (flatPayload), with check, the deployment's approval check, whose runs a checks
-// settlement asks reads of (recordWindowChecks). A repository outside repos records nothing.
-func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, check mergewindow.ApprovalCheck, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
+// flat string map (flatPayload). A repository outside repos records nothing, and so does every
+// other kind, a checks settlement among them.
+func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, p map[string]string, fields map[string]json.RawMessage) (bool, error) {
 	i := slices.IndexFunc(repos, func(repo string) bool { return strings.EqualFold(repo, p["repo"]) })
 	if i < 0 {
 		return false, nil
@@ -322,8 +320,6 @@ func recordWindowFields(ctx context.Context, pool *store.Pool, repos []string, c
 		return recordWindowPullRequestEvent(ctx, pool, e)
 	case "review":
 		return recordWindowReview(ctx, pool, e)
-	case "checks":
-		return recordWindowChecks(ctx, pool, e, check)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, pool, e)
 	case "push":
@@ -551,58 +547,21 @@ func recordWindowReview(ctx context.Context, pool *store.Pool, e windowEnvelope)
 	})
 }
 
-// recordWindowChecks reduces a checks settlement into the checks of the head it settled
-// (recordWindowObservation), whether or not that head is the pull request's head yet: a head's
-// checks can settle before the push that makes it the head reaches Dispatch, and after its
-// successor's. The settlement's check_runs_by_app, where it names them, gives the window the
-// newest run of each check name by each App (windowAppRuns), which a required check that the rules
-// pin to an App is judged by.
-//
-// Where check, the deployment's approval check, is configured, a settlement at the facts row's
-// head that names a run of check's name also asks for one direct read of the pull request
-// (askWindowApprovalCheckRead), which wakes a refresh (WindowReconcile.Refresh), so a run of the
-// check counts at that refresh rather than at the next complete pass: the listener's CI record
-// keys runs by name and names no App, so only GitHub's check run says whose run it is
-// (windowApprovalCheckOf). The ask runs in the observation's transaction, after its checks row is
-// written (recordWindowObservation), so its notifications go with the observation's commit.
-func recordWindowChecks(ctx context.Context, pool *store.Pool, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
-	number, err := e.number()
-	if err != nil {
-		return false, err
-	}
-	settlement, err := decodeWindowSettlement(e.fields)
-	if err != nil {
-		return false, err
-	}
-	var asked bool
-	var ask func(pgx.Tx) error
-	if check.Name != "" {
-		if i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name }); i >= 0 {
-			run := settlement.CheckRuns[i]
-			ask = func(tx pgx.Tx) (err error) {
-				asked, err = askWindowApprovalCheckRead(ctx, tx, e.repo, number, e.p["sha"], check.Name, run)
-				return err
-			}
-		}
-	}
-	wrote, err := recordWindowObservation(ctx, pool, e.repo, number, e.p["sha"], settlement, ask)
-	return wrote || asked && err == nil, err
-}
-
-// askWindowApprovalCheckRead asks for one direct read of repo's pull request number for run, a run
-// of the approval check named name that a settlement at head names, and notifies
-// MergeWindowRefreshChannel in the same statement: it records run's id as the row's
-// approval_check_asked and the time as its approval_check_asked_at, which the refresh's read ends
-// (WindowReconcile.answerApprovalCheckAsks, WindowReconcile.writePull). It asks only where head is
-// the facts row's head, the repository's rules as its last complete read recorded them require the
-// check (check mode), run's id is greater than every id asked for before (approval_check_asked,
-// which only this writes), and the read stored at that head holds no newer run, nor this one
-// completed where the settlement says it completed. So each run id asks at most once, a newer one
-// asks again, and a run of that name by another App, which no read holds, asks at most once. No
-// read writes approval_check_asked, so a read that stored run still running stops no ask of its
-// completion. The ask moves no updated_at, so it fences off no read in flight, whose write ends
-// only an ask recorded before that read began: this one stays due. It answers whether it asked.
-func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run cistore.CheckRunRef) (bool, error) {
+// askWindowApprovalCheckRead asks for one direct read of repo's pull request number for run, the
+// newest run of the approval check named name in the view of head's checks the CI intake took
+// (CIWindow.RecordHead), and notifies MergeWindowRefreshChannel in the same statement: it records
+// run's id as the row's approval_check_asked and the time as its approval_check_asked_at, which the
+// refresh's read ends (WindowReconcile.answerApprovalCheckAsks, WindowReconcile.writePull). It asks
+// only where head is the facts row's head, the repository's rules as its last complete read
+// recorded them require the check (check mode), run's id is greater than every id asked for before
+// (approval_check_asked, which only this writes), and the read stored at that head holds no newer
+// run, nor this one completed where the view says it completed. So each run id asks at most once, a
+// newer one asks again, and a run of that name by another App, which no read holds, asks at most
+// once. No read writes approval_check_asked, so a read that stored run still running stops no ask
+// of its completion. The ask moves no updated_at, so it fences off no read in flight, whose write
+// ends only an ask recorded before that read began: this one stays due. It answers whether it
+// asked.
+func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, name string, run cievents.RunRef) (bool, error) {
 	tag, err := tx.Exec(ctx, `
 		with asked as (
 			update pull_request_window_facts f set approval_check_asked = $4, approval_check_asked_at = clock_timestamp()
@@ -612,24 +571,8 @@ func askWindowApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 				and exists (select from merge_window_repositories w where w.repo = f.repo and $5 = any(w.required_checks))
 			returning f.repo)
 		select pg_notify($7, repo) from asked`,
-		repo, number, head, int64(run.ID), name, run.Conclusion != "", MergeWindowRefreshChannel)
+		repo, number, head, run.ID, name, run.Conclusion != "", MergeWindowRefreshChannel)
 	return tag.RowsAffected() > 0, err
-}
-
-// decodeWindowSettlement is the part of a checks settlement's payload its order and its failed
-// checks read: its check runs, generation and snapshot, its failed and cancelled groups as the
-// listener classified them, its statuses and its runs by App (check_runs_by_app).
-func decodeWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {
-	var s cistore.Summary
-	for name, into := range map[string]any{"check_runs": &s.CheckRuns, "generation": &s.Generation, "snapshot": &s.Snapshot,
-		"failed": &s.Failed, "cancelled": &s.Cancelled, "statuses": &s.Statuses, "check_runs_by_app": &s.CheckRunsByApp} {
-		if raw, ok := fields[name]; ok {
-			if err := json.Unmarshal(raw, into); err != nil {
-				return cistore.Summary{}, fmt.Errorf("window checks settlement's %s: %w", name, err)
-			}
-		}
-	}
-	return s, nil
 }
 
 // recordWindowMergeGroup records a merge group GitHub asked checks of, and marks one GitHub
@@ -932,21 +875,26 @@ func windowCheckEvidence(p WindowPullRequest, repository *WindowRepository, chec
 // at that head (WindowReconcile.writePull), nil where that read found none; or unread, which is
 // never taken for none:
 //
-//   - where the last read of it was no read, or a refresh did not answer the read a settlement
+//   - where the last read of it was no read, or a refresh did not answer the read the CI intake
 //     asked for (mergewindow.UnreadApprovalCheck on the facts, answerApprovalCheckAsks);
 //   - where the read at the head is stored but the head's checks name a run of its name that no
 //     read has answered (windowApprovalCheckOvertaken), such as a run the trusted App posted after
 //     the read, whose conclusion may differ from the stored run's;
 //   - where no read of it at the head is stored and the head's checks name a run of its name, which
-//     the listener's CI record keys by name alone, so only GitHub's check run says whose it is;
+//     the view of the head's checks keeps by name, whatever App made it, so only GitHub's read of
+//     the pull request says whether the trusted App's run is there;
 //   - where the last read found a run at another head, or of another name, as an approval at an
-//     older commit keeps a pull request a subject in review mode, until a read at the head.
+//     older commit keeps a pull request a subject in review mode, until a read at the head;
+//   - where the record holds the newest run of the check's name at the head unresolved (its App
+//     changed its conclusion and no read has settled it, cievents.RunRef.Unresolved): the stored
+//     read may hold the conclusion that changed. Another gap of the record, such as a suite not yet
+//     complete, leaves the read as it is, since the read is GitHub's own answer of the run.
 //
 // A pull request with none of those, no read of the check at its head and no run of its name in its
 // head's checks, has no evidence that a run is there, as one with no approving review has none in
 // review mode, and has none. The complete pass reads each pull request this answers unread
-// (WindowReconcile.readRetained), and a settlement that names a run of the check asks a read at the
-// next refresh where recordWindowChecks says.
+// (WindowReconcile.readRetained), and a CI batch that changes the newest run of the check at the
+// head asks a read at the next refresh (CIWindow.RecordHead).
 func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (*mergewindow.ApprovalCheckRun, bool) {
 	f := p.Facts
 	if f == nil {
@@ -956,14 +904,15 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 	case slices.Contains(f.Unread, mergewindow.UnreadApprovalCheck):
 		return nil, true
 	case read != nil && read.head == p.Head.HeadSHA && read.name == check.Name:
-		if windowApprovalCheckOvertaken(f, p.Head.HeadSHA, check.Name, read.run) {
+		if windowApprovalCheckOvertaken(f, p.Head.HeadSHA, check.Name, read.run) ||
+			f.ChecksHead == p.Head.HeadSHA && slices.ContainsFunc(f.checkRuns, func(c cievents.RunRef) bool { return c.Name == check.Name && c.Unresolved }) {
 			return nil, true
 		}
 		return read.run, false
 	case read != nil && read.run != nil:
 		return nil, true
 	}
-	named := f.ChecksHead == p.Head.HeadSHA && slices.ContainsFunc(f.checkRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name })
+	named := f.ChecksHead == p.Head.HeadSHA && slices.ContainsFunc(f.checkRuns, func(run cievents.RunRef) bool { return run.Name == check.Name })
 	return nil, named
 }
 
@@ -972,22 +921,21 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // (nil for none): one whose id is greater than run's and than every id a read has answered
 // (WindowFacts.approvalCheckAnswered), or run's own with another conclusion in the checks than the
 // read holds: one that completed after the read, one whose App changed its conclusion, as GitHub
-// lets the App that made a run do, or one the read holds completed while the listener's CI record
-// still holds it running. A settlement asks no read of a changed conclusion of run once the read
-// holds run completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the
-// next pass that reads the repository whole reads it. The listener's CI record keys runs by name
-// and names no App, so a run of that name by another App is unanswered too until one read answers
-// its id: that read returns the trusted App's newest run alone, and raises the ids answered past
-// the other App's (WindowReconcile.writePull). The record also keeps only the newest run id of each
-// name, so where another App's run of the name is newer than run, the checks name run no longer: no
-// settlement asks a read of a later change of run, so the window takes the stored read until a read
-// of the pull request reads run from GitHub, at the latest the next pass that reads the repository
-// whole, which reaches readRetained. A complete pass starts every WindowReconcileInterval (5
-// minutes) and takes at most windowPassMost, its repository reads, the choosing of its file reads
-// and their least time, and a pass that a rate limit, its deadline or a failed read stops does not
-// read the repository whole. Where no pass reads it whole,
-// the window gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began,
-// and then holds no head (mergewindow.BuildSnapshot).
+// lets the App that made a run do, or one the read holds completed while the record still holds it
+// running. The CI intake asks no read of a changed conclusion of run once the read holds run
+// completed, nor of any run id asked for before (askWindowApprovalCheckRead), so the next pass that
+// reads the repository whole reads it. The view keeps the newest run of each name whatever App made
+// it, so a run of that name by another App is unanswered too until one read answers its id: that
+// read returns the trusted App's newest run alone, and raises the ids answered past the other App's
+// (WindowReconcile.writePull). Where another App's run of the name is newer than run, the checks
+// name run no longer: no batch asks a read of a later change of run, so the window takes the stored
+// read until a read of the pull request reads run from GitHub, at the latest the next pass that
+// reads the repository whole, which reaches readRetained. A complete pass starts every
+// WindowReconcileInterval (5 minutes) and takes at most windowPassMost, its repository reads, the
+// choosing of its file reads and their least time, and a pass that a rate limit, its deadline or a
+// failed read stops does not read the repository whole. Where no pass reads it whole, the window
+// gives way mergewindow.GitHubReadBound (15 minutes) after the last complete read began, and then
+// holds no head (mergewindow.BuildSnapshot).
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
 	if f.ChecksHead != head {
 		return false
@@ -996,10 +944,9 @@ func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergew
 	if run != nil {
 		read = run.ID
 	}
-	return slices.ContainsFunc(f.checkRuns, func(c cistore.CheckRunRef) bool {
-		id := int64(c.ID)
-		return c.Name == name && (id > read && id > f.approvalCheckAnswered ||
-			run != nil && id == run.ID && c.Conclusion != run.Conclusion)
+	return slices.ContainsFunc(f.checkRuns, func(c cievents.RunRef) bool {
+		return c.Name == name && (c.ID > read && c.ID > f.approvalCheckAnswered ||
+			run != nil && c.ID == run.ID && c.Conclusion != run.Conclusion)
 	})
 }
 
@@ -1027,8 +974,9 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // is owed (LinkReadOwed) and, where pulls reads it, the issue whose link names it (linkedFrom). The
 // facts are its current head's: the checks of the head row's head
 // (pull_request_window_checks), each check's result there from the view the row keeps
-// (windowCheckResults), with that head's checks unread while its last CI read failed or
-// found none, the queue place unread while a queue move waits for a read of the queue, and
+// (windowCheckLists), with that head's checks unread while its last CI read failed or found none,
+// or while the row holds a view an older build took from the listener's record
+// (windowOlderChecksView), the queue place unread while a queue move waits for a read of the queue, and
 // GitHub's mergeable answer only where it was given at the head row's head and base. The
 // reconcile's last read of the approval check comes as stored, for windowApprovalCheck to take
 // at the current head alone. The reviews leave out every approval no writers-only read returned.
@@ -1086,20 +1034,33 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 				f.approvalCheck.run = run
 			}
 		}
+		var olderView bool
 		if checksHead != nil {
-			var view cistore.Summary
+			var held windowHeldView
+			if err := json.Unmarshal(settlement, &held); err != nil {
+				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
+			}
+			olderView = held.Source != cievents.WindowSourceLane
+		}
+		if checksHead != nil && !olderView {
+			var view cievents.WindowChecks
 			if err := json.Unmarshal(settlement, &view); err != nil {
 				return p, fmt.Errorf("read the checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
 			f.ChecksHead = *checksHead
-			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-			f.StatusContexts, f.CheckRuns = windowStatusContexts(view), windowPullRequestCheckRuns(view)
-			f.checkRuns = view.CheckRuns
+			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
+			f.CheckRuns = windowPullRequestCheckRuns(view)
+			f.checkRuns = view.Runs
+			if len(view.NotPassed) > 0 {
+				f.NotPassedChecks = view.NotPassed
+			}
 		}
-		if checksUnread {
+		if checksUnread || olderView {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
 			if cause := causes[windowChecksCauseKey(p.Head.HeadSHA)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
+			} else if olderView {
+				f.addCause(mergewindow.UnreadChecks, windowOlderChecksView)
 			}
 		}
 		if queueWaits {
