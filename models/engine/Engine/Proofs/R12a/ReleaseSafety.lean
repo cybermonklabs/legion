@@ -102,6 +102,53 @@ theorem originalReleaseSafe (r : Runner Original) : ReleaseSafe r := by
         (fun start => notOpen (startNeedsOpen (seenReleaseMove r n start trivial)))
         (fun worker => notOpen (workerNeedsOpen (seenReleaseMove r n worker trivial)))⟩
 
+private abbrev queuedPauseFirst : Rules := { fleet := .skipsReleaseDrain }
+
+private theorem queuedDisablesSend {s : RuleRunner.State} {t : TimedFleet.State}
+    {limits : Limits} {episode id : Nat} {actor : ReleaseActor}
+    (configured : s.native.limits = some limits)
+    (queued : s.native.pendingRelease = some (episode, actor)) :
+    ¬ queuedPauseFirst.permitsNativeFleet s (.send id) t := by
+  intro allows
+  unfold RuleRunner.Rules.permitsNativeFleet at allows
+  rw [configured] at allows
+  have empty : s.native.pendingRelease = none := allows.2.1
+  cases queued.symm.trans empty
+
+/-- The selected release guard disables an owed send while a new pause is
+queued; the control does not rely on scheduling past an enabled send. -/
+theorem queuedPauseFencesSend {s t : RuleRunner.State}
+    {limits : Limits} {episode id : Nat} {actor : ReleaseActor} {p : Part}
+    (configured : s.native.limits = some limits)
+    (queued : s.native.pendingRelease = some (episode, actor)) :
+    ¬ RuleRunner.Step queuedPauseFirst s p (.fleet (.send id)) t := by
+  intro move
+  cases move
+  exact queuedDisablesSend configured queued (by assumption)
+
+theorem queuedPauseFencesGapSend {s t : RuleRunner.State}
+    {limits : Limits} {episode id : Nat} {actor : ReleaseActor} {p : Part}
+    (configured : s.native.limits = some limits)
+    (queued : s.native.pendingRelease = some (episode, actor)) :
+    ¬ RuleRunner.Step queuedPauseFirst s p (.gap (.fleet (.send id))) t := by
+  intro move
+  cases move
+  have allowed := ‹queuedPauseFirst.permitsNativeGap s (.fleet (.send id)) _›
+  exact queuedDisablesSend configured queued (by simpa [RuleRunner.Rules.permitsNativeGap, configured] using allowed)
+
+theorem resumedTicketCannotExpire {rules : Rules} {s t : RuleRunner.State}
+    {episode id : Nat} {p : Part} {ticket : StartClock}
+    (saved : s.native.releasePending id = some (episode, ticket)) :
+    ¬ RuleRunner.Step rules s p (.queueExpired id) t := by
+  intro expire
+  cases expire
+  have outside := ‹s.native.releasePending id = none ∧ ¬ s.native.releaseDebt.issued id›
+  cases saved.symm.trans outside.1
+
+#print axioms queuedPauseFencesSend
+#print axioms queuedPauseFencesGapSend
+#print axioms resumedTicketCannotExpire
+
 #print axioms originalReleaseSafe
 
 end Engine.V7.Contracts.Proofs.R12a
