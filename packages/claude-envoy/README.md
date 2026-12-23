@@ -1286,15 +1286,9 @@ The startup, resume, compaction and subagent cases need neither.
 The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
 Without the variable only that case skips; a value that resolves to no executable fails the file.
 
-`tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
-with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
-directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
-`(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
-set as the target sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
-which CI runs in the `test-arm64` leg after that leg's prepare step has built natsd and the
-listener once and set `LEGION_ENVOY_STACK_BIN` to their directory, with the one guard of that
-command, its `--timeout`, under the target's `deadline = 900`, and the row-deadline preload,
-where a bare `bun test` of the file gets Bun's 5 s.
+`bazel test //packages/claude-envoy:bun_test_stall` starts the NATS server and Envoy listener
+from Bazel's runfiles. To use a local build of those binaries instead, set `LEGION_ENVOY_STACK_BIN`
+to their directory and run `LEGION_E2E_ENVOY_STACK=1 bun run test:stall` from this package.
 
 To run `tests/answers-claude.test.ts` locally:
 

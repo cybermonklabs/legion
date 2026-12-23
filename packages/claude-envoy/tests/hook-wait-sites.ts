@@ -1,31 +1,3 @@
-/**
- * The places in a hook's own code where it can wait on something outside itself: every module of
- * this repository the hook's entry reaches through its imports (type-only imports dropped, every
- * file under a `node_modules` directory left out), read as one TypeScript program, so each call is
- * known by the declaration it resolves to, whatever name, alias, destructuring, namespace or
- * element access it is made through.
- *
- * What a site is: a call that resolves to `Bun.spawn`, `Bun.spawnSync` or `Bun.$` (a tagged
- * template too); to a process start of `node:child_process` (`spawn`, `spawnSync`, `exec`,
- * `execSync`, `execFile`, `execFileSync`, `fork`, or a `promisify` of one); to `fetch`; to
- * `request` or `get` of `node:http` or `node:https`; to a socket's open (`connect` or
- * `createConnection` of `node:net` or `node:tls`, `Bun.connect`, `Bun.listen`, `new WebSocket`,
- * `new Socket`); a `getReader()` on a stream that is no fetch's `body`; `new Response(x)` over a
- * process's `stdout`, `stderr` or `stdin`; a read of `Bun.stdin` or `process.stdin`, or a path
- * naming `/dev/stdin`, `/dev/fd/…` or `/dev/tty`; every `for await` loop; and a `require` or
- * dynamic `import()` of one of those modules. A fetch's response body read carries that fetch's
- * signal and is not a site of its own.
- *
- * A site is bounded only by its call's own option, in the object literal it is passed: a `timeout`
- * on a process start that is a positive number no larger than the hook's budget (`maxBoundMs`: a
- * literal, or a constant one names), or a `signal`
- * on a process start, a fetch or an HTTP request that traces to `AbortSignal.timeout`, through
- * `AbortSignal.any`, conditionals, `??`, constants, the fields of a class it is assigned to, the
- * values a function of this repository returns, and a parameter whose every caller passes one.
- * The census (`hook-timed-waits.ts`) sees both bounds: a start's `timeout`, and the timer of
- * `AbortSignal.timeout`. Every other site is unbounded here, and a row names each one that no
- * reviewed entry of its own names the bound of.
- */
 import { readFileSync, realpathSync } from "node:fs"
 import { dirname, relative } from "node:path"
 import ts from "typescript"
@@ -104,9 +76,6 @@ function waitKind(qualified: string, inLibrary: boolean): string | undefined {
   return undefined
 }
 
-/** Every wait site of `modules`, read as one program with `tsconfig`'s options, with `root` the
- *  repository's root the files are named against. Seconds of synchronous work: `waitSites` runs it
- *  in a process of its own. */
 function scanWaitSites(
   modules: readonly string[],
   root: string,
@@ -132,7 +101,6 @@ function scanWaitSites(
     checker.getResolvedSignature(call)?.getDeclaration() ?? undefined
   const qualifiedName = (declaration: ts.Node): string => {
     for (let node: ts.Node | undefined = declaration; node !== undefined; node = node.parent) {
-      // getNameOfDeclaration reads any node: one that declares no name answers undefined.
       const named = node as ts.Declaration
       const name = ts.getNameOfDeclaration(named)
       const symbol = name === undefined ? undefined : checker.getSymbolAtLocation(name)
@@ -141,8 +109,6 @@ function scanWaitSites(
     return ""
   }
 
-  // The identifiers of the hook's modules by their text, read once: a function's callers, and the
-  // places it is handed on as a value, are found among the identifiers that bear its name.
   const byName = new Map<string, (ts.Identifier | ts.PrivateIdentifier)[]>()
   for (const source of sources) {
     const visit = (node: ts.Node): void => {
@@ -200,7 +166,6 @@ function scanWaitSites(
     return node
   }
   const resolvedSymbol = (node: ts.Node): ts.Symbol | undefined => {
-    // A shorthand `{ signal }` names its value, not the property it makes.
     const symbol =
       ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node
         ? checker.getShorthandAssignmentValueSymbol(node.parent)
@@ -270,7 +235,6 @@ function scanWaitSites(
       const callee = unwrap(node.expression)
       if (ts.isPropertyAccessExpression(callee) && isGlobalAbortSignal(callee.expression)) {
         if (callee.name.text === "timeout") {
-          // A deadline above the hook's budget bounds nothing the budget needs.
           const ms = node.arguments[0] === undefined ? undefined : traceNumber(node.arguments[0])
           return node.arguments[0] !== undefined && (ms === undefined || ms <= maxBoundMs)
         }
@@ -286,7 +250,6 @@ function scanWaitSites(
           ts.isPropertyAccessExpression(list.expression) &&
           list.expression.name.text === "filter"
         ) {
-          // Only a filter that drops nothing but `undefined` or `null` keeps the timeout in.
           const keep = list.arguments[0]?.getText().replace(/\s+/g, " ") ?? ""
           list = /^(Boolean|\(?(\w+)\)? => \2 !==? (undefined|null))$/.test(keep)
             ? unwrap(list.expression.expression)
@@ -387,7 +350,6 @@ function scanWaitSites(
         }
         ts.forEachChild(inner, visit)
       }
-      // A private field is written only in its class; a public one can be written anywhere.
       if (ts.isPrivateIdentifier(node.name)) visit(declaration.parent)
       else for (const source of sources) visit(source)
       return allTraced(assigned, none, depth)
@@ -395,12 +357,6 @@ function scanWaitSites(
     return false
   }
 
-  /** The call's own option `name`: a property of the object literal at `index` (or the last
-   *  object literal argument where `index` is undefined), spreads left out. An options argument
-   *  given by the name of a constant whose initializer is an object literal written `as const`
-   *  (`PS_OPTIONS`) is read as that literal: its properties are read-only, so no write elsewhere
-   *  (`O.timeout = 99_999`) can change the bound the scan reads. A constant without `as const` is
-   *  not read, and its call stays an unbounded site. */
   const ownOption = (
     call: ts.CallExpression | ts.NewExpression,
     name: string,
@@ -443,7 +399,6 @@ function scanWaitSites(
         found = property.initializer
       else if (ts.isShorthandPropertyAssignment(property) && property.name.text === name)
         found = property.name
-      // A spread after the option whose type can hold it can take it away (`{ timeout, ...opts }`).
       else if (
         ts.isSpreadAssignment(property) &&
         found !== undefined &&
@@ -598,7 +553,6 @@ function scanWaitSites(
           specifier !== undefined &&
           !ts.isStringLiteralLike(specifier)
         if (computed) site(node, "load of a computed module", undefined)
-        // A read of file descriptor 0, the process's stdin.
         const reader = declarationOf(node)
         if (
           reader !== undefined &&
@@ -628,8 +582,6 @@ function scanWaitSites(
       ) {
         site(node, "stream read", undefined)
       }
-      // A wait handed on as a value (`callIt(Bun.spawnSync)`, `Bun.spawn.call(…)`, `{ fetch }`):
-      // whoever calls it, its call carries no bound the scan can read.
       const handedOn =
         (ts.isPropertyAccessExpression(node) ||
           (ts.isIdentifier(node) &&
@@ -667,17 +619,6 @@ function scanWaitSites(
   return sites
 }
 
-/**
- * Every wait site of `modules` (`scanWaitSites`), found by this file run as a program, in a
- * process of its own: the scan is seconds of synchronous TypeScript work, which no limit of the
- * caller's could end on the caller's own thread. `rowLimitMs` is the calling row's limit. The
- * process is killed `NAMED_BEFORE_GUARD_MS` before it, counted from the row's start as Bun counts
- * the limit (`untilTheGuard`; the calling file runs `rowStarted` in a `beforeEach`), so the
- * promise fails, naming the scan, before Bun's own limit ends the row, however long the row took
- * before the spawn. The caller's process holds that deadline: a caller killed first leaves the
- * scan to end by itself. What the scan writes to stderr reaches the caller's stderr, as it did when
- * the scan ran in the caller's process.
- */
 export async function waitSites(
   modules: readonly string[],
   root: string,
@@ -685,8 +626,6 @@ export async function waitSites(
   maxBoundMs: number,
   rowLimitMs: number,
 ): Promise<WaitSite[]> {
-  // At least 1 ms: Bun 1.4.4 reads a spawn's `timeout: 0` as no timeout at all, and the row's
-  // time can be spent before the spawn.
   const deadlineMs = Math.max(1, Math.floor(untilTheGuard(rowLimitMs)))
   const started = performance.now()
   const scan = Bun.spawn([process.execPath, import.meta.path], {
