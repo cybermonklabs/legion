@@ -75,8 +75,11 @@ scripts name schema_creatable, pageSendsCreatable), and a second web build stamp
 build the same app twice on every change to it.
 """
 
-load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "service_runner_test", "test_tags")
+load("//bazel/go:services.bzl", "go_program_inherit")
+load("//bazel/sh:defs.bzl", "service_runner_test")
 
+# The one build a scenario prepares from git history (dispatch-build-prepare.sh): the newest release
+# in main's history, which no pin names.
 _PREPARED = ["previous"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
@@ -87,6 +90,8 @@ _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
 _WRAPPER = "//bazel/go:wrapper.sh"
 
+# The Bun the rows run each build's `dispatch` command with (`bun dispatch.js`), first on the
+# inner's PATH.
 _BUN = "@bun//:bun"
 
 def _is_label(value):
@@ -135,7 +140,7 @@ def dispatch_build_test(
       env_inherit: variables the tests read from the leg, beyond the ones the preparation of a
         build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
         TWO_BUILDS_PREVIOUS for the previous release).
-      services: the servers the target starts before the tests (bazel/go/services.bzl).
+      services: required; the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
@@ -143,6 +148,8 @@ def dispatch_build_test(
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
         fail("%s: a two-build scenario runs at least one earlier build (builds, base)" % name)
+    if not services:
+        fail("%s: a two-build scenario reads Postgres, so it names its server in services" % name)
     if base != None and not _is_label(base):
         fail("%s: base is the label of a base release the target holds, not %r" % (name, base))
     prepared = []
@@ -179,36 +186,29 @@ def dispatch_build_test(
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
     else:
+        # Verbose, so the check reads the test's own pass from the inner's output.
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
         inner_args.append("-test.v=test2json")
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
-    inherited = list(env_inherit)
+    inherited = list(go_program_inherit(name, env_inherit))
     if prepared:
         if "LEGION_BASE_SHA" not in inherited:
             inherited.append("LEGION_BASE_SHA")
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 
+    # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper
+    # to each attribute its inner sets, and passes on GO_TEST_RUN_FROM_BAZEL=1, the variable
+    # rules_go's go_test gives its test so that it changes to its package's directory. A target
+    # that prepares no build holds neither the preparation nor the pin that finds the checkout.
     checkout = ["//packages/envoy/scripts:dispatch_build_prepare", "//:bazel_pins"] if prepared else []
     for label in data + held + files + runner_tools + [inner, _RUNNER] + checkout + _inner_data(inner):
         if label not in files:
             files.append(label)
     env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
-    if not services:
-        deadline_test(
-            name = name,
-            src = _RUNNER,
-            deadline = deadline,
-            args = runner_args,
-            data = files,
-            env = env,
-            env_inherit = job_url_inherit(inherited, test_tags(tags)),
-            tags = test_tags(tags),
-            **kwargs
-        )
-        return
-
+    # The target starts its own servers through the shared service owner. A test that prepares
+    # a release from git history keeps no-sandbox; otherwise the service owner blocks network.
     service_runner_test(
         name = name,
         runner = _RUNNER,
@@ -313,6 +313,8 @@ def _dispatch_release_source_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
+        # No PATH of the host's beyond the system directories (git, tar, find): the action puts the
+        # pinned Bun first, as bun, bunx and node, and runs the pinned go by its path.
         env = {"PATH": "/usr/bin:/bin"},
         execution_requirements = {"requires-network": "1"},
         mnemonic = "DispatchReleaseSource",
@@ -379,6 +381,10 @@ def _dispatch_release_build_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [output],
+        # No PATH of the host's beyond the system directories (git, tar, sha256sum): the action
+        # puts the pinned Bun, as bun, bunx and node, and the pinned go first. No requires-network:
+        # the sandbox gives it no network (--nosandbox_default_allow_network, .bazelrc), and it
+        # reads the commit, its install and its modules from source.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchReleaseBuild",
         progress_message = "Building Dispatch at %s for %%{label}" % source.commit,
@@ -464,6 +470,7 @@ def _dispatch_next_release_build_impl(ctx):
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
+        # No requires-network: the modules come from the declared tree alone.
         env = {"PATH": "/usr/bin:/bin"},
         mnemonic = "DispatchNextReleaseBuild",
         progress_message = "Building release N+1 of this tree for %{label}",
