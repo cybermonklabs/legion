@@ -186,7 +186,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	head, admitted := read.latest, len(updates)
 	// reopened says the gate's history check ended the read transaction (heldHistoryHolds below),
-	// so the writes pipeline begins one of its own.
+	// so the writes begin one of their own, with the gate's read (regateWrites).
 	reopened := false
 	if cursor != nil {
 		var replaced bool
@@ -202,6 +202,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 			open, reopened = false, true
 			return p.heldHistoryHolds(ctx, room, latest, run)
 		})
+		if err == nil && reopened {
+			open = true
+			head, admitted, err = regateWrites(ctx, send, room, cursor, updates[:admitted], pruneCeiling, head, p.closeMargin)
+		}
 		if err != nil {
 			if errors.Is(err, errRoomDroppedRefusal) {
 				return 0, nil
@@ -226,10 +230,6 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, err
 	}
 	second := &pgx.Batch{}
-	if reopened {
-		second.Queue(`begin`)
-		open = true
-	}
 	if pruneCeiling != nil {
 		store.QueueExec(second, takePruneCheckpointWhat, takePruneCheckpointStatement, room)
 		store.QueueExec(second, finishPruneWhat, finishPruneStatement, room, *pruneCeiling)
@@ -275,6 +275,29 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	dropped.release()
 	flush.service.appendFigures.committed(len(updates))
 	return first, nil
+}
+
+// regateWrites begins the writes' transaction of a run whose history check ended the read's
+// (appendRoomTx), reading the gate in the same round trip, and judges the run again on that read
+// (gateAppendChecking): an issue's close takes no lock of the document's, so it can commit while
+// the history is decoded. The history was checked through checked, where the document's lock
+// keeps the head, so a read of any other head refuses the run.
+func regateWrites(ctx context.Context, send func(context.Context, *pgx.Batch) error, room string, cursor documentCursor,
+	run []BrowserUpdate, ceiling *int64, checked int64, margin time.Duration) (latest int64, admitted int, err error) {
+	writes := &pgx.Batch{}
+	writes.Queue(`begin`)
+	gate := queueAppendGate(writes, room, ceiling)
+	if err := send(ctx, writes); err != nil {
+		return 0, 0, fmt.Errorf("begin the document update's writes: %w", err)
+	}
+	read, err := gate.result()
+	if err != nil {
+		return 0, 0, err
+	}
+	latest, admitted, _, err = gateAppendChecking(room, cursor, appendBrowser, run, read, margin, func(head int64, _ []BrowserUpdate) (bool, error) {
+		return head == checked, nil
+	})
+	return latest, admitted, err
 }
 
 func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool) (through uint64, wake <-chan struct{}, wait time.Duration) {
