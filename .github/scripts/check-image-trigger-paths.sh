@@ -246,11 +246,10 @@ RUNNER = "//bazel/sh:checkout.sh"
 MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
-def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
-    """The lines `bazel query --output=<output>` prints for expression, or None and the last line
-    of its error."""
+def bazel_query(expression: str, output: str = "label", *, flags: tuple[str, ...] = ()) -> tuple[list[str] | None, str]:
+    """The lines the Bazel query prints, or None and the last line of its error."""
     try:
-        return bazel_patterns.query(expression, output=output), ""
+        return bazel_patterns.query(expression, output=output, flags=flags), ""
     except bazel_patterns.QueryFailed as error:
         return None, error.reason
 
@@ -369,8 +368,10 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
+        # A Go analyzer reached through an implicit edge is not image data.
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))',
+            flags=("--noimplicit_deps",),
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
