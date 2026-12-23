@@ -85,8 +85,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 	controllerShim := r.controllerUp()
 
-	// D takes its task in a turn. E's boot launch uses the pacing burst, then its process dies
-	// and its relaunch waits. D's session holds its role before the shim connects.
 	r.envoy.takeTasks(D, "ses-"+string(D))
 	dShim := r.dialShim(pauseRigBootToken(D))
 	r.startTurn(dShim, D, "Resume the existing phase work.")
@@ -144,8 +142,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 		}
 	}
 
-	// A's turn ends, and its process stops although its session reported background work: the
-	// pause's stop waits for the turn's end, not for the work the session reports.
 	r.handle(A, workedAnswered(A, r.claim(A).Generation))
 	r.handle(A, supervise.StreamTurnEnd{Claim: A})
 	if a := r.awaitState(A, supervise.StateSuspended, "A stops when its turn ends"); !a.Released() {
@@ -157,9 +153,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	if background := r.count(`select count(*) from claims where token = $1 and activity_background`, string(A)); background != 1 {
 		t.Fatalf("A's claim records no background work, want the report its session made")
 	}
-	// D's turn ends on the provider's refusal: the last answer of its run stopped on the provider's
-	// error, which keeps the task the turn took (supervise's taskErrored). D stops, and keeps its
-	// task.
 	failed := workedAnswered(D, r.claim(D).Generation)
 	failed.StopReason = "error"
 	r.handle(D, failed)
@@ -706,8 +699,6 @@ func TestPauseHoldsAcrossRestart(t *testing.T) {
 		t.Fatalf("H's start is not among the rows the pause holds after the restart: %+v", state.Paused.Held)
 	}
 
-	// G, in its turn across the restart, stops when that turn ends: the model answers and the run
-	// ends, the last of the turn.
 	r.handle(G, workedAnswered(G, r.claim(G).Generation))
 	r.handle(G, supervise.StreamTurnEnd{Claim: G})
 	if c := r.awaitState(G, supervise.StateSuspended, "G stops when its turn ends after the restart"); !c.Released() {
@@ -985,8 +976,6 @@ func (r *pauseDaemonRig) pullRequest(issue string, number int, head string) {
 	}
 }
 
-// noTaskPublished is no task published to token's role for a second past the first since
-// publishes of it: whatever else the daemon does in that second, it gives the agent no task.
 func (r *pauseDaemonRig) noTaskPublished(token claim.Token, since int, why string) {
 	r.t.Helper()
 	if testwait.Holds(time.Second, 50*time.Millisecond, func() bool { return len(r.envoy.tasksTo(token)) > since }) {

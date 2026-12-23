@@ -1552,7 +1552,6 @@ describe("live arm launch", () => {
 const isRoleSetPath = (path: string): boolean =>
   path === "/v1/roles/set" || path === "/v1/roles/set-if-holder";
 
-/** Waits for the role claim boot started before the pane's first turn. */
 async function waitForRoleClaim(pane: ClaimPane): Promise<void> {
   const claimed = (): boolean =>
     pane.requests.some(

@@ -1029,8 +1029,6 @@ func (l *liveTasksRun) attachOn() {
 	}
 }
 
-// nextTaskOn is the rig's nextPrompt (tasksRig.nextPrompt) over the agents of the walk's issue
-// alone (attachOn, taskOn): a task held back first (queue), then the issue's agents in token
 // order. A run walks its issues one after another on one daemon, and an agent of an issue walked
 // before may still be given something once that walk ended, which no walk of another issue takes;
 // the rig's own reads every agent it plays, of one issue in its own tests.
@@ -1048,10 +1046,6 @@ func (l *liveTasksRun) nextTaskOn(what string) (*stepClaimant, rigTask) {
 	return got.agent, got.prompt
 }
 
-// taskOn is one look for a task of the walk's issue: a task held back first (queue), then, once
-// every launch of the issue is met (attachOn), the first task Envoy handed the session of an agent
-// of the issue that the walk has not taken (stepClaimant.tasks), in token order, kept among the
-// tasks the walk saw. ok is false where none is there now.
 func (l *liveTasksRun) taskOn() (takenPrompt, bool) {
 	l.t.Helper()
 	if len(l.queue) > 0 {
@@ -1084,9 +1078,6 @@ func (l *liveTasksRun) taskOn() (takenPrompt, bool) {
 }
 
 // takeStartsOf is the rig's takeStarts of tasks over the agents of the walk's issue alone
-// (nextTaskOn): the first steps of tasks, each given to its own agent, taken (take), every other
-// task given meanwhile held back (queue), and the state of every task once all are taken kept
-// (together). It counts each agent as an agent of a step of the walk's issue (played). A task
 // an agent of another issue of the run holds stays with that agent, for the walk of its issue.
 func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 	l.t.Helper()
@@ -1112,7 +1103,6 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 }
 
 // nextStepOn is the rig's nextStep (tasksRig.nextStep) over the agents of the walk's issue alone
-// (nextTaskOn): the next task that tells a step of a task, passing over each that tells none
 // (passOver), taken (take), with its agent, which it counts as an agent of a step of the issue
 // (played).
 func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
@@ -1166,7 +1156,6 @@ var drainKinds = []string{string(record.OutboxKindSupervise), string(record.Outb
 // drainUntil works each step the daemon gives an agent of the walk's issue, in the order given, as
 // walkUntil works it, until it is given a step stop holds of, which it takes and answers unworked,
 // with true; or until the daemon has no more work for the issue to give, with false: no agent of
-// the issue was given a task, and the daemon held no work of the issue on its way to an agent
 // (queuedWork), for liveSettle together. Each named start a check asserts is judged once the drain
 // has ended so, never at the end of a wait for it. A daemon that still holds such work once
 // stepRecordsWait has passed fails the check naming it.

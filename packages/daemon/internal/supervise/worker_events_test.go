@@ -84,11 +84,9 @@ func TestATasksIntentIsRecordedBeforeItsPublishAndOnlyItsCardConfirmsIt(t *testi
 func TestALostPublishAnswerRepeatsTheSameSendAndItsCardConfirmsItOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		lost error
-		// timeout is whether the lost answer is the publish's deadline, which the lane records.
-		timeout bool
-		// cardFirst is whether the card is taken before the repeat's answer names its message.
+		name      string
+		lost      error
+		timeout   bool
 		cardFirst bool
 	}{
 		{name: "lost to an error, the card after the repeat", lost: errBoom},
@@ -156,10 +154,9 @@ func TestALostPublishAnswerRepeatsTheSameSendAndItsCardConfirmsItOnce(t *testing
 func TestAPhaseAssignmentsIntentGoesWithItsSendBackOverThePublishedText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		deliver RequestDeliver
-		reason  string
-		// withSendBack is whether the intent goes through Deps.WorkerPrompt.
+		name         string
+		deliver      RequestDeliver
+		reason       string
 		withSendBack bool
 	}{
 		{name: "a phase assignment", deliver: RequestDeliver{Claim: testToken, Task: "implement the plan", ID: "row-1", Phase: phase.Implementing,
@@ -276,8 +273,6 @@ func TestATaskCardReadAtShutdownStillSettlesAfterRestart(t *testing.T) {
 			if working {
 				h.must(StreamTurnStart{Claim: h.token})
 			}
-			// PostgreSQL rejects a call on a canceled context. The fixture's
-			// stop hook makes the combined claim and delivery write do that too.
 			h.stopIn("PutClaim")
 			h.shutdown()
 			if err := h.m.Handle(h.ctx, StreamCardTaken{Claim: h.token, EventID: card}); err != nil {
@@ -292,7 +287,6 @@ func TestATaskCardReadAtShutdownStillSettlesAfterRestart(t *testing.T) {
 			h.ctx, h.cancel = context.WithCancel(t.Context())
 			t.Cleanup(h.cancel)
 			h.restart()
-			// The old turn is still running when its worker reconnects.
 			h.conn.SetStreaming(true)
 			h.connect()
 			h.observe(runtime.Alive)
@@ -491,9 +485,6 @@ func TestLaunchMetadataSurvivesDaemonRestartBeforeRegistration(t *testing.T) {
 	}
 }
 
-// workerFacts collects every worker event h's machine queues from the call on, and every one a
-// machine built from h.deps after it queues (a restart's): it sets the hook on h.deps and, where
-// the machine is built already, on that machine once its decisions in flight have ended.
 func workerFacts(h *harness) func() []workerevent.Event {
 	var mu sync.Mutex
 	var events []workerevent.Event
@@ -554,7 +545,6 @@ func TestAPlanDefinedRolesLaunchKeepsItsModelAndItsPromptsNameAReason(t *testing
 	}
 }
 
-// laneEvents is each event of kind for delivery, in the order the lane got them.
 func laneEvents(events []workerevent.Event, kind, delivery string) []workerevent.Event {
 	var got []workerevent.Event
 	for _, event := range events {
@@ -565,8 +555,6 @@ func laneEvents(events []workerevent.Event, kind, delivery string) []workerevent
 	return got
 }
 
-// wantConfirmedOnce fails t unless the lane holds exactly one confirmation of intent's delivery,
-// and it names intent's send, session, issue and role.
 func wantConfirmedOnce(t *testing.T, events []workerevent.Event, intent workerevent.Event, after string) {
 	t.Helper()
 	confirmed := laneEvents(events, workerevent.PromptConfirmed, intent.Delivery)
@@ -578,7 +566,6 @@ func wantConfirmedOnce(t *testing.T, events []workerevent.Event, intent workerev
 	}
 }
 
-// wantNoConfirmation fails t if the lane holds any confirmation of delivery.
 func wantNoConfirmation(t *testing.T, events []workerevent.Event, delivery, after string) {
 	t.Helper()
 	if confirmed := laneEvents(events, workerevent.PromptConfirmed, delivery); len(confirmed) != 0 {
@@ -604,10 +591,6 @@ const (
 	readUnknown      = "unknown"
 )
 
-// sendReading is the lane's order-free reading of a send: a refusal or a result other than timeout
-// or closed means not delivered; otherwise a sent result or a confirmation means delivered;
-// otherwise unknown. The daemon records neither a sent result nor a refusal of an Envoy task: an
-// Envoy send reads unknown until the take of its card confirms it.
 func sendReading(events []workerevent.Event, send string) string {
 	var took, refused bool
 	for _, fact := range factsOf(events, send) {

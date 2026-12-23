@@ -322,10 +322,6 @@ func TestAReportFromALookTaskNoTurnConfirmedIsRecordedAndRetiresItsTask(t *testi
 		t.Fatalf("the tester holds %+v and serves run %d and look %+v, want nothing held, its testing run served and no look", c.Pending, c.ServingRun(), c.ServingCheck())
 	}
 
-	// 2. The agent begins a turn of its own while the claim holds no task. Look 2 starts while that
-	// turn runs, and its start row's task reaches the claim as the outbox hands it on, published to
-	// the tester's role in that turn. The agent takes no card of it: the report below names its
-	// look by the look id alone.
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
 		t.Fatalf("start the agent's own turn: %v", err)
 	}

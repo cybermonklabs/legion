@@ -370,8 +370,6 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 	r.run.Run(bare, "git", "update-ref", "refs/heads/main", r.head)
 	r.setGitHubPull(false)
 	proxy, ca := loopbackGitHub(t, gitRoot, r.head, r.proxyGitHub)
-	// The daemon of this run tells its tmux panes its own envoy_url and nats_urls, so the listener
-	// runs on the daemon's broker and the front serves the panes too.
 	r.envoy = sharedPaneEnvoy(t, filepath.Dir(r.rt.paneLogs), r.cfg.NatsURLs[0], r.notices)
 	r.cfg.EnvoyURL = r.envoy.url
 	// The daemon refuses a role overlay that runtime.tmux.pi_config_files already gives every role,

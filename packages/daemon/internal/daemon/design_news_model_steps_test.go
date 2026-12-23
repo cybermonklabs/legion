@@ -393,7 +393,6 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 	m.settle(a)
 }
 
-// takeTask writes the card that takes a's task and starts the run that reads it.
 func (m *newsModel) takeTask(a *newsModelAgent) {
 	m.t.Helper()
 	m.handle(a, supervise.StreamCardTaken{Claim: a.token, EventID: tasksOf(m.r.sup).eventOf(a.next)})
@@ -401,11 +400,6 @@ func (m *newsModel) takeTask(a *newsModelAgent) {
 	a.turn, a.next = a.next, ""
 }
 
-// result is the end of the turn a's agent is in, its model having answered, which settles the
-// task the turn took. The credit of a task that told news is final once the claim store lands the
-// write that says so, which the model waits for (ranAt): a task whose claim holds another task by
-// then, which the check after the step that replaced it marked (superseded), is another
-// delivery's, and makes none, and a task that told nothing has no credit to make final.
 func (m *newsModel) result(a *newsModelAgent) {
 	m.t.Helper()
 	spent := m.claims.spentCount()
@@ -422,9 +416,6 @@ func (m *newsModel) result(a *newsModelAgent) {
 	a.turn = ""
 }
 
-// providerError is the end of the turn a's agent is in, its last answer stopped on the provider's
-// failure, which keeps the task: the agent did not work it, and the provider error's ladder
-// publishes it again.
 func (m *newsModel) providerError(a *newsModelAgent) {
 	m.t.Helper()
 	m.handle(a, supervise.StreamAnswered{Claim: a.token, Model: workedProvider + "/" + workedModel, StopReason: "error",
@@ -708,14 +699,6 @@ func (m *newsModel) readmit() {
 // rootTask is the tree root's architect handed the task of a new entry, which names two decisions
 // a person made on the tree while nobody in it could hear them and carries the news the architect's
 // row is owed, as the workflow's start of an entry carries them (record.SuperviseRequest.Kept, the
-// start executor's newsForStart). Before the start runs (and, the first time, before the
-// architect's process comes up), a newer decision on the same reference replaces one of the two,
-// which leaves the task no longer holding it. So the task's send narrows it to the decision that
-// stays, and renders its news again under the narrowed text (supervise's currentRootTask, the
-// daemon's rootTask and narrowedNews), which is the one task the architect is published. The
-// architect takes it, which confirms it; the turn's end is a step of its own (root-task-result), so
-// a person can approve a version while it works, which moves the architect's opening past the one
-// its task carried.
 func (m *newsModel) rootTask() {
 	m.t.Helper()
 	a := m.architect
@@ -742,8 +725,6 @@ func (m *newsModel) rootTask() {
 	task := fmt.Sprintf("A person decided on the tree of %s while nobody in it could hear them: %s and %s. Read each before you continue.",
 		pathRoot, stays.Ref, replaced.Ref)
 	m.r.architectRow(m.entry, task)
-	// A newer decision on the same reference replaces it, which leaves this task no longer holding
-	// it (record.Store.AddParkedDecision).
 	newer := replaced
 	newer.At = replaced.At.Add(time.Hour)
 	keep(newer)
@@ -809,9 +790,6 @@ func (m *newsModel) opened() {
 }
 
 // restart is the daemon stopped and booted again over the claims the store holds, each claim's shim
-// connecting to it and saying hello. The booted daemon publishes to the same listener, which holds
-// every message published so far. A tester in its turn is still in it, and its shim says it is
-// streaming.
 func (m *newsModel) restart() {
 	m.t.Helper()
 	// A store that lags the machine being stopped holds a delivery that machine had moved past in

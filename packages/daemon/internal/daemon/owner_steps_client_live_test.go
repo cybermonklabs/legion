@@ -677,7 +677,6 @@ const contractScript = "scripts/daemon-contract.sh"
 
 // olderClient builds the plugin of the release before: the commit releaseBefore names, taken with
 // `git archive` into a directory of the run's own and given node_modules of its own with
-// `bun install --frozen-lockfile --ignore-scripts`.
 func (l *ownerStepsClientLive) olderClient() {
 	t := l.t
 	t.Helper()

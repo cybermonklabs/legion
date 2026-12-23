@@ -12,13 +12,10 @@ import (
 
 // olderCause is the cause of the record every row of the relaunch record's table starts its claim
 // with: a let-go before the row's own, already told, in words no let-go writes (the cause
-// constants and functions of endedwork.go). A message that names it names an older let-go's cause.
 const olderCause = "an older let-go's cause"
 
 // olderToldClaim is the queued claim each row starts from, as the spawn route leaves one, holding
 // the told record of an older let-go of a turn and its task: newHarnessOf seeds a claim's record
-// as relaunch_test.go's cases of a forgotten session do. Told, it stands in front of no message
-// (EndedWork.Tells), so a message that names its cause, or that says no cause was recorded, is a
 // task re-sent under a record that is not its own let-go's (Delivery.message, interruptedTask).
 func olderToldClaim() Claim {
 	c := queuedClaim()
@@ -75,8 +72,6 @@ func claimInNoTurn(t *testing.T, kinds ...string) *letGoCell {
 	return &letGoCell{h: h}
 }
 
-// claimInATurn is a claim working in the turn of its task, which the take of the task's card in
-// that turn confirmed (reach, takeTask), its process reporting after the turn began.
 func claimInATurn(t *testing.T, kinds ...string) *letGoCell {
 	t.Helper()
 	h := newHarnessOf(t, olderToldClaim())
@@ -123,10 +118,6 @@ type letGoKind struct {
 	died  bool
 }
 
-// retiresAfterPromptFailures is the prompt-failure retirement: the claim is published a task where
-// it holds none, and three bounds for the take of its card run out (TimerTurn, noTake), each
-// charging a missed turn and publishing the task again. The third charge retires the process
-// (chargePrompt).
 func retiresAfterPromptFailures(c *letGoCell) {
 	h := c.h
 	h.t.Helper()
@@ -151,8 +142,6 @@ func repoints(c *letGoCell) {
 }
 
 // relaunchesOntoTheCurrentPlugin is the stale-plugin lane's post over a claim whose process speaks
-// an older contract than the daemon's (refreshPlugin): the harness's register() walk records
-// h.deps's contract, so the relaunched process comes up on the contract this daemon now speaks.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.t.Helper()
 	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25
@@ -279,7 +268,6 @@ type recorded struct {
 type firstPrompt int
 
 const (
-	// sentNothing is no message at all: the claim holds no task and no record that tells.
 	sentNothing firstPrompt = iota
 	// sentRecordAlone is the daemon's own delivery of the record to a claim holding no task
 	// (queueRelaunch), whose text is the record's sentence (RelaunchSentence).
@@ -295,7 +283,6 @@ const (
 // relaunchRecordRow is one cell of the table: a let-go kind landing on a claim in one state. A
 // row whose kind does not let the process go in that state names the state the claim keeps
 // instead. Every other row names what its let-go records, what the next process is sent first,
-// and the statement that message makes of the turn (saysNoTurn, saysTurnCut, saysTaskTurn).
 type relaunchRecordRow struct {
 	kind   letGoKind
 	state  claimState
@@ -359,7 +346,6 @@ func (row relaunchRecordRow) run(t *testing.T) {
 	}
 }
 
-// wantFirstPrompt is the first of the messages the next process was sent (sent), as the row says:
 // none at all, the daemon's own delivery of the record, or the task the claim holds, taken back
 // from the turn or not; and the sentence it reads: because the row's own cause, the row's
 // statement of the turn and no other, and the subagent the state's report named, or no
@@ -416,12 +402,9 @@ func (h *harness) wantOnlyTheOlderRecord() {
 	}
 }
 
-// wantNoTaskSentInterruptedWithoutItsRecord is the rule the table holds, on every row's messages
 // from its let-go on (sent). A task sent as interrupted goes behind the record of the let-go that
 // took it back: the claim's record is that let-go's own — its cause, and its launch (letGo) —
-// and the message says that the task's turn was interrupted and why. A row whose kind let no
 // process go, or whose let-go recorded nothing, has no cause, and a task it sends as interrupted
-// is that fault. And no message names the older let-go's cause (olderCause), nor says that the
 // daemon recorded none, which is what a task taken back with no record of its own let-go is told
 // (interruptedTask).
 func (h *harness) wantNoTaskSentInterruptedWithoutItsRecord(cause string, letGo uint64, sent []handedTask) {

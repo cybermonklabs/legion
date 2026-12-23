@@ -75,7 +75,6 @@ type builderRig struct {
 	rt        *fake.Runtime
 	runner    *outbox
 	// workers is the connection each claim's agent is reached over, made when the rig first boots
-	// or restores the claim.
 	workers map[claim.Token]*fake.Conn
 	// ran is the newest start row the rig has run.
 	ran int64
@@ -309,7 +308,6 @@ func (r *builderRig) boot(issue string, role claim.Role) {
 	}
 }
 
-// delivered is the delivery id of every task the daemon published to issue's role, in order.
 func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	r.t.Helper()
 	var ids []string
@@ -319,7 +317,6 @@ func (r *builderRig) delivered(issue string, role claim.Role) []string {
 	return ids
 }
 
-// wantSent checks that issue's role was offered the task once under id.
 func (r *builderRig) wantSent(issue string, role claim.Role, id string) {
 	r.t.Helper()
 	if got := r.delivered(issue, role); !slices.Equal(got, []string{id}) {

@@ -342,11 +342,6 @@ func (r *mainPathRig) bringUp() {
 	}
 }
 
-// takeTheTask is the architect working the task it has been given: the take of its card, the turn
-// that take opens, the model's answer and that turn's end, after which the claim holds no
-// delivery. A path that goes on past a start runs it, because an agent given a task works it, and
-// a claim still holding one is refused the next (supervise's queue, ErrDeliveryPending). It does
-// nothing for a claim that holds no task.
 func (r *mainPathRig) takeTheTask() {
 	r.t.Helper()
 	machine := r.machine()
@@ -375,7 +370,6 @@ func (r *mainPathRig) recordClaim() {
 }
 
 // waitMachine waits for every send the architect's machine started to have had its outcome
-// handled, which is what makes a publish part of the step that caused it.
 func (r *mainPathRig) waitMachine() {
 	r.t.Helper()
 	if machine, found := r.sup.Machine(r.token); found {
@@ -383,15 +377,13 @@ func (r *mainPathRig) waitMachine() {
 	}
 }
 
-// prompts is every task published to the architect's claim, refused or not, in order.
 func (r *mainPathRig) prompts() []rigTask { return tasksOf(r.sup).to(r.token) }
 
 // mainPath is one way main's own code gives a tree-root architect a task of a run that names no
 // phase, which is the only delivery Deps.RootHears is asked about.
 type mainPath struct {
 	name string
-	// run drives the path and returns the text the one task it publishes must carry.
-	run func(r *mainPathRig) string
+	run  func(r *mainPathRig) string
 }
 
 // mainPaths are those ways, each driving the real admission: its fresh start for a root that
@@ -531,7 +523,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 				prompts := rig.prompts()
 				// A path that launches a fresh architect begins with the task admission gave that
 				// start (workflow.ArchitectStartTask), which the path's architect works. The
-				// path's own task is the last publish, and no other publish carries it.
 				carried := 0
 				for _, prompt := range prompts {
 					if strings.Contains(prompt.Message, want) {
@@ -600,7 +591,6 @@ func TestARootThatMainsCodeResumesGetsItsTaskWithRootHearsWired(t *testing.T) {
 		// generation 1 (workflow.ArchitectStartTask's last rule). That task supersedes the held one
 		// (supervise's supersedes), so the start does not send the held task first
 		// (supervise.Machine.StartedBy), its delivery retires the held task unsent, and the
-		// architect's first published task is the re-admission's own.
 		// The decision the held task named is released with it, so no delivery holds it, and the
 		// catch-up the start writes for the running architect (the outbox's start, workflow's
 		// claimReady) names it and claims it.

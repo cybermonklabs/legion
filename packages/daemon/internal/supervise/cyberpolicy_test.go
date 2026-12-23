@@ -38,7 +38,6 @@ func TestALateCyberPolicyReportLeavesTheLadderOfTheRacingTaskAsItIs(t *testing.T
 	h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
 	h.wantPrompts(sent + 1)
 
-	// The refused plugin turn ends with no card of the task taken, and the next run takes it.
 	h.must(StreamTurnEnd{Claim: h.token})
 	h.must(StreamTurnStart{Claim: h.token})
 	h.take()
@@ -108,7 +107,6 @@ func TestACyberPolicyRefusalEndsOnlyItsTurnOnEitherPath(t *testing.T) {
 			sent := len(h.prompts())
 			h.must(StreamTurnStart{Claim: h.token})
 			h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText, Phase: phase.Implementing, Generation: 7, Entry: 1})
-			// No turn holds the task: it is published while the refused turn runs.
 			h.wantPrompts(sent + 1)
 
 			h.must(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,

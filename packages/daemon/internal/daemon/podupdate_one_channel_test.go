@@ -59,7 +59,6 @@ func (r *podUpdateRig) asksOn(issue string) []record.UpdateAsk {
 	return asks
 }
 
-// tasksPublished is how many tasks the daemon has published to every role's claim, by role.
 func (r *podUpdateRig) tasksPublished() map[claim.Role]int {
 	r.t.Helper()
 	sent := map[claim.Role]int{}

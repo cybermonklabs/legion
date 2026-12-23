@@ -79,21 +79,11 @@ func (h *harness) openUpdate(round, reasons string) {
 }
 
 // leftAsk is the claim as this daemon restores it from an older daemon's record when that daemon
-// asked round with a task and sent it as a prompt on the worker stream: a delivery under an id of
-// the round's own (updateTaskID), UpdateTaskedAt stamped as that daemon stamped it when it queued
-// the task (markAsked), and the delivery marked read and put to the agent. This daemon queues no
-// such task and sends none (sendPending drops it). The deploy then replaces the daemon (restart),
-// so the claim comes back holding the ask pending and unconfirmed, with no publication of it
-// standing: no Envoy message carried it, so no card the agent takes names it, and no turn takes
-// it. The claim is in round already, ready or idle.
 func (h *harness) leftAsk(round string) Delivery {
 	h.t.Helper()
 	return h.olderDaemonsAsk(round, true)
 }
 
-// takenAsk is leftAsk for an ask whose turn the older daemon saw start: the agent's turn runs,
-// and that daemon recorded the ask confirmed by it before the deploy replaced it, so the claim
-// comes back working that turn, holding the ask taken, and the end of the turn retires it.
 func (h *harness) takenAsk(round string) Delivery {
 	h.t.Helper()
 	if h.state() != StateWorking {
@@ -112,7 +102,6 @@ func (h *harness) unsentAsk(round string) Delivery {
 
 // olderDaemonsAsk is leftAsk and unsentAsk, sent saying which. set, when it is given, changes the
 // ask as the older daemon stored it, for a case whose ask that daemon had moved on from its send:
-// the confirmation of the turn it saw start (takenAsk).
 //
 // The daemon the restart builds is the daemon the test set up: a test that writes h.m.deps
 // before this call (a PluginContract this daemon speaks, apart from the claim's own) gets that
@@ -140,7 +129,6 @@ func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery
 	return ask
 }
 
-// carriesAsk is whether a publish carries ask or any other ask of an update round: an update
 // round's delivery id, which ask's own id is (updateTaskID), or ask's words.
 func carriesAsk(p handedTask, ask Delivery) bool {
 	_, asks := updateRoundOf(p.DeliveryID)
@@ -1298,9 +1286,6 @@ func TestPodUpdateACurrentRegistrationEndsThePluginRound(t *testing.T) {
 	sent := len(h.prompts())
 	round := PluginRoundPrefix + strconv.Itoa(PodUpdateContract+1)
 	h.openUpdate(round, testReasons)
-	// The worker reads the ask in a turn the older daemon saw take it, answers it and ends that
-	// turn, which retires the round's own task. The next phase task then arrives while the round
-	// holds it back.
 	h.takenAsk(round)
 	h.wantPrompts(sent)
 	h.signalUpdate("c0ffee")
@@ -1371,9 +1356,6 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 			// This daemon speaks the contract the round was opened for; the claim's process
 			// still speaks the one it registered on. PluginRelaunchable is left false.
 			h.m.deps.PluginContract = PodUpdateContract + 1
-			// The round an earlier daemon opened, answered by the worker in the turn that daemon
-			// saw take its ask, and holding the task the claim was handed next: the state this
-			// boot finds the claim in.
 			h.openUpdate(round, testReasons)
 			h.takenAsk(round)
 			if daemon, plugin := h.m.deps.PluginContract, h.claim().PluginContract; daemon != PodUpdateContract+1 || plugin != PodUpdateContract {
@@ -1417,7 +1399,6 @@ func TestAPluginRoundAnEarlierDaemonLeftEndsAndReleasesTheTaskItHeld(t *testing.
 
 			// The suspension let a process go that had run a turn and left no report the daemon
 			// took (its plugin is stale here), so the resumed claim's task carries the sentence
-			// of what it may have ended; the live claim's process was
 			// never let go, and its task goes as it was queued.
 			want := next
 			if tc.suspend {
@@ -2052,9 +2033,6 @@ func TestPodUpdateAnOpenRoundHoldsATaskOnlyFromAWorkerThatAnsweredIt(t *testing.
 			h := updateHarness(t, PodUpdateContract)
 			h.reach(StateReady)
 			h.openUpdate(testRound, testReasons)
-			// The worker reads the round's ask in the turn the older daemon saw take it, and
-			// answers in it or not; the end of that turn retires the ask, so the phase's task is
-			// delivered behind it.
 			h.takenAsk(testRound)
 			h.wantPrompts(0)
 			if tc.answers {

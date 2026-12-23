@@ -1,52 +1,5 @@
 package daemon
 
-// The live proof of a task whose card no take of the agent's reached the daemon, on a real Envoy
-// listener: the task the daemon publishes to the claim's role reaches the session the claim runs
-// after its process is relaunched, and the take of it settles the task.
-//
-// It runs on the idle rig (newIdleWakeRigWith): the whole daemon, a real Envoy listener built from
-// this checkout, the Sandbox runtime and a role process per pod (TestIdleRigRoleProcess), which
-// registers a session, claims its role, is relayed its session's messages over NATS, and takes a
-// task as Oh My Pi takes a card where its plan says so (idleRigPlan.TakeTurn): the card's
-// message_end, then a turn with a model's answer in it. It carries no build tag: the package's
-// ordinary `go test` runs it on the PostgreSQL and the NATS the package's other tests take. What
-// it reads is the real listener's own record — the copies its stream holds on each session's agent
-// subject — beside the daemon's log, the store's row of the task, and what each role process was
-// relayed.
-//
-// A relaunch runs one of two sessions (supervise's Machine.start): it resumes the session the claim
-// records, which continues the Oh My Pi session and so the session id its Envoy plugin registers
-// under, the role's holder before the relaunch; or, where no session store holds that session, it
-// spawns a fresh agent (startFresh), whose new session is a new holder. Each issue of the rig is
-// one case, and every role process takes nothing until the case lets it:
-//
-//   - envoyRelaunchUnwritten: a session that never wrote the card of the first publish, whose
-//     process answers the relay's frame `received` and never `done` (idleRigPlan.WithholdsDone).
-//     The claim is suspended and resumed, and the resumed session is relayed that frame again,
-//     under the first publish's event id, as soon as it registers with Envoy, which can be before
-//     the claim's ready: its take of that card settles the task, and no other copy of the task is
-//     published.
-//   - envoyRelaunchWritten: a session that answered the frame `done`, as a session does once it
-//     wrote the card, whose take never reached the daemon. The claim is suspended and resumed. The
-//     publish to the resumed session is a repeat: it stores and relays nothing new, and the
-//     answer names the first copy. One bound for the take later it is charged as a missed turn,
-//     and the task goes again under `<delivery id>.again.<repeat event id>`. The new copy names
-//     the same delivery: the resumed session takes it, and that settles the task.
-//   - envoyRelaunchSpawned: the session takes nothing, so each bound for the take is charged as a
-//     missed turn until the budget retires the process; between, a publish to the same session is
-//     a repeat, and the bound after it sends the task under a key of its own. No session store
-//     holds the session's file, so the relaunch's resume falls back to a spawn and a new session
-//     holds the role. The task tells that session which session it replaced, under the task's
-//     existing key. The old holder's copy cannot deduplicate a publish to the new holder.
-//
-// The first two end their process with the operator's suspension rather than the budget: a bound
-// that runs out after a repeat moves the task's key, so their process must end before that, and the
-// suspension is the one end the test places exactly. The suspension of a ready claim in no turn,
-// with nothing running, ends no work worth telling (supervise's recordEnd), so the task's text
-// after the resume is the text its first copy carried, and its publish stays under the same key.
-// Every relaunch, a death's included, begins its process through Machine.start, so the session it
-// resumes, and the holder the publish meets, are the same.
-
 import (
 	"context"
 	"encoding/json"
@@ -70,35 +23,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rig's issues, one for each case the file header names, by the names the test calls them.
 const (
 	envoyRelaunchUnwritten = "resumed-card-unwritten"
 	envoyRelaunchWritten   = "resumed-card-written"
 	envoyRelaunchSpawned   = "spawned-new-session"
 )
 
-// envoyRelaunchTakeBound is the rig's worker_rpc_timeout_seconds, the bound for a take
-// (supervise's TimerTurn). The suspended cases end their process a few seconds after the first
-// publish, once its relay is recorded and its acknowledgement has had a moment to land
-// (liveSettle), and that end must come before a bound runs out after a repeat, the second bound at
-// the soonest. Fifteen seconds puts the first bound past that end with room for a loaded runner,
-// and costs the walk of the spawned case three bounds.
 const envoyRelaunchTakeBound = 15 * time.Second
 
-// envoyRelaunchForward is the start of the dedupe key the listener stores a role publish's forward
-// to the role's holder under, followed by the publish's own key (packages/envoy's
-// contracts.RoleForwardDedupePrefix). It is another module's, so it is written out here, as the
-// rig writes out the subjects a session is reached on (idleRigAgentSubjectPrefix).
 const envoyRelaunchForward = "envoy.role.forward."
 
 var envoyRelaunchEventID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// The lines of a claim's machine (packages/daemon/internal/supervise) the proof reads: the
-// listener's answer to a publish of the task (taskPublished), the take bound running out (noTake),
-// a charge under the budget and the retirement that ends it (chargePrompt), a process started
-// (launchTries), the agent's take of the task (takeTask), a turn that took the task and left it
-// unworked (taskErrored), and a let-go that recorded work it ended (recordEnd), whose sentence the
-// task's next text carries.
 const (
 	envoyRelaunchPublishedLine = "supervise: the task was published to the claim's role"
 	envoyRelaunchNoTakeLine    = "supervise: the agent took no card of the published task within the wait; it is charged as a missed turn and published again"
@@ -123,17 +59,10 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 		envoyRelaunchWritten:   {TakeTurn: false},
 		envoyRelaunchSpawned:   {TakeTurn: false, SessionPerSpawn: true},
 	}
-	// The bound for a take is a timer of the claim's machine (supervise's TimerTurn), which the
-	// rig's stillClock never fires.
 	rig := newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}, BeforeBoot: func(r *idleWakeRig) {
 		r.cfg.WorkerRPCTimeout = envoyRelaunchTakeBound
 		envoyRelaunchStoresNoSession(r, r.issue(envoyRelaunchSpawned))
 	}}, plans, names...)
-	// Every claim's first bound runs from its first publish, so what must happen inside it happens
-	// here, for all three at once, before the cases run one after another: each task is read while
-	// the store still holds it, each first publish is checked, and the two suspended cases end
-	// their process. Every later read is of what stays: the daemon's log, the listener's stream,
-	// the store's row of the task and the rig's records.
 	ctx := testwait.Context(t)
 	proofs := map[string]*envoyRelaunchProof{}
 	firsts := map[string]envoyRelaunchFirst{}
@@ -144,9 +73,6 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 	}
 	ends := map[string]envoyRelaunchEnd{}
 	ends[envoyRelaunchUnwritten] = proofs[envoyRelaunchUnwritten].suspend(firsts[envoyRelaunchUnwritten])
-	// The written case's process answered `done` as it recorded the frame; the listener
-	// acknowledges the frame on the session's consumer from that answer, and the stop records the
-	// consumer's floor, so the stop waits a moment for that acknowledgement to land.
 	time.Sleep(liveSettle)
 	ends[envoyRelaunchWritten] = proofs[envoyRelaunchWritten].suspend(firsts[envoyRelaunchWritten])
 	for _, issue := range rig.issues {
@@ -174,15 +100,6 @@ func TestAnUntakenTaskIsChargedAsAMissedTurnAndAfterTheRelaunchItsRepublishReach
 	}
 }
 
-// envoyRelaunchStoresNoSession keeps every session file of issue's role out of the rig's session
-// table, as a store that lost the session leaves it: the pod's launcher refuses the resume of a
-// file the table does not hold as a session gone (internal/launcher's sessionWritten), so each
-// relaunch of that role forgets the session and spawns a fresh agent in the same try
-// (supervise's startFresh). A trigger drops each such row as it is written, so no relaunch can
-// find one, whenever it comes; the database is the rig's own (isolatedOutboxPool), so the
-// trigger reaches no other test. The files are named for the issue and the role first
-// (idleRigSessionFile), so the prefix matches the file of every process of that role and of no
-// other issue's.
 func envoyRelaunchStoresNoSession(r *idleWakeRig, issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -208,8 +125,6 @@ func envoyRelaunchStoresNoSession(r *idleWakeRig, issue idleRigIssue) {
 	}
 }
 
-// envoyRelaunchTask is the delivery id of the task the claim holds, as the store keeps it: the
-// boot's start of the issue's phase queues it for the claim it launches.
 func envoyRelaunchTask(t *testing.T, ctx context.Context, rig *idleWakeRig, token claim.Token) string {
 	t.Helper()
 	var id string
@@ -223,8 +138,6 @@ func envoyRelaunchTask(t *testing.T, ctx context.Context, rig *idleWakeRig, toke
 	return id
 }
 
-// envoyRelaunchProof is one case of the proof: the test it runs under, the rig, the issue and its
-// claim, and the role the claim runs.
 type envoyRelaunchProof struct {
 	t     *testing.T
 	ctx   context.Context
@@ -234,9 +147,6 @@ type envoyRelaunchProof struct {
 	role  string
 }
 
-// envoyRelaunchCopy is one copy of a task the listener's stream holds on a session's agent
-// subject: the envelope as stored, and what the proof reads of the payload the daemon published
-// beside the task's text (supervise's taskPayload) — the ids it names, never the task's words.
 type envoyRelaunchCopy struct {
 	envelope listenerwire.Envelope
 	payload  struct {
@@ -247,9 +157,6 @@ type envoyRelaunchCopy struct {
 	}
 }
 
-// envoyRelaunchFirst is the task's first publish: its line's place among the claim's lines, the
-// task's delivery id, the session the listener stored it for, the event id of that copy, and the
-// generation of the process it went to.
 type envoyRelaunchFirst struct {
 	line       int
 	delivery   string
@@ -258,17 +165,11 @@ type envoyRelaunchFirst struct {
 	generation string
 }
 
-// envoyRelaunchEnd is the end of the first process that a case made, by the operator's suspension
-// or the budget's retirement: the place among the claim's lines after which every line is later,
-// and a moment after which nothing of that process is recorded.
 type envoyRelaunchEnd struct {
 	line int
 	at   time.Time
 }
 
-// envoyRelaunchAgain is the relaunch after the end: the place of its launched line and the
-// generation it names, and, where the case reads it, the key, the holder and the event id the
-// task's first publish after it names.
 type envoyRelaunchAgain struct {
 	line       int
 	generation string
@@ -277,12 +178,6 @@ type envoyRelaunchAgain struct {
 	eventID    string
 }
 
-// firstPublish waits for the task's first publish and holds that the listener stored one copy of
-// it for the session holding the claim's role, from the role's topic, under the task's delivery
-// id, naming the claim and the generation of the process it went to, and that the session's
-// process was relayed that copy. The daemon logs the listener's answer before it arms the bound
-// for the take, so once a charge of the claim is logged, a task never logged as published was
-// never published; the stream says the same in the listener's own words.
 func (p *envoyRelaunchProof) firstPublish(delivery string) envoyRelaunchFirst {
 	p.t.Helper()
 	key, topic := envoyRelaunchForward+delivery, notify.RoleTopicPrefix+string(p.token)
@@ -318,14 +213,6 @@ func (p *envoyRelaunchProof) firstPublish(delivery string) envoyRelaunchFirst {
 	return first
 }
 
-// suspend ends the claim's first process with the operator's suspension, which keeps the task
-// (supervise's SuspendSource.RetiresPhaseTask) and lets the process go, so the next ready publishes
-// the task again (letGo). It holds the two things the suspended cases stand on. First, that the
-// suspension recorded no work it ended: the claim is ready, in no turn, with nothing running, so
-// recordEnd writes nothing, the task's next text is the text its first copy carried, and its next
-// publish goes under the same key rather than under a key of its new text. Second, that no bound
-// for the take ran out after a repeat before the suspension landed: that bound would move the
-// task's key before the relaunch, which is the case's timing failing, not the daemon.
 func (p *envoyRelaunchProof) suspend(first envoyRelaunchFirst) envoyRelaunchEnd {
 	p.t.Helper()
 	from := len(p.lines()) - 1
@@ -352,9 +239,6 @@ func (p *envoyRelaunchProof) suspend(first envoyRelaunchFirst) envoyRelaunchEnd 
 	return envoyRelaunchEnd{line: from, at: at}
 }
 
-// resumed sets the role process's plan for the relaunch — it takes the task now — and resumes the
-// claim with the operator's resume, and holds that the relaunch resumed the session's file: the
-// same session, and so the same holder of the role.
 func (p *envoyRelaunchProof) resumed(first envoyRelaunchFirst, end envoyRelaunchEnd, plan idleRigPlan) envoyRelaunchAgain {
 	p.t.Helper()
 	p.rig.agents.setPlan(p.issue.key, p.role, plan)
@@ -375,14 +259,6 @@ func (p *envoyRelaunchProof) resumed(first envoyRelaunchFirst, end envoyRelaunch
 	return envoyRelaunchAgain{line: launched, generation: envoyRelaunchField(lines[launched], "generation")}
 }
 
-// unwrittenCardIsTakenFromTheRelay holds the resume of a session that never wrote the card: the
-// frame it never acknowledged stayed on the session's consumer, so the resumed process is relayed
-// the first publish's copy again, under its event id, and its take of that card is the take of
-// the task and settles it. The relay comes as the session registers with Envoy, which can be
-// before the claim's ready, and the claim keeps a card taken then for its ready. Nothing else of
-// the task is stored: no publish went under another key, and the stream holds the first copy alone.
-// A record of the copy after the suspension is the resumed process's: the first process recorded
-// each stored message once, and the suspension had stopped it.
 func (p *envoyRelaunchProof) unwrittenCardIsTakenFromTheRelay(first envoyRelaunchFirst, end envoyRelaunchEnd, again envoyRelaunchAgain) {
 	p.t.Helper()
 	idleRigEventually(p.t, "the resumed process of session "+first.session+" to be relayed copy "+first.eventID+" of task "+first.delivery+" again", func() bool {
@@ -408,14 +284,6 @@ func (p *envoyRelaunchProof) unwrittenCardIsTakenFromTheRelay(first envoyRelaunc
 	}
 }
 
-// writtenCardGoesAgainUnderAKeyOfItsOwn holds the resume of a session that answered the frame
-// `done`, as a session does once it wrote the card, whose take the daemon never read. The publish
-// to the resumed session is a repeat: it stores nothing new and is relayed nowhere, and the event
-// id in its answer is the first copy's. The bound after it runs out with no take and is charged
-// as a missed turn. The next publish goes under `<delivery id>.again.<repeat event id>` so it
-// stores a new copy without displacing the one already shown to the agent. The new copy names
-// the same delivery and the relaunch's generation. The resumed process is relayed just that new
-// copy, and its take settles the task.
 func (p *envoyRelaunchProof) writtenCardGoesAgainUnderAKeyOfItsOwn(first envoyRelaunchFirst, end envoyRelaunchEnd, again envoyRelaunchAgain) {
 	p.t.Helper()
 	var lines []map[string]any
@@ -464,13 +332,6 @@ func (p *envoyRelaunchProof) writtenCardGoesAgainUnderAKeyOfItsOwn(first envoyRe
 	p.t.Logf("after the repeat the task went under key %s as event %s, which the resumed session took", key, eventID)
 }
 
-// chargedToTheRetirement waits for the retirement that ends the charges for the take of the task,
-// which the session never takes, and holds what led to it: each bound that ran out was charged as
-// a turn the task never started (OutcomeNoTurnStarted), as many as the budget allows, and each
-// publish between went to the same session. A publish under the key the task went under last is a
-// repeat: it stores nothing new and answers with the standing copy's event id. The bound after
-// that repeat sends the task under `<delivery id>.again.<repeat event id>`, a new copy for the same
-// session naming the same delivery. The proof returns the retirement and the last key it saw.
 func (p *envoyRelaunchProof) chargedToTheRetirement(first envoyRelaunchFirst) (envoyRelaunchEnd, string) {
 	p.t.Helper()
 	limit := p.rig.cfg.PromptFailureLimit
@@ -539,10 +400,6 @@ func (p *envoyRelaunchProof) chargedToTheRetirement(first envoyRelaunchFirst) (e
 	return envoyRelaunchEnd{line: at, at: when}, key
 }
 
-// relaunched waits for the relaunch after the retirement and the task's first publish after it,
-// and holds that the relaunch spawned a fresh agent, whose session is a new holder of the role, and
-// that the publish went to that new session as a copy stored new for it. The publish keeps the
-// last key because Envoy deduplicates only within a holder.
 func (p *envoyRelaunchProof) relaunched(first envoyRelaunchFirst, retired envoyRelaunchEnd, last string) envoyRelaunchAgain {
 	p.t.Helper()
 	var lines []map[string]any
@@ -572,9 +429,6 @@ func (p *envoyRelaunchProof) relaunched(first envoyRelaunchFirst, retired envoyR
 	return again
 }
 
-// newSessionGetsItsOwnCopy checks that the listener stored the task for the new session under its
-// existing key, with the same delivery and claim and the new launch's generation. The message
-// tells the new session which session it replaced, and the old session keeps its original copy.
 func (p *envoyRelaunchProof) newSessionGetsItsOwnCopy(first envoyRelaunchFirst, again envoyRelaunchAgain) {
 	p.t.Helper()
 	stored := p.copyHeld(first, again.session, again.key, again.eventID, again.generation)
@@ -589,10 +443,6 @@ func (p *envoyRelaunchProof) newSessionGetsItsOwnCopy(first envoyRelaunchFirst, 
 	})
 }
 
-// settled waits for the agent's take of the task after the line at from, and holds that the take
-// was of the card eventID and that the turn that took it settled the task: the store marks the
-// task's turn ran (carried_ran) or has retired its row. A turn the machine reads as leaving the
-// task unworked keeps it instead (taskErrored), which fails here by its line.
 func (p *envoyRelaunchProof) settled(first envoyRelaunchFirst, from int, eventID string) {
 	p.t.Helper()
 	var lines []map[string]any
@@ -615,8 +465,6 @@ func (p *envoyRelaunchProof) settled(first envoyRelaunchFirst, from int, eventID
 	}
 }
 
-// ran is whether the store marks the turn of the task delivery ran, or holds the task no more for
-// the claim, its row retired.
 func (p *envoyRelaunchProof) ran(delivery string) bool {
 	p.t.Helper()
 	var ran bool
@@ -631,9 +479,6 @@ func (p *envoyRelaunchProof) ran(delivery string) bool {
 	return ran
 }
 
-// copyHeld holds that the listener's stream holds one copy of the task for session under the
-// forward of key, and that it is the copy eventID the daemon was answered with, stored from the
-// claim's role topic, its payload naming the task's delivery, the claim and generation.
 func (p *envoyRelaunchProof) copyHeld(first envoyRelaunchFirst, session, key, eventID, generation string) envoyRelaunchCopy {
 	p.t.Helper()
 	if !envoyRelaunchEventID.MatchString(eventID) {
@@ -654,8 +499,6 @@ func (p *envoyRelaunchProof) copyHeld(first envoyRelaunchFirst, session, key, ev
 	return stored
 }
 
-// oneCopy holds that the listener's stream holds the first publish's copy alone for the first
-// session under the task's delivery id: no publish since stored anything new under that key.
 func (p *envoyRelaunchProof) oneCopy(first envoyRelaunchFirst) {
 	p.t.Helper()
 	copies := envoyRelaunchUnder(p.storedOn(idleRigAgentSubjectPrefix+first.session, first.delivery), first.delivery)
@@ -665,10 +508,6 @@ func (p *envoyRelaunchProof) oneCopy(first envoyRelaunchFirst) {
 	}
 }
 
-// storedOn reads the listener's stream (ENVOY_NOTIFICATIONS) on a session's agent subject or a
-// wildcard over those subjects. It returns the original role forward and forwards under any key
-// derived from that delivery id, including `.again.<repeat event id>`, oldest first. The scan
-// also returns unexpected suffixes so a test can see an extra copy under the wrong key.
 func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchCopy {
 	p.t.Helper()
 	stream, err := p.rig.js.Stream(p.ctx, "ENVOY_NOTIFICATIONS")
@@ -679,7 +518,6 @@ func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchC
 	if err != nil {
 		p.t.Fatalf("read the listener's stream on %s: %v", subject, err)
 	}
-	// A wildcard filter answers each subject it matched, so the count held is their sum.
 	var held uint64
 	for _, count := range info.State.Subjects {
 		held += count
@@ -724,7 +562,6 @@ func (p *envoyRelaunchProof) storedOn(subject, delivery string) []envoyRelaunchC
 	return copies
 }
 
-// envoyRelaunchUnder is the copies stored under the forward of key.
 func envoyRelaunchUnder(copies []envoyRelaunchCopy, key string) []envoyRelaunchCopy {
 	var under []envoyRelaunchCopy
 	for _, stored := range copies {
@@ -735,10 +572,6 @@ func envoyRelaunchUnder(copies []envoyRelaunchCopy, key string) []envoyRelaunchC
 	return under
 }
 
-// relayed is every copy of the task delivery under eventID that a process of the role was relayed
-// while it was session, in the order the rig recorded them: the role process files a relayed task
-// under the delivery its payload names (idleRigAgents.prompts), each process once per stored
-// message.
 func (p *envoyRelaunchProof) relayed(eventID, delivery, session string) []idleRigMessage {
 	var relayed []idleRigMessage
 	for _, message := range p.rig.agents.prompts(p.issue.key, p.role) {
@@ -749,8 +582,6 @@ func (p *envoyRelaunchProof) relayed(eventID, delivery, session string) []idleRi
 	return relayed
 }
 
-// lines is every line of the daemon's log the claim's machine wrote, in the order it wrote them:
-// the machine names its claim on each (supervise's Machine log).
 func (p *envoyRelaunchProof) lines() []map[string]any {
 	var lines []map[string]any
 	for line := range strings.SplitSeq(p.rig.logs.String(), "\n") {
@@ -763,8 +594,6 @@ func (p *envoyRelaunchProof) lines() []map[string]any {
 	return lines
 }
 
-// envoyRelaunchLineAfter is the place of the first of lines after from that says msg and that
-// match, where one is given, holds for; -1 where none does.
 func envoyRelaunchLineAfter(lines []map[string]any, from int, msg string, match func(map[string]any) bool) int {
 	for i := from + 1; i < len(lines); i++ {
 		if lines[i]["msg"] == msg && (match == nil || match(lines[i])) {
@@ -774,8 +603,6 @@ func envoyRelaunchLineAfter(lines []map[string]any, from int, msg string, match 
 	return -1
 }
 
-// envoyRelaunchLineBefore is the place of the last of lines before until that says msg; -1 where
-// none does.
 func envoyRelaunchLineBefore(lines []map[string]any, until int, msg string) int {
 	for i := until - 1; i >= 0; i-- {
 		if lines[i]["msg"] == msg {
@@ -785,12 +612,10 @@ func envoyRelaunchLineBefore(lines []map[string]any, until int, msg string) int 
 	return -1
 }
 
-// envoyRelaunchOfTask matches a line that names the task delivery.
 func envoyRelaunchOfTask(delivery string) func(map[string]any) bool {
 	return func(line map[string]any) bool { return envoyRelaunchField(line, "delivery") == delivery }
 }
 
-// envoyRelaunchField is a line's attribute as the line wrote it, "" for one it does not carry.
 func envoyRelaunchField(line map[string]any, name string) string {
 	value, ok := line[name]
 	if !ok {
@@ -799,8 +624,6 @@ func envoyRelaunchField(line map[string]any, name string) string {
 	return fmt.Sprint(value)
 }
 
-// envoyRelaunchEvents names the copies by their dedupe keys and event ids, for a failure that
-// reads them.
 func envoyRelaunchEvents(copies []envoyRelaunchCopy) string {
 	events := make([]string, 0, len(copies))
 	for _, stored := range copies {

@@ -3378,8 +3378,6 @@ launch_env() {
 # unless they are given) and adds its pane variables to $R/pane.env. The request, answer and pane
 # can name the batch's NATS URL, including a credential, so each is owner-only: the request through
 # owner_only; the answer under umask 077, because the label removes and recreates it; the pane
-# through base_env, whose appends keep its mode. The pane's Dispatch is its caller's to add:
-# the run's own proxy (scored_session) or a case's replay (owner_cases_session).
 owner_launch() {
   launch_request "${3:-$R/texts/world-request.json}" "${4:-$R/texts/world-answer.json}" "$1" "${2:-}" "${@:5}" |
     owner_only "$R/texts/launch-request.json"
@@ -3936,8 +3934,6 @@ forward_current() {
 # its issue's close once that retro reports, so a pane that completed its phase and then exited
 # has ended its run. A live pane's run ends after its first model turn when its turn is idle and
 # the newest claims/activity reports no background work and no reminder, in a status written after
-# the transcript last changed. A pane idle before its first turn is still running: it has done no
-# work yet. It reads one copy of the file (`cp -p` keeps its time), so the words and
 # the time it judges are of one status, never an older status's words and a newer one's time.
 forward_status() {
   [ -s "$R/status.json" ] || { echo none && return 0; }
@@ -5319,7 +5315,6 @@ cmd_batch_scored() {
       [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] && [ -z "${SKILL_SCENARIOS_PATH_CHECK:-}" ] ||
       fail "smoke requires one held case, the plain stand-in and one claude slot of a forward scenario"
   fi
-  # A turn's bound goes into launch_rpc's $((SECONDS + bound)), so cap it at nine digits.
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   # pi-envoy reads a cap that is no whole number from 1 to its 30 s default as that default, with

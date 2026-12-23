@@ -7,11 +7,6 @@ import "github.com/sjawhar/legion/daemon/internal/runtime"
 // derived from the words of a sentence here. Whether an outcome charges a budget is Charges's
 // alone: each charge function asks it (chargePrompt, chargeDeath, chargeLaunch, and
 // relaunchAfterFailure, which counts through chargeLaunch), and each site that can charge names
-// its outcome and decides nothing. One rule names an outcome from more than the event the site
-// saw: the end of a process that never registered as the session its claim records with no file,
-// from which process that was (endOutcome). An outcome is never stored: what ended a failed claim
-// is a FailureCause, a different type whose doc says how the two differ, and failureCause is the
-// one place a cause is derived from an outcome.
 // The provider classifier reads the refusal code separately to identify a policy hold
 // (classifyProviderError). That does not change the turn's outcome or its budget charge.
 

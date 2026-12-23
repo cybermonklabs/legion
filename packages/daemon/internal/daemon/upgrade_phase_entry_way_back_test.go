@@ -39,12 +39,8 @@ const coreRunnerMigration = 20261217084903
 // counts the release before reads, then coreRunnerMigration's, then handoffReportMigration's.
 const handoffReportMigration = 20261217084902
 
-// envoyEventMigration is the version of 20261221162418_delivery_envoy_event. It drops
-// pending_task_deliveries.marked_by, which the claim read copied below names, and its way back adds
-// the column again; it is the newest migration this rollback goes past, so its way back runs first.
 const envoyEventMigration = 20261221162418
 
-// phaseEntryWayBackCount is the number of migrations the recovery re-arms for the roll-forward.
 const phaseEntryWayBackCount = 10
 
 // headerWayBack is the way back the header of migration version carries (migrations.WayBack): the
@@ -297,7 +293,6 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each way back re-arms its migration for the roll-forward, leaving every other version alone.
 	if recorded != len(allMigrations)-phaseEntryWayBackCount {
 		t.Fatalf("schema_version holds %d rows after the recovery, want %d: each of the %d ways back deletes one version",
 			recorded, len(allMigrations)-phaseEntryWayBackCount, phaseEntryWayBackCount)

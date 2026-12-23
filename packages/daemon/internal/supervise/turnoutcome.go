@@ -139,14 +139,9 @@ func (c Claim) LastRefusal() string {
 // (api's claimOwed), which drops every reminder. A refusal that can clear, one the producer
 // classed as OpenAI's cyber-policy refusal (RequestTurnOutcome.Code) whatever its status among
 // them, or whose report carries no status, fails nothing, and the reminders keep their pace;
-// it counts in the claim's one run of provider-error turns (ProviderErrorRun), so the run is
-// handed to Deps.ProviderErrorRunReached once when it reaches
 // providerErrorRunTold. Such a refusal whose report arrives after the clean report of a later
 // turn is judged all the same, but counts in no run (cleanTurnAfter): that clean turn ended the
 // run the refused turn was part of.
-//
-// The latest clean report ends that run. Older reports cannot end a run that started later,
-// and a report from another launch can be kept without charging the current launch.
 func turnOutcome(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(RequestTurnOutcome)
 	m.turnOutcomeFailed = false

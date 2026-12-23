@@ -86,9 +86,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 		}
 	})
 
-	// A claim-only write can make the owed report even while the delivery's table is down.
-	// Recording another entry writes the claim alone. The take is still owed on the delivery
-	// row, but writing that row once the outage lifts must not report the working state twice.
 	t.Run("a claim write that lands makes the owed report", func(t *testing.T) {
 		h := newHarness(t)
 		reports := watchReports(h)
@@ -159,8 +156,6 @@ func TestTheOwedReportsAreMadeWhenTheWriteLandsAndNotBefore(t *testing.T) {
 			t.Fatal("the turn start whose write failed returned no error")
 		}
 		h.wantState(StateWorking)
-		// The pod hold isolates the queue's delivery-only write from publication: the pending
-		// delivery remains beside the owed claim write, so repair will try to write both rows.
 		h.m.deps.DeliveryWaits = func(Claim, bool, string) error { return errBoom }
 		h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 		if h.claim().Pending == nil {

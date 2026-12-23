@@ -285,8 +285,6 @@ func (r *lookEndsRig) readyTester(tree, issue, session string) (claim.Token, *su
 	return token, machine
 }
 
-// deliverUnconfirmedLook queues look 1's task on machine so that no card takes it: Pending holds
-// lookEndsOldTask with ConfirmedAt zero.
 func (r *lookEndsRig) deliverUnconfirmedLook(machine *supervise.Machine, token claim.Token, opened time.Time) {
 	r.t.Helper()
 	if err := machine.Handle(r.ctx, supervise.RequestDeliver{
@@ -307,7 +305,6 @@ func (r *lookEndsRig) deliverUnconfirmedLook(machine *supervise.Machine, token c
 }
 
 // reconnectAndReady registers a fresh fake connection for token's newly launched generation and
-// drives StreamHello -> RequestRegister -> RequestReady.
 func (r *lookEndsRig) reconnectAndReady(machine *supervise.Machine, token claim.Token, session string) {
 	r.t.Helper()
 	r.conns.Register(token, fake.NewConn())
@@ -315,20 +312,14 @@ func (r *lookEndsRig) reconnectAndReady(machine *supervise.Machine, token claim.
 	testwait.Returns(r.t, "the machine's decisions in flight to end", machine.Wait)
 }
 
-// unheld makes the listener refuse every publish to a role as one no live session holds
-// (notify.ErrNoHolder), which the daemon charges nothing for and leaves the task unsent for its
-// next send (supervise's publishTask); held gives every role its holder back.
 func (r *lookEndsRig) unheld() {
 	tasksOf(r.sup).answerWith(func(rigTask) (string, error) { return "", notify.ErrNoHolder })
 }
 
 func (r *lookEndsRig) held() { tasksOf(r.sup).answerWith(nil) }
 
-// published is every task published to token's role so far.
 func (r *lookEndsRig) published(token claim.Token) []rigTask { return tasksOf(r.sup).to(token) }
 
-// assertOldTaskGone fails if oldTask appeared in any task published after the end (tasksAfter) or
-// if machine's pending task is still oldTask.
 func assertOldTaskGone(t *testing.T, place string, machine *supervise.Machine, oldTask string, tasksAfter []rigTask) {
 	t.Helper()
 	for i, task := range tasksAfter {
@@ -359,8 +350,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		opened := base.Add(-time.Hour)
 		token, machine, check := r.seedChildCheck(opened)
 
-		// Put the tester in a turn while the role has no live holder, so queuing look 1's task
-		// leaves it queued, unsent and unconfirmed: its publish is refused.
 		if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 			t.Fatalf("start turn: %v", err)
 		}
@@ -371,8 +360,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		}
 		before := len(r.published(token))
 
-		// Look 1 ends in the store before the claim becomes idle and sends the queued task, and
-		// the role has its holder again.
 		check.LookOpen = false
 		putProductionCheck(r.t, r.pool, r.records, check)
 		r.held()
@@ -776,8 +763,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		r := newLookEndsRig(t, base)
 		opened := base.Add(-time.Hour)
 		token, machine, check := r.seedChildCheck(opened)
-		// Leave the old delivery pending without a shim. With a live shim the send would
-		// check the look before publishing, and would drop a task that has no look id.
 		check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
 		putProductionCheck(r.t, r.pool, r.records, check)
 		if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
@@ -794,8 +779,6 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		}
 		before := len(r.published(token))
 
-		// The boot gives look 1 its own id and starts it, replacing the old delivery before
-		// the tester reconnects. The next send must carry the new id, not the old task.
 		r.boot()
 		r.drain()
 		r.conns.Register(token, fake.NewConn())

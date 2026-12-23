@@ -659,7 +659,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 		started := r.wantCheckerStarted("the resume's wait")
 		r.wantNoChargedLaunch()
 
-		// The checker takes the task queued during its wait from Envoy after registering in the new pod.
 		token := r.checker()
 		sh := r.dialShim(lastLaunch(t, r.rt.Runtime, token).BootToken)
 		r.awaitState(token, supervise.StateShimConnected, "the checker's shim said hello")

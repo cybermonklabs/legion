@@ -254,9 +254,7 @@ type outsideWalk struct {
 	// first report is read neither way, whether the claim stands holding nothing, and whether a
 	// fault set is the relaunch's refusal. Drawn apart, they leave every draw of rng as it is, so
 	// a seed that takes none of them walks the order rng alone gives it.
-	more *rand.Rand
-	// extra is a fourth stream from the seed, of whether a running read comes before a random
-	// step where one can (readRunning), drawn apart for the reason more is.
+	more  *rand.Rand
 	extra *rand.Rand
 	// kinds is a fifth stream from the seed, of whether an idle turn end or an operator's
 	// suspension comes before a random step where one can (idleTurnEnd, suspend), drawn apart for
@@ -264,7 +262,6 @@ type outsideWalk struct {
 	kinds *rand.Rand
 	h     *harness
 	// ended and generation are the process the end ended and its launch, task the task the claim
-	// held, "" for none, and sent how many tasks were published before the end.
 	ended      runtime.Locator
 	generation uint64
 	task       string
@@ -308,9 +305,7 @@ type outsideWalk struct {
 	outside bool
 	// judged is how many deaths of the ended launch the claim may be charged: one, and one more
 	// for each running verdict, a read's or a sweep's, that ended a judged death (invariant 1).
-	judged int
-	// reads and displacedReports are how many running reads and reports read neither way over
-	// displaced's record the walk took.
+	judged                  int
 	reads, displacedReports int
 	// alive is whether a running verdict, a read's or a sweep's, found the process running and no
 	// report has found it gone since, and podEnded whether a report read the pod ended, from
@@ -364,7 +359,6 @@ type outsideWalk struct {
 	seen                 int
 	// earlierCause is the cause of the death of a launch before the ended one, where the claim
 	// stood relaunched over it with its record still untold (standEarlier), "" otherwise;
-	// earlierTold is whether a take told that record and no let-go has taken that
 	// telling back since; base is what that death charged before the walk began (invariant 1);
 	// earlierReads how many running verdicts, a read's or a sweep's, the walk took over it while
 	// it was untold; and earlierSentAgain how many prompts sent the task again behind its words
@@ -383,7 +377,6 @@ type outsideWalk struct {
 	// in a turn, and after a restart. outlivedDeaths is how many running verdicts, a read's or a
 	// sweep's, ended a death died judged, which comes once in a walk at most: a second would let
 	// a third death fail the claim at the deaths limit (chargeDeath). outlived is the causes the
-	// records of those deaths held, which nothing may tell again (invariant 9).
 	sweep          *rand.Rand
 	sweeps         int
 	sweepsAt       [5]int
@@ -498,15 +491,7 @@ func (w *outsideWalk) run() {
 	w.relaunch()
 }
 
-// standEarlier stands the claim relaunched over a death of its earlier launch that no task has
-// told yet: that launch, ready holding its task published and not taken, dies of its pod's memory
 // limit, so its record tells in that death's plain words (endDied), and the relaunch's ready
-// publishes the task behind that record's sentence. Where own is false, the agent is in a turn of
-// its own and takes no card of the task, so the task is never taken and no end takes it back.
-// Where own is true, the turn is the task's own and takes its card: the take tells the record, and
-// a death's take-back of a task whose turn did not end clean takes that telling back
-// (interrupted), so a false death's take-back sends the task again behind that record's sentence.
-// What that death charged is the walk's base (invariant 1).
 func (w *outsideWalk) standEarlier(own bool) {
 	h := w.h
 	h.reach(StateReady)
@@ -600,12 +585,6 @@ func (w *outsideWalk) observe(name string, observation runtime.Observation) {
 // report was read neither way before any report read the pod ended, where the claim records the
 // ended launch live and the store takes every write but the relaunch's recheck; from extra, one
 // time in two, a running read (readRunning), once in a walk, in such a walk, where no launch
-// waits; the steps of a process a running verdict found running (live); and from kinds, one time
-// in two an idle turn end where such a verdict found the process running and the claim is in a
-// turn (idleTurnEnd), and one time in eight an operator's suspension, once in a walk (suspend). A
-// running verdict ends a death died judged once in a walk at most (outlivedDeaths): a second would
-// let a third death be judged, which fails the claim at the deaths limit (chargeDeath) rather than
-// relaunching it, and the walk closes on the relaunch.
 func (w *outsideWalk) beside() {
 	c := w.h.claim()
 	ours := c.Generation == w.generation && c.Locator != nil
@@ -642,7 +621,6 @@ func (w *outsideWalk) beside() {
 // an end from outside the pod after a turn that ended normally, with the record the verdict left:
 // the cleared death's marked told by no delivery, which no prompt may tell, or the earlier
 // launch's record still untold that the verdict put back in its place, which every prompt tells
-// until the agent takes one (invariant 9).
 func (w *outsideWalk) live() {
 	if w.path == 0 {
 		w.path = 1 + w.life.IntN(2)
@@ -669,8 +647,6 @@ func (w *outsideWalk) live() {
 }
 
 // turnStart is a step of the start of the turn of the task the claim sent again to a process a
-// running verdict, a read's or a sweep's, found running, and of the agent's take of its card in
-// that turn, which confirms the task and tells the record its message carried (confirmCarrying).
 func (w *outsideWalk) turnStart() {
 	w.turnStarts++
 	w.step("a turn start of the task sent again, which takes its card", func() error {

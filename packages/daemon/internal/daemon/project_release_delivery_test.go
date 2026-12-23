@@ -119,7 +119,6 @@ func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 		notices: r.publisher, log: quietLogger(), now: r.clock.Now, releaseStopped: stopped, trees: r.st}
 }
 
-// recordEndedRelease writes the release's claim outcomes and ends the release at boot.
 func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time, outcomes ...supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
@@ -735,7 +734,6 @@ func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing
 	for _, tc := range releaseDeliveries {
 		for _, state := range []supervise.ClaimState{supervise.StateLaunching, supervise.StateRegistered, supervise.StateReady} {
 			t.Run(tc.name+" for a claim that is "+string(state), func(t *testing.T) {
-				// The claim as the boot read it, stopped by no release.
 				held := stoppedByRelease(t, tc.role)
 				held.State, held.SuspendedBy = state, ""
 				rig := newReleaseDeliveryRig(t)

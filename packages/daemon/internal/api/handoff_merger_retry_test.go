@@ -353,10 +353,8 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 
 // dropTheMergeTaskAtTheNextSend gives the merger's claim a connection and runs a start against it
 // that carries no task of its own (supervise.Machine.StartedBy), which sends the task the claim
-// holds. The issue has left merging, so that send drops the merging task rather than publish it
 // (supervise's dropPhaseLeft). It fails the test unless the claim then holds no task and serves no
 // run, not even the run of generation 1's merging that a held merging task backs
-// (supervise.Claim.ServingAt), and nothing was published to its role.
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
 	hasConnection(h, merger.token)

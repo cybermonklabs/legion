@@ -1669,15 +1669,12 @@ func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
 	if stored != 0 {
 		t.Fatalf("the stale completions left %d processed_events rows, want 0", stored)
 	}
-	// Generation 2's task is delivered and the agent takes it in a turn; the same report is now
-	// the new run's.
 	finishesTurn(t, machine, tester.token)
 	id := "outbox:99"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the task", ID: id, Generation: 2}); err != nil {
 		t.Fatalf("deliver generation 2's task: %v", err)
 	}
 	publishedTask(t, machine, id)
-	// Published and not yet taken, generation 2's task is the one the refusal points the worker to.
 	if message := refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION"); !strings.Contains(message, id) || !strings.Contains(message, "the same handoff_complete in its turn") {
 		t.Fatalf("the refusal with generation 2's task queued = %q, want it to name %s and the same completion in that task's turn", message, id)
 	}
@@ -1759,7 +1756,6 @@ func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
 	if got := phaseNow(); got != phase.Implementing {
 		t.Fatalf("after the merger's move back the issue is in %s, want implementing", got)
 	}
-	// The implementer takes the move back's task in a turn, a task of the run it already serves.
 	machine, ok := h.supervisor.Machine(implementer.token)
 	if !ok {
 		t.Fatal("no machine for the implementer")
@@ -1832,11 +1828,6 @@ func TestACompletionBeforeItsTasksTakeIsReadNamesTheTaskTheWorkerHolds(t *testin
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "the task", ID: id, Generation: 1}); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
-	// The task is published to the tester's role and no card of it has been read: should the wait
-	// for the take run out, the task is published again and stays marked read, since its card may
-	// still be taken (supervise's noTake). Until then the task is read and untaken, which is the
-	// state this completion arrives in. The wait running out is driven below, with a clock this
-	// file fires (turnClock, TestACompletionInATurnThatTookItsTaskAfterTheWaitForItsTakeIsAccepted).
 	publishedTask(t, machine, id)
 
 	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
@@ -1848,7 +1839,6 @@ func TestACompletionBeforeItsTasksTakeIsReadNamesTheTaskTheWorkerHolds(t *testin
 }
 
 // turnClock is the route harness's still clock with timers a test fires: a test whose claim must
-// see the wait for a published task's take run out (supervise's TimerTurn, armed for the RPC
 // timeout) fires the timers armed for that wait, and every other wait stays armed and never due,
 // as stillClock leaves it. It is the daemon package's heldClock, cut down to that one use.
 type turnClock struct {
@@ -1918,12 +1908,10 @@ func TestACompletionInATurnThatTookItsTaskAfterTheWaitForItsTakeIsAccepted(t *te
 		t.Fatal("no machine for the tester")
 	}
 	ctx := context.Background()
-	// The tester worked an earlier entry, whose turn ended and retired its task.
 	takeTask(t, h, tester.token, "outbox:41", "test the first head", 1, 1)
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 		t.Fatalf("end the earlier entry's turn: %v", err)
 	}
-	// The phase hands the tester its next entry, and the daemon publishes its task.
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	first := "outbox:42"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "test the new head", ID: first, Generation: 1, Entry: 2}); err != nil {
@@ -1942,8 +1930,6 @@ func TestACompletionInATurnThatTookItsTaskAfterTheWaitForItsTakeIsAccepted(t *te
 	}
 
 	startsTaskTurn(t, machine, tester.token, first)
-	// The late turn took the new entry's task: that take is what makes the completion the new
-	// task's.
 	if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 2 {
 		t.Fatalf("pending in the late turn = %+v, want the new entry's task taken", p)
 	}
@@ -2000,8 +1986,6 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 			}
 			h.tasks.answerWith(tc.refuse)
 			hasConnection(h, token)
-			// The turn the completion is reported from is the agent's own: it runs while the
-			// publish is refused, or starts after the refusal.
 			notice := func() {
 				t.Helper()
 				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
@@ -2011,9 +1995,6 @@ func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
 			if tc.turnFirst {
 				notice()
 			}
-			// The claim has taken no task. The child re-entered at run 2, whose task is delivered
-			// and its publish refused. The phase the task names is the case's own: none, or the one
-			// the issue is in.
 			second := "outbox:42"
 			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "run 2's task", ID: second, Generation: 2, Phase: tc.taskPhase}); err != nil {
 				t.Fatalf("deliver run 2's task: %v", err)
@@ -2059,7 +2040,6 @@ func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
 	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
 		t.Fatalf("end the run's turn: %v", err)
 	}
-	// An operator's task is taken in a turn and ends in between.
 	operator := "outbox:operator"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "say it again", ID: operator}); err != nil {
 		t.Fatalf("deliver the operator's task: %v", err)
@@ -2096,7 +2076,6 @@ func TestAForeignTurnDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
 	finishesTurn(t, machine, tester.token)
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
 		Phase: phase.Testing, Generation: 2, Status: "in_progress"})
-	// The next run's task is published, and a turn of the agent's own starts with no card of it.
 	id := "outbox:99"
 	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the next run's task", ID: id, Generation: 2}); err != nil {
 		t.Fatalf("deliver the next run's task: %v", err)
@@ -2110,8 +2089,6 @@ func TestAForeignTurnDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
 	}
 
 	// The completion is the old run's, so it is refused as stale before any fact is applied:
-	// crediting the new run would accept a completion of a task the worker has not taken. The
-	// refusal points the worker to the new run's task, which it has not taken yet.
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_GENERATION")
 	if waiting := machine.Claim().Pending; !strings.Contains(message, "generation 1's") || !strings.Contains(message, waiting.ID) {
 		t.Fatalf("the refusal = %q, want it to attribute the completion to run 1 and name the waiting task %s", message, waiting.ID)
@@ -2167,12 +2144,6 @@ func untaskedClaim(t *testing.T, h *harness, issue string, role claim.Role) live
 	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
 }
 
-// holdingTask hands c the task and leaves it holding it: the claim has no connection, so the task
-// is never published, and no card of it is taken. That is the state a task not yet published, a
-// publish the listener refused or a failed adoption leaves behind, and the one the completion
-// route takes the run and the entry from — a claim that has served no older work answers for the
-// task it holds (supervise's serving, rule 3), which is what these tests are about, so the held
-// task's own run and entry are what the claim serves here.
 func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDeliver) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(c.token)
@@ -2192,12 +2163,6 @@ func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDe
 	}
 }
 
-// takenTask hands c the task and has its agent take it in a turn: the claim is given a connection,
-// the task is published to its role, and the turn writes the task's card (startsTaskTurn). The
-// daemon's own delivery of a relaunch's record is published only while the claim's record of what
-// the relaunch ended is untold (supervise's pendingDrop), so for that delivery the claim's row is
-// written first with such a record, and its machine built again from the row, as a relaunched
-// claim holds one.
 func takenTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDeliver) {
 	t.Helper()
 	machine, ok := h.supervisor.Machine(c.token)
@@ -2260,10 +2225,8 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 		role       claim.Role
 		generation uint64
 		pending    *supervise.RequestDeliver
-		// confirmed is whether the agent took the held delivery in a turn, as the turn that reads
-		// it does.
-		confirmed bool
-		says      []string
+		confirmed  bool
+		says       []string
 	}{
 		{
 			name: "no task at all", at: phase.Testing, role: claim.RoleTester, generation: 1,
@@ -2277,7 +2240,6 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 			says:    []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			// The same delivery taken in the turn that read it: the claim still serves no run,
 			// since the delivery carries none, and the reason is still what the claim holds.
 			name: "the daemon's own delivery of a relaunch's record, taken in its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending:   &supervise.RequestDeliver{Task: "Your previous process ended because its pod was replaced.", ID: "relaunch:WORD"},
@@ -2285,7 +2247,6 @@ func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *tes
 			says:      []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
 		},
 		{
-			// An operator's own task the agent took in its turn: it carries no run, so the claim
 			// serves none, and the refusal says what the task is rather than giving no reason.
 			name: "an operator's own task, taken in its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
 			pending:   &supervise.RequestDeliver{Task: "look at the flaky test", ID: "operator:77"},

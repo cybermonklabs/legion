@@ -82,9 +82,6 @@ type ToolStep struct {
 	ArgsHash  string
 	End       bool
 	// ConnSequence is the registration sequence of the connection the frame arrived on
-	// (Conn.Sequence): the supervisor compares it with the claim's live connection, and a frame of
-	// a connection that has since been replaced says what the agent was doing, not what it is
-	// doing now.
 	ConnSequence uint64
 }
 

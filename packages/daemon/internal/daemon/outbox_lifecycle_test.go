@@ -877,8 +877,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-	// takeTask is the agent taking a task it was published and has not yet taken, starting its turn
-	// on it, and the model answering in that turn.
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
@@ -936,8 +934,6 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	run()
 	endTurn(ctx, t, machine, token)
 	run()
-	// Let the retro's turn end without taking the implementing card, so the new start's own turn
-	// still runs when the old stop retries.
 	takeTask()
 
 	// The runtime recovers, and every row runs to its end.

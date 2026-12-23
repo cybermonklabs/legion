@@ -53,8 +53,6 @@ func (d Delivery) promptReason(role claim.Role) string {
 	return reason
 }
 
-// taskWorkerEvent names one logical Envoy copy in the worker lane. A retry of the same
-// publication key to the same session can only produce the same card, even after a lost reply.
 func (m *Machine) taskWorkerEvent(delivery, key string) workerevent.Event {
 	session := m.claim.Session
 	return workerevent.Event{Issue: m.claim.Issue, Role: string(m.claim.Role), Session: session,
@@ -66,9 +64,6 @@ func (m *Machine) recordTaskPublishTimeout(ctx context.Context, intent workereve
 	_ = m.writeWorkerEvent(ctx, intent)
 }
 
-// A listener receipt says only where Envoy stored the copy. The matching card is the
-// worker's evidence of delivery. Keep the wire kind so the event store can pair it with
-// the intent, including an intent written by the daemon before a restart.
 func (m *Machine) recordTaskTaken(ctx context.Context, p *Delivery, eventID string) {
 	if !m.recordsWorkerEvents() || m.claim.Session == "" {
 		return
@@ -86,18 +81,12 @@ func (m *Machine) recordTaskTaken(ctx context.Context, p *Delivery, eventID stri
 // (writeWorkerEvent).
 const workerEventWriteLine = "supervise: recording a worker event"
 
-// writeWorkerEvent queues event under the bound of one store call of a decision. A
-// stalled store must not hold the machine or the publish attempt for the outage.
-// A failed fact write is logged whether or not its caller can act on the error.
-//
 // The line is at Error, but at Info for a write the daemon's own stop cut short (cutByStop,
 // logStoreFailure).
 func (m *Machine) writeWorkerEvent(ctx context.Context, event workerevent.Event) error {
 	return m.writeWorkerLane(ctx, event, func(ctx context.Context) error { return m.deps.WorkerEvent(ctx, event) })
 }
 
-// writePromptEvent records the intent. For a phase assignment the daemon includes
-// the exact task text's send_back digest in the same write.
 func (m *Machine) writePromptEvent(ctx context.Context, event workerevent.Event, delivery Delivery, text string) error {
 	if m.deps.WorkerPrompt == nil || !delivery.PhaseAssignment {
 		return m.writeWorkerEvent(ctx, event)

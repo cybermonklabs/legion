@@ -156,8 +156,6 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 				h := newHarness(t)
 				h.reach(StateReady)
 				h.must(RequestDeliver{Claim: h.token, Task: "the task"})
-				// Two publications whose card the agent never takes within the bound, then the
-				// third, which retires the process and relaunches the same session.
 				for range testLimits().PromptFailures - 1 {
 					h.advance(testRPC)
 					h.observe(runtime.Alive)

@@ -454,10 +454,6 @@ func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testi
 
 // idleAfterARunningRead is the claim workingOverTheProcessItsRefusedRelaunchKept leaves, after a
 // read that found its process running: the read marks the record of the death told, the turn the
-// process was in ends, the task the death took back is published again as a task sent again, no
-// card of it is taken, and the process's activity report says nothing runs. So the next end of the
-// process cuts off nothing, and the judgement it is types the record the cleared death left
-// (unjudgedRecord, retype) rather than recording afresh (EndedWork.Outlived).
 func idleAfterARunningRead(t *testing.T) (*harness, runtime.Locator) {
 	t.Helper()
 	h, ended := workingOverTheProcessItsRefusedRelaunchKept(t)
@@ -928,7 +924,6 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 	t.Parallel()
 	const oomDetail = "the pod's roles container was OOMKilled"
 	// sends walks a claim through the row's steps. It answers the cause G-1's record holds, every
-	// message the claim was sent after the restart, and the task the claim holds at the end.
 	sends := func(t *testing.T, cause runtime.DeathCause, falseDeath, landed, answerFirst bool) (string, []string, Delivery) {
 		t.Helper()
 		h := newHarness(t)
@@ -944,7 +939,6 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 			t.Fatalf("premise: G's turn holds the task %+v under the record %+v, want it confirmed with G-1's marks and G-1's record told", p, e)
 		}
 		h.restart()
-		// ran is the task G's turn took.
 		sent, ran := len(h.prompts()), h.pending().ID
 		failed := func() {
 			h.must(StreamAnswered{Claim: h.token, Model: "anthropic/claude", StopReason: stopReasonError, Generation: h.generation()})
@@ -1021,8 +1015,6 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 						}
 						return
 					}
-					// The retry of the run with no false death, less the note of the provider error
-					// of the turn whose confirmation the landed take-back took back.
 					retry := strings.Replace(want[0], held.ProviderErrorNote+"\n\n", "", 1)
 					if len(got) != 1 || strings.Count(got[0], sentAgainTask) != 1 || !strings.HasSuffix(got[0], sentAgainTask+held.Task) ||
 						strings.Replace(got[0], sentAgainTask, "", 1) != retry {
@@ -1035,8 +1027,6 @@ func TestARetryAfterARunningReadNamesTheEndItWouldWithNoFalseDeath(t *testing.T)
 	}
 }
 
-// landsAFalseDeath is a death of G, read neither way, that takes back the task whose card the turn
-// took (ran): its take-back lands, its relaunch is refused by the lifecycle recheck, and a read
 // then finds G running. It answers the cause the death's record carried. Main, whose running read
 // clears the death's charge alone, still holds that record untold after the read, and tells it in
 // front of the task as the interruption of the task's turn (interruptedTask).
@@ -1144,8 +1134,6 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		endFromOutside
 		nothing
 	)
-	// sends compares the messages after a false death with the messages from the same steps
-	// without it. The task id identifies the copy notice when the resumed session has both copies.
 	sends := func(t *testing.T, inTurn, errored bool, next then, falseDeath bool) (EndedWork, []string, string, string, string) {
 		t.Helper()
 		h := newHarness(t)
@@ -1228,17 +1216,13 @@ func TestATaskSentAgainTellsTheEarlierEndWhoseTellingItsTakeBackUndid(t *testing
 		t.Run(row.name, func(t *testing.T) {
 			_, want, note, _, _ := sends(t, row.inTurn, row.errored, row.next, false)
 			earlier, got, _, falseCause, id := sends(t, row.inTurn, row.errored, row.next, true)
-			// The run with no false death, less the note of the provider error of the turn the
 			// landed take-back replaced.
 			if note != "" {
 				for i := range want {
 					want[i] = strings.Replace(want[i], note+"\n\n", "", 1)
 				}
 			}
-			// said is what each message says in place of the false death's sentence: G-1's end,
 			// with the out-of-memory note G-1's marks give, as G-1's record tells it in front of
-			// the task G-1 took back or of a task it did not; and, in the next process's message
-			// after a later death, that death's end, as the run with no false death tells it.
 			g1 := relaunchSentence(earlier.inFrontOf(Delivery{Interrupted: row.inTurn}), true) + "\n\n"
 			if row.inTurn {
 				g1 += outOfMemoryNote(earlier)
@@ -1392,11 +1376,8 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 		h.take()
 	}
 	for _, row := range []struct {
-		name string
-		// turn puts G in a turn once the ready's message is published.
-		turn func(h *harness)
-		// tookBack is whether the false death takes the task back, and want the whole text of
-		// the message of the task that stands for G after the read.
+		name     string
+		turn     func(h *harness)
 		noLimit  bool
 		tookBack bool
 		want     string
@@ -1471,8 +1452,6 @@ func TestAFalseDeathErasesNoEarlierEndStillUntold(t *testing.T) {
 				}
 				sent = len(h.prompts())
 				if v.waits {
-					// G is still in its turn, so the sweep's question of a restored claim finds it
-					// streaming, and the working claim is published the task it owes.
 					h.conn.SetStreaming(true)
 					h.observe(runtime.Alive)
 					h.conn.SetStreaming(false)

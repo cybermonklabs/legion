@@ -152,8 +152,6 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
 // (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal), and
 // the same transitions measure a released pod's resume — its replacement pod is up at the first
-// ready, and the woken role took its work at the first turn (podResume). Only a failure removes
-// the claim from releaseStopped here: ready and working do not prove Envoy role ownership.
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
 	if state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)

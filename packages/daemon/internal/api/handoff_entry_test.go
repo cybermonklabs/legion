@@ -154,7 +154,6 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 	takeTask(t, h, tester.token, "outbox:77", "test LEGION-208", 1, 1)
 
 	// The phase is entered again: the row is raised to entry 2 and that entry's task is queued on
-	// the claim, where it waits untaken while the worker goes on in a turn of its own.
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
 	queueTask(t, h, tester.token, "outbox:78", "test the fixed head of LEGION-208", 2, 1)
 	machine, ok := h.supervisor.Machine(tester.token)
@@ -530,9 +529,6 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 	assertIssuePhase(t, h, phase.Reviewing)
 
 	// The second testing entry's task reaches the claim, queued for the phase the completion has
-	// just taken the issue out of. The claim holds a connection (deliverPhaseTask), since a
-	// delivery the daemon has nothing to send over waits for the shim's hello and is never put to
-	// the question at all (supervise's sendPending).
 	deliverPhaseTask(t, h, tester.token, "outbox:78", "test LEGION-208 again", phase.Testing, 2, 1)
 	settled(h, tester.token)
 	machine, ok := h.supervisor.Machine(tester.token)
@@ -768,7 +764,6 @@ func takeStart(t *testing.T, h *harness, token claim.Token, issue string, role c
 }
 
 // takeTask ends whatever turn the claim is in, which retires the task it held, and gives it task
-// of entry, which the agent takes in a turn of its own: a worker taking the next phase's work.
 func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
 	t.Helper()
 	queueTask(t, h, token, id, task, entry, generation)
@@ -779,11 +774,6 @@ func takeTask(t *testing.T, h *harness, token claim.Token, id, task string, entr
 	startsTaskTurn(t, machine, token, id)
 }
 
-// queueTask is takeTask's delivery without the turn that takes it: the task is published to the
-// claim's role and waits there untaken, as one the outbox sent and the worker has not taken, so the
-// claim goes on serving the entry its last taken task carried (supervise.Claim.ServingEntry). It is
-// deliverPhaseTask for a delivery of no phase, which is what every task these tests queue by hand
-// carries.
 func queueTask(t *testing.T, h *harness, token claim.Token, id, task string, entry int64, generation uint64) {
 	t.Helper()
 	deliverPhaseTask(t, h, token, id, task, "", entry, generation)
@@ -842,8 +832,6 @@ func wireStepStands(h *harness) {
 
 // deliverPhaseTask is the delivery both helpers make, with the phase a start of a phase carries:
 // naming it is what puts the task to the question a workflow task is sent under (wireStepStands).
-// The tasks queueTask hands out name none and are never put to it. The claim is given a connection
-// first (hasConnection), since a task is put to that question, and published, at its delivery.
 func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task string, p phase.Phase, entry int64, generation uint64) {
 	t.Helper()
 	ctx := context.Background()

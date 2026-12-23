@@ -10,14 +10,8 @@ import (
 )
 
 // The cases of this file are dispatch://INFRA-4508's R4: a turn that ran no prompt of the
-// daemon's — the phase reminder's, which the plugin starts itself with pi.sendMessage, and the
-// turn that takes a task's Envoy card alike — is judged from its producer's report, which is
-// marked unprompted and carries the status the provider refused it with where the provider
-// library gave one (turnOutcome, unpromptedTurnEnded).
 
 // pluginTurn is one such turn as its producer reports it, at the claim's current generation:
-// refused with status, 0 where the library gave none, or clean. It is the report alone: no turn
-// of the claim's task ends with it.
 func (h *harness) pluginTurn(sequence uint64, refused bool, status int) {
 	h.t.Helper()
 	r := RequestTurnOutcome{
@@ -542,8 +536,6 @@ func TestTheTurnOutcomeAnswerSaysWhetherThisReportFailedTheClaim(t *testing.T) {
 	}
 	h.wantState(StateFailed)
 
-	// A clean report whose decision another event's follows at once: the next turn's 400 fails
-	// the claim between this report's decision and the return of HandleTurnOutcome.
 	p := workingClaim(t)
 	p.m.turnOutcomeDecided = func() {
 		p.m.turnOutcomeDecided = nil

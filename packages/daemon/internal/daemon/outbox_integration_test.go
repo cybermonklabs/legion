@@ -1377,8 +1377,6 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	first := machine.Claim().Pending
 	queued := first.ID
 
-	// The agent takes the task and its turn starts, and the process running that turn dies: the
-	// delivery is taken back from the turn it could not finish.
 	for _, ev := range []supervise.Event{
 		supervise.StreamCardTaken{Claim: token, EventID: tasksOf(sup).eventOf(queued)},
 		supervise.StreamTurnStart{Claim: token},
@@ -1403,8 +1401,6 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	})
 	published := len(tasksOf(sup).to(token))
 
-	// The relaunch's agent comes up on a connection of its own, and its ready sends what the
-	// claim holds.
 	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 	relaunched := machine.Claim().Generation
 	for _, ev := range []supervise.Event{
@@ -1417,8 +1413,6 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 		}
 	}
 
-	// The dead process's record still has to be told, but the obsolete phase task must not
-	// carry it. Wait for the send before checking which delivery reached the role.
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	got := machine.Claim().Pending
 	if got == nil || !got.Relaunch() || got.ID == queued {

@@ -235,21 +235,8 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 	r.note("the next task's real read_build reports loaded plugin contract %d and server contract %d: %s", build.PluginContract, *build.DaemonContract, result.text)
 }
 
-// envoyGateMessage is the selected server's line for a task it holds back from a claim whose
-// plugin registered below the contract whose session takes its tasks from Envoy cards
-// (supervise's sendPending, api.DaemonAPIEnvoyTaskDelivery).
 const envoyGateMessage = "supervise: the claim's plugin reads no task from an Envoy card; the task waits for the process that replaces it"
 
-// oldTaskWaited holds what the selected server did with token's task while previous, a pane of
-// OLD's plugin below the contract whose session takes its tasks from Envoy cards, held the claim:
-// it published nothing to that launch and charged the claim nothing. A plugin the server can
-// refresh holds its task back for that relaunch with no line of its own (supervise's
-// staleRefusesClaim, asked before the Envoy task contract); one it serves as it is holds it with
-// envoyGateMessage. Where refreshed is the pane the refresh relaunched, the task the claim holds is
-// published to that launch's session; where it is nil, the pairing never refreshes, and the wait
-// is all there is to read. A server from before the Envoy task carrier sends its tasks as prompts,
-// and a plugin at that contract or above takes them from cards: neither is held, and nothing is
-// read here.
 func (r *lateCompletionLive) oldTaskWaited(token claim.Token, previous twoTreePane, refreshed *twoTreePane) {
 	r.t.Helper()
 	h := r.twoTree

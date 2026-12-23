@@ -123,8 +123,6 @@ function settled(): Promise<void> {
 }
 
 /** The pane's claim, booted against a daemon that registers it and answers its ready with
- * `options.ready` (a 204 by default). Envoy's one bound instance can refuse each claim with
- * `options.claimError`, by default naming the session's stop
  * (`RoleClaimStoppingError`), as pi-envoy's instance does once its stop began; `reached` settles
  * once a claim reached it. The host's stop is `options.hostStop`; by default none has begun.
  * Every exit the claim makes is recorded, in `exits` and as `exit <code>` on `options.steps`, and
@@ -207,8 +205,6 @@ it("starts claiming the Envoy role during pane boot, with no agent turn", async 
   expect(steps).toEqual(["ready answered", "claimed legion-legion-legion-208-architect"]);
 });
 
-// A run overtaken by shutdown must not claim a role or exit on its own. In RPC mode SIGTERM
-// can stop Envoy without calling `session_shutdown`, so its claim refusal must also be quiet.
 describe("a claim whose session's stop has begun", () => {
   it("is not made once the session's shutdown stopped the claim session, and exits nothing", async () => {
     const readyPosted = Promise.withResolvers<void>();
@@ -253,7 +249,6 @@ describe("a claim whose session's stop has begun", () => {
   });
 });
 
-// Without a shutdown, a refusal logs the reason and exits 1.
 describe("a claim with no stop begun", () => {
   it("control: that Envoy refuses for another reason says why and exits 1", async () => {
     const { claim, context, claims, exits, exited } = pane({

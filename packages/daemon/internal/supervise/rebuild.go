@@ -268,13 +268,6 @@ func (m *Machine) rereadWait() error {
 // leaves nothing held either: what the refused decision held, given back through each one's own
 // owner. That is every timer (disarmAll, which gives up a paced wake's place through the wake's
 // placeTimer), the wake, a relaunch left waiting, the held suspension, a stale-plugin relaunch's
-// mark and the plugin intent, the send in flight (forgetSend), and what the refused decision was
-// to do outside the machine once its record was written (Machine.awaitingRecord): the refused
-// write acts on nothing. The outcome of that send is then fenced as a daemon start fences it
-// (fenceOutcome): an outcome of another generation or of another delivery than the rebuilt
-// claim's pending one is stale, and so is one whose send pointer differs from the machine's latest
-// send (fence=send), even after that send's outcome. Any other outcome of that delivery at its
-// generation is taken.
 //
 // The start parked at the issue pod's gate, the refresh credit, the wake wait the daemon was told
 // of and the record of a logged join stay in their fields: unlock gives them back against the claim
@@ -292,7 +285,6 @@ func (m *Machine) giveBackHeld() {
 // rebuild is the second half of the rebuild: the machine built again over row, the claim and its
 // pending delivery as the store holds them, through the build NewMachine builds every machine
 // through (build), so it holds what a daemon start builds over that row but for what it keeps of
-// memory. Every field of
 // Machine is built or kept, and
 // TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt holds the kept list beside this one.
 //
@@ -307,11 +299,9 @@ func (m *Machine) giveBackHeld() {
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.
-//   - lastSend: a later send still fences an older attempt's outcome after its own outcome.
 //   - goroutines: sends and revocations still running report to it, and Wait waits on it.
 //   - registrationEvents: the Taken callbacks of a registration still running report to it.
 //   - startMu, cancelStart, startStopped: a start's cancel belongs to the decision that holds mu.
-//   - turnOutcomeDecided: a test's hook.
 //   - launchWritten: the channel of the decision HandleStart runs, set and cleared by that
 //     decision's handle, so it belongs to the decision and not to the claim.
 //   - answering: the early answer of the decision HandleAnswering runs, set and cleared by that
@@ -341,11 +331,6 @@ func (m *Machine) giveBackHeld() {
 // The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the rebuild
 // disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
-//
-// Built, among the rest, is what the machine knew of the pending task's publication and take
-// (published, lapsed, cards, runStopReason, runEnded, belowEnvoyContract): the rebuilt machine reads
-// the row's delivery as a daemon start does, whose event id (Delivery.EventID) says whether a
-// publication of it stands.
 //
 // Kept in part:
 //

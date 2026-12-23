@@ -218,14 +218,6 @@ func (r *reviewHeadRelaunchLive) namesHead(what, task, head string) {
 	r.note("%s names %q just before %q", what, strings.TrimSpace(want), closing)
 }
 
-// sentNothingMore holds that the daemon published c's pane no task after the task its step took
-// last. A relaunch let c's pane go (relaunchClaimant, letGo) and registered the new pane on c's
-// session, whose take of the claim's role closed the queue c's listener read (listen), so a task
-// the daemon published while c's pane held the role is in that queue. So the check waits for c's
-// listener to return at that queue's end, and c's reader at its connection's end (shim.serving),
-// failing on any task the listener hands on meanwhile, and then reads once more for a task handed
-// on as it returned. The wait runs on a goroutine of its own that closes ended: a listener handing
-// a task to a full channel returns only once the task is taken, which this loop does.
 func (r *reviewHeadRelaunchLive) sentNothingMore(c *handoffClaimant) {
 	r.t.Helper()
 	ended := make(chan struct{})

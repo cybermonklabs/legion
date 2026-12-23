@@ -118,11 +118,7 @@ func freshSessionToken(t *testing.T, issue string, role claim.Role) claim.Token 
 	return token
 }
 
-// idleOnTheLadder is the claim the provider-errors notice names: a phase worker that took its
 // task, whose turn ended in a provider error, so the task is kept and the claim waits out the
-// ladder with nothing running. The turn's end on the worker stream keeps the task, and the
-// plugin's report of the refused turn counts it in the claim's run of provider errors. It is live
-// and idle, which is why a recovery that reached only stopped and failed claims would miss it.
 func idleOnTheLadder(t *testing.T, h *harness) claim.Token {
 	t.Helper()
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)

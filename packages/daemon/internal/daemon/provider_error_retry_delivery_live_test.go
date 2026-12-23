@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// awaitTaskTaken matches the text and session in the real listener's response, then matches its
-// exact event id to the daemon's record of the worker stream's card.
 func (r *providerErrorLive) awaitTaskTaken(token claim.Token, session, text string) (paneTask, time.Time) {
 	r.t.Helper()
 	var published paneTask
@@ -42,11 +40,6 @@ func (r *providerErrorLive) awaitCardTake(task paneTask, within time.Duration) t
 		}).at
 }
 
-// awaitFirstSend waits until the claim's pending task is task and the daemon has published it to
-// the claim's session, and answers the instant it did: the delivery's read mark, which the
-// listener's answer to that first publish set (supervise's taskPublished). A provider error keeps
-// the mark while it takes the task back (supervise's takeBackPending), so the instant answered here
-// stays the first send's however far the ladder climbs afterwards.
 func (r *providerErrorLive) awaitFirstSend(token claim.Token, task string) time.Time {
 	r.t.Helper()
 	var at time.Time
@@ -61,13 +54,6 @@ func (r *providerErrorLive) awaitFirstSend(token claim.Token, task string) time.
 	return at
 }
 
-// publishedUnderNewKeys waits until the listener has stored the task the claim holds (held) for
-// the claim's own session sends times, and holds that no publish of it was stored for another
-// session and that each was stored under a key no earlier one carried: each turn that took the
-// task wrote its card into the session, so a send again is a message of its own (supervise's
-// renewPublishKey), and a repeat of an earlier key, which the listener answers from the message
-// the session already took, would reach no agent. A publish the listener refused or answered as a
-// repeat stores nothing, and the next trigger publishes the task again, so it is no fault here.
 func (r *providerErrorLive) publishedUnderNewKeys(token claim.Token, held api.OperatorClaim, sends int) []paneTask {
 	r.t.Helper()
 	if held.Pending == nil {
@@ -103,11 +89,6 @@ func (r *providerErrorLive) publishedUnderNewKeys(token claim.Token, held api.Op
 	return stored[:sends]
 }
 
-// awaitWarmedUp waits until the claim has answered the warm-up task its seed left pending and
-// holds nothing (seed). Only then is the claim's next task this step's own, and only then is a
-// deliver of it taken: the daemon refuses a second task while one is pending. A claim idle with
-// no task is also one admission's repair of a slotted worker passes over, since the repair
-// starts no phase whose claim is in a live state (workflow.StartFor).
 func (r *providerErrorLive) awaitWarmedUp(issue string) {
 	r.t.Helper()
 	seeded := r.seededFor(issue)

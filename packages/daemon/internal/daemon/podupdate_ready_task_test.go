@@ -10,7 +10,6 @@ package daemon
 // readyWorkerTask), once, without waiting for the silence sweep, and the sweep then finds a worker
 // that holds its task and sends nothing more. A worker whose phase is over, as where the issue has
 // moved on to a phase its role does not work, is given nothing at that ready. An update that keeps
-// its pod relaunches nothing, and so gives nobody a task.
 //
 // The rig's ready is a workflow fact here as the boot makes it one (readiesAsTheBootBinds).
 
@@ -38,8 +37,6 @@ func (r *podUpdateRig) readiesAsTheBootBinds() {
 
 // aWorkerWithItsPhasesTask is the implementer of aSilentPhaseWorker's fixture on a rig whose ready
 // is a workflow fact, sent its phase's resume task, as the start that put it back to work sends
-// it, which is published to its claim: the assignment it holds when the round opens. It answers
-// the task.
 func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	t.Helper()
 	rig := aSilentPhaseWorker(t)
@@ -70,9 +67,6 @@ func aWorkerWithItsPhasesTask(t *testing.T) (*podUpdateRig, string) {
 	return rig, task
 }
 
-// answersInsideItsTask is role's agent taking the task it holds from its card, the round opening
-// over its pod (open, then the sweep), the worker answering the round from inside that turn, and
-// the turn's end, which retires the task though the phase is not complete.
 func (r *podUpdateRig) answersInsideItsTask(role claim.Role, open func()) {
 	r.t.Helper()
 	delivery := r.claimOf(role).Pending.ID
@@ -124,8 +118,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	before := len(rig.published(worker))
 	rig.replacedAndBack(worker)
 
-	// The clock has not moved: what is published to the new process is the ready's, not the
-	// silence sweep's.
 	testwait.Eventually(t, "the ready to queue the worker's task", func() bool { return len(rig.starts()) > 0 })
 	rig.drain()
 	testwait.Eventually(t, "the worker's task to be published to its new process", func() bool { return len(rig.published(worker)) > before })

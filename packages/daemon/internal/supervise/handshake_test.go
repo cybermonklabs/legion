@@ -68,8 +68,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	h.restart()
 	h.wantHandshake("after a restart read the claim back,", taken)
 
-	// A task of no entry — a wake's, a resume's — is queued and taken, and leaves the handshake of
-	// entry 1 as it was.
 	h.advance(time.Second)
 	h.must(RequestDeliver{Claim: testToken, Task: "a person answered your ask", ID: "outbox:41", Row: 41, Generation: 7})
 	h.must(StreamTurnStart{Claim: testToken})
@@ -85,8 +83,6 @@ func TestAClaimsEntryHandshakeOutlastsItsTaskAndMovesOnlyWithALaterEntry(t *test
 	later := EntryHandshake{Entry: 2, Generation: 7, QueuedAt: secondQueued}
 	h.wantHandshake("once entry 2's task is queued,", later)
 
-	// The daemon suspends the claim before the agent takes it, which retires the task unconfirmed
-	// and puts the given entry back, so the entry is owed again. The handshake stays.
 	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
 	if c := h.claim(); c.Pending != nil || c.GivenEntry != 1 {
 		t.Fatalf("after the suspension the claim holds %+v and was given entry %d, want no task and entry 1: the sweep sends entry 2 again only where it is owed",
@@ -123,8 +119,6 @@ func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
 		EntryHandshake{Entry: 4, Generation: 3, QueuedAt: epoch.Add(-time.Minute), ConfirmedAt: epoch})
 }
 
-// confirmedEntryOne brings the claim to a turn whose agent took its task of entry 1, run 7, a
-// second after that task was queued, and answers when the task was queued and when it was taken.
 func confirmedEntryOne(h *harness) (queued, confirmed time.Time) {
 	h.t.Helper()
 	h.reach(StateReady)

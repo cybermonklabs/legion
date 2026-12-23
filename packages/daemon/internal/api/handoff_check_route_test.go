@@ -66,8 +66,6 @@ func newWorkflowHarnessWith(t *testing.T, cfg workflow.Config, with func(*Option
 	return h, engine, facts
 }
 
-// worksTask hands c's claim the task deliver names (its Claim is c's) and has the agent take it in
-// a turn, as a start row's delivery and the turn the agent takes it in do: worksLook's look of a
 // production check and worksRetro's retro after a close. The turn the claim is in ends first,
 // which retires the task it held: a machine refuses a second delivery while one is pending, so
 // the outbox's delivery waits for that anyway. It answers the claim's machine.
@@ -391,7 +389,6 @@ func TestACompletionOfADoneIssueFromASessionWorkingNoRetroOrLookIsRefused(t *tes
 			t.Fatalf("the implementer's row after the refusal = %+v, want no completion recorded", *row)
 		}
 
-		// The turn ends, and the retro's task the close queued while it ran is the next turn's.
 		if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer.token}); err != nil {
 			t.Fatalf("end the implementing turn: %v", err)
 		}

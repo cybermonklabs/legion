@@ -1,7 +1,5 @@
 package supervise
 
-// A failed publish leaves the task owed, and its record explains why nothing reached the agent.
-
 import (
 	"errors"
 	"log/slog"
@@ -15,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
-// PostgreSQL rejects a NUL even in otherwise valid UTF-8.
 const agentRefusalWithNUL = "the model provider refused the request:\x00 the prompt is too long for the model's context"
 
 // agentRefusalWithRawByte is that answer carrying a byte that begins no UTF-8 sequence, as a
@@ -119,8 +116,6 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 	})
 
 	// The far side's text reaches the delivery as the daemon keeps any far side's error text
-	// (storetext.FarSideError). The bounded warning carries what the store holds; the full text
-	// is logged separately when the limit cuts it.
 	// warning's (farSideErrorInFull, storetext.LogWhole), so nothing is lost and only moved.
 	t.Run("the text a failed send records is cleaned and bounded", func(t *testing.T) {
 		// About a megabyte of relayed error text, as a provider that answers with its whole
@@ -129,8 +124,7 @@ func TestFailedTaskPublishesChargeNoBudget(t *testing.T) {
 			strings.Repeat("the prompt is too long for the model's context; ", 24000) +
 			"and this is the last line of the megabyte"
 		for _, tc := range []struct {
-			name string
-			// reason is what the listener refused the publish with.
+			name   string
 			reason string
 			// want is the whole text the delivery must hold.
 			want string
@@ -220,8 +214,6 @@ func TestDeliveryRecordsItsFailures(t *testing.T) {
 	if !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		t.Fatalf("pending %+v, want the task left queued by the failed send", p)
 	}
-	// The record rides out on the write the taken-back send already makes, so a restart
-	// reads it rather than starting the count again.
 	if stored, ok := h.store.delivery(testToken); !ok || stored.SendFailures != 1 || !stored.LastSendFailureAt.Equal(first) {
 		t.Fatalf("stored delivery = %+v (held %t), want the failure persisted with it", stored, ok)
 	}

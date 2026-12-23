@@ -179,9 +179,6 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 // and this read of the issue's head is its first conflicting one: the daemon records it, queues its
 // second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No role of the
 // issue is sent anything on its role topic, the architect's included, taken or refused, and
-// neither the tester's connection nor the implementer's is sent anything at all, nor either role a
-// task; the issue stays in testing, the tester's claim stays working on the delivery it confirmed,
-// and nothing is suspended.
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
 	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
@@ -226,8 +223,6 @@ func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 // the one message any role topic of the issue takes: the implementer's takes no ask, the tester's
 // no hold and the architect's no checks-red notice, and no role topic refuses a publish. The
 // record holds the conflict at the head and no merge forward. The tester's connection is sent
-// nothing at all — no abort — and its role no task; its claim stays working on the delivery it
-// confirmed in step 1, nothing is suspended, and the issue stays in testing.
 func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	t := r.t
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)

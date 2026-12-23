@@ -13,14 +13,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldTaskTurnBound is the rig's bound for the take of a published task (supervise.Timeouts.RPC,
-// TimerTurn): the five seconds of production, and a wait none of the rig's other timers is armed
-// for — boot, probe and stop are a second each (newOutboxSupervisor) — so firing it fires the
-// take's bound and nothing else.
 const heldTaskTurnBound = 5 * time.Second
 
 // heldTaskClock gives the rig's machines clock, whose timers run only when the test fires them,
-// and heldTaskTurnBound for the bound on a published task's take.
 func heldTaskClock(clock *heldClock) heldTaskOption {
 	return func(r *heldTaskRig) {
 		r.sup.deps.Clock = clock
@@ -63,8 +58,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 	r.wantHeldBy(ref, first)
 
-	// Oh My Pi's pre-turn work outlasts the bound for the take: the task is published again under
-	// its id, which the listener answers as a repeat of the message the agent holds.
 	if fired := clock.fire(heldTaskTurnBound); fired != 1 {
 		t.Fatalf("firing the bound for the take ran %d timers, want 1", fired)
 	}
@@ -79,7 +72,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 		t.Fatalf("the architect was published %#v, want the task published once more under its id %s as a repeat", tasks, first)
 	}
 
-	// The agent takes the first publish's card, late.
 	if err := machine.Handle(r.ctx, supervise.StreamCardTaken{Claim: r.token, EventID: card}); err != nil {
 		t.Fatalf("take the late card: %v", err)
 	}
@@ -93,7 +85,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 			heldTaskRoot, keptRefs(kept), ref)
 	}
 
-	// The turn runs, the model answers, and the turn's clean end settles the task.
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: r.token},
 		workedAnswered(r.token, machine.Claim().Generation),
@@ -115,7 +106,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 
 	// The next start sent to the claim names what was decided since, and not what was told. Its
-	// card is taken in time and its turn's end settles it, so the claim holds nothing again.
 	later := "dispatch://" + heldTaskRoot + "/ask/ask-after-the-turn"
 	keepDecision(t, r.pool, r.records, heldTaskRoot, later, time.Date(2026, 10, 24, 10, 0, 0, 0, time.UTC))
 	r.readmit()
@@ -147,8 +137,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	if naming := namingRef(catchUpsNaming(t, r.pool, heldTaskRoot, 0, ref)); naming != 0 {
 		t.Fatalf("%d catch-ups of %s name %s, want none: the late turn told it", naming, heldTaskRoot, ref)
 	}
-	// Nothing published to the claim since the late take — the next start's task, and whatever
-	// the relaunch published — names it either.
 	for _, task := range tasksOf(r.sup).to(r.token)[2:] {
 		if strings.Contains(task.Message, ref) {
 			t.Fatalf("the task %q names %s, which the late take told", task.Message, ref)
@@ -156,8 +144,6 @@ func TestAKeptDecisionToldInALateTurnIsToldOnce(t *testing.T) {
 	}
 }
 
-// turnOn is the architect's take and turn on the task published as delivery: the card it takes,
-// the run, the model's answer and the turn's end, which settles the task (tookAndWorked).
 func (r *heldTaskRig) turnOn(machine *supervise.Machine, delivery string) {
 	r.t.Helper()
 	for _, ev := range tookAndWorked(r.token, machine.Claim().Generation, tasksOf(r.sup).eventOf(delivery)) {

@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// deliveryEnvoyEventVersion is 20261221162418_delivery_envoy_event.up.sql. This release's code
-// names the columns it adds, so a test that stops at an earlier version and then reads or writes
-// a claim applies it first, after deliveryShimRecordVersion, whose column it drops.
 const deliveryEnvoyEventVersion = 20261221162418
 
 // The way back of 20261221162418_delivery_envoy_event (migrations.WayBack) goes up, back and up

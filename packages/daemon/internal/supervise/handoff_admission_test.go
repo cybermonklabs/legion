@@ -7,13 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The rows of this file are one boundary: the publish of the claim's task, the card that takes it
-// and the turn that card is read in, around a compaction, which is Oh My Pi's handoff. The handoff
-// aborts no turn, and a card the session takes while it runs is taken as any card is (cardTaken).
-// So whatever order the publish's answer, the card's take, its turn's end and the compaction's end
-// reach the machine in, the task is published once and its own card takes it — and a send that
-// ends before its publish leaves the task unsent, whatever turn runs.
-
 // An unrelated turn under compaction cannot take a task the listener refused; idle release
 // must keep the still-owed task.
 func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
@@ -40,8 +33,6 @@ func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleReleas
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
 		t.Fatalf("compact: %v", err)
 	}
-	// The compaction's end tries the still-owed task again. Let that attempt reach the
-	// fake publisher's failure instead of leaving it blocked behind the gate.
 	if got := waitFor(t, "the publish after the handoff", gate.entered); got != owed.ID {
 		t.Fatalf("published %s after the handoff, want the still-owed task %s", got, owed.ID)
 	}
@@ -59,10 +50,6 @@ func TestAFailedPublishUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleReleas
 	}
 }
 
-// takeCompactionWithSendInFlight starts a ready claim's send of a task, holds its publish at the
-// listener's door, and takes the compaction with that publish in flight, held at the connection.
-// It answers the gate the publish waits at, the delivery id the send carries, the release of the
-// compaction, and the channel its answer comes on.
 func takeCompactionWithSendInFlight(t *testing.T, h *harness) (*publishGate, string, func(), chan error) {
 	t.Helper()
 	return takeCompactionWithDelivery(t, h, RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
@@ -83,10 +70,6 @@ func takeCompactionWithDelivery(t *testing.T, h *harness, req RequestDeliver) (*
 	return gate, sent, release, compacted
 }
 
-// publishLandsUnderTheHandoff lets the held publish through, so the listener's answer reaches the
-// machine while the handoff runs: the task is marked read and its publication stands, untaken.
-// Every later publish goes at once, so a second publish the machine makes is counted rather than
-// held.
 func publishLandsUnderTheHandoff(t *testing.T, h *harness, gate *publishGate, sent string) {
 	t.Helper()
 	gate.release <- struct{}{}
@@ -97,8 +80,6 @@ func publishLandsUnderTheHandoff(t *testing.T, h *harness, gate *publishGate, se
 	}
 }
 
-// releaseEveryPublish lets every publish the gate is given from now on go at once, until the test
-// ends: its cleanup stops the goroutine that releases them and waits for it to return.
 func releaseEveryPublish(t *testing.T, gate *publishGate) {
 	t.Helper()
 	stop, stopped := make(chan struct{}), make(chan struct{})
@@ -219,9 +200,6 @@ func TestATaskPublishedUnderTheHandoffWhoseCardIsNotTakenGoesAgainUnderItsKey(t 
 	}
 }
 
-// publishedPhaseTask has a phase task's publish land under the handoff and lets the compaction
-// end, so the task's publication stands and the bound for its take is armed. It answers the
-// harness and the delivery id.
 func publishedPhaseTask(t *testing.T) (*harness, string) {
 	t.Helper()
 	h := newHarness(t)
@@ -279,7 +257,7 @@ func TestACompactionTakenWhileTheOwedTaskIsPublishedLeavesTheTaskToItsCard(t *te
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
-	h.advance(promptRetryMax) // the ladder's next step publishes the owed task
+	h.advance(promptRetryMax)
 	sent := h.wantPrompts(ladderSends + 1)[ladderSends].DeliveryID
 	if got := h.state(); got != StateIdle {
 		t.Fatalf("after the ladder's publish the claim is %s, want it idle waiting for the take", got)
@@ -294,8 +272,6 @@ func TestACompactionTakenWhileTheOwedTaskIsPublishedLeavesTheTaskToItsCard(t *te
 
 	h.must(StreamTurnStart{Claim: h.token})
 	h.take()
-	// The worker calls the daemon inside this turn, so the card's take confirms the task: the
-	// entry those calls serve is the confirmed task's (Claim.ServingEntry).
 	if owed := h.claim().Pending; owed == nil || owed.ID != sent || owed.ConfirmedAt.IsZero() {
 		t.Fatalf("the claim holds %+v after its card was taken under the compaction, want %s confirmed", owed, sent)
 	}
@@ -323,7 +299,7 @@ func TestACompactionRefusedWhileTheOwedTaskIsPublishedPublishesItNoSecondTime(t 
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
-	h.advance(promptRetryMax) // the ladder's next step publishes the owed task
+	h.advance(promptRetryMax)
 	sent := h.wantPrompts(ladderSends + 1)[ladderSends].DeliveryID
 	const inATurn = "Cannot hand off while a response is in progress"
 	h.conn.RefuseCompact(inATurn)
@@ -361,7 +337,7 @@ func TestTheBoundForTheTakeStartsAgainWhenTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
-	h.advance(promptRetryMax) // the ladder's next step publishes the owed task
+	h.advance(promptRetryMax)
 	sent := h.wantPrompts(ladderSends + 1)[ladderSends].DeliveryID
 	before := h.claim().Budgets
 	release := h.conn.HoldCompact()
@@ -369,7 +345,7 @@ func TestTheBoundForTheTakeStartsAgainWhenTheCompactionEnds(t *testing.T) {
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	h.advance(2 * testRPC) // the bound armed at the publish runs out under the compaction
+	h.advance(2 * testRPC)
 
 	release()
 	if err := testwait.Receive(t, "the compaction's answer", compacted); err != nil {
@@ -404,7 +380,7 @@ func TestATurnThatTookTheTaskUnderTheCompactionIsChargedNothingPastItsEnd(t *tes
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices)
-	h.advance(promptRetryMax) // the ladder's next step publishes the owed task
+	h.advance(promptRetryMax)
 	sent := h.wantPrompts(ladderSends + 1)[ladderSends].DeliveryID
 	before := h.claim().Budgets
 	release := h.conn.HoldCompact()
@@ -420,7 +396,7 @@ func TestATurnThatTookTheTaskUnderTheCompactionIsChargedNothingPastItsEnd(t *tes
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 	h.wantState(StateWorking)
-	h.advance(2 * testRPC) // past the bound a take that never came would be charged at
+	h.advance(2 * testRPC)
 
 	if got := h.claim().Budgets; got != before {
 		t.Fatalf("the claim's budgets are %+v during a turn that took the task under the compaction, want %+v: nothing was charged", got, before)

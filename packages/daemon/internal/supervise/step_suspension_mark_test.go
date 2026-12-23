@@ -191,9 +191,6 @@ func TestTheAgentIsRecordedOnlyOnceTheTaskReachedItsSession(t *testing.T) {
 			t.Fatalf("the store holds agent %q after %s, want %q", stored.SessionAgent, after, keyAgentB)
 		}
 	}
-	// takenInFlight delivers the task with its publish held at the listener's door, lets the agent
-	// write the card of the message it stores while the publish is in flight, runs between, and then
-	// lets the publish answer.
 	takenInFlight := func(t *testing.T, h *harness, between ...Event) {
 		t.Helper()
 		gate := h.tasks.holdPublishes()

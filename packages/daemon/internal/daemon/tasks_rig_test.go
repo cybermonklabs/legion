@@ -186,7 +186,6 @@ type taskRow struct {
 	open  bool
 }
 
-// takenPrompt is a task an agent was given, with that agent.
 type takenPrompt struct {
 	agent  *stepClaimant
 	prompt rigTask
@@ -850,8 +849,6 @@ var (
 	joinRepairHeads        = regexp.MustCompile(joinRepairRef)
 )
 
-// taskStepOf reads task's text as a step of a task; ok is false for a task that names no working
-// copy, no phase or no task.
 func taskStepOf(task rigTask) (taskStep, bool) {
 	message := task.Message
 	step := taskStep{text: message}
@@ -972,7 +969,6 @@ func resumedSession(spec runtime.SpawnSpec) string {
 // that records one); every other launch registers a session of its own, named for the claim's
 // agent. The session's file is kept on the pod's disk (keepSessionFile), where a Resume finds it.
 // An architect's pane hands the walk each step of a task it is given (stepClaimant.walksSteps), and
-// every pane begins the turn of a task that arrives while it is in no turn at once
 // (stepClaimant.turnsAtArrival), which the walk then takes (take).
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
 	t := r.t
@@ -1013,9 +1009,6 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 	}
 }
 
-// nextPrompt waits for the next task any agent of the issue is given, meeting each launch on
-// the way (attach), and answers it with its agent: a task held back first (queue), then the
-// agents in token order. It observes the tasks at the task's arrival (observe).
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, rigTask) {
 	r.t.Helper()
 	if len(r.queue) > 0 {
@@ -1124,11 +1117,8 @@ func (r *tasksRig) observe() {
 	}
 }
 
-// take is c's turn on prompt, which tells step: the turn the pane began as the task arrived
 // (stepClaimant.turnsAtArrival), once the daemon holds it (awaitTurn), or else one it starts now, as
 // take does. It keeps the step with the agent that took it and every task as the store holds it
-// then (walked), and the working copy a task's first step names (told) and the needs GitHub refused
-// to join for it then (conflictsAtStart).
 func (r *tasksRig) take(c *stepClaimant, prompt rigTask, step taskStep) {
 	r.t.Helper()
 	if before, begun := c.begunAt(prompt); begun {
@@ -1163,8 +1153,6 @@ func workingCopyBranch(task string) (string, bool) {
 // startChange is c's agent, at the start of its turn on step, running the `legion working-copy
 // --branch` its task offers on a task's own branch (runWorkingCopy), which makes that task's copy
 // beside the issue's where it is not there yet. The send of the task made no copy and asked the
-// runtime to change none: before the first run for a branch its copy is not on the pod's disk.
-// A task on the issue's own branch, or one that
 // offers no such command, makes nothing: its step works where its working copy line names, and an
 // implementer told a copy nobody made fails the walk (implement).
 func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
@@ -1184,8 +1172,6 @@ func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
 }
 
 // passOver is c's agent taking prompt, which tells no step of a task, in a turn that ends at
-// once, as an agent that has nothing to do for it: the turn the pane began as the task arrived,
-// or else one it starts now with the task's card.
 func (r *tasksRig) passOver(c *stepClaimant, prompt rigTask) {
 	r.t.Helper()
 	if _, begun := c.begunAt(prompt); !begun {

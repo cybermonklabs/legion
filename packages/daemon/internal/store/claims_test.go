@@ -163,11 +163,8 @@ func TestAClaimRoundTripsWithItsLocatorAndDelivery(t *testing.T) {
 		QueuedAt:    at(1),
 		DeliveredAt: at(2),
 		Interrupted: true,
-		// The event id of the message the task's publish stored, by which a restart matches the
-		// card the shim's backlog replays, and the task this one takes the place of, which its
-		// text names.
-		EventID:  "0123456789abcdef0123456789abcdef",
-		Replaces: "delivery-0",
+		EventID:     "0123456789abcdef0123456789abcdef",
+		Replaces:    "delivery-0",
 	}
 
 	if err := store.PutClaim(ctx, want); err != nil {
@@ -311,7 +308,6 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 			got, failing.SendFailures, failing.LastSendFailureAt)
 	}
 
-	// The take of the published task clears all three (supervise's confirmCarrying), through the
 	// same upsert: a delivery read back still counting failures an earlier turn got past would name
 	// a stall that is over.
 	confirmed := failing

@@ -1408,9 +1408,6 @@ func TestATakeBackTheStoreRefusesAtTheTurnRetiresNoTask(t *testing.T) {
 	h.must(RequestDeliver{Claim: h.token, Task: task, ID: "outbox:7", Row: 7, Generation: 7})
 	sent := h.pending().ID
 
-	// The launch parks over the process the agent is on, and that process takes the card of the
-	// task it was already published: the turn starts inside the wait and still runs at the
-	// launch's turn.
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
 	h.must(StreamTurnStart{Claim: h.token})
@@ -2173,11 +2170,6 @@ func TestALaunchRefusedAtItsTurnBindsTheTakeItsPublishedTaskAwaits(t *testing.T)
 	store := &unansweredCheckLaunchStore{memStore: h.store}
 	h.m.deps.Store = store
 
-	// The task is published, which is what arms the bound; the sweep then finds the claim's
-	// plugin stale and relaunches it, and that launch waits its turn over the process the agent
-	// is on. The contract moves between the two, as it does in life: a task handed to a claim
-	// already stale is held rather than published, so no bound would be armed (sendPending's
-	// staleRefusesClaim).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	published := h.wantPrompts(1)[0].DeliveryID
 	if _, awaiting := h.m.timers[TimerTurn]; !awaiting {
@@ -2201,7 +2193,6 @@ func TestALaunchRefusedAtItsTurnBindsTheTakeItsPublishedTaskAwaits(t *testing.T)
 		t.Fatal("the publication the refusal kept waits for its take on nothing, want the bound armed again")
 	}
 
-	// No card of it is taken within the bound, so it is charged as a missed turn.
 	h.advance(testRPC)
 
 	h.wantBudgets(Budgets{PromptFailures: 1})
@@ -2828,7 +2819,6 @@ func TestAnOperatorsDeliveryReplacingTheLaddersTaskRunsTheParkedLaunchNow(t *tes
 	}
 	h.wantWakeLine(h.token, "kind=launch", "waited=true", "waitedFor="+wakePart.String(), "paced=false")
 
-	// Only the owed task was ever published; the operator's goes at the ready of the process this
 	// launch started.
 	h.wantPrompts(1)
 	h.relaunched()

@@ -22,7 +22,6 @@ afterEach(() => {
 /** A contract the test's client states on every request. */
 const CONTRACT = 60;
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")
@@ -42,7 +41,7 @@ const registration = {
 };
 
 /** A host over a stub daemon whose `register` and `ready` answer as given, recording every step
- * it is asked for, in order, beside the daemon's requests. */
+ */
 function claimHost(options: {
   readonly register?: () => Response;
   readonly ready?: () => Response;

@@ -142,8 +142,6 @@ func (rig *assignedReviewerRig) handle(events ...supervise.Event) {
 	testwait.Returns(rig.t, "the machine's decisions in flight to end", rig.machine.Wait)
 }
 
-// takeAndWork is the reviewer's agent taking the task its claim holds from the task's card and
-// working it in one turn (tookAndWorked), once the task's publish has been answered.
 func (rig *assignedReviewerRig) takeAndWork() {
 	rig.t.Helper()
 	testwait.Eventually(rig.t, "the reviewer's task to be published", func() bool {

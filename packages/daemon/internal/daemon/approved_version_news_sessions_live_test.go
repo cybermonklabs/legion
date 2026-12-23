@@ -783,8 +783,6 @@ func (r *sessionsRun) launchedPrompt(token claim.Token) string {
 }
 
 // deliver gives role on member task through the operator's route, as `legion claims deliver`
-// does: the daemon publishes it to the role at once, and the session reads its card at its next
-// step, or starts a turn for it when it is idle.
 func (r *sessionsRun) deliver(member *sessionsMember, role claim.Role, task string) {
 	r.t.Helper()
 	token := r.token(member, role)

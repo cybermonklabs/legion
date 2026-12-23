@@ -97,7 +97,7 @@ export function defaultCallBoundMs(role: string | undefined): number {
 }
 
 /** One variable's value: the default when it is unset, and the default with one `warn` naming the
- * variable when it is not an integer of `least` or more. */
+ */
 function integerSetting(
   env: Record<string, string | undefined>,
   log: StallLimitsLog,

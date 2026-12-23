@@ -734,8 +734,6 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# Job test-arm64: the control patch of approved-version-news.sh that mutates this package, applied
-# to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_approved_version_news_no_changed_sections",
@@ -744,8 +742,6 @@ go_control_test(
     patch = "//scripts:e2e/controls/approved-version-news/no-changed-sections.patch",
 )
 
-# Job test-arm64: the control patch of production-check-look-id.sh that mutates this package,
-# applied to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_production_check_look_id_no_look_id",

@@ -8,7 +8,6 @@ package supervise
 // returns its credit at once, that a relaunch the pacing holds keeps its credit for exactly as
 // long as it waits, that a claim whose turn ends with a relaunch held asks the gate for one of
 // its own, and that each door a relaunch can leave by with no launch of it owed returns the
-// credit there (the launch path's refusal, at the end of this file). That the credit
 // is kept through the waits of a launch outside the pacing — a retry, a hold of the pause's gate
 // and a park at its issue pod's start gate — is held in refresh_bound_test.go.
 //
@@ -250,8 +249,6 @@ func TestARefreshWhoseClaimRegisteredCurrentInsideTheWaitRelaunchesNothing(t *te
 	h.m.deps.PluginContract = refreshContract
 	kept := h.locator()
 
-	// The task is published, which is what arms the bound the park takes away (taskPublished,
-	// waitOnMachine).
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan", Row: 7})
 	published := h.wantPrompts(1)[0].DeliveryID
 
@@ -672,10 +669,6 @@ func TestARefreshTheLaunchPathRefusesGivesItsCreditBack(t *testing.T) {
 	gate.wantAsks(t, "the refresh the launch path refused", refreshAsks{asked: 1, granted: 1, released: 1})
 }
 
-// taskTheAgentTook hands the claim a task and reads back the delivery published to its agent,
-// before anything of this lane is decided: a task handed to a claim this daemon already reads as
-// stale is held rather than published, since every `legion` call of that process is refused
-// (sendPending's staleRefusesClaim).
 func (h *harness) taskTheAgentTook() string {
 	h.t.Helper()
 	h.must(RequestDeliver{Claim: h.token, Task: "review the pull request", ID: "outbox:42", Row: 42, Generation: 7})

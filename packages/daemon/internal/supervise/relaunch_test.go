@@ -4,8 +4,6 @@ package supervise
 // (dispatch://INFRA-3276 R3): in front of the task the claim holds, as the whole of a delivery of
 // the daemon's own when it holds none, never to a fresh session for the old session's process and
 // behind the abandoned session's sentence for the fresh session's own, in front of a provider
-// error's, told only when the agent takes the card of a message that carried it, and told again
-// when that take is taken back. The daemon package drives the same against the real workflow (its
 // TestARelaunchSentence… tests).
 
 import (
@@ -311,7 +309,6 @@ func TestARelaunchSentenceIsNotToldToAFreshSession(t *testing.T) {
 		}
 
 		base := len(h.prompts())
-		// The listener stores the fresh agent's messages for the session it registered.
 		h.tasks.answerWith(func(taskPublish) (string, error) { return replacingSession, nil })
 		h.registerFresh()
 		first := h.wantPrompts(base + 1)[base]
@@ -404,7 +401,6 @@ func TestARelaunchSentenceOfTheFreshProcessFollowsTheAbandonedSentence(t *testin
 			h.must(RequestStop{Claim: testToken, By: SuspendedByOperator})
 			h.must(RequestRetry{Claim: testToken, FreshSession: true})
 			h.wantState(StateLaunching)
-			// The listener stores the fresh agent's messages for the session it registered.
 			h.tasks.answerWith(func(taskPublish) (string, error) { return replacingSession, nil })
 			h.registerFresh()
 			fresh := h.generation()
@@ -579,8 +575,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 		h.relaunched()
 		h.wantPrompts(2)
 
-		// The daemon restarts with the relaunched task's publication standing, and the card the
-		// agent wrote of it reaches the new daemon, which published nothing of it.
 		h.restart()
 		h.connect()
 		h.wantPrompts(2)
@@ -608,7 +602,6 @@ func TestARelaunchSentenceIsToldOnlyAtConfirmation(t *testing.T) {
 // heldAtRelaunch is a relaunched claim whose record of its last let-go still tells — launch 1's,
 // which cut off a turn of the agent's own and a subagent with it — holding a task that no cut turn
 // took back, so it is not Interrupted, queued before the ready of launch 2 that sends it. It
-// returns the message that task goes as: the record's sentence in front of the task.
 func heldAtRelaunch(t *testing.T, task string) (*harness, string) {
 	t.Helper()
 	c := queuedClaim()
@@ -755,9 +748,8 @@ func TestARelaunchSentenceToldByASettledTaskIsNotJoinedIntoTheNextLetGo(t *testi
 	t.Parallel()
 	const task = "implement the plan"
 	for _, end := range []struct {
-		name  string
-		cause string
-		// idle lets the idle process go; resend brings the claim back to send again.
+		name         string
+		cause        string
 		idle, resend func(t *testing.T, h *harness)
 	}{
 		{name: "the process dies", cause: endDied(runtime.Observation{Kind: runtime.Gone}),
@@ -834,7 +826,6 @@ func TestARelaunchSentenceDeliveryGivesWayToANewerTask(t *testing.T) {
 
 	t.Run("no publication of it stands", func(t *testing.T) {
 		h := relaunchedHoldingNothing(t)
-		// The listener does not store the delivery the ready publishes.
 		h.tasks.answerWith(func(taskPublish) (string, error) { return "", errBoom })
 		h.relaunched()
 		h.tasks.answerWith(nil)

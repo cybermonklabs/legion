@@ -72,8 +72,6 @@ const CompactTimeout = 10 * time.Minute
 // The interface lives in this package so that the runtime, its fake, and the supervisor depend
 // on these methods rather than on the stream's own struct.
 type Conn interface {
-	// GetState distinguishes an idle agent from one in a turn or still holding deliveries
-	// for startup, so the supervisor can decide whether to keep waiting.
 	GetState(ctx context.Context) (ConnState, error)
 	// Shutdown asks the agent to end its own process — the graceful half of a stop.
 	Shutdown(ctx context.Context) error

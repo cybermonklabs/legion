@@ -7,8 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// failPublishes makes every later publish of the harness's tasks fail with err, before anything is
-// stored.
 func failPublishes(h *harness, err error) {
 	h.tasks.answerWith(func(taskPublish) (string, error) { return "", err })
 }

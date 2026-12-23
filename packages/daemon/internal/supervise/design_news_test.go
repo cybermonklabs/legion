@@ -187,8 +187,6 @@ func TestATaskWithNothingLeftToSayARestartHoldsIsRetiredUnsent(t *testing.T) {
 }
 
 // restoredUnsentNews is a daemon restarted over a ready claim that holds a task carrying news of
-// the approved design that no publication carried (Delivery.EventID and Delivery.Carried empty): a
-// task that has never had a send attempt, or one whose publish failed. The connection is registered.
 func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *harness {
 	t.Helper()
 	restored := queuedClaim()
@@ -223,11 +221,8 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 func TestARestartNeverConfirmsANewsTaskNoPublicationCarriedByATurnOfTheAgentsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// first is what reaches the restored claim first.
-		first Event
-		// prompted is whether an earlier daemon's send marked the task Prompted and failed before
-		// it published anything.
+		name     string
+		first    Event
 		prompted bool
 	}{
 		{name: "the ready's send publishes it beside a turn of the agent's own",
@@ -567,8 +562,6 @@ func TestARestartCreditsTheNewsOfATaskPublishedIntoATurnOfTheAgentsOwn(t *testin
 func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 	t.Parallel()
 	// relaunched is a claim whose worker ran a turn, died, and came back holding the daemon's own
-	// delivery of what that death ended, whose publish at the ready the listener did not take, so
-	// no publication of it stands.
 	relaunched := func(t *testing.T, answer *designNewsAnswer) *harness {
 		t.Helper()
 		h := newsHarness(t, answer)

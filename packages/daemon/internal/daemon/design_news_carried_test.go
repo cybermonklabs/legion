@@ -22,14 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The cases here hold to one rule, the whole way from the fact to the told row: a take raises what
-// the message it took carried (supervise's Delivery.Carried), never what the task holds when the
-// turn starts. A send renders a task's news again from the record, so a later publication can carry
-// an opening an earlier one did not, and the message the agent takes can be the earlier one: after
-// a restart, or after the gate closed and opened again. A send that never reached the listener
-// carried nothing, and a task retired before its turn ended gives its news back. Each case runs
-// through the daemon's own parts, as the newsPathRig cases do.
-
 const (
 	// carriedOpened is the opening sentence of the rig's gate at version 4 of its spec.
 	carriedOpened = "The design gate of LEGION-800 opened: a person approved version 4 of its spec document (artifact-800)"
@@ -382,8 +374,7 @@ func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBac
 func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// answerLast is whether the publish's answer reaches the machine only after the turn's end.
+		name       string
 		answerLast bool
 		pause      bool
 	}{
@@ -393,8 +384,6 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
-			// The case holds the publish's answer while the turn starts and ends, so the send's own
-			// deadline is a hang guard here and no part of what the case reads.
 			r.sup.deps.Timeouts.RPC = testwait.Remaining(t)
 			flag := &orderPause{}
 			if tc.pause {
@@ -527,7 +516,6 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 		return nil
 	})
 
-	// Step 1: the news task is published to the reviewer between turns.
 	reviewer, _, token := r.reviewerBetweenTurns(pathChild)
 	before := len(r.sent(reviewer))
 	r.queueNewsTask(pathChild)
@@ -545,8 +533,6 @@ func TestAnOpenedMessageAndACloseSettleTheOpeningSoADecisionOnlyVersionSendsNoth
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	r.wantTold("at the opening", pathChild, record.AudienceHolder, 3, true)
 
-	// Step 3: another Verification version closes the gate, and the agent takes the news task
-	// while it is closed.
 	r.checksEvent(intake.DispatchArtifactVersion, 3)
 	r.run(ofKind(record.OutboxKindRoleMessage))
 	r.startTurn(reviewer)

@@ -137,7 +137,6 @@ type claimWake struct {
 	parked bool
 	// bootStart is a claim the daemon's boot starts after a project release, which a delivery
 	// waits for until its session holds its role again and which nothing here wakes
-	// (bootStartComing).
 	bootStart bool
 }
 

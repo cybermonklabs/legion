@@ -37,7 +37,6 @@ func controllerLaunched(t *testing.T, rt *fake.Runtime, token claim.Token) runti
 }
 
 // registeredLaunch connects launch's shim to the daemon and registers its agent as session, as the
-// controller's pod does, and returns the shim and the registration the agent is answered with.
 func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.SpawnSpec, session string) (*shim, api.ControllerRegisterResponse) {
 	t.Helper()
 	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
@@ -135,8 +134,6 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	sh.send(envoyCard(task.EventID))
 	sh.send(shimwire.AgentStart{})
 	sh.send(workedAnswer())
-	// The run's end, the last of the turn that took the start message: the delivery's life ends
-	// on it.
 	sh.send(shimwire.AgentEnd{})
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)

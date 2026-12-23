@@ -45,10 +45,6 @@ func TestAClaimInTheTurnItsTakeOpenedIsNotReleasedAsIdle(t *testing.T) {
 		t.Fatalf("the rule holds the rig's quiet pod for %s, want it released: the hold below means nothing otherwise", decision.Hold)
 	}
 
-	// The daemon's sweep finds the idle implementer's process alive and publishes it its phase's
-	// task, and its agent takes it. Neither that take nor the pass after it queues a row: the
-	// implementer holds its role idle and working alike, so the take changes no role holder, and
-	// the pass holds the pod.
 	rig.sup.deps.Conns.(*fake.Conns).Register(rig.token, fake.NewConn())
 	queued := rig.queuedBy(t, func() {
 		if err := rig.machine.Handle(ctx, aliveObservation(rig.machine)); err != nil {

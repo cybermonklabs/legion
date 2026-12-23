@@ -304,10 +304,7 @@ func TestATaskOfARetroAfterACloseIsSentOnlyWhileThatRetroIsOpen(t *testing.T) {
 	t.Parallel()
 	const retroTask, retroID = "Continue Closed. Issue: LEGION-209. Phase: retro.", "outbox:31"
 	for _, window := range []struct {
-		name string
-		// before brings the claim to where the retro's task is delivered, and answers how many
-		// tasks were published on the way; after ends the wait the task is held in, nil where the
-		// send decides it at once. The claim is left in state free when nothing is published.
+		name   string
 		before func(h *harness) int
 		after  func(h *harness)
 		free   ClaimState
@@ -598,7 +595,7 @@ func TestTurnsOfTheAgentsOwnChargeNothingAndLeaveTheTaskUntaken(t *testing.T) {
 	task := h.pending().ID
 
 	for turn := 1; turn <= 4; turn++ {
-		h.must(StreamTurnStart{Claim: testToken}) // the notice's turn
+		h.must(StreamTurnStart{Claim: testToken})
 		if run := h.claim().ServingRun(); run != 7 {
 			t.Fatalf("during notice turn %d the claim serves run %d, want the published first task's run 7", turn, run)
 		}
@@ -647,7 +644,6 @@ func TestATurnEndTheDaemonNeverSawBeginSendsTheTaskItHolds(t *testing.T) {
 	h.wantPrompts(base + 1)
 	h.wantState(StateReady)
 
-	// The blind turn ends. This is the only stream event of it the daemon ever gets.
 	h.must(StreamTurnEnd{Claim: testToken})
 
 	if published := h.wantPrompts(base + 2)[base+1]; published.DeliveryID != h.pending().ID {
@@ -728,10 +724,8 @@ func TestAPublishWithNoTakeChargesOneFailureAndKeepsTheDeliveryID(t *testing.T) 
 func TestATaskTheBoundRanOutOnGoesAgainUnlessTheIssueLeftThePhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// holds is whether the issue still stands in the task's phase when the bound runs out.
+		name  string
 		holds bool
-		// takes is whether the late turn reads the task's card.
 		takes bool
 	}{
 		{name: "the agent takes the task late, after the bound", holds: true, takes: true},
@@ -752,7 +746,7 @@ func TestATaskTheBoundRanOutOnGoesAgainUnlessTheIssueLeftThePhase(t *testing.T) 
 			first := h.wantPrompts(1)[0]
 
 			holds = tc.holds
-			h.advance(testRPC) // the bound passes with no take: charged, and the task goes again
+			h.advance(testRPC)
 			if !tc.holds {
 				h.wantPrompts(1)
 				if p := h.claim().Pending; p != nil {
@@ -819,14 +813,13 @@ func TestATakeWhileTheTasksPublishAgainIsInFlightDecidesTheTask(t *testing.T) {
 			event := h.tasks.eventOf(first)
 
 			gate := h.tasks.holdPublishes()
-			// Handle, not must: must waits for the publish, which the gate is holding.
 			handle := func(ev Event) {
 				t.Helper()
 				if err := h.m.Handle(h.ctx, ev); err != nil {
 					t.Fatalf("handle %T: %v", ev, err)
 				}
 			}
-			h.clock.Advance(testRPC) // the bound passes with no take: the task goes again
+			h.clock.Advance(testRPC)
 			if again := waitFor(t, "the publish again", gate.entered); again != first {
 				t.Fatalf("published again %s, want the task's own id %s", again, first)
 			}
@@ -859,7 +852,7 @@ func TestATakeWhileTheTasksPublishAgainIsInFlightDecidesTheTask(t *testing.T) {
 			if p := h.pending(); p.ID != first || !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
 				t.Fatalf("pending after the provider error and the publish's answer = %+v, want the task waiting under its id on the retry ladder", p)
 			}
-			gate.release <- struct{}{} // the ladder's publish goes through the gate
+			gate.release <- struct{}{}
 			h.advance(promptRetryDelay(1))
 			published := h.tasks.all()
 			if len(published) != 3 || published[2].DedupeKey != first+"."+event || published[2].Payload["delivery_id"] != first {
@@ -881,9 +874,9 @@ func TestANewerTaskTakesTheLateTurnsTaskPlace(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 	first := h.wantPrompts(1)[0].DeliveryID
-	h.advance(testRPC) // the bound passes with no take: charged, and the task goes again
+	h.advance(testRPC)
 	h.wantPrompts(2)
-	h.must(StreamTurnStart{Claim: testToken}) // the task's turn, late
+	h.must(StreamTurnStart{Claim: testToken})
 	h.take()
 
 	if err := h.handle(RequestDeliver{Claim: testToken, Task: "the next task", ID: "outbox:2", Generation: 8}); err != nil {
@@ -1233,7 +1226,7 @@ func TestAHelloDuringAFailingSendTriggersTheResend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gate.release <- struct{}{} // the first publish fails
+	gate.release <- struct{}{}
 	resent := waitFor(t, "the publish again", gate.entered)
 	h.tasks.answerWith(nil)
 	gate.release <- struct{}{}
@@ -1341,8 +1334,6 @@ func TestAFailedGetStateLeavesARestoredTurnRunning(t *testing.T) {
 	}
 	h.wantPrompts(0)
 
-	// The agent answers on a later sweep: the turn is over, and it ends now, settling the task the
-	// agent took in it.
 	h.conn.FailGetState(nil)
 	h.conn.SetStreaming(false)
 	h.observe(runtime.Alive)

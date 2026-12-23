@@ -185,7 +185,6 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 		name string
 		// took is whether the tester's turn confirms the news-only task that tells it version 5;
 		// handsOff whether that turn completes the tester's phase before it ends, and takenBack
-		// whether its last run's last answer then stops on the provider's failure.
 		took, handsOff, takenBack bool
 	}{
 		{name: "the tester took version 5", took: true},
@@ -236,7 +235,6 @@ func TestAFreshAgentStartsFromTheAgentBeforeItOnItsTask(t *testing.T) {
 			}
 			switch {
 			case tc.takenBack:
-				// The turn's last answer stops on the provider's failure, and the turn ends on it.
 				if err := tester.Handle(r.ctx, supervise.StreamAnswered{Claim: testerToken, Model: workedProvider + "/" + workedModel,
 					StopReason: "error", Generation: tester.Claim().Generation}); err != nil {
 					t.Fatalf("report the provider error of the tester's turn: %v", err)

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
-// sendsWhole fails unless the process's next message, after do, is want whole.
 func sendsWhole(t *testing.T, h *harness, want string, do ...Event) {
 	t.Helper()
 	sent := len(h.prompts())
@@ -420,9 +419,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilItRetires(t *testing.T) {
 	}
 	itsOwn := func(p Delivery) string { return p.ID }
 	none := func(Delivery) string { return "" }
-	// ran is the end of the turn that took the task sent again, and fails unless that end, which
-	// retires the task, ended the mark in the claim and in the store, and the next task goes as
-	// its text alone.
 	ran := func(t *testing.T, h *harness) {
 		t.Helper()
 		sendsWhole(t, h, next, StreamTurnEnd{Claim: h.token}, RequestDeliver{Claim: h.token, Task: next})
@@ -509,8 +505,6 @@ func TestATaskSentAgainKeepsItsSentenceUntilItRetires(t *testing.T) {
 		sent := len(h.prompts())
 		readRunning(t, h)
 		named(t, h, "the second read", itsOwn)
-		// The second death took nothing back and let no process go, so the message published
-		// after the first read still stands, and the agent takes its card.
 		h.wantPrompts(sent)
 		h.must(StreamTurnStart{Claim: h.token})
 		h.take()

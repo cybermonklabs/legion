@@ -48,8 +48,6 @@ func backstopReports(t *testing.T) (*harness, *[]StallBackstopStop) {
 	return h, stops
 }
 
-// workingOnATask walks the claim to a turn that took a delivered task and reports the id of that
-// task, which is the task the claim is serving.
 func (h *harness) workingOnATask(task string) string {
 	h.t.Helper()
 	h.reach(StateReady)

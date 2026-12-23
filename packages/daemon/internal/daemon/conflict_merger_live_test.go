@@ -192,8 +192,6 @@ func (r *conflictMergerLive) seed() {
 // conflict, and the daemon records it (record.PullRequest.ConflictingHead) and asks nobody
 // (classify.ConflictNeedsMerge answers none in accepting), logging a confirmed conflict that needs
 // no merge yet. The architect gets one informational message, not a checks-red notice.
-// Its connection receives nothing, and no task reaches its role. The record holds no merge
-// forward and stays in accepting.
 func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	t := r.t
 	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
@@ -382,7 +380,6 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 // landed message the daemon composes for it (record.MergeForwardMessage), which names both heads.
 // The record holds the
 // merge forward asked of the merger, landed at the new head. The merger's connection is sent
-// nothing, its role is published no task, and the issue stays in merging.
 func (r *conflictMergerLive) mergerMergeLands() {
 	t := r.t
 	r.github.conflicts(false)

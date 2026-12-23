@@ -1985,15 +1985,12 @@ func lastLaunch(t *testing.T, rt *fake.Runtime, token claim.Token) runtime.Spawn
 }
 
 // shim stands in for `legion worker-shim` on the daemon's worker stream. It says hello with the
-// pane's boot token and tracks the agent's turn so task can answer state questions.
 type shim struct {
-	t      *testing.T
-	conn   net.Conn
-	lines  *bufio.Reader
-	writer *shimwire.Writer
-	inTurn atomic.Bool
-	// partial is the part of a line a read cut short by its deadline left (poll), which the next
-	// read finishes.
+	t       *testing.T
+	conn    net.Conn
+	lines   *bufio.Reader
+	writer  *shimwire.Writer
+	inTurn  atomic.Bool
 	partial []byte
 	// stopping closes when the test ends the connection (end): a goroutine serving it that is
 	// handing a frame on lets it go and returns.
@@ -2143,8 +2140,6 @@ func (s *shim) next() shimwire.Frame {
 	return frame
 }
 
-// poll is the next frame the daemon sends within wait, and false where no whole line came in that
-// time: the part of a line it read is kept for the next read (partial).
 func (s *shim) poll(wait time.Duration) (shimwire.Frame, bool) {
 	s.t.Helper()
 	if err := s.conn.SetReadDeadline(time.Now().Add(wait)); err != nil {
@@ -2188,9 +2183,6 @@ func (s *shim) answerState(id string, streaming bool) {
 	s.send(shimwire.Response{ID: id, Command: shimwire.TypeGetState, Success: true, Data: data})
 }
 
-// task answers every negotiation and state question the daemon sends while it waits for the next
-// task Envoy hands the session from queue (noticeListener.takeTasks), and returns it. A state
-// answer says whether the agent has started a turn it has not ended.
 func (s *shim) task(queue <-chan rigTask) rigTask {
 	s.t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -2221,9 +2213,6 @@ func (s *shim) task(queue <-chan rigTask) rigTask {
 	}
 }
 
-// taskListenerFor points cfg's envoy_url at a listener that takes the tasks the daemon publishes
-// to a role and answers nothing else (newTaskListener), for a daemon of testConfig, whose
-// envoy_url has nothing behind it.
 func taskListenerFor(t *testing.T, cfg *config.Config) *noticeListener {
 	t.Helper()
 	listener := newTaskListener()

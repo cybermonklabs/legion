@@ -257,22 +257,14 @@ func (r *phaseEntryConvergeLive) entries() (phaseEntry, givenEntry int64) {
 }
 
 // convergeClaimant is one role's claim as its agent reaches it: the registered session
-// (liveSession), whose registration made it the holder of its claim's role on the proof's Envoy
-// stand-in for tasks (liveSession.tasks), and a reader that answers what the daemon asks of the
-// shim. The agent takes each task's card as Envoy hands it, starting its turn as Oh My Pi does, and
-// hands the task to the step (took).
 type convergeClaimant struct {
 	*liveSession
-	mu sync.Mutex
-	// turn is whether a turn is running, which the daemon's state probe reads back.
+	mu   sync.Mutex
 	turn bool
 	took chan rigTask
 }
 
 // servedClaimant brings the launched claim of role to ready, as its pane's shim and its agent do:
-// it waits for the launch, makes the session the holder of its role, dials the worker stream with
-// the launch's boot token, registers the session (liveIssueProof.register), serves the connection,
-// takes the role's tasks and reports the claim ready.
 func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string) *convergeClaimant {
 	r.t.Helper()
 	c := &convergeClaimant{liveSession: r.register(role, session), took: make(chan rigTask, 8)}
@@ -284,8 +276,6 @@ func (r *phaseEntryConvergeLive) servedClaimant(role claim.Role, session string)
 
 // serve reads every frame the daemon sends the shim until the connection closes or the test ends
 // it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs). It runs for the claim's whole life, because a step that left the connection
-// unread would have the daemon's own requests time out.
 func (c *convergeClaimant) serve() {
 	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
@@ -311,10 +301,6 @@ func (c *convergeClaimant) serve() {
 	}
 }
 
-// listen takes each task Envoy stores for the session (liveSession.tasks) as it arrives (take),
-// then hands it to the step, until the test ends the connection. It runs for the claim's whole
-// life, as serve does, so a task the daemon publishes when no step waits for one is taken all the
-// same and fails the step that next reads the claim's tasks.
 func (c *convergeClaimant) listen() {
 	queue := c.tasks
 	c.sh.serving.Add(1)
@@ -339,10 +325,6 @@ func (c *convergeClaimant) listen() {
 	}()
 }
 
-// take is the agent taking task's card, which names the event id the publish was answered with
-// (envoyCard). On a session in no turn the card starts one, as Oh My Pi runs a card handed to an
-// idle session, so its agent_start follows; on a session in a turn the card is read at the turn's
-// next step and starts nothing.
 func (c *convergeClaimant) take(task rigTask) {
 	c.mu.Lock()
 	starts := !c.turn
@@ -354,7 +336,6 @@ func (c *convergeClaimant) take(task rigTask) {
 	}
 }
 
-// send writes one frame to the daemon; the reader, the take and the step all write.
 func (c *convergeClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -363,8 +344,6 @@ func (c *convergeClaimant) send(frame shimwire.Frame) {
 	}
 }
 
-// startOwnTurn is the agent beginning a turn of its own, on no task of the daemon's, as the tester
-// does before its backward move. It returns once the daemon has recorded the claim working.
 func (c *convergeClaimant) startOwnTurn() {
 	t := c.p.t
 	t.Helper()
@@ -377,10 +356,6 @@ func (c *convergeClaimant) startOwnTurn() {
 	})
 }
 
-// endTurn is the agent finishing its turn: the model's answer (workedAnswer), which a turn that
-// took a task must hold for the daemon to count the task worked, and then the agent_end, the last
-// of the turn, which settles the task the turn took. It returns once the daemon has recorded the
-// claim out of its turn.
 func (c *convergeClaimant) endTurn() {
 	t := c.p.t
 	t.Helper()
@@ -394,7 +369,6 @@ func (c *convergeClaimant) endTurn() {
 	})
 }
 
-// awaitTask waits for the next task the agent took, within bound, and returns it.
 func (c *convergeClaimant) awaitTask(what string, bound time.Duration) rigTask {
 	t := c.p.t
 	t.Helper()
@@ -407,10 +381,6 @@ func (c *convergeClaimant) awaitTask(what string, bound time.Duration) rigTask {
 	}
 }
 
-// drainTasks takes every task the agent has already taken and the steps have not read, oldest
-// first, and returns them. It never waits: a task still on its way is left for the next awaitTask,
-// so a step drains only where no task of the claim can be on its way, as run two does while it
-// holds the lane's lock (aDeletedStartRowLosesNoWork).
 func (c *convergeClaimant) drainTasks() []rigTask {
 	var drained []rigTask
 	for {
@@ -423,14 +393,6 @@ func (c *convergeClaimant) drainTasks() []rigTask {
 	}
 }
 
-// Check 1 of run one. The seeded implementer takes its initial implementing task from the card of
-// the daemon's publish, which confirms it, completes in that task's turn, and keeps the turn open.
-// The completion hands testing to the tester. The transition raises the tester's phases row to
-// entry 1 and writes that entry's own task in its own transaction (workflow.Engine.enter), and
-// the start it writes creates the tester's claim and queues it that task. The launch of that
-// claim does not run: the boot's relaunch of the implementer spent the burst of the pace this
-// daemon is held to, so the daemon's wake pacing has not let this one run yet and the start waits
-// for it, which the state names (api.State.WakesWaiting).
 func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 	t := r.t
 	tester := r.token(claim.RoleTester)
@@ -445,8 +407,6 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 		if err != nil || !found {
 			t.Fatalf("read the implementer's claim: found %t, error %v", found, err)
 		}
-		// The take of the card is what confirms the task (supervise's cardTaken), and the card
-		// opens the task's turn on a claim out of one.
 		return working.State == supervise.StateWorking && working.Pending != nil &&
 			working.Pending.ID == first.DeliveryID && working.Pending.Phase == phase.Implementing &&
 			!working.Pending.ConfirmedAt.IsZero()
@@ -494,9 +454,6 @@ func (r *phaseEntryConvergeLive) theStartWaitsForTheLaunch() {
 		queued.ID, queued.Phase, phaseEntry, givenEntry, waiting.DueAt.UTC().Format(time.RFC3339Nano))
 }
 
-// Check 2 of run one. The tester opens its own turn before it takes the entry-1 task.
-// The listener refuses publication of that task and the implementing entry's task, so the
-// issue-lane lock in check 3 can preserve both pending records without a take racing them.
 func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 	t := r.t
 	tester, implementer := r.token(claim.RoleTester), r.token(claim.RoleImplementer)
@@ -558,7 +515,6 @@ func (r *phaseEntryConvergeLive) theBackwardMoveQueuesTheImplementingEntry() {
 // Check 3 of run one. The issue-lane lock keeps testing entry 2's start from replacing the held,
 // unconfirmed task of entry 1. The old-head completion must be refused as entry 1's, with no
 // result recorded. Both turns end under the lock, and obsolete tasks must retire unsent before
-// the lock is released. Entry 2's task then reaches the same session and its completion is
 // accepted. No obsolete delivery is needed to test completion attribution.
 func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked() {
 	t := r.t
@@ -658,8 +614,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 	r.imp.endTurn()
 	r.note("the implementer's turn ended while the issue-lane lock remains held")
 	// The driver ends no turn it did not expect, so after a forbidden delivery the tester's Pending
-	// never empties: the wait checks the tester's tasks on each poll to fail at that delivery while
-	// the lock is held, and the check after it covers a task that arrives as Pending empties.
 	noTesterTask := func() {
 		if sent := r.test.drainTasks(); len(sent) != 0 {
 			t.Fatalf("the tester was sent %s while entry 2's start was locked, want entry 1 (%s) retired unsent", sent[0].DeliveryID, r.queued)
@@ -721,12 +675,6 @@ func (r *phaseEntryConvergeLive) theHeldEntryIsRefusedAndTheCurrentEntryIsWorked
 // admission sends the role the work the entry its phases row names stands for (admit's
 // resumeSlottedWorkers, workflow's SendOwedEntry).
 //
-// The implementer's session may hold a task no step read. Run one leaves none there, since the
-// task its move back raised was dropped unsent, but such a task, read as the sweep's delivery,
-// would let this run pass on a daemon that re-sends nothing. The step therefore drains every task
-// the session has taken before it lets the lock go, while no start of the issue can be on its way,
-// and then holds that the task which arrives was minted from an outbox row written after the
-// deleted one: an `outbox:<id>` delivery whose row id is above the deleted row's,
 // which outbox ids, drawn from one sequence, give only to a row the sweep wrote after the delete,
 // and that it is the task of the entry the reviewer's move raised, its reason behind `Reason:`.
 func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
@@ -778,7 +726,6 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	if _, err := r.st.Pool().Exec(ctx, "delete from outbox where id = $1", deleted.id); err != nil {
 		t.Fatalf("delete the start row %d: %v", deleted.id, err)
 	}
-	// Every task run one left unread is drained here, under the lock: no lane can have run a
 	// start of the issue since the lock was taken, so nothing drained is the sweep's delivery,
 	// and the sweep's delivery cannot arrive until the lock goes.
 	for _, left := range r.imp.drainTasks() {
@@ -799,8 +746,6 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 		t.Fatalf("the outbox holds %+v after the delete, want no start row of %s at all", left, r.key)
 	}
 
-	// No fact of the project arrives from here on: what sends the entry's work is the daemon's
-	// own sweep.
 	task := r.imp.awaitTask(fmt.Sprintf("the work of entry %d, which the implementer's phases row names and whose start row %s%d this step deleted",
 		deleted.entry, outboxDeliveryPrefix, deleted.id), convergeOwedBound)
 	// The delivery's id names the outbox row it came from (the outbox's outboxDeliveryPrefix), so

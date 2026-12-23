@@ -92,7 +92,6 @@ negative_control() {
   (
     set -e
     root=$control_work
-    # Build from the patched tree, not a driver handed in for the unmodified checkout.
     unset LEGION_E2E_DRIVER LEGION_E2E_CHECKOUT_ROOT
     export LEGION_E2E_REPO_ROOT="$control_work"
     live_daemon_proof "busy relaunch delivery with its control patches" busy-relaunch-delivery-control "$test_name" "$control_evidence"

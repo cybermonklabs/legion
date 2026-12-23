@@ -116,7 +116,6 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 		return nil
 	})
 
-	// Publishing the implementing card must leave the retro reportable until the card is taken.
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the implementing task published during the running retro turn", func() bool {
 		c := r.d.claim(implementer.token)
 		p := c.Pending
@@ -179,7 +178,6 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 		t.Fatalf("issue message %s = %+v, want it to hold %q", postedMessage.ID, readMessage.Message, retroMessage)
 	}
 
-	// The implementer takes the card at its next step in this same turn.
 	implementer.sendAll(envoyCard(implTask.EventID))
 	implementer.answer()
 	testwait.Eventually(t, "the implementing card to be confirmed", func() bool {
@@ -187,8 +185,6 @@ func exerciseRetroReturn(t *testing.T, rating *record.PlanRating) {
 		return p != nil && p.ID == implTask.DeliveryID && p.Phase == phase.Implementing && p.ConfirmedAt != nil
 	})
 
-	// The store clears serving_retro_run when the implementing task retires. Wait for that
-	// write, not just the phase change, before reading the column.
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented again", Commit: stepRecordsHead}, phase.Testing)
 	testwait.Eventually(t, "the implementer's claim to retire its implementing task", func() bool {
 		p := r.d.claim(implementer.token).Pending

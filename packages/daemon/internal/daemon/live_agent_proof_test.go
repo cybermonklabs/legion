@@ -72,15 +72,8 @@ import (
 // without it.
 const liveOmpPathEnv = "LEGION_OMP_PATH"
 
-// providerErroredMessage is the daemon's own line for a turn that took the claim's task and ended
-// in a provider error or with no answer of a model (supervise's taskErrored): the task is kept, and
-// the line names its delivery and the attempt it is. It is written once for each such turn.
 const providerErroredMessage = "supervise: the turn that took the task ended in a provider error or with no answer of a model; the task is kept and published again after the ladder's wait"
 
-// providerErrorReportMessage is the daemon's line for the turn report of a turn that ended in a
-// provider error (supervise's unpromptedTurnEnded), the record a step reads the turn's HTTP status
-// and the claim's run of such turns (providerErrorRun) off. The plugin reports every turn as one no
-// prompt of the daemon's ran, since the daemon sends no prompt.
 const providerErrorReportMessage = "supervise: a turn that ran no prompt of the daemon's ended in a provider error"
 
 // paneReady is how long a real pane is given to start Oh My Pi, load the two plugins, register and
@@ -110,9 +103,7 @@ type liveAgentProof struct {
 	daemon *recordingLog
 	legion string
 	omp    string
-	// envoy is the Envoy the panes register with and the daemon publishes its tasks through
-	// (usePaneEnvoy).
-	envoy *paneEnvoy
+	envoy  *paneEnvoy
 }
 
 // claim is token as the operator's claim listing shows it now.
@@ -369,50 +360,18 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	fmt.Printf("   plugins %s in Oh My Pi profile %s under %s\n", strings.Join(installed, " and "), profile, home)
 }
 
-// ---- the Envoy every pane registers with and takes its tasks from ------------------------------
-
-// paneEnvoy is the Envoy of a proof whose panes are real. The listener is the one
-// packages/envoy/cmd/listener builds, on a natsd of the run's own (startSessionsNATS,
-// startSessionsListener): every pane is told it as ENVOY_URL and reaches that natsd, as a pane
-// reaches its deployment's. A pane's plugin registers its session there, claims its role topic and
-// is relayed what the listener stores for it, so a task the daemon publishes to a claim's role
-// (supervise's startSend) reaches the pane as an Envoy card, and the pane's Oh My Pi writes the
-// card's message_end on the worker stream itself: nothing of the task's way to the agent is stood
-// in for.
-//
-// The daemon is told the front (url) as its envoy_url. The front passes each task the daemon
-// publishes (taskOf) to the listener as the daemon sent it, answers the daemon with the listener's
-// own answer, and records the two (tasksTo). Every other call of the daemon's, its notices and its
-// role lookups, goes to the proof's noticeListener: a step reads what an architect or the
-// controller is told there, and no notice becomes a card in a pane, as none did before the daemon
-// published its tasks. A task to a role a test made a holder of on that noticeListener
-// (noticeListener.takeTasks) goes there too, so a proof that drives a session of its own beside
-// the real panes hands that session its tasks as every driver-played session takes them.
-//
-// A runtime that tells its panes the daemon's own envoy_url, as the tmux runtime of a daemon that
-// runs as a process of its own does, needs the front to serve the panes as well
-// (sharedPaneEnvoy): there every call but a publish goes on to the listener, the daemon's role
-// lookups among them, and a publish that is no task still goes to the noticeListener.
 type paneEnvoy struct {
 	url      string
 	listener string
 	natsURL  string
 	notices  *noticeListener
 	client   *http.Client
-	// panes, set for a front the panes are told too (sharedPaneEnvoy), takes every call but a
-	// publish on to the listener.
-	panes http.Handler
+	panes    http.Handler
 
 	mu    sync.Mutex
 	tasks []paneTask
 }
 
-// paneTask is one publish of a task the front passed to the listener: the task as taskOf reads it,
-// with the holder the listener's answer names and the event id of the message it stored ("" for a
-// repeat of a key the holder holds, and both "" for a publish it refused), the delivery the task
-// takes the place of and the launch generation it went to, as its payload names them
-// (supervise's Delivery.Replaces, taskPayload), the status the listener answered, whether it
-// marked the publish a repeat, and when the front took it.
 type paneTask struct {
 	rigTask
 	Replaces   string
@@ -422,17 +381,12 @@ type paneTask struct {
 	At         time.Time
 }
 
-// startPaneEnvoy starts a natsd and the listener on it, with their logs in logs, and the front in
-// front of the listener and notices (paneEnvoyOn). Call it before the daemon boots.
 func startPaneEnvoy(t *testing.T, logs string, notices *noticeListener) *paneEnvoy {
 	t.Helper()
 	natsURL := startSessionsNATS(t, logs)
 	return paneEnvoyOn(t, startSessionsListener(t, logs, natsURL), natsURL, notices)
 }
 
-// sharedPaneEnvoy is the paneEnvoy of a daemon whose runtime tells every pane the daemon's own
-// envoy_url and its own nats_urls: the listener runs on natsURL, the daemon's broker, which every
-// pane reaches, and the front serves the panes too.
 func sharedPaneEnvoy(t *testing.T, logs, natsURL string, notices *noticeListener) *paneEnvoy {
 	t.Helper()
 	e := paneEnvoyOn(t, startSessionsListener(t, logs, natsURL), natsURL, notices)
@@ -444,8 +398,6 @@ func sharedPaneEnvoy(t *testing.T, logs, natsURL string, notices *noticeListener
 	return e
 }
 
-// paneEnvoyOn is the front of a listener a proof runs already, at listener on natsURL, in front of
-// that listener and notices; it serves until the test ends.
 func paneEnvoyOn(t *testing.T, listener, natsURL string, notices *noticeListener) *paneEnvoy {
 	t.Helper()
 	e := &paneEnvoy{listener: listener, natsURL: natsURL, notices: notices, client: &http.Client{Timeout: 30 * time.Second}}
@@ -455,9 +407,6 @@ func paneEnvoyOn(t *testing.T, listener, natsURL string, notices *noticeListener
 	return e
 }
 
-// usePaneEnvoy gives the proof its paneEnvoy (startPaneEnvoy), its logs beside the panes', and
-// points the daemon and the runtime's panes at it. Call it once the runtime is built and before
-// the daemon boots.
 func (r *liveAgentProof) usePaneEnvoy() {
 	r.t.Helper()
 	r.envoy = startPaneEnvoy(r.t, filepath.Dir(r.rt.paneLogs), r.notices)
@@ -491,8 +440,6 @@ func (e *paneEnvoy) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	e.notices.ServeHTTP(w, req)
 }
 
-// drivenByTheProof is whether a test made token's role a holder on the noticeListener
-// (noticeListener.takeTasks): a session the proof plays itself, which takes its tasks there.
 func (e *paneEnvoy) drivenByTheProof(token claim.Token) bool {
 	e.notices.mu.Lock()
 	defer e.notices.mu.Unlock()
@@ -500,10 +447,6 @@ func (e *paneEnvoy) drivenByTheProof(token claim.Token) bool {
 	return taken
 }
 
-// publish passes one task the daemon published to the listener, the body as the daemon sent it
-// but with no bearer, since the run's listener takes no credential on its loopback port, and
-// answers the daemon with the listener's status and body. A listener that cannot be reached is
-// answered 502, which the daemon reads as a publish that failed and makes again.
 func (e *paneEnvoy) publish(w http.ResponseWriter, req *http.Request, body []byte, task rigTask, payload string) {
 	taken := paneTask{rigTask: task, At: time.Now()}
 	var named struct {
@@ -561,8 +504,6 @@ func (e *paneEnvoy) record(task paneTask) {
 	e.tasks = append(e.tasks, task)
 }
 
-// tasksTo is every task the daemon published to token's role through the listener, answered or
-// not, in the order the front took them.
 func (e *paneEnvoy) tasksTo(token claim.Token) []paneTask {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -617,8 +558,6 @@ func (s *modelStandin) serve(t *testing.T, handler http.Handler) {
 	s.url = server.URL
 }
 
-// take answers model listings and returns the body of each POST to its handler. The request log
-// keeps only model calls, because a token-count request can carry the same prompt as a turn.
 func (s *modelStandin) take(w http.ResponseWriter, req *http.Request) (string, bool) {
 	if req.Method != http.MethodPost {
 		w.Header().Set("Content-Type", "application/json")
@@ -642,7 +581,6 @@ func (s *modelStandin) count() int {
 	return len(s.requests)
 }
 
-// requestsHolding counts model turns whose prompt carries marker.
 func (s *modelStandin) requestsHolding(marker string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

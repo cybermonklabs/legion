@@ -280,9 +280,7 @@ type harness struct {
 	tokens     *BootTokens
 	supervisor *testSupervisor
 	handler    http.Handler
-	// tasks is the Envoy listener's publish route the supervisor sends each task through
-	// (supervise.Deps.Tasks), which keeps each publish.
-	tasks *taskPublisher
+	tasks      *taskPublisher
 	// rankHandlers is the server's handler chain used to answer rank asks after a request.
 	rankHandlers []intake.Handler
 	// readied is each claim ClaimReady was told of, in order.

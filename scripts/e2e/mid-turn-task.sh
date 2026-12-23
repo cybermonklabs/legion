@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Proves that the daemon publishes a newer task while a real Oh My Pi pane's tool is running,
-# that the pane takes the card at the next step of that same run, and that its terminal end
-# retires the delivery. See docs/mid-turn-task.md for the evidence and the negative control.
-# Needs go, git, jj, bash, tar, awk, python3, libpq, jq and bun with this checkout's node_modules.
-# LEGION_OMP_PATH names the executable; LEGION_TEST_PG_DSN names loopback PostgreSQL with
-# pgvector and database creation rights. MID_TURN_TASK_EVIDENCE_DIR is kept; if unset, the
-# harness makes and prints a fresh directory. No model key is used.
-# --control needs patch and applies the hold in a private copy, leaving the checkout intact.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -43,12 +35,10 @@ negative_control() {
   (cd "$control_tree" && bun install --frozen-lockfile --ignore-scripts) > "$evidence_dir/bun-install.log" 2>&1 ||
     fail "bun install failed in the copy; see $evidence_dir/bun-install.log"
 
-  # The proof's EXIT trap and end mark apply in this subshell only.
   set +e
   (
     set -e
     root=$control_tree
-    # Build from the patched tree, not a driver handed in for the unmodified checkout.
     unset LEGION_E2E_DRIVER LEGION_E2E_CHECKOUT_ROOT
     export LEGION_E2E_REPO_ROOT="$root"
     live_daemon_proof 'mid-turn task with the working-state hold' mid-turn-task-control "$test_name" "$evidence_dir"

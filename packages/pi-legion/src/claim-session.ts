@@ -30,10 +30,7 @@ export interface ClaimSession {
   /** The claim `sessionID` registered, or undefined: before its registration, and for any other
    * session. */
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
-  /** The session's stop has begun (`session_shutdown`): the boot's signal aborts, so no more
-   * role claim is made or retried, a failed `claims/ready` is neither said nor sent again, and
-   * a claim that fails after the stop is not logged and does not exit the pane. A claim Envoy
-   * refuses because the session's stop has begun
+  /**
    * (`claimRefusedForStop`) is that same stop: in RPC mode a SIGTERM stops Envoy's session with
    * no `session_shutdown`. */
   readonly stop: () => void;
@@ -124,12 +121,10 @@ export function createClaimSession(
         try {
           await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {
-          // A role claim refused during shutdown must not start another shutdown.
           if (claimRefusedForStop(error)) stopped.abort();
           throw error;
         }
       },
-      // Tests can shorten the first wait without changing the retry schedule in deployments.
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),

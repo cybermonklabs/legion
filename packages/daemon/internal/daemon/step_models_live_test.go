@@ -74,9 +74,7 @@ import (
 // ---- the model stand-in of one driven pane, and the responses it served --------------------------
 
 // stepModelsAnswerDelay is what every stand-in of the chain waits before each answer, the same for
-// every request, as a model's own latency. A step's start read is made before its task reaches
 // the pane. So this puts the read more than the comparator's two seconds from the first response of
-// the turn that task starts. The pane's response before the read is kept away from it by the
 // completion that makes the read, which waits for the pane to go quiet (awaitQuiet).
 const stepModelsAnswerDelay = 3 * time.Second
 
@@ -1211,9 +1209,6 @@ func claudeStandinEnvironment(url string) []string {
 // Oh My Pi this run built and was given, and the Claude Code launch the daemon's boot resolves too.
 // It takes each Oh My Pi claim's overlays, each Claude claim's own endpoint, and the architects,
 // which the driver stands in for. Each issue's panes work in the issue's workspace the tmux runtime
-// gives them, the one directory the legion tool completes a step from. The panes take their tasks
-// as the cards of a real Envoy listener, which the daemon publishes them through (usePaneEnvoy);
-// the architects the driver plays take theirs from the proof's noticeListener (meetArchitect).
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
 	r.rt.daemonURL = r.cfg.DaemonURL
@@ -1424,22 +1419,13 @@ func (r *stepModelsLive) overrides() overrides {
 // carries. It is registered over the daemon's own route as a pane's plugin registers. The driver
 // mints its grants with the registration's secret. Its grants give the issue its plan and stop task
 // a. The daemon mints that secret at the registration (api's claims.go) and keeps only its hash. So
-// no file a pane holds can mint one. It takes each task the daemon publishes to its role from the
-// proof's noticeListener (noticeListener.takeTasks) and works it in a turn of its own that ends at
-// once. stepClaimant's workAlone does the same for the walks' architects. The daemon reads a turn
-// of an architect's task that nothing ended as the issue's working copy in use. The issue's next
-// phase would wait on it. No check reads its record.
 type stepModelsArchitect struct {
 	session, secret string
 	sh              *shim
-	// writing orders the frames of the reader and of the turns on tasks.
-	writing sync.Mutex
+	writing         sync.Mutex
 }
 
 // meetArchitect waits for the daemon's launch of issue's architect, which the boot makes for the
-// seeded unfinished launch. It makes the session the holder of the architect's role for tasks,
-// then registers it as the driver's own session, ready. Its connection is the test's own, so it
-// lasts until the run ends.
 func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchitect {
 	t := r.top
 	t.Helper()
@@ -1483,15 +1469,12 @@ func (r *stepModelsLive) meetArchitect(issue *stepModelsIssue) *stepModelsArchit
 	return a
 }
 
-// send writes one frame to the daemon; the reader and the turns on tasks both write.
 func (a *stepModelsArchitect) send(frame shimwire.Frame) {
 	a.writing.Lock()
 	defer a.writing.Unlock()
 	_ = a.sh.writer.WriteFrame(frame)
 }
 
-// serve answers every frame the daemon sends the architect's connection until it closes: the
-// protocol's negotiation and the state probe.
 func (a *stepModelsArchitect) serve() {
 	for {
 		line, err := a.sh.lines.ReadBytes('\n')
@@ -1513,10 +1496,6 @@ func (a *stepModelsArchitect) serve() {
 	}
 }
 
-// work takes each task Envoy hands the architect's session (tasks) and works it in a turn that
-// ends at once, until the run ends: the task's card, which opens the turn, the run's start, the
-// model's answer, without which the daemon keeps the task as one no model read, and the run's end,
-// the last of the turn, which settles it.
 func (a *stepModelsArchitect) work(tasks <-chan rigTask) {
 	a.sh.serving.Add(1)
 	go func() {

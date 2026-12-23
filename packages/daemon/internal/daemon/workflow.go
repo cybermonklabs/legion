@@ -268,9 +268,7 @@ type workflowRuntime struct {
 	// releaseMark is the daemon's project release mark, set by attach: while it holds, the idle and
 	// unowned ticks decide no pod (idlePass) and the wakes fire nothing (wakePass). Nil, in a test
 	// that builds the runtime by hand, holds nothing.
-	releaseMark *projectRelease
-	// releaseStopped is shared with the outbox: it checks the Envoy holder, and claimDurableState
-	// clears a failed claim. A nil set holds no claims.
+	releaseMark    *projectRelease
 	releaseStopped *releaseStoppedClaims
 	// now is the daemon's one clock (overrides.clock, the machines' clock, the wall clock in
 	// production), which the engine stamps its deadlines with (workflow.Config.Clock) and the

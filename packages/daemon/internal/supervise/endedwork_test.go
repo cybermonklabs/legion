@@ -636,12 +636,10 @@ func TestARelaunchRecordsTheWorkAnOlderReportSawOfAProcessThatDiesIdle(t *testin
 func TestARelaunchRecordsAReportOlderThanATakesTurnAsNoReport(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// before is whether the report is read before the take.
-		before   bool
-		kinds    []string
-		reported bool
-		// says and saysNot are what the task taken back is sent saying, and not saying.
+		name          string
+		before        bool
+		kinds         []string
+		reported      bool
 		says, saysNot []string
 	}{
 		{name: "a report before the take said nothing runs", before: true,
@@ -1102,13 +1100,6 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 	}
 }
 
-// takenUnderACompaction is an idle claim whose session is being compacted (compactHeld) and whose
-// agent took the card of its published task while the compaction ran, with no run started: the
-// claim holds the task confirmed and is in no turn, since a take on a claim working for a
-// compaction opens none (takeTask), and a let-go reads that working as the idle the compaction
-// took the claim from (endState). Its process's own report, read after the turn before, names
-// background work of the kinds given, or none running when it names none. task is the text the
-// task was queued with; release and compacted are compactHeld's.
 func takenUnderACompaction(t *testing.T, kinds ...string) (h *harness, task string, release func(), compacted chan error) {
 	t.Helper()
 	h = newHarness(t)

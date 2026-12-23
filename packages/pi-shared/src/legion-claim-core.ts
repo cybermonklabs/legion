@@ -20,20 +20,18 @@ export interface LegionClaimHost {
   readonly registration: RegisterInput;
   /** Runs once the registration answered, before the capability is recorded. */
   readonly afterRegister?: (claim: LegionRegistration) => Promise<void>;
-  /** Records the capability before `claims/ready`, so it is available when a delivery arrives. */
   readonly setCapability: (capability: ClaimCapability) => void;
   /** Claims `role`, the claim token, on Envoy for this session: the topic the daemon sends the
    * claim's task and every notice on. `replaces` is the registration's `replaces`, the session
    * this one replaces, undefined where it names none: the claim sends it as
    * `previous_session_id`, so the listener hands that session's unread direct and role messages
-   * to this one once the claim lands. The boot starts the claim as soon as `claims/ready`
-   * answers successfully. A 503 retries; any other refusal is logged and stops the session. */
+   */
   readonly claimRole: (role: string, replaces?: string) => Promise<void>;
   /** The first wait before the role is claimed again after the listener answered the claim 503,
    * doubled at each retry up to `ROLE_CLAIM_RETRY_MAX_DELAY_MS`. Unset, `ROLE_CLAIM_RETRY_FIRST_DELAY_MS`;
    * a test sets it short. */
   readonly roleClaimRetryFirstDelayMs?: number;
-  /** Aborts when the host stops: no role claim starts or retries after the abort, a refused
+  /**
    *  `claims/register` is not said, and a failed `claims/ready` at the boot is neither said nor
    *  sent again (`callReadyWithRetry`). A role regain from then on writes nothing: a regain that
    *  starts after the abort sends no `claims/ready`, and a regain whose `claims/ready` answers
@@ -51,8 +49,6 @@ export interface LegionClaimHost {
   readonly stop: () => void;
 }
 
-/** What the boot answers once ready: the outcome of the role claim, whose retries do not hold
- * the host's startup. */
 export interface LegionClaimBoot {
   /** Settles once that step has run — the role claimed, or the refusal logged and the session
    * stopped — and at once for a boot that stopped before it ever reached the step. It never
@@ -62,11 +58,6 @@ export interface LegionClaimBoot {
 }
 
 /**
- * Boots a claim on `/legion/v1/claims/*`, the same on every harness: `claims/register`,
- * `afterRegister`, the capability, then `claims/ready` with retries on an outage or transport
- * failure. The regain listener sends the same ready after the heartbeat regains the role.
- * As soon as ready answers, the boot starts the Envoy role claim: the daemon publishes the
- * first task to that role, so the role cannot wait for a turn the task itself would start.
  *
  * The ready carries no capability report. The session measures its capability rows later, on the
  * interval it runs while it is idle (`packages/pi-legion/src/capability-schedule.ts`).
@@ -140,7 +131,6 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
   return { claimed: claimReadyRole(host, claim.claimToken, claim.replaces) };
 }
 
-/** A failure after registration stops the session so the daemon can relaunch it. */
 function stopAfterRegistration(host: LegionClaimHost, role: string, error: unknown): void {
   host.log(
     `claim boot failed after claims/register registered ${role}; ${host.stopping}: ${messageFor(error)}`

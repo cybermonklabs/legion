@@ -47,7 +47,6 @@ type RefusedError struct {
 	Reason  string
 }
 
-// A pane can supply unbounded refusal text; cut it before it reaches a log or a claim record.
 func (c *Conn) refusal(command, reason string) *RefusedError {
 	return &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
 }
@@ -490,7 +489,6 @@ func (c *Conn) callWithin(ctx context.Context, frame shimwire.Frame, id string, 
 // request writes frame and waits for the frame that answers id. One context bounds the whole
 // request: its wait for the writer, its write and its wait for the answer. That context is the
 // caller's, narrowed by bound where bound is above 0. A bound of 0 leaves the caller's context
-// alone.
 func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bound time.Duration) (shimwire.Frame, error) {
 	if bound > 0 {
 		var cancel context.CancelFunc
@@ -518,8 +516,6 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bou
 	case got := <-answer:
 		return got, nil
 	case <-c.done:
-		// The reader hands an answer over before it ends, so one that raced the close is
-		// still the answer.
 		select {
 		case got := <-answer:
 			return got, nil
@@ -527,8 +523,6 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id string, bou
 		}
 		return nil, fmt.Errorf("worker-stream: %s %s: %w before it was answered", c.claim, frame.FrameType(), ErrClosed)
 	case <-ctx.Done():
-		// An answer the reader took at the moment the wait ran out is on its way and is the
-		// answer.
 		c.mu.Lock()
 		_, still := c.pending[id]
 		delete(c.pending, id)
@@ -607,22 +601,8 @@ func (c *Conn) logNotAFrame(line []byte, err error) {
 // the fingerprint of its arguments (ToolStep), which is everything the supervisor records of
 // them and the only thing computed here: their text stops at this reader, so no queue of the
 // daemon's holds a credential a shell command carried. An assistant message's end is pushed as
-// the model that answered and why it stopped, and nothing of its text (answeredBy); an Envoy
-// card's end as the event id it names (CardTaken), which is how the daemon learns the agent took
-// a task it published. OMP's other events — message updates, errors, a prompt_result — are not
-// facts the daemon supervises on, and are dropped, except an extension's failure, which leaves
-// the agent running without what the extension gives it (the Legion plugin's tool, when its
-// session_start fails) and is on no other record the daemon reads, so it is logged.
 //
-// Under a pane user every frame is the pane's own shim's to write, so each text of a frame that an
-// event carries on, which the supervisor logs and the store keeps — a tool's name and its call id,
-// a card's event id, the model that answered and why it stopped, the models a launch's totals
-// name — is cut as a refusal's words are (paneuser.CutText), naming the bytes it cut, before any
-// reader of the event reads it. A cut leaves every text within paneuser.LineKept as it is but for
-// a URL's credentials and query, which it takes out (redact.URLCredentials) and which no id, name
-// or code the daemon or a real agent writes holds, so none of those changes, and no comparison of
-// one does. A text that only a line of this reader's own logs is cut on that line
-// (paneuser.CutAttrs).
+// # Under a pane user every frame is the pane's own shim's to write, so each text of a frame that an
 //
 // A launch's last model totals are pushed as FinalTotals. A model_totals_final frame that is not
 // valid is dropped, with one line naming the claim.
@@ -690,15 +670,8 @@ func stepArgsHash(args []byte) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// envoyCardType is the customType pi-envoy writes each Envoy card it hands its host under
-// (packages/pi-envoy's handCard), and the Claude Code bridge writes the card it takes under.
 const envoyCardType = "envoy-message"
 
-// messageEnd is the event a message_end read on this connection makes, read in one pass over the
-// frame: an Envoy card's (CardTaken), or an assistant message's (answeredBy); any other message,
-// or a frame that is not the shape Oh My Pi writes (internal/testbin's omp frames,
-// omp://rpc.md), makes none. A card names its Envoy message by message.details.event_id; one
-// that names none (a local notice pi-envoy writes under the same type) makes none.
 func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 	var frame struct {
 		Message struct {
@@ -725,11 +698,6 @@ func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 	return c.answeredBy(m.Role, m.Provider, m.Model, m.StopReason)
 }
 
-// answeredBy is the Answered an assistant message_end read on this connection makes, under the
-// connection's claim and the generation its hello was registered for: an assistant message whose
-// message.model is set and is not shimwire.SyntheticModel. A user's message, a tool's result and a
-// message no model wrote answer nothing.
-//
 // A message whose provider or model holds U+0000 did answer, with a model no store can keep
 // (PostgreSQL's text and jsonb refuse that character), and the model an answer names is written
 // into the record of the step it served, in the transaction that ends the step, which would fail
@@ -738,7 +706,6 @@ func (c *Conn) messageEnd(raw json.RawMessage) (Event, bool) {
 // with one line naming the claim and the field, never its text. So the model that answered before
 // it is not the last one, and the step's record names no model, as for an agent that named none.
 // Every other provider and model is cut as every text of a frame that an event carries on is
-// (dispatch), and so is the stop reason.
 func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool) {
 	if role != "assistant" || model == "" || model == shimwire.SyntheticModel {
 		return nil, false
@@ -760,10 +727,6 @@ func (c *Conn) answeredBy(role, provider, model, stopReason string) (Event, bool
 	return answered, true
 }
 
-// answer hands a frame that answers a request — Oh My Pi's response, or a result the shim
-// answered itself — to the request waiting on its id; one nobody waits on any longer (its request
-// timed out, or an earlier connection sent it and the shim's backlog replayed the answer) is
-// dropped.
 func (c *Conn) answer(id string, frame shimwire.Frame) {
 	c.mu.Lock()
 	answer, waiting := c.pending[id]

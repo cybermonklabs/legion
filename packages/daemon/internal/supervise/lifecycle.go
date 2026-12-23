@@ -440,25 +440,16 @@ const relaunchRefusedLine = "supervise: the lifecycle check of the retired proce
 
 // watchAgain arms again what watches the process the claim records, where that is not armed: the
 // timers the claim's state calls for, which are the ones a restart reading this claim back from
-// the store would arm for it (NewMachine), and the bound a standing publication of the task waits
-// for its take on. Its callers are a parked launch's turn that launches nothing — the lifecycle refusal it
 // meets and a plugin refresh whose fact is gone (runWake) — and a report that finds the process
 // running while a death's relaunch waits (dropOutlivedRelaunch), each over a claim that keeps its
 // process with the launch that was to replace it gone: the park disarmed the boot interval, the
 // registration deadline, the probe interval and the turn bound of that process (waitOnMachine),
 // the claim keeps it and the wake is spent, so a booting process whose agent never registers
-// would meet no deadline and a published task would wait for its take on nothing.
 //
 // A claim still coming up is watched by its boot interval and its registration deadline, a
 // registered one by the deadline alone, and a claim whose agent is ready by neither: a live
 // session is watched by the runtime's sweep (observe) and by its own connection, and the probe
 // interval is an uncertain answer's retry rather than a watch of the claim's — the sweep asks
-// again at its own pass. The take bound goes with them for an untaken task whose publication
-// stands (publicationStands), on a claim not in a turn: it is armed for the same RPC wait the
-// publication was given, so a card the agent never takes still ends rather than waiting for ever
-// (noTake). A process the daemon already found gone takes no card (Machine.processGone), so the
-// bound is not armed again over it: doing so would charge a prompt failure for a process that no
-// longer exists.
 //
 // A timer already armed keeps the moment it already holds: the park takes only the four timers
 // above, so whatever the claim still holds is a watch nothing of this launch disturbed, and

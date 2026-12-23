@@ -13,7 +13,6 @@ func TestStandinReadsThePromptSinceTheLastAssistantMessage(t *testing.T) {
 
 	const marker = "FIRST-TEST-DELIVERY"
 	const subagentMark = "Subagent fixture"
-	// The card and the wake line are distinct inputs to the same model request.
 	const card = `{"role":"user","content":[{"type":"text","text":"envoy:\n  from: agent\n  summary: FIRST-TEST-DELIVERY\n  message:\n    task: FIRST-TEST-DELIVERY\n    delivery_id: fixture\n    claim: architect\n    generation: 2"}]}`
 	const wake = `{"role":"user","content":[{"type":"text","text":"1 Envoy message above arrived with no turn to read it: read it and act on it."}]}`
 	const plain = `{"role":"user","content":"Work on FIRST-TEST-DELIVERY"}`
@@ -60,35 +59,25 @@ func TestStandinReadsThePromptSinceTheLastAssistantMessage(t *testing.T) {
 	}
 }
 
-// seenRequest is one Messages request as a step reads it back.
 type seenRequest struct {
-	at     time.Time
-	prompt standinPrompt
-	// conversation is the text of every message of the request. Only the rules read it, as the
-	// request arrives (ruleFor), so the request kept in seen drops it.
-	conversation string
-	// side is the plugin's own side question (isSideQuestion), and subagent a `task` subagent's
-	// own request (deepWorkerSystemLine): neither is a turn of the role's.
+	at             time.Time
+	prompt         standinPrompt
+	conversation   string
 	side, subagent bool
 }
 
-// promptCarrying takes a role turn's request whose prompt carries marker.
 func promptCarrying(marker string) func(seenRequest) bool {
 	return func(seen seenRequest) bool {
 		return !seen.side && !seen.subagent && seen.prompt.carries(marker)
 	}
 }
 
-// turnContinuing takes a role turn's request that goes on with the turn a prompt carrying marker
-// began: its last message is a tool's result.
 func turnContinuing(marker string) func(seenRequest) bool {
 	return func(seen seenRequest) bool {
 		return len(seen.prompt) == 0 && !seen.side && !seen.subagent && strings.Contains(seen.conversation, marker)
 	}
 }
 
-// readStandinRequest reads a Messages request's body as a step reads it back: a request whose
-// system prompt holds subagentMark is a `task` subagent's own.
 func readStandinRequest(body []byte, at time.Time, subagentMark string) seenRequest {
 	seen := seenRequest{at: at}
 	var request standinRequestBody
@@ -138,8 +127,6 @@ func (messages standinMessages) withoutTrailingReminders() standinMessages {
 	return messages
 }
 
-// A folded card and the line that wakes the pane can be separate user messages in the same turn.
-// A final tool result is still a continuation, not a new prompt.
 func (messages standinMessages) prompt() standinPrompt {
 	last := len(messages) - 1
 	if last < 0 || messages[last].Role != "user" {
@@ -173,8 +160,6 @@ func requestCarriesPrompt(body, marker string) bool {
 	return !messages.sideQuestion() && messages.prompt().carries(marker)
 }
 
-// contentText is a message's text — its text blocks and its tools' results, each on a line — and
-// whether any of it is a text block rather than a tool's result.
 func contentText(content json.RawMessage) (string, bool) {
 	var plain string
 	if json.Unmarshal(content, &plain) == nil {
@@ -204,12 +189,6 @@ func contentText(content json.RawMessage) (string, bool) {
 	return text.String(), prompted
 }
 
-// isSideQuestion is whether a Messages request is the plugin's own side question rather than a
-// turn of the task: its newest message, past the host's own date/cwd reminders
-// (isDateCwdReminder), carries the `<btw>` tag, which is how the plugins' own pane harness tells
-// the two apart (packages/pi-shared/test/omp-harness.ts, `isSelfCheck`). Such a question rides
-// beside the task's turns, so a proof that counts how often a task was put in front of the agent
-// counts turns and not requests.
 func isSideQuestion(body string) bool {
 	var request standinRequestBody
 	if json.Unmarshal([]byte(body), &request) != nil {
@@ -222,15 +201,8 @@ func (messages standinMessages) sideQuestion() bool {
 	return len(messages) > 0 && strings.Contains(string(messages[len(messages)-1].Content), "<btw>")
 }
 
-// dateCwdReminder is Oh My Pi's date/cwd reminder when it sends it as a message of its own: the
-// whole text of the message is the reminder. The host sends it so, after a request's newest
-// message, when the local date or the working directory has changed since the session's previous
-// request and that request holds no new user turn to prefix it to, as on a run that crosses
-// midnight; ownMessages in packages/pi-shared/test/omp-harness.ts says where that was measured.
 var dateCwdReminder = regexp.MustCompile(`^<system-reminder>\nToday: [^\n]*\n</system-reminder>$`)
 
-// isDateCwdReminder is whether a message's content is one of the host's own date/cwd reminders:
-// all of it is text, and that text is the reminder and nothing else.
 func isDateCwdReminder(content json.RawMessage) bool {
 	var plain string
 	if json.Unmarshal(content, &plain) == nil {

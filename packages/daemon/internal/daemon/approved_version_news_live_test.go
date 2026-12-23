@@ -111,9 +111,6 @@ import (
 )
 
 // The steps of part one, in the order they run: A2's approval of a new version is the run's first
-// one-approval step, on a tree that registers its spec alone, so the script's negative control,
-// whose planted fault takes the changed sections out of the news, fails there before any other
-// step reads the news. The script counts each step's checks under these names.
 const (
 	versionNewsA2  = "a2-the-reviewer-is-told-the-changed-sections"
 	versionNewsA1  = "a1-one-request-opens-both-rows"
@@ -515,7 +512,6 @@ func versionNewsVerification(check, words string) string {
 // it stops on a failure that printed none of its own, so that every stopped step is named. That is
 // a failure outside the step's checks, such as the harness failing a read of a daemon that died,
 // and its line holds no check's words: the script's negative control bites only on the words of
-// A2's check that the news names the changed section, so a harness failure there is no control.
 func (r *versionNewsLive) run(name string, body func()) {
 	r.t.Helper()
 	r.running, r.named = name, false
@@ -591,9 +587,6 @@ func (r *versionNewsLive) launches(token claim.Token, calls []fake.Call) int {
 
 // connect waits for the daemon to launch role's claim on member once more than the calls before
 // held, and brings it to ready as its pane does: the shim dials the worker stream with the
-// launch's boot token, the session registers, the reader starts, the session takes its role's
-// tasks, and the session reports ready. The takes use this daemon run and store to work tasks and
-// report activity at turn end.
 func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, before []fake.Call) *versionNewsClaimant {
 	t := r.t
 	t.Helper()
@@ -642,51 +635,31 @@ func (r *versionNewsLive) connect(member *versionNewsIssue, role claim.Role, bef
 }
 
 // versionNewsClaimant is one role's claim as its pane reaches the daemon: the shim on the worker
-// stream, the registered session, a reader that answers what the daemon asks of the shim, and the
-// session's hold of its claim's role on the proof's Envoy stand-in, which hands it each task the
-// daemon publishes there (listen). The claimant keeps every task with the moment it arrived. A
-// task that reaches it in no turn of the step's is worked at once, in a turn its card opens, as Oh
-// My Pi runs a card handed to an idle session; each such turn waits for the one before it. A task
-// that reaches it while the step's own turn runs is read at that turn's next step: the agent
-// writes its card and the model answers it, and the step's end of that turn settles it. Like a
-// real agent's plugin, it reports activity at every turn's end, before the AgentEnd frame. The
-// daemon holds the issue's next phase task until the report arrives, and this proof's clock never
-// fires the grace timer. The report must already be recorded when AgentEnd wakes the waiting
-// claims.
 type versionNewsClaimant struct {
-	r       *versionNewsLive
-	token   claim.Token
-	tree    string
-	issue   string
-	role    claim.Role
-	session string
-	secret  string
-	sh      *shim
-	// wmu orders frame writes. mu guards both kinds of turn and the task history, and is held
-	// across the frames that begin or end the step's own turn and across a card read in it, so a
-	// card never lands between the step's turn's end and its flag.
-	wmu  sync.Mutex
-	mu   sync.Mutex
-	turn bool
-	// deferNextCard lets a running tool finish before the agent reads the card at its next step.
+	r             *versionNewsLive
+	token         claim.Token
+	tree          string
+	issue         string
+	role          claim.Role
+	session       string
+	secret        string
+	sh            *shim
+	wmu           sync.Mutex
+	mu            sync.Mutex
+	turn          bool
 	deferNextCard bool
-	// taskTurns counts the turns on tasks begun or waiting their turn, and taskDone closes once
-	// the last of them has written its frames.
-	taskTurns int
-	taskDone  chan struct{}
-	tasks     []versionNewsTask
-	arrived   chan struct{}
+	taskTurns     int
+	taskDone      chan struct{}
+	tasks         []versionNewsTask
+	arrived       chan struct{}
 }
 
-// versionNewsTask is one task the daemon published to a claim's role and Envoy handed its session:
-// the moment it arrived, its delivery and card event IDs, and its text.
 type versionNewsTask struct {
 	at                         time.Time
 	delivery, eventID, message string
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
-// protocol negotiation and state probes: streaming while the step's turn or a turn on a task runs.
 func (c *versionNewsClaimant) serve() {
 	reader := c.sh.lines
 	for {
@@ -711,10 +684,6 @@ func (c *versionNewsClaimant) serve() {
 	}
 }
 
-// listen makes the session the holder of its claim's role for the tasks the daemon publishes there
-// (noticeListener.takeTasks), as its plugin claims the role, and takes each task Envoy stores for
-// it as it arrives (arrive). Ending that subscription or the shim cancels the turns' waits.
-// connect calls listen before the session says ready, since ready lets the daemon publish its task.
 func (c *versionNewsClaimant) listen(ctx context.Context, cancel context.CancelFunc, d *daemon, st *store.Store) {
 	queue := c.r.notices.takeTasks(c.token, c.session)
 	c.sh.serving.Add(1)
@@ -737,9 +706,6 @@ func (c *versionNewsClaimant) listen(ctx context.Context, cancel context.CancelF
 	}()
 }
 
-// arrive keeps task and takes it: into the step's own turn where one runs, its card and the
-// model's answer to it, or else in a turn of its own (workTask), behind any turn on a task still
-// writing its frames.
 func (c *versionNewsClaimant) arrive(ctx context.Context, d *daemon, st *store.Store, task rigTask) {
 	c.mu.Lock()
 	c.tasks = append(c.tasks, versionNewsTask{at: time.Now(), delivery: task.DeliveryID, eventID: task.EventID, message: task.Message})
@@ -766,12 +732,6 @@ func (c *versionNewsClaimant) arrive(ctx context.Context, d *daemon, st *store.S
 	go c.workTask(ctx, d, st, task, before, done)
 }
 
-// workTask is the turn a task that reached the agent in no turn of the step's runs in: it waits
-// for the turn on a task before it to write its frames, then writes the task's card, which opens
-// the turn, and the run's start. It reports activity once the daemon records the claim working,
-// then writes the model's answer and the run's end, the last of the turn, which settles the task,
-// before it releases the next turn. Closing the shim cancels its waits and its report, which
-// also has a replyContext of its own. A failed wait or report is printed, not failed on.
 func (c *versionNewsClaimant) workTask(ctx context.Context, d *daemon, st *store.Store, task rigTask, before <-chan struct{}, done chan struct{}) {
 	defer c.sh.serving.Done()
 	begun := false
@@ -829,9 +789,6 @@ func (c *versionNewsClaimant) workTask(ctx context.Context, d *daemon, st *store
 	}
 }
 
-// send writes one frame to the daemon. The reader, the takes and the step all write. It prints
-// write failures, including when the first daemon closes the connection. The step waits for the
-// effect of any frame it needs on the daemon.
 func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -841,8 +798,6 @@ func (c *versionNewsClaimant) send(frame shimwire.Frame) {
 }
 
 // reportActivity posts that no background work remains, after the daemon records the start and
-// before AgentEnd. The request waits only while ctx permits it. It returns any failure so a turn
-// on a task can print it and a step can fail.
 func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: c.token, SessionID: c.session, Secret: c.secret,
@@ -871,7 +826,6 @@ func (c *versionNewsClaimant) reportActivity(ctx context.Context, d *daemon) err
 // name is the claim as a check names it.
 func (c *versionNewsClaimant) name() string { return fmt.Sprintf("the %s of %s", c.role, c.issue) }
 
-// startTurn waits for the turns on tasks to finish writing their frames before it starts the
 // agent's own turn. It returns once the daemon records the claim working.
 func (c *versionNewsClaimant) startTurn() {
 	c.r.t.Helper()
@@ -899,9 +853,6 @@ func (c *versionNewsClaimant) startTurn() {
 	})
 }
 
-// endTurn reports activity while the agent's own turn is still open, then sends AgentEnd, the
-// last of the turn, which settles a task the turn read, and waits for the daemon to record the
-// claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
 	replies, cancel := replyContext(c.r.t)
@@ -920,7 +871,6 @@ func (c *versionNewsClaimant) endTurn() {
 	})
 }
 
-// since is every task that arrived after mark, oldest first.
 func (c *versionNewsClaimant) since(mark time.Time) []versionNewsTask {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -933,7 +883,6 @@ func (c *versionNewsClaimant) since(mark time.Time) []versionNewsTask {
 	return kept
 }
 
-// awaitTask waits for the first task after mark, and fails naming what it waited for.
 func (c *versionNewsClaimant) awaitTask(what string, mark time.Time) versionNewsTask {
 	c.r.t.Helper()
 	deadline := time.Now().Add(versionNewsWait)

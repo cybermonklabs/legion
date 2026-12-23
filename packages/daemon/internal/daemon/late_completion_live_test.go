@@ -419,7 +419,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		}
 	}
 	if inputs == nil {
-		// The two-tree run's daemon tells its tmux panes its own envoy_url (bootTwoTree).
 		r.usePaneEnvoy()
 		r.initWorkspace(work)
 	} else {
@@ -428,8 +427,6 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.serveGitHub()
 
-	// Each pane's first turn is armed before the boot, since the task that starts it is published
-	// the moment the pane reports ready. The implementer's is held until step 1 releases it; the
 	// tester's until step 3 does; the reviewer's turn holds its approval until step 5 releases it,
 	// and then its completion until step 5 has seen that approval move the issue to accepting.
 	r.implementerCall = r.panes[r.token(claim.RoleImplementer)].arm("Phase: implementing.",

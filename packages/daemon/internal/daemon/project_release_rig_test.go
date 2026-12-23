@@ -39,7 +39,6 @@ func (r *idleWakeRig) startRelease(bound string) api.ProjectReleaseResponse {
 // first. The release asks a read pod a role of which has sent no report since its last turn
 // (projectReleaser.asks and background, where claim.ReadSessionWork
 // answers claim.WorkUnreported), as it asks a pod with unpushed work. The rig's role process
-// reports at a turn's end and 250 ms and a second after it (idleRigRoleProcess.takeTask), so a
 // release started right after a turn, or while a daemon slow under the race detector has yet to
 // stamp the turn's start, can ask a pod its test means to be asked nothing, and leave it when the
 // bound gives its roles no time to answer.

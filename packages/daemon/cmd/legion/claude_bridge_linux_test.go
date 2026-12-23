@@ -408,7 +408,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	}
 }
 
-// blockOnATask delivers the bridge a task larger than a pipe holds, for a Claude Code that reads
 // none of its stdin, and waits until the bridge's write of it into Claude Code's stdin is blocked.
 func (p *claudeBridgeProcess) blockOnATask() {
 	p.t.Helper()

@@ -4221,9 +4221,6 @@ func (r *outbox) updateAsk(ctx context.Context, row record.OutboxRow, payload re
 // published without the machine's step: no claim's round is read and no claim is marked asked. A
 // publish that reached a session tells the release so (releaseAskHook.reached), which counts the
 // role as asked only then, and only before its bound. A topic no live session holds is a wait
-// until the release's bound, and the row is published again on its backoff. A session claims its
-// Envoy role after it reports ready, and that claim may not have reached the listener yet.
-// The release keeps trying so it does not delete a pod before a session was asked to push its work.
 // At or after the bound such a row finishes with its own line, and the release, whose pod's line
 // keeps at the bound only the roles the ask reached and those that answered (passBound), leaves a
 // pod whose line keeps none (takePod). A message the listener refuses for itself

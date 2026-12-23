@@ -384,7 +384,6 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 	implementer, run := seedRetroBesideMergeClaim(t, h)
 
 	// Take the implementation entry before the retro's first task. A claim that never took an
-	// entry could adopt the untaken returned task's entry instead of reaching the entry fence.
 	seedEntry(t, h, key, claim.RoleImplementer, 1)
 	machine := implementer.worksTask(t, supervise.RequestDeliver{ID: "outbox:implement:1", Task: "implement LEGION-208",
 		Phase: phase.Implementing, Generation: run, Entry: 1})

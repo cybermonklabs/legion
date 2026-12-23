@@ -68,8 +68,6 @@ func startStatesTesterPane(r *statesProof) {
 	overlay := filepath.Join(work, "tester.yml")
 	writeRoleOverlay(t, overlay, standinModel(model.name))
 	rt := newLocalRuntime(t, r.cfg.StateDir, legion, omp, home, profile)
-	// The tester takes its task from the same live listener that receives the proof's GitHub events.
-	// Keep the daemon's notice stand-in for the paths this pane does not observe.
 	envoy := paneEnvoyOn(t, r.listener.base, r.listener.natsURL, r.notices)
 	r.cfg.EnvoyURL = envoy.url
 	rt.daemonURL, rt.envoyURL, rt.natsURLs = r.cfg.DaemonURL, envoy.listener, r.cfg.NatsURLs

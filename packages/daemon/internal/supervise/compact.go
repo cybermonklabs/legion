@@ -109,11 +109,7 @@ type compacting struct {
 	// (compactStart), so a claim that was ready is ready again rather than idle, which would
 	// say a turn of it had ended. A turn that starts or ends under the compaction makes it
 	// idle, since the claim has had a turn by then (turnStartedWhileBusy, turnEnded).
-	back ClaimState
-	// inTurn is whether a turn Oh My Pi started under the compaction is still running: one an
-	// Envoy card the session took while the handoff ran starts, which Oh My Pi admits only once
-	// the handoff ends. The claim is left working for that turn and its end gives the claim back
-	// (compactEnded, turnEnded).
+	back   ClaimState
 	inTurn bool
 	// ended is the end that reached the compaction while a gone verdict had dropped it
 	// (Machine.lostCompaction), nil for none: the fence answered that end ErrCompactProcessGone
@@ -329,7 +325,6 @@ func (m *Machine) compactionLostProcess() {
 // store refused builds the machine again from the store (settleRefusal), which forgets the
 // dropped compaction: the claim stored working is then the one a restart reads, whose agent's
 // answer to the daemon's ask that it is in no turn ends that working and sends the task (build's
-// restoredTurn, askTurnOver).
 //
 // judge makes the give-back inside the frame Handle puts around every decision. ReadProcess makes
 // it outside Handle (outsideHandle), as StartedBy makes its start, so the give-back is framed here
@@ -376,7 +371,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 // compactStart takes the claim for a compaction: it is working until the compaction ends
 // (compactEnded), and that is the whole of how the rest of the daemon knows not to disturb it.
 // Working is the state every one of those readers already asks about — sendPending hands a claim
-// being compacted nothing, so the ladder's re-send and any newer task wait; the idle
 // rule holds the pod (workflow's idleStateReleasable); a fresh session is refused in a turn (api's
 // freshSession); and this row is an ignore in working, so a second compaction is refused — and
 // the claim is in no turn, so nothing is lost by saying the agent is busy in the one word the
@@ -387,11 +381,6 @@ func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.Obse
 // rather than from the machine. A claim left working by a daemon that stopped mid-compaction is
 // the shape a restart already knows: it asks the agent whether the turn is still running and
 // ends it when the agent says it is not (askTurnOver), and the owed task goes on that end.
-//
-// A publication in flight or already stored stands through Oh My Pi's handoff, which
-// aborts no turn, and a card the session takes while it runs is taken as any card is (cardTaken).
-// What keeps the end of the compaction from publishing the task a second time is its publication,
-// which stands (publicationStands, sendPending).
 //
 // A claim whose launch waits its turn in the wake pacing is taken for nothing either
 // (launchWaits). What becomes of the process its session runs on is already decided — the turn
@@ -496,16 +485,6 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // is to put the task in front of it again, and the next step of that ladder can be ten minutes
 // away (promptRetryDelay). What the ladder counted stays on the delivery
 // (Delivery.ProviderErrorRetries), so a turn that fails again waits the step it had reached.
-//
-// A turn Oh My Pi started under the compaction and has not ended — an Envoy card's that the
-// session took while it was being compacted — leaves the claim working for that turn, and that
-// turn's end gives the claim back and sends the owed task (turnEnded). Idling the claim here would
-// leave the daemon reading the agent as free while it works.
-//
-// A publication of the pending task that stands (publicationStands) is the task sent, not a task
-// owed: the send below arms the bound for its take again rather than publishing it a second time
-// (sendPending), since a bound that ran out under the compaction, where a working claim ignores
-// it, armed nothing.
 //
 // A suspension held over the claim is the one end that gives the claim back to nothing, and it
 // says so to whoever asked for the compaction (ErrCompactSuspended). The hold runs here, as

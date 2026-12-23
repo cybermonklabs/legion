@@ -72,18 +72,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// busyLateHold is how long busy-late-turn and newer-task hold the model request of the late turn
-// of the claim's task. It must outlast the daemon's bound for the take of a published task
-// (`worker_rpc_timeout_seconds`, the machine's Timeouts.RPC: supervise's noTake) by more than one
-// observation of the local runtime (localObserveInterval), whose sweep sends what a ready or idle
-// claim holds: a take the daemon missed would then show as a charge and a publish again inside the
-// hold. The setup refuses a configuration this no longer outlasts.
 const busyLateHold = 20 * time.Second
 
 // busyConfirmedWithin is how long a step reads the operator's claim listing, with the late turn's
-// model request held, for the task confirmed: the card's message_end, which is the take, reaches
-// the daemon before the turn's model request reaches the stand-in, and the confirmation is written
-// as that take is handled.
 const busyConfirmedWithin = 10 * time.Second
 
 // busyOwnJobSeconds is how long the `async` bash job of busy-own-turn sleeps: long enough that the
@@ -95,10 +86,6 @@ const busyOwnJobSeconds = 20
 // holds (supervise's observe), and the settle every proof watches for what must not happen.
 const busyOwnTurnWatch = 2*localObserveInterval + liveSettle
 
-// relaunchFirstTaskWithin is how long a relaunch step waits, from the relaunched process's ready,
-// for the first task that process takes. The daemon publishes it at the ready (supervise's
-// queueRelaunch, or the held task itself); the bound is what lets a daemon that publishes the
-// relaunched process no task fail the step at its sentence rather than the run.
 const relaunchFirstTaskWithin = 90 * time.Second
 
 // relaunchReportWithin bounds the wait for the pane's activity report to reach the store. The
@@ -169,7 +156,6 @@ const (
 	relaunchTaskProvider   = "taskpane"
 )
 
-// busyRelaunchLive is one run of the proof: the booted daemon and its five panes.
 type busyRelaunchLive struct {
 	liveAgentProof
 	// panes is the five live claims, in the order they are seeded.
@@ -185,7 +171,6 @@ type busyRelaunchLive struct {
 }
 
 // busyPane is one live claim of the proof: the issue it works, the phase that issue stands in,
-// the role that works it, and the stand-in its Oh My Pi talks to.
 type busyPane struct {
 	issue    string
 	title    string
@@ -298,8 +283,6 @@ func newBusyRelaunchLive(t *testing.T) *busyRelaunchLive {
 }
 
 // overrides is the daemon this proof boots: the local runtime's own wiring (daemonOverrides), and
-// the workflow's App tokens stood in for. The clock is the real one: the daemon's bound for a take
-// is what a late turn outlasts, and it is measured where it is real.
 func (r *busyRelaunchLive) overrides() overrides {
 	o := r.rt.daemonOverrides(r.rt)
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -357,7 +340,6 @@ func (r *busyRelaunchLive) seed() {
 			continue
 		}
 		// Unconfirmed and unread: the launch this seed interrupts never put the task in front of
-		// an agent, so the daemon publishes it to the relaunched pane once it reports ready.
 		if err := r.st.PutDelivery(ctx, pane.token, supervise.Delivery{
 			ID: "seeded-start-" + randomSuffix(t), Task: startTask(pane.role), Generation: 1,
 			Phase: pane.at, QueuedAt: time.Now(),
@@ -408,12 +390,6 @@ func (r *busyRelaunchLive) fails(assertion, format string, args ...any) {
 
 // ---- the steps ----------------------------------------------------------------------------------
 
-// busyLateTurn is R4's long turn: a phase worker's task whose turn runs past the daemon's bound
-// for the take of a published task (`worker_rpc_timeout_seconds`, supervise's noTake), its model
-// request held for busyLateHold. The agent takes the card before that request is made, so the late
-// turn is the task's own: the claim listing reads the task confirmed while the turn runs
-// (confirmed-in-turn), the bound charges nothing (no-charge), the listener is published the task
-// once (published-once), one turn carries it (one-turn), and that turn's end retires it (retired).
 func (r *busyRelaunchLive) busyLateTurn() {
 	pane := r.pane(r.late)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -435,8 +411,6 @@ func (r *busyRelaunchLive) busyLateTurn() {
 	// the task fails there by name rather than here.
 	quiet := r.quietWithin(pane.token, 3*time.Minute)
 
-	// What the step read of the publishes and the turns is noted before any of it is judged, so a
-	// run that fails at the first assertion below still prints the turn it measured.
 	charged := r.daemon.firstAfter(from, promptCharged(pane.token))
 	published, stored := r.publishesOf(pane.token, marker, sent)
 	turns := pane.stand.promptsCarrying(marker)
@@ -465,11 +439,6 @@ func (r *busyRelaunchLive) busyLateTurn() {
 		turnEnd.at.Sub(sent).Round(100*time.Millisecond))
 }
 
-// busyOwnTurn is a turn of the agent's own that took no task: the task before it starts an
-// `async` bash job and its turn ends, and the job's result starts a turn of Oh My Pi's own, which
-// the stand-in holds open at its model request. A task queued in that turn is published at once,
-// and the agent reads its card at the next step of that turn, once the held request is answered:
-// the task reaches the agent once (published-once, one-turn), and is taken and retired (retired).
 func (r *busyRelaunchLive) busyOwnTurn() {
 	pane := r.pane(r.own)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -516,13 +485,6 @@ func (r *busyRelaunchLive) busyOwnTurn() {
 	}
 }
 
-// newerTask queues an operator's task (`legion claims deliver`) while the late turn of the claim's
-// task runs — its model request held, on the pane busy-late-turn drove — and holds that it is
-// taken (accepted) and takes the place of the task that turn took: the daemon publishes it naming
-// that task as the one it replaces (replaces), and the agent reads its card once, at the step
-// after the held request (one-turn). The late turn confirmed its task, so the newer task takes its
-// place (supervise's queue, "the pending task was taken by a turn"); a daemon that holds a newer
-// task behind a taken one refuses it `a delivery is already pending` (accepted).
 func (r *busyRelaunchLive) newerTask() {
 	pane := r.pane(r.late)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -565,9 +527,6 @@ func (r *busyRelaunchLive) newerTask() {
 		stored[0].Replaces, turns[0].at.Sub(sent).Round(100*time.Millisecond), released.Sub(sent).Round(100*time.Millisecond))
 }
 
-// idleControl is the control of the busy steps: a worker in no turn takes its task at once — its
-// turn begins before the daemon's bound for the take runs out (at-once) — with nothing charged
-// (no-charge), one publish (published-once) and one turn (one-turn).
 func (r *busyRelaunchLive) idleControl() {
 	pane := r.pane(r.worker)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -600,7 +559,6 @@ func (r *busyRelaunchLive) idleControl() {
 }
 
 // relaunchSubagentWorker is a phase worker holding no delivery whose process dies while a `task`
-// subagent it started runs. The first task its relaunched process takes carries the sentence
 // naming the subagent and the death (sentence), and the claim row holds the record (claim-row).
 func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	pane := r.pane(r.worker)
@@ -618,8 +576,6 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 }
 
 // relaunchSubagentArchitect is the same death at a root architect, twice: once holding no
-// delivery, and once holding a task in its turn when the process dies. Each time the first task
-// the relaunched process takes carries the sentence (sentence), the catch-up notice the daemon
 // publishes at that process's ready opens with it (catch-up), and the claim row holds the record
 // (claim-row). The second time the subagent was started in the turn before the task's, and Oh My
 // Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
@@ -667,7 +623,6 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 
 // relaunchTask is a worker whose process dies in its task's turn with an `async` bash job
 // running. The claim row holds the record of the turn and the job (claim-row), and the task is
-// published again behind the sentence naming the turn, the job and the death (sentence).
 func (r *busyRelaunchLive) relaunchTask() {
 	pane := r.pane(r.task)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -713,9 +668,6 @@ func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
 	}
 }
 
-// publishesOf is every publish to token's role, from since on, of a task whose message carries
-// marker, as the listener answered it, and those of them the listener stored new for the claim's
-// session: a repeat of a key the session holds stores nothing, and neither does a refusal.
 func (r *busyRelaunchLive) publishesOf(token claim.Token, marker string, since time.Time) (published, stored []paneTask) {
 	r.t.Helper()
 	session := r.claim(token).Session
@@ -732,7 +684,6 @@ func (r *busyRelaunchLive) publishesOf(token claim.Token, marker string, since t
 }
 
 // awaitQuiet waits until the claim holds no task and is ready or idle, and has stayed so for
-// liveSettle: an Oh My Pi phase worker's turn can run on past its task's answer (the plugin's
 // phase reminder continues the run once), so a claim read idle once may be read working again.
 func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
 	r.t.Helper()
@@ -834,7 +785,6 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 	return killed, ready
 }
 
-// firstTaskAfter reads the first role prompt the relaunched process sent to the stand-in after killed.
 func (r *busyRelaunchLive) firstTaskAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
 	deadline := ready.Add(relaunchFirstTaskWithin)
@@ -849,7 +799,6 @@ func (r *busyRelaunchLive) firstTaskAfter(pane *busyPane, killed, ready time.Tim
 	}
 }
 
-// holdsTheSentence holds that the task taken carries every one of words.
 func (r *busyRelaunchLive) holdsTheSentence(taken seenRequest, words ...string) {
 	r.t.Helper()
 	for _, said := range words {
@@ -860,8 +809,6 @@ func (r *busyRelaunchLive) holdsTheSentence(taken seenRequest, words ...string) 
 }
 
 // catchUpOpensWithTheSentence waits for the catch-up the daemon publishes to the root architect at
-// the relaunched process's ready — read at the noticeListener the daemon's notices go to, which
-// records every notice the daemon publishes — and holds that its reason opens with the sentence.
 func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int) {
 	r.t.Helper()
 	var notices []listenerPublish
@@ -878,7 +825,6 @@ func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int)
 }
 
 // claimRowHolds reads the claim row's `ended_work` and holds that it records a death and that want
-// holds of it, which says whether a report covers the process's last turn (Reported).
 func (r *busyRelaunchLive) claimRowHolds(token claim.Token, want func(endedWorkRow) bool) endedWorkRow {
 	r.t.Helper()
 	ended, err := readEndedWork(r.st, token)
@@ -968,8 +914,6 @@ func firstParagraph(text string) string {
 // ---- the claim row's record of a relaunch ----------------------------------------------------------
 
 // endedWorkRow is the claim row's `ended_work` as this driver reads it: the JSON supervise's
-// EndedWork is stored as (supervise/endedwork.go), decoded here field by field, so the step reads
-// the row as the store keeps it.
 type endedWorkRow struct {
 	At         time.Time `json:"at"`
 	Cause      string    `json:"cause"`
@@ -1034,9 +978,6 @@ func (r *busyRelaunchLive) writeOmpProfile() {
 
 // writeOverlays writes the Oh My Pi overlays each pane is told through PI_CONFIG_FILES, in the
 // order a deployment composes them (runtime/tmux's PaneVariables): the operator's own, which turns
-// `retry.enabled` off so the host walks no chain of its own; and the claim's own
-// (writeRoleOverlay), the one model its stand-in serves for every model role, `deep` — the model
-// of the deep-worker agent a step's subagent runs — among them.
 func (r *busyRelaunchLive) writeOverlays(work string) map[claim.Token][]string {
 	t := r.t
 	t.Helper()
@@ -1180,7 +1121,6 @@ func (s *scriptedStandin) hold(match func(seenRequest) bool) *heldRequest {
 	return held
 }
 
-// promptsCarrying is every role turn whose prompt carries marker, excluding tool continuations.
 func (s *scriptedStandin) promptsCarrying(marker string) []seenRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()

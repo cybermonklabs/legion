@@ -50,8 +50,6 @@ func (r *ownerStepsRig) editPlan(artifact string, op map[string]any, want int) {
 	}
 }
 
-// takeText is c taking the daemon's next task with its card, as take does, and answers that
-// task's text.
 func takeText(c *stepClaimant) string {
 	c.r.t.Helper()
 	task := c.receive()

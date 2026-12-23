@@ -179,7 +179,6 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 // rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
 // of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
 // (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. It changes nothing it carries.
 type rigRelay struct {
 	address  string
 	upstream atomic.Value

@@ -32,11 +32,6 @@ var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's
 // bridge ends is reported to the daemon, clean or refused, with the bridge's own sequence within
 // its launch generation (POST /legion/v1/claims/turn-outcome). The daemon derives the claim's run
 // of refused turns from those reports and answers each report with it; the run fails no claim
-// and decides nothing. No turn the bridge ends ran a prompt of the daemon's — a task reaches
-// Claude Code as an inbox delivery, the phase hook's reminder is one, and Claude Code starts a turn
-// itself when a background task finishes — so the daemon judges each from its report alone
-// (supervise's turnOutcome): every report is marked unprompted and carries the status the
-// provider refused the turn with.
 //
 // The bridge is the producer because it is what sees the refusal: a step Claude Code ends with an
 // error is the assistant message it writes with stopReason "error" (result), and the pane's own
@@ -127,8 +122,6 @@ func (r *turnReports) reserve() uint64 {
 
 // turnEnded reports the turn the bridge has just ended: refused, with what the provider said and
 // the HTTP status it answered (0 where Claude Code named none), when a step of it failed, and clean
-// otherwise, marked unprompted, which is what has the daemon judge it. It reports under sequence
-// where the turn reserved one (reserve), else under the next, and returns at once.
 func (r *turnReports) turnEnded(sequence uint64, refusal string, status int) {
 	if r == nil {
 		return

@@ -245,7 +245,6 @@ func readyUpAs(ctx context.Context, t *testing.T, machine *supervise.Machine, to
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 }
 
-// publishedTo is every task published to the role of the claim token, refused or not, in order.
 func (r *retroOutboxRig) publishedTo(token claim.Token) []rigTask {
 	r.t.Helper()
 	return tasksOf(r.sup).to(token)
@@ -367,10 +366,6 @@ func awaitSent(t *testing.T, machine *supervise.Machine) {
 	})
 }
 
-// takeHeldTask is the agent taking the task machine's claim holds from its card, starting its
-// turn on it, and the model answering in that turn, so the turn's end retires the task
-// (tookAndWorked). The card names the event id the listener answered the task's publish with,
-// which the delivery keeps (supervise.Delivery.EventID).
 func takeHeldTask(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
 	held := machine.Claim()
@@ -764,8 +759,6 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 			}
 			bringUp(r.ctx, t, machine, token)
 			takeHeldTask(r.ctx, t, machine, token)
-			// The second start comes while the first's turn runs: its task takes the place of the
-			// one that turn took (supervise's Delivery.Replaces), and no card has taken it yet.
 			if err := r.runner.execute(r.ctx, second); err != nil {
 				t.Fatalf("the second start during the running turn = %v, want its task delivered", err)
 			}
@@ -1063,7 +1056,6 @@ func TestARetroTaskFollowsTheRunningTurnOfTheSparedAgent(t *testing.T) {
 		t.Fatalf("the implementer's pending delivery after the close = %+v, want the retro's task of run 1, of no phase, not taken during the running turn", p)
 	}
 
-	// The turn ends, and the retro's task is the next one taken.
 	endTurn(ctx, t, machine, implementer)
 	awaitSent(t, machine)
 	takeHeldTask(ctx, t, machine, implementer)
@@ -1095,7 +1087,6 @@ func TestTheTaskOfARetroATodoEndedIsDroppedRatherThanSent(t *testing.T) {
 		t.Fatalf("the retro's task was sent at %s before the todo, want it waiting unsent", p.DeliveredAt)
 	}
 
-	// A person's confirmation that the closed child's work never merged (D17) lets its todo take today's re-entry.
 	confirmOutboxNeverMerged(t, r.pool, closed.Key)
 	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour}, quietLogger(), workflowtest.Core)

@@ -53,8 +53,6 @@ func TestAKeptDecisionOfAStartRowReachesItsClaimOnce(t *testing.T) {
 	}
 	h.wantPrompts(prompts)
 
-	// The agent takes the task in its turn. The write that records the confirmation carries what
-	// the row named, which is the write that tells it.
 	h.must(StreamTurnStart{Claim: testToken})
 	h.take()
 

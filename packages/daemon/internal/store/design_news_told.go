@@ -31,15 +31,8 @@ import (
 // and the retirement of the delivery end it, and every copy bound to it, by writing or deleting the
 // delivery, and touch no credit of any other delivery, whatever has been credited since. A write
 // that fails leaves the row, and with it the credit, as the last write that landed left it, which
-// the machine's next write of the same delivery finishes or undoes. Once the taken task's
-// turn ends with work done (supervise.Delivery.Ran), the write folds the copy, and each copy bound
 // to it, into the told rows (settleDesignNews), so the credit is final and outlives the delivery's
-// row. Store.MarkDeliveryRan records that end under the delivery's own id, with the same
-// `pending_task_deliveries.carried_ran` flag a restart reads back.
-// Only a delivery with a copy has anything for that write to fold.
 //
-// Only the card naming the stored publication confirms its delivery. A turn without that card
-// cannot credit news, even if the daemon restarts with the task still pending.
 //
 // The payload is read in SQL, by its JSON names, as the kept decisions are read beside it
 // (kept_decisions.go): this package imports no record, whose own tests read the claim store, so

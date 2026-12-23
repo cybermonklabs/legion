@@ -92,8 +92,6 @@ func TestPublishStoredTreatsAnUnreadableOKAsUnknown(t *testing.T) {
 		cause string
 	}{
 		{name: "bad JSON", body: `stored`},
-		// A complete JSON object fits inside the read limit. Parsing just that prefix
-		// would report success even though the client did not read the whole answer.
 		{name: "over the read limit", body: valid + strings.Repeat(" ", answerBodyLimit-len(valid)+1)},
 		{name: "connection cut mid-body", body: valid + strings.Repeat(" ", len(valid)), cut: true},
 		{name: "missing holder", body: `{}`, cause: "missing holder"},

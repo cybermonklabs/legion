@@ -394,24 +394,9 @@ func (r *providerErrorLive) token(key string, role claim.Role) claim.Token {
 
 // ---- the steps ---------------------------------------------------------------------------------
 
-// ladderWalks shows that after an HTTP 529 the planner keeps its task and the daemon republishes
-// it to the same session after 30 s, 60 s and 120 s without failing the claim.
-//
 // The task is the one the planner's claim has held pending since the daemon booted, which is
 // what its phase's start left there (seed), so the first send is the daemon's own and this step
 // waits for it rather than delivering a task of its own. It is read off the delivery's read
-// mark, the instant the listener stored the first publish of it for the planner's session
-// (supervise's taskPublished), which a provider error keeps (supervise's takeBackPending) — so
-// every gap below is measured from the send that began the ladder and not from a later rung. Each
-// later send is the instant the daemon wrote its record that the wait is over, never the instant
-// this step's poll read that record: the poll reads each record up to its interval late, so the
-// difference of two reads can fall under the wait the daemon kept, or hide a send that came early.
-//
-// Each turn's 529 is read twice: the worker stream's answer stopped on the provider's error in the
-// turn that took the task, which keeps the task (providerErroredMessage), and the plugin's report
-// of the turn names the status (providerErrorReportMessage). Each send of the ladder is a publish
-// the listener stored new for the planner's session (publishedUnderNewKeys): the turn before it
-// took the card of the one before, so the task goes under a key of its own each time.
 func (r *providerErrorLive) ladderWalks() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -529,9 +514,6 @@ func (r *providerErrorLive) controllerIsTold() {
 		r.ladder, r.issue(r.ladder).Phase)
 }
 
-// refusalGoesAgain shows that a turn ended by a content filter carries no HTTP status, so the
-// daemon republishes the task to the same session after 30 s under a new key without an issue hold.
-//
 // The claim answers the warm-up task its seed left pending first, so it is idle and holds
 // nothing when this step gives it the task whose turns the filter refuses, and the stand-in is
 // armed only once that is true: the refusals this step reads are this task's and no other's.
@@ -561,7 +543,6 @@ func (r *providerErrorLive) refusalGoesAgain() {
 		t.Fatal("the content filter's error log did not name the delivery it kept")
 	}
 	// A refusal carries no HTTP status at all, and an error with no status is one the daemon
-	// publishes the task again for. The status is the turn report's.
 	reported := r.awaitLogFrom("the content filter's turn report", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == providerErrorReportMessage && record.Attrs["claim"] == string(token)
 	})
@@ -588,8 +569,6 @@ func (r *providerErrorLive) refusalGoesAgain() {
 	if firstRequests == 0 {
 		t.Fatalf("the filter saw no request carrying delivery %s", delivery)
 	}
-	// The error log names the taken delivery before its retry timer is armed. A turn can start
-	// before the pane writes the Envoy card, so the start log need not name the delivery.
 	again := r.awaitLogFrom("the refused task sent again", from, ladderDelays[0]+ladderTolerance+time.Minute, func(record loggedRecord) bool {
 		return record.Message == "supervise: the wait after a provider error is over; the task goes again" &&
 			record.Attrs["claim"] == string(token) && record.Attrs["delivery"] == delivery
@@ -725,9 +704,6 @@ func (r *providerErrorLive) requireTesterEntry(token claim.Token) {
 	}
 }
 
-// operatorDrivesTheClaims stops the planner and retries both phase workers through the built
-// `legion` binary. The planner takes its owed task; the tester takes the task stored at its
-// testing entry, not the operator's errand that failed its previous session.
 func (r *providerErrorLive) operatorDrivesTheClaims() {
 	t := r.t
 	planner := r.token(r.ladder, claim.RolePlanner)
@@ -770,7 +746,6 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 		return stand.requestsHolding(entryTask) > sends
 	})
 	end := streamTurnEnded(failing)
-	// A run the turn continues into need not repeat the delivery ID from its first run.
 	r.awaitLogFrom("the worker stream to end the stored testing task's turn", from, time.Minute, func(line loggedRecord) bool {
 		delivery := line.Attrs["delivery"]
 		return end(line) && line.at.After(tookAt) && line.Attrs["generation"] == float64(reissued.Generation) &&
@@ -787,7 +762,6 @@ func (r *providerErrorLive) operatorDrivesTheClaims() {
 	r.note("`legion claims list` at the end reads:\n%s", indentOutput(r.legionClaims("list")))
 }
 
-// awaitFreshSession waits until token runs in a new session without resuming the old session file.
 func (r *providerErrorLive) awaitFreshSession(token claim.Token, old string) string {
 	t := r.t
 	t.Helper()

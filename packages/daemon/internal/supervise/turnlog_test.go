@@ -56,9 +56,6 @@ func wantTurnLine(t *testing.T, h *harness, line string, generation uint64, deli
 // failed, and a line written after the write would leave exactly that decision silent.
 func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 	t.Parallel()
-	// The first path: an agent_start this daemon read in a ready claim. A start takes no task, so
-	// its line names none; the agent's take of the task's card in that run names the task, and the
-	// turn's end closes the pair under it (takeTask, endTurn).
 	t.Run("a turn of the task's own in a ready claim", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)
@@ -76,7 +73,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		wantTurnLine(t, h, endedLine, h.generation(), delivery)
 	})
 
-	// A turn that takes no card of a task — an Envoy notice's, a person's steer — is no task's,
 	// and the line names none rather than naming an empty one.
 	t.Run("a turn that is no task's names no delivery", func(t *testing.T) {
 		h := newHarness(t)
@@ -88,11 +84,6 @@ func TestTheTurnLogLinesAreWrittenOnEveryPathIntoATurn(t *testing.T) {
 		wantTurnLine(t, h, startedLine, h.generation(), "")
 	})
 
-	// The second path: the agent takes the card of the task published to a ready claim before a
-	// run of its starts, as Oh My Pi does with a card folded in between runs. The take opens the
-	// task's turn (takeTask), so its line names the delivery. The agent_start of the run that reads
-	// the card is a run of that turn: it writes no second start line, and the turn's end names the
-	// task the take confirmed.
 	t.Run("a take of the task's card in a ready claim", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateReady)

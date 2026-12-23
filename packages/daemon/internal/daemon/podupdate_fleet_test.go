@@ -114,10 +114,8 @@ type fleetRig struct {
 	// handoffs is the Dispatch that route reads a completion's handoff record back from.
 	handoffs *fleetHandoffs
 	tokens   map[fleetClaim]claim.Token
-	// workers is the connection each claim's agent is reached over: a claim is published its task
-	// only while it has one (supervise's sendPending).
-	workers map[claim.Token]*fake.Conn
-	pods    map[string]string
+	workers  map[claim.Token]*fake.Conn
+	pods     map[string]string
 	// noPod is every issue whose claims a sweep reads as recording no pod (podless).
 	noPod map[string]bool
 }
@@ -393,7 +391,6 @@ func (r *fleetRig) machineOf(issue string, role claim.Role) *supervise.Machine {
 	return m
 }
 
-// published is every task the daemon published to issue's role, refused or not, in order.
 func (r *fleetRig) published(issue string, role claim.Role) []rigTask {
 	r.t.Helper()
 	return tasksOf(r.sup).to(r.token(issue, role))
@@ -824,7 +821,6 @@ func TestPodUpdateTheRoundsAsksQueueNothingWhileTheImplementerIsInATurn(t *testi
 		t.Fatalf("the implementer in its turn holds %+v once its round opened, want its own phase task", c.Pending)
 	}
 
-	// The terminal end retires the task its card took. It does not turn an update ask into a task.
 	rig.sup.post(implementer, workedAnswered(implementer, rig.claimOf(fleetIssueA, claim.RoleImplementer).Generation))
 	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
 	testwait.Eventually(t, "the implementer's phase task to retire with its turn", func() bool {

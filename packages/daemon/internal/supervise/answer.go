@@ -19,9 +19,6 @@ type sessionAnswer struct {
 
 // answered keeps the model that just answered, under the session the claim records now: the fence
 // has dropped an answer of a launch before that session's spawn (Machine.fence, sessionFrom), so
-// this one is of a launch of that session, the one that spawned it or a resume of it. It keeps
-// the last answer's stop reason and that a model answered since the task's take, so the turn's
-// end can decide whether the task was worked (classifyTaskTurnEnd).
 func answered(m *Machine, _ context.Context, ev Event) error {
 	a := ev.(StreamAnswered)
 	m.answer.Store(&sessionAnswer{Answer: Answer{Model: a.Model}, session: m.claim.Session})
@@ -31,9 +28,6 @@ func answered(m *Machine, _ context.Context, ev Event) error {
 	return nil
 }
 
-// stopReasonError is the stop reason of an assistant message whose provider request failed, and
-// stopReasonAborted that of one an abort ended, a person's stop among them (Oh My Pi's
-// AssistantMessage.stopReason).
 const (
 	stopReasonError   = "error"
 	stopReasonAborted = "aborted"

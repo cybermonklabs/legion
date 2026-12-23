@@ -364,7 +364,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		WakePace:           pace,
 		Paused:             opts.paused,
 		PauseStopped:       opts.pauseStopped,
-		// A firing timer and a task's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
 		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
@@ -706,10 +705,6 @@ func (r *podUpdateRig) awaitSwept(role claim.Role, what string, want func(superv
 
 // signal is the worker answering ready_for_update, as api's claims/ready-for-update posts it
 // (answersWithoutReport), and then the activity report the answering turn's end sends. The
-// answer waits for the machine to have handled each event posted to it, a send's outcome
-// (supervise.TaskPublished) among them: answered while one is still in flight, the machine
-// decides that outcome after the answer, and a sweep that reads it then masks the answer (masked)
-// and asks the runtime nothing.
 //
 // After the answer, signal writes the activity report that the answering turn's end sends in
 // production: nothing of the worker's own runs (reportsNothingRunning). In production every
@@ -735,11 +730,6 @@ func (r *podUpdateRig) handle(role claim.Role, ev supervise.Event) {
 	}
 }
 
-// endTurn is the worker's turn on delivery over as Oh My Pi writes it: the card of the task's
-// Envoy message where the turn has not taken it yet, the model's answer, and the agent_end of the
-// turn's last run, which retires the task the turn took (supervise's turnEnded). A turn that took
-// the task and wrote no answer would keep it, as a provider's failure does, so a test that waits
-// for a task to go ends the turn this way.
 func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -753,9 +743,6 @@ func (r *podUpdateRig) endTurn(role claim.Role, delivery string) {
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
 }
 
-// takesTask is role's agent taking the task its claim holds from the task's Envoy card, which
-// opens the task's turn on a claim out of one (supervise's takeTask), and the start of the run
-// that reads it. The task's publish must have been answered: the card names its event id.
 func (r *podUpdateRig) takesTask(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -2142,14 +2129,10 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 	return next
 }
 
-// published is every task the daemon published to role's claim, refused or not, in order. A task
-// goes to the claim's role, whichever process of the claim holds it, so this spans every launch
-// and every restart of the rig (rigTasks.heldThrough).
 func (r *podUpdateRig) published(role claim.Role) []rigTask {
 	return tasksOf(r.sup).to(r.tokens[role])
 }
 
-// publishedOf is every publish of one delivery to role's claim (published).
 func (r *podUpdateRig) publishedOf(role claim.Role, deliveryID string) []rigTask {
 	var of []rigTask
 	for _, task := range r.published(role) {

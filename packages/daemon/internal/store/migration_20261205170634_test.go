@@ -40,9 +40,7 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	// Later migrations add columns to claims (20261205212853: claims.launch_failure_times and
 	// claims.readmissions), and a rollback runs their ways back first, newest first, so this way
 	// back alone removes only its own two columns: the columns after it are the migrated ones less
-	// those two, and every column of the earlier schema stands but those a later migration dropped
-	// (laterDropped), which a rollback's newer ways back restore before this one runs.
-	laterDropped := []string{"pending_task_deliveries.marked_by"} // 20261221162418_delivery_envoy_event
+	laterDropped := []string{"pending_task_deliveries.marked_by"}
 	migrated := rowsAsText(t, st, columns)
 	own := []string{"claims.role_entries", "pending_task_deliveries.role"}
 	for _, column := range own {

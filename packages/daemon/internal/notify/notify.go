@@ -269,7 +269,6 @@ func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, 
 }
 
 // published is what a publish the listener accepted says (HTTPPublisher.publish): whether the
-// listener kept the message rather than delivering it, and what it stored a delivered one as.
 type published struct {
 	kept   bool
 	stored Stored
@@ -283,9 +282,6 @@ const (
 	publishKept
 )
 
-// publish opts out of handing notices to a stopped agent's daemon: a handoff would answer 200
-// and the outbox would record an owner step as told when its agent never heard it.
-// Only PublishKept accepts a 202 as kept.
 func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, mode publishMode) (published, error) {
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
@@ -357,7 +353,6 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 
 var errAnswerTooLong = errors.New("listener answer exceeds the body limit")
 
-// storedFor decodes only a complete answer, since a cut body might have a valid JSON prefix.
 func storedFor(body io.Reader) (Stored, error) {
 	read, cut, err := redact.ReadBounded(body, answerBodyLimit)
 	if err != nil {

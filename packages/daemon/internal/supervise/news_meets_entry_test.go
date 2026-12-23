@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The cases here are where news of the approved design meets the work an entry hands a role: which
-// of a task of news alone and a task of an entry a worker is sent first, what a task of news alone
-// raises of the claim's entry and handshake, and what a resent task of an entry records of the
-// news its own publication carried.
-
 // newsAloneTask is the task a start queued for news of the approved design alone hands token's
 // claim (RequestDeliver.NewsOnly, the daemon's news-only start): of the run at generation, naming
 // phase p (none for an architect, whose starts name none), and carrying no entry.
@@ -42,8 +37,6 @@ var newsRoles = []newsRole{
 }
 
 // newsHolding is one way a claim comes to hold a task of news alone that no turn has taken, with
-// no send of it in flight and no publication of it standing, and how its agent then comes to be
-// published the next task.
 type newsHolding struct {
 	name string
 	hold func(h *harness, task RequestDeliver)
@@ -57,8 +50,6 @@ var newsHoldings = []newsHolding{
 		h.launch()
 		h.must(task)
 	}, bringUp},
-	// The task was published, no card of it was taken, and its process went, and with it the
-	// publication (letGo, Machine.lapsed); the claim relaunches holding it.
 	{"published, then its process went before any take", func(h *harness, task RequestDeliver) {
 		h.t.Helper()
 		h.reach(StateReady)

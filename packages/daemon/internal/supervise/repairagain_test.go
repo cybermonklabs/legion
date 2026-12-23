@@ -22,7 +22,6 @@ func TestWhenTheRepairFailsAgainTheDecisionStillGoesOn(t *testing.T) {
 	attempted := counted.mark()
 
 	// The store is still refusing claim writes. The task's own write is of the delivery, which
-	// the outage is not on. A pod hold keeps publication from adding another decision.
 	h.must(RequestDeliver{Claim: testToken, Task: "the task"})
 
 	if h.m.owedWrite == nil {

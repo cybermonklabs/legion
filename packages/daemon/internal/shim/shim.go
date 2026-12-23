@@ -488,8 +488,6 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 }
 
-// fromDaemon routes one daemon frame: those the shim acts on or answers itself, and everything
-// else to OMP unchanged (createShimBridge's onLine, worker-shim.ts).
 func (s *shim) fromDaemon(line []byte) {
 	frame, err := shimwire.Decode(line)
 	if err != nil {
@@ -739,13 +737,7 @@ func sessionOf(argv []string) string {
 	return ""
 }
 
-// pump carries OMP's stdout to the daemon, frame by frame and unchanged (createShimBridge's
-// forwardToSocket, worker-shim.ts). The child's first line is also when the workspace's CodeGraph
-// warm-up starts (Config.WarmCodegraph), in its own goroutine so the pump never waits on it.
-//
 // The pump reads whole frames. It holds the chunk lines of an rpc_chunk sequence until the
-// sequence is whole. Then it counts the frame (totals.go) and sends its lines on unchanged in one
-// write. So a frame of the shim's own goes to the daemon before or after
 // a whole sequence, never inside one. One written inside a sequence makes the daemon's reader drop
 // the sequence (internal/stream's read). And no part of a get_state answer of the shim's own
 // reaches the daemon, chunked or not. A line that is not a frame goes on at once, held sequence or
@@ -834,8 +826,6 @@ func (s *shim) harnessLine(h *harnessFrames, line, original []byte) {
 	s.out.send(lines)
 }
 
-// harnessFrame sends the lines that carried the frame unless the shim handles it itself.
-// The evidence recorder needs the unmodified JSON: decoding agent_end drops its messages.
 func (s *shim) harnessFrame(frame shimwire.Frame, lines [][]byte, raw []byte, size int) {
 	switch f := frame.(type) {
 	case shimwire.AgentEnd:

@@ -5,8 +5,6 @@ package daemon
 // approved_version_news_part_one_steps_live_test.go holds part one's steps of the
 // approved-version-news live proof, which TestAnApprovedVersionReachesItsHolderLive
 // (approved_version_news_live_test.go) runs in the order its constants give, and the reads of an
-// issue's phase and of a task's text that the steps check with. Part two's steps are in
-// approved_version_news_steps_live_test.go.
 
 import (
 	"context"
@@ -46,7 +44,6 @@ func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 	}
 }
 
-// quiet holds that none of claimants was handed a task after mark until until, waiting until then:
 // until is a moment a delivery the same run makes was seen after mark, and liveSettle past it, so
 // the window these claimants were quiet in is one that sees a delivery.
 func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark, until time.Time) {
@@ -95,18 +92,6 @@ func versionNewsNamesCheck(text, check string) bool {
 
 // Step A2. A tree registers its spec alone, and its gate opens on the setup approval of version 1.
 // A new version that changes `## Design` closes it, and while the reviewer is in a turn the person
-// approves it. The daemon publishes the task into that turn, the reviewer's session takes its card
-// at the turn's next step, and the daemon leaves the turn running. The task names `Design` and
-// both versions, but not the unchanged `Summary`. The end of the turn settles it. The
-// issue stays in reviewing until the reviewer's request_backward_move, which moves it to
-// implementing. The in-run negative: a second tree whose gate the approval did not move was sent
-// nothing, in the window the reviewer's task arrived in.
-//
-// The first six checks hold under the script's negative control too, whose patch takes the changed
-// sections out of the news (scripts/e2e/controls/approved-version-news/no-changed-sections.patch);
-// the seventh, the task naming the changed section, is where that control fails. The script's
-// control bites on its words (control_failure in approved-version-news.sh), so change both
-// together.
 func (r *versionNewsLive) a2() {
 	tree, unmoved := r.trees["a2"], r.trees["a2-unmoved"]
 	reviewer := r.claimant(tree.root(), claim.RoleReviewer)
@@ -273,12 +258,6 @@ func (r *versionNewsLive) a3() {
 	r.held("a checks-only approval reached %s, naming the changed check %s and versions 1 and 2", implementer.name(), implementing.check)
 }
 
-// Step A5. Approval sends the news to the tester during its open turn. Its handoff passes before
-// its next step can take the card, so the reviewer's start still names the changed check and both
-// versions. The tester is sent no second task. In the second tree, after the child's tester
-// passes, its reviewer's start names no change: the updated checks belong to the root alone.
-// That root waits at admitted because a root in testing with an open child would wait in
-// awaiting_children and refuse a pass.
 func (r *versionNewsLive) a5() {
 	tree := r.trees["a5"]
 	key := tree.root().key

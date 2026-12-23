@@ -1099,27 +1099,21 @@ func (r *retroLive) parkedRootClosed(root, status string, expired bool) {
 
 // ---- the processes the driver plays --------------------------------------------------------------
 
-// retroAgent plays a registered claim over its shim connection and keeps the tasks it takes from
-// the cards Envoy hands its session. An architect works a task on its own when the driver has no
-// turn running. For other roles, the driver ends the turns.
 type retroAgent struct {
-	r       *retroLive
-	token   claim.Token
-	issue   string
-	tree    string
-	role    claim.Role
-	session string
-	file    string
-	boot    string
-	secret  string
-	sh      *shim
-	n       int
-	// writing serialises frames from the reader, the takes, the architect's turns and the driver.
-	writing sync.Mutex
-	mu      sync.Mutex
-	tasks   []rigTask
-	// open is the event id of each task the turn the driver ends took, and openSince the time
-	// before that turn's first card was written.
+	r          *retroLive
+	token      claim.Token
+	issue      string
+	tree       string
+	role       claim.Role
+	session    string
+	file       string
+	boot       string
+	secret     string
+	sh         *shim
+	n          int
+	writing    sync.Mutex
+	mu         sync.Mutex
+	tasks      []rigTask
 	open       []string
 	openSince  time.Time
 	inTurn     bool
@@ -1196,7 +1190,6 @@ func (r *retroLive) bring(issue, tree string, role claim.Role, session string, s
 	return a
 }
 
-// serve reads the shim connection and answers protocol negotiations and state probes.
 func (a *retroAgent) serve() {
 	reader := a.sh.lines
 	for {
@@ -1225,11 +1218,6 @@ func (a *retroAgent) serve() {
 	}
 }
 
-// listen makes the agent's session the holder of its claim's role for the tasks the daemon
-// publishes there (noticeListener.takeTasks), as its plugin claims the role at its start, and
-// takes each task Envoy stores for it as it arrives (arrived), until a later process of the claim
-// takes the role or the test ends the connection. bring calls it before the agent says ready,
-// since the ready is what lets the daemon publish the claim's task.
 func (a *retroAgent) listen() {
 	queue := a.r.notices.takeTasks(a.token, a.session)
 	a.sh.serving.Add(1)
@@ -1249,12 +1237,6 @@ func (a *retroAgent) listen() {
 	}()
 }
 
-// arrived is the agent taking task's card (envoyCard) and keeping the task for the step to read
-// (next). An idle architect works it in a turn of its own (turnAlone) on a goroutine of its own, so
-// the reader can still answer while an activity report waits on the daemon. Any other agent in no
-// turn begins one with the card, its run's start and the model's answer, a turn the driver ends
-// (endTurn); an agent in a turn reads the card at that turn's next step, where the model answers
-// it, and the end of that turn settles it.
 func (a *retroAgent) arrived(task rigTask) {
 	a.mu.Lock()
 	a.tasks = append(a.tasks, task)
@@ -1282,8 +1264,6 @@ func (a *retroAgent) arrived(task rigTask) {
 	a.answer()
 }
 
-// turnAlone plays one architect turn on task: its card, which opens the turn, the run's start, the
-// model's answer, the turn-end report once the daemon records the start, and the run's end. The
 // state probe stops reading the turn streaming before its agent_end is written, so a probe the
 // daemon sends once it has read that end does not find a turn it never sees end.
 func (a *retroAgent) turnAlone(task rigTask, beforeEnd func()) {
@@ -1302,7 +1282,6 @@ func (a *retroAgent) turnAlone(task rigTask, beforeEnd func()) {
 
 // awaitTurnStart waits for the store to hold a start of the claim's turn at or after since, or
 // returns false if the test ends the connection. It reads the store, whose read returns its error,
-// since an architect's turn on a task (turnAlone) waits here on a goroutine that is not the test's.
 func (a *retroAgent) awaitTurnStart(since time.Time) bool {
 	if !testwait.Holds(retroWait, retroPoll, func() bool {
 		if a.connectionEnded() {
@@ -1356,8 +1335,6 @@ func (a *retroAgent) answer() {
 	a.send(shimwire.Raw{Type: "message_end", JSON: frame})
 }
 
-// endTurn reports the end of the turn the tasks the agent took began (arrived), once the daemon
-// records its start, and writes the run's end, the last of the turn, which settles those tasks.
 func (a *retroAgent) endTurn() {
 	a.mu.Lock()
 	running, since := len(a.open) > 0, a.openSince
@@ -1381,7 +1358,6 @@ func (a *retroAgent) end() {
 	_ = a.sh.conn.Close()
 }
 
-// next waits for the next task this agent took that the step has not read.
 func (a *retroAgent) next() rigTask {
 	a.r.t.Helper()
 	var task rigTask
@@ -1398,7 +1374,6 @@ func (a *retroAgent) next() rigTask {
 	return task
 }
 
-// tasksFrom is the tasks this agent took from the n-th on.
 func (a *retroAgent) tasksFrom(n int) []rigTask {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1458,9 +1433,6 @@ func (a *retroAgent) ownTurn() {
 	a.r.waitState(a.token, supervise.StateIdle)
 }
 
-// beginOwnTurn waits for every turn the architect works alone on a task to finish writing its
-// frames. It starts a turn no task of the daemon's started and returns once the store records its
-// start. The agent reports it streaming until endOwnTurn.
 func (a *retroAgent) beginOwnTurn() {
 	a.r.t.Helper()
 	a.r.until("no turn on a task running on "+string(a.token), retroWait, func() bool {
@@ -1907,7 +1879,6 @@ func (r *retroLive) mergeOf(key string) {
 
 // taskMark is what the driver held of a claim's process when an issue closed, so that what came after
 // the close is told from what came before it: the process the claim had (nil for none), how many
-// tasks it had taken, how many launches the claim had had, how many processes the driver had played,
 // how many status writes Dispatch's stand-in held, and how many of the issue's run_retros rows held
 // a retro after a close (retrosAfterClose).
 type taskMark struct {
@@ -1953,8 +1924,6 @@ func (r *retroLive) retrosAfterClose(issue string) (opened, open int) {
 	return opened, open
 }
 
-// retroTasksSince is how many retro tasks role's claim on issue was given after mark: a task naming
-// the phase retro, and, for a retro after a close, saying that the issue is closed.
 func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark, closed bool) int {
 	r.t.Helper()
 	token := r.token(issue, role)
@@ -1986,7 +1955,6 @@ func (r *retroLive) retroTasksSince(issue string, role claim.Role, mark taskMark
 }
 
 // retroTask waits for the retro task the daemon sends issue's implementer after its close, and
-// answers the process that was given it and the task: the claim's process the driver holds, or the
 // one it plays now for a launch the close made, a spawn of a claim that never launched or a resume of
 // one the close or the park suspended.
 func (r *retroLive) retroTask(issue, tree string, mark taskMark) (*retroAgent, rigTask) {

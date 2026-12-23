@@ -621,8 +621,6 @@ go_srcs(
     deps = [":api_test"],
 )
 
-# Job test-arm64: the control patch of production-check-look-id.sh that mutates this package,
-# applied to a copy of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_production_check_look_id_route_ignores_look_id",

@@ -17,8 +17,6 @@ func TestAnOwedTestingTaskGoesAfterDaemonRestartOrControllerResume(t *testing.T)
 			implementer.must(StreamTurnStart{Claim: testToken})
 			implementer.wantState(StateWorking)
 
-			// Leave the task unsent on the old launch. Recovery reconnects the worker, so
-			// all three source revisions start from the same undelivered task.
 			tester.conns.Remove(testerToken)
 			if name == "working reconnect" {
 				tester.must(StreamTurnStart{Claim: testerToken})

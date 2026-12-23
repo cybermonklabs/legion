@@ -19,9 +19,6 @@ const testCompactInstructions = "Write the summary as text."
 // ladderStuck is the claim the provider-errors notice names, idle between the ladder's sends:
 // six turns of it in a row ended in a provider error, so the notice at providerErrorRunTold has
 // gone once, the task it owes is unconfirmed on the claim, and the ladder's next step is ten
-// minutes away. ladderSends is how many publishes of the task the listener has had by then. set,
-// when it is given, changes the dependencies before the machine is built, as workingClaim's own
-// does.
 const ladderSends = providerErrorRunTold
 
 func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
@@ -1476,7 +1473,6 @@ func TestARestartWhileASessionIsBeingCompactedPublishesTheOwedTaskIntoTheTurnIts
 		t.Fatalf("the claim holds %+v, want the task %s published and not yet taken", got, owed)
 	}
 
-	// The agent takes the card in the turn it reported, and that turn ends.
 	h.take()
 	h.must(StreamTurnEnd{Claim: h.token})
 
@@ -1485,8 +1481,6 @@ func TestARestartWhileASessionIsBeingCompactedPublishesTheOwedTaskIntoTheTurnIts
 	h.wantPrompts(ladderSends + 1)
 }
 
-// wantOwedSentNext is the check that the next publish after the restart's ladder carries owed,
-// the task the restored claim owes.
 func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	t.Helper()
 	prompts := h.wantPrompts(ladderSends + 1)

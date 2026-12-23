@@ -360,9 +360,6 @@ func (r *parentWaitsLive) endedPhaseRefused() {
 // Step 4. The child's pull request opens and merges, as GitHub's events say, and a person then
 // closes the child, as Dispatch's event says. The admission pass of that event finds no open
 // child under the root, which goes back to the start it held, implementing, takes a slot and is
-// out of admission.blocked; its implementer, idle, is started with the task it held, which now
-// names the child that merged during the wait with its pull request, and which asks for no merge
-// of the default branch.
 func (r *parentWaitsLive) rootComesBack() {
 	t := r.t
 	childPullRequest := func(want record.PullRequestState) func(api.State) bool {

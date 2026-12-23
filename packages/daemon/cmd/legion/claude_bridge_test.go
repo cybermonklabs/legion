@@ -156,7 +156,6 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	// The stand-in takes the turn's task, reports it started as Claude Code does, answers it, and
 	// exits 0. Without the started row, a result that names no input is another turn's.
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nread -r task\n"+
 		"uuid=${task#*\\\"uuid\\\":\\\"}\nuuid=${uuid%%\\\"*}\n"+
@@ -403,9 +402,6 @@ func (p *claudeBridgeProcess) send(f shimwire.Frame) {
 	}
 }
 
-// task hands the bridge a task as the daemon does, an Envoy delivery over its inbox, on a
-// connection kept open, as claude-envoy's channel server keeps it, so the bridge's answer has a
-// reader.
 func (p *claudeBridgeProcess) task(id, content string) {
 	p.t.Helper()
 	sockets, err := filepath.Glob(filepath.Join(p.tmp, "legion-claude-*", "inbox.sock"))

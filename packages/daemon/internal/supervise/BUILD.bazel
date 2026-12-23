@@ -373,8 +373,6 @@ filegroup(
     ],
 )
 
-# The control patches of busy-relaunch-delivery.sh that mutate this package, each applied to a copy
-# of it and the copy compiled (bazel/controls.bzl).
 # keep
 go_control_test(
     name = "control_busy_relaunch_delivery_newer_waits",

@@ -458,7 +458,6 @@ func (r *newsPathRig) seenSince(mark int64, match func(pathRow) bool) []pathRow 
 
 // connect is the worker of role on issue coming up on the process its start launched: its shim's
 // connection registers, it says hello, registers its session and says it is ready, as a launched
-// worker does. It answers the claim's machine and the worker's connection.
 func (r *newsPathRig) connect(issue string, role claim.Role) (*supervise.Machine, *fake.Conn) {
 	r.t.Helper()
 	return connectWorker(r.t, r.ctx, r.sup, issue, role)
@@ -497,8 +496,6 @@ func (r *newsPathRig) delivered(machine *supervise.Machine) supervise.Delivery {
 	return deliveredTask(r.t, machine)
 }
 
-// deliveredTask waits for the task machine holds to be published to the agent's role, and
-// answers it.
 func deliveredTask(t *testing.T, machine *supervise.Machine) supervise.Delivery {
 	t.Helper()
 	testwait.Eventually(t, "the task of "+string(machine.Claim().Token)+" to reach its agent", func() bool {
@@ -508,19 +505,14 @@ func deliveredTask(t *testing.T, machine *supervise.Machine) supervise.Delivery 
 	return *machine.Claim().Pending
 }
 
-// sent is every task the daemon published to the role of machine's claim, refused or not, in
-// order.
 func (r *newsPathRig) sent(machine *supervise.Machine) []rigTask {
 	return tasksOf(r.sup).to(machine.Claim().Token)
 }
 
-// sentAfter is each task sent names after its first skip, in order.
 func (r *newsPathRig) sentAfter(machine *supervise.Machine, skip int) []rigTask {
 	return r.sent(machine)[skip:]
 }
 
-// startTurn is the agent taking the task it was published, which confirms it: the card, the
-// turn's first run and its model's answer, so the turn's end settles the task (workedAnswered).
 func (r *newsPathRig) startTurn(machine *supervise.Machine) {
 	r.t.Helper()
 	held := machine.Claim()
@@ -539,8 +531,6 @@ func (r *newsPathRig) startTurn(machine *supervise.Machine) {
 }
 
 // ownTurn is the agent of machine, holding no task, beginning a turn of its own — an Envoy
-// message's, a person's steer — which no task of the daemon's started: the claim is put in
-// working.
 func ownTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, token claim.Token) {
 	t.Helper()
 	if held := machine.Claim(); held.Pending != nil {
@@ -726,7 +716,6 @@ func TestANewsTaskComposedWhileTheGateStoodOpenAndSentAfterALaterVersionClosedIt
 		t.Fatalf("the reviewer's publishes while its pod is replaced = %+v, want its phase task alone", sent)
 	}
 
-	// Version 6 closes the gate while the task waits, and the hold then ends.
 	r.dispatchEvent(intake.DispatchArtifactVersion, 6)
 	podWaits.Store(false)
 	r.hello(reviewer)

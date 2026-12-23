@@ -95,14 +95,12 @@ const (
 // tree the decision's own issue stood in then, and what carried it.
 type keptTelling struct {
 	ref string
-	// task is whether a start task's publish carried it. A start task names no generation
 	// (workflow.ParkedDecisionTask writes none) and the claim it reaches is the root's one
 	// architect session, which holds its task across the tree's re-admissions, so what it is held
 	// to is that the root has an architect to hear it (hears) rather than the generation named.
 	task  bool
 	hears bool
 	// retold is whether this telling is one the machine's own take-back made a second time: a
-	// publish of a task the machine took back from its confirmation (keptRun.resent), which
 	// carries the task of the row it was queued by again. It is the one extra telling to an
 	// architect the invariant accepts (held).
 	retold bool
@@ -121,7 +119,6 @@ type keptTelling struct {
 	// returned (observe).
 	named uint64
 	root  uint64
-	// row is the outbox row that carried the telling: the start row a task's delivery id names,
 	// or the row a published notice's dedupe key names (its original, for a copy). It is what says
 	// whether the row was composed before a hand-over (held).
 	row int64
@@ -539,9 +536,7 @@ type keptCounts struct {
 	// re-hold queues. Either way what the row claims is handed to a fresh catch-up
 	// (notice_exceptions.go's reholdNotice, supersededKept and spentKept).
 	supersededTimeouts int
-	// interruptedTasks is every task taken back because the process running its turn died
-	// (interrupted), which is answered by publishing the task again.
-	interruptedTasks int
+	interruptedTasks   int
 	// publishes is how many catch-up publishes each listener mode answered.
 	publishes [keptModes]int
 }
@@ -598,12 +593,11 @@ func (c keptCounts) String() string {
 // and its role topic, and a decision on an issue of a tree is owed to the architect of that tree's
 // root.
 type keptTree struct {
-	key   string
-	issue record.Issue
-	token claim.Token
-	conn  *fake.Conn
-	topic string
-	// published is how many of the tasks published to the claim's role observe has read.
+	key       string
+	issue     record.Issue
+	token     claim.Token
+	conn      *fake.Conn
+	topic     string
 	published int
 	// handed is whether this issue has left the tree it started in for one of its own: a
 	// hand-over at the linger's end, with its run or without it, or a person's todo that orphaned
@@ -665,18 +659,12 @@ type keptRun struct {
 	told     map[string][]keptTelling
 	rowGen   map[int64]uint64
 	refIssue map[string]string
-	// sent is every delivery id a task told an architect, keys every dedupe key a notice was
-	// delivered under — a repeat of either is the same telling, not a second one — and applied
 	// every terminal fact key the run has applied, which is what says a launch's ready has been
 	// told to the workflow already.
 	sent    map[string]bool
 	keys    map[string]bool
 	applied map[string]bool
 	// resent is the outbox row the task of each delivery the machine took back from its
-	// confirmation came from, by the delivery's id, which the task keeps: the take-back gives the
-	// task a key of its own (supervise's Delivery.PublishKey, interrupted), so its next publish is
-	// a message of its own, the task of a row long finished, told again to the architect that was
-	// published it before.
 	resent map[string]int64
 	// refused is every driven tree whose catch-up a holder's refusal or the listener's grant
 	// finished undelivered while its root heard, which quiesce ends with that architect's relaunch
@@ -1079,7 +1067,6 @@ func (r *keptRun) restart() {
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
 	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
-	// A restarted daemon publishes to the same listener, which still holds what it stored.
 	tasks := supervisorTasks(sup)
 	if !first {
 		tasks = tasksOf(r.sup)
@@ -1097,7 +1084,6 @@ func (r *keptRun) restart() {
 		PluginContract: 24,
 		RefreshGate:    supervise.NewRefreshGate(0),
 		// The supervisor runs on the run's own mark (r.ctx), and each goroutine a machine starts —
-		// a timer's firing, a task's publish, whose outcome is a delivery write — takes a mark of its
 		// own, as the daemon gives it (daemon_supervision.go's supervise.Deps). Without it every
 		// such goroutine would share the run's mark (Machine.worker) and collide with the run's own
 		// reads.
@@ -1267,8 +1253,6 @@ func (r *keptRun) reservesMembers() bool {
 // holdsTheWindowOpen is whether the drive leaves out every step that would confirm the task
 // tree's architect holds, which it does for the root's while it seeks the hand-over inside a held
 // task (reservesMembers) and that task names kept decisions and is not confirmed: the turn on
-// it, a foreign turn, a restart that meets the agent streaming, and the death of the process in
-// the task's turn. The window between the
 // held task's queue and its confirmation then stays open until the hand-over inside it is
 // enabled, which the seek takes.
 func (r *keptRun) holdsTheWindowOpen(tree *keptTree) bool {
@@ -1387,9 +1371,6 @@ func (r *keptRun) owedRefs() map[string]bool {
 	return owed
 }
 
-// architectHears is whether the tree's architect claim has an agent that said it can be published
-// a task now, so a decision made on an issue of that tree reaches the tree itself and nothing is
-// kept for it.
 func (r *keptRun) architectHears(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
 	return found && supervise.SaidReady(machine.Claim().State)
@@ -2852,9 +2833,6 @@ func (r *keptRun) applyReadyFact(tree *keptTree, key string, launch uint64) erro
 	return nil
 }
 
-// turnEnabled is whether an architect holds a task published to it that its agent has not taken,
-// or is working a turn whose take confirmed its task — the turn a restart's get_state found, or
-// one a card opened — which only its end retires.
 func (r *keptRun) turnEnabled(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2871,10 +2849,6 @@ func (r *keptRun) turnEnabled(tree *keptTree) bool {
 	return held.State == supervise.StateWorking && !pending.ConfirmedAt.IsZero()
 }
 
-// turn is the architect's take of the task it holds and its turn on it, from the card that names
-// the publication to the agent_end, which retires the delivery. A claim already working is in the
-// turn, which reads the card at its next step: only its end is left, and the agent's own state
-// says so no longer (SetStreaming).
 func (r *keptRun) turn(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -2894,10 +2868,6 @@ func (r *keptRun) turn(tree *keptTree) {
 	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
 }
 
-// endTurn is a turn's end as Oh My Pi reports it: for the turn a confirmed task's take opened, the
-// model's answer, and then the agent_end, which retires the delivery — a turn that took the task
-// and wrote no answer left it unread, and the machine keeps it (supervise's
-// turnLeftTaskUnworked). A turn no confirmed task was running in ends with its agent_end alone.
 func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
 	held := machine.Claim()
 	if held.Pending != nil && !held.Pending.ConfirmedAt.IsZero() {
@@ -2907,8 +2877,6 @@ func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
 }
 
 // awaitingConfirmation is whether the root's architect holds a task that names kept decisions and
-// has not been confirmed — queued and held while the root does not hear, or published and
-// waiting for its take. Its delivery holds those rows and its confirmation is what tells them, so this is the
 // window between a held task's queue and its confirmation.
 func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
@@ -2935,7 +2903,6 @@ func (r *keptRun) namesKeptDecisions(tree *keptTree) bool {
 // architect hears again, every start row of the root a lane could then claim is run, one after
 // another as the root's lifecycle lane runs them, each claimed just before it runs and settled
 // before the next is claimed — which is where the held task is narrowed of what has left this
-// tree and published (supervise's Deps.RootTask) — and the agent takes it at once. The
 // confirmation's own transaction is the first thing to read the record the hand-over left, and
 // what it tells is held to the same rule everything else is: a row whose issue has left the
 // claim's tree is not told but left kept, for the tree it moved into to name (the claim store's
@@ -2979,8 +2946,6 @@ func (r *keptRun) handOverInsideAHeldTask(over keptHandOver) {
 	}
 }
 
-// heldTask is whether the architect's claim holds a task of a run that nobody has published: a
-// root architect's start task held back because its root has no architect to
 // hear it (supervise's sendPending, Deps.RootHears). The rows it names are held by its delivery,
 // and its own confirmation is what tells them.
 func (r *keptRun) heldTask(tree *keptTree) bool {
@@ -2995,9 +2960,6 @@ func (r *keptRun) heldTask(tree *keptTree) bool {
 }
 
 // foreignTurn is a turn the agent started on its own — an Envoy notice, a person's message in its
-// session — while a task nobody published waits on its claim: agent_start and then its end. No
-// turn's start takes a task; only the card of its publication does (supervise's cardTaken), so
-// the task stays unconfirmed and the rows it names stay held.
 func (r *keptRun) foreignTurn(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -3013,11 +2975,6 @@ func (r *keptRun) foreignTurn(tree *keptTree) {
 		machine.Claim().Pending != nil)
 }
 
-// restartStreaming is the daemon dying and booting while an architect holds a task nobody
-// published, and its agent then in a turn of its own, as get_state would answer. The restored
-// claim is ready or idle; only a restored working claim probes for the end of its turn,
-// so whether the root hears decides the send (sendPending,
-// Deps.RootHears).
 func (r *keptRun) restartStreaming(tree *keptTree) {
 	r.restart()
 	tree.conn.SetStreaming(true)
@@ -3026,11 +2983,6 @@ func (r *keptRun) restartStreaming(tree *keptTree) {
 		tree.key, r.sup.count(), keptClaimState(r.claimState(tree)))
 }
 
-// awaitingItsTurn is whether this tree's architect holds a task published to its agent and not
-// taken: the listener stored it, the machine waits for the card that names it (TimerTurn bounds
-// that wait), and the next card naming its event id confirms it (supervise's cardTaken). It is
-// the window the take-back of a confirmation by a death is reached through, and the claim is the
-// same one the turn step would drive.
 func (r *keptRun) awaitingItsTurn(tree *keptTree) bool {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -3063,7 +3015,6 @@ func (r *keptRun) takenBackOnce(tree *keptTree) bool {
 }
 
 // deathEnabled is whether this tree's architect can be given the death of the process running its
-// task's turn: it holds a published task a take is about to confirm, nothing has taken that
 // task back before (takenBackOnce), and it records the process that would run it. A death that
 // would spend the claim's last one (supervise's chargeDeath) and one while every launch is
 // refused are left out: both end in a failed claim, which is the launch budget's own path and is
@@ -3078,14 +3029,6 @@ func (r *keptRun) deathEnabled(tree *keptTree) bool {
 }
 
 // deathInTheTasksTurn is the architect's process dying in the turn on its task, reported by the
-// runtime as the refusal's relaunch is (relaunchAfterRefusal). The agent takes the task's card,
-// which confirms the task and tells what it names, its run starts, and the process is then found
-// gone. Oh My Pi does not go on with an interrupted turn, so the machine takes the task back under
-// its id and a key of its own (supervise's interrupted, Delivery.PublishKey), and the write that
-// records it puts back every mark that confirmation told (putBackARetakenConfirmation). The
-// relaunch's agent comes up and its ready publishes the task again, which tells the same
-// decisions to the same architect a second time: the accepted lesser fault, since the turn died
-// and nobody can say what of it the agent read.
 func (r *keptRun) deathInTheTasksTurn(tree *keptTree) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -3128,10 +3071,6 @@ func (r *keptRun) confirmedPending(tree *keptTree) bool {
 	return pending != nil && !pending.ConfirmedAt.IsZero()
 }
 
-// endTurnUnconfirmed ends a turn whose card confirmed no task: the card names an event id no
-// standing publication of the pending task was stored under (supervise's cardTaken), so the turn
-// is one of the agent's own. There is no confirmation to take back, so the step counts nothing
-// and leaves the claim as the turn step would.
 func (r *keptRun) endTurnUnconfirmed(tree *keptTree, machine *supervise.Machine, what, sent string) {
 	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
 	r.waitMachines()
@@ -3139,11 +3078,6 @@ func (r *keptRun) endTurnUnconfirmed(tree *keptTree, machine *supervise.Machine,
 		what, tree.key, sent, keptPendingID(machine.Claim()), machine.Claim().State)
 }
 
-// noteTakeBack records a task the machine took back from its confirmation (a death in its turn)
-// under the id it keeps: the outbox row that task was queued by, and that the next publish of the
-// id is that row's telling again and the one extra telling its architect may hear (keptRun.resent,
-// observe, held), since the take-back gives the task a key of its own, whose publish is a message
-// the agent is shown again. A take-back that left the confirmation standing records nothing.
 func (r *keptRun) noteTakeBack(tree *keptTree, before string) {
 	machine, found := r.sup.Machine(tree.token)
 	if !found {
@@ -3439,7 +3373,6 @@ func (r *keptRun) report() {
 // One telling more is accepted, and only one: a decision carried to the architect of a tree its
 // issue has left, by a row composed before it left (leftBefore). Such a row's task or catch-up
 // names the reference in text written while the issue was still in that tree, and the row can be
-// published long after — a start whose launch kept failing, a task held on the claim
 // until its root heard again. For a decision a move carried on, telling the old architect pays
 // nothing of what the new architect is owed, whether it reached that architect before the move or
 // after it, and the decision is owed to the new tree all the same, so its architect is told it
@@ -3448,11 +3381,6 @@ func (r *keptRun) report() {
 //
 // A task the machine itself took back is the one second telling to one architect that is accepted
 // (retold), and at most one: the task goes again under its id, naming the same decisions, to
-// the architect that was already published it. The daemon takes a task back where it cannot
-// know whether the agent read it — a turn the death of its process ended — and publishing it
-// again is the lesser fault there too. Zero tellings is never one of them: the resend is excused
-// only beside a telling that stands, so a decision the machine lost between the two is a fault
-// all the same.
 //
 // A catch-up after one whose own telling write failed is counted the same way (afterFailedWrite):
 // the first publish reached the architect and its told mark did not commit (toldKept), its retry
@@ -3564,8 +3492,6 @@ func keptRefs(decisions []record.ParkedDecision) string {
 	return strings.Join(refs, ", ")
 }
 
-// observe reads what each architect was told since the last step — the tasks published to its
-// role and the catch-ups the publisher delivered to its role topic — and holds each telling to
 // the invariant: no reference twice, a catch-up naming the generation its root stood at when the
 // daemon decided to send it, and a start task reaching a root that has an architect to hear it.
 //
@@ -3576,18 +3502,6 @@ func keptRefs(decisions []record.ParkedDecision) string {
 // the generation it was decided at, and is followed by that generation's own catch-up, queued
 // behind this one.
 //
-// One telling is one delivery, not one publish: a task's message carries the daemon's delivery
-// id, a publish the listener refused reached nobody, and a publish under a key the holder already
-// holds stores nothing, so the session is shown nothing twice (the stand-in records neither with
-// an event id); a delivery is told once whatever holder its publishes reach; a published notice
-// carries the outbox key of the row it is a copy of (record.Notice.PublishKey), which the
-// listener's role lane and the hosts dedupe on, so a copy published under a key already delivered
-// is the same telling too. A publish of a task the machine took back from its confirmation goes
-// under a key of its own, a message the agent is shown again, and is a telling of its own and the
-// task of the row that queued it (keptRun.resent), which is the one extra telling the invariant
-// accepts (held).
-//
-// One task comes from no row at all: the daemon's own delivery of what a relaunch ended, which a
 // claim holding no task is given at its ready (supervise's queueRelaunch, dispatch://INFRA-3276
 // R3). Its text is the relaunch's sentence alone, so it tells no decision, and the invariant holds
 // it to that: a reference in it is a telling no row accounts for.
@@ -3657,7 +3571,6 @@ func (r *keptRun) observe() {
 // architectToHear is whether the root key, as the record holds it now, has an architect to hear a
 // decision: its tree's root, in the workflow, not lingering, and not waiting in `todo` for its
 // slot (workflow.ArchitectHears, the reading the daemon holds a start task to). A start task's
-// publish is held to this rather than to the generation it names, since it names none and reaches
 // the root's one architect session whenever that session is next ready.
 func (r *keptRun) architectToHear(key string) bool {
 	var hears bool
@@ -3846,7 +3759,6 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 	return found
 }
 
-// snapshotRows records the generation every outbox row names, so a task an architect is published
 // later can be attributed to the start that queued it even once that row is gone. A row's
 // generation never changes, and a row is never seen under two of them.
 func (r *keptRun) snapshotRows() {
@@ -4027,7 +3939,6 @@ func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 }
 
 // waitMachines waits for every send each architect's machine started to have had its outcome
-// handled, which is what makes a publish and the listener's answer part of the step that caused them.
 func (r *keptRun) waitMachines() {
 	for _, tree := range r.roots {
 		if machine, found := r.sup.Machine(tree.token); found {

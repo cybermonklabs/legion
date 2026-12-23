@@ -21,7 +21,6 @@ import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { until } from "@legion/test-fixtures/wait";
 import { connect, headers, StringCodec } from "nats";
 
-// The real pane claims its role during boot, so a waiting role message can start its first turn.
 //
 // The worker is the pinned Oh My Pi in RPC mode, as the daemon launches a phase worker, with both
 // plugin entries from this checkout. One stand-in is the model gateway — each Messages request
@@ -92,18 +91,14 @@ interface Turn {
 interface Worker {
   /** Every Messages request so far, in arrival order. */
   readonly turns: readonly Turn[];
-  /** The first Messages request, once it arrives. */
   firstModelRequest(): Promise<Turn>;
-  /** Wait for the message's run to finish. */
   firstRunEnded(): Promise<void>;
   /** The summary of the message the stand-in listener kept for this worker's role. */
   readonly kept: string;
   /** Resolves once the session has taken that message: the word it answers the relay frame with
    * (`sendRelayFrame`, which refuses a `nak` by name, so this resolves on a take alone). */
   handedOver(what: string): Promise<void>;
-  /** The order in which the stand-in saw ready, the role claim and the first model request. */
   bootOrder(): readonly string[];
-  /** Wait for the role claim to appear in the session's transcript. */
   roleClaimed(): Promise<void>;
   readonly exited: Promise<number>;
   readonly pid: number;
@@ -117,8 +112,6 @@ interface Worker {
 }
 
 /**
- * Starts a phase worker against a stand-in daemon, Envoy listener and model gateway.
- * `retryFirstDelayMs` lets a test shorten the wait after a 503 from the listener.
  */
 async function startWorker(options: {
   readonly retryFirstDelayMs?: number;
@@ -373,7 +366,6 @@ async function startWorker(options: {
     },
     bootOrder: () => bootOrder,
     async roleClaimed() {
-      // The pane may still be writing its transcript; read only complete entries.
       await waitFor("the role claim's transcript entry", async () => {
         const files = (await readdir(sessions, { recursive: true })).filter((file) =>
           file.endsWith(".jsonl")

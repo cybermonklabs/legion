@@ -1305,8 +1305,6 @@ func TestPodUpdateAsksAClaimOnceItsAgentIsReady(t *testing.T) {
 	}
 }
 
-// deliveredInATurn is a task delivered to role's worker and taken there: published to its claim,
-// marked read, and taken from its card, which opens the task's turn.
 func (r *podUpdateRig) deliveredInATurn(role claim.Role, id, task string) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -1323,7 +1321,6 @@ func (r *podUpdateRig) deliveredInATurn(role claim.Role, id, task string) {
 }
 
 // Shutdown frames precede runtime displacement; the preparation must already protect the task.
-// Oh My Pi's shutdown aborts the run, so its last answer stops on the abort before the turn's end.
 func (r *podUpdateRig) dyingTurnEnds(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
@@ -1333,8 +1330,6 @@ func (r *podUpdateRig) dyingTurnEnds(role claim.Role) {
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
 }
 
-// wantHeld is role's task id held confirmed for the relaunch after its dying turn ended, published
-// once, to the dying process.
 func (r *podUpdateRig) wantHeld(role claim.Role, id string) {
 	r.t.Helper()
 	if p := r.claimOf(role).Pending; p == nil || p.ID != id || p.ConfirmedAt.IsZero() {

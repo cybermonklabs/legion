@@ -8,12 +8,9 @@ import (
 	"testing"
 )
 
-// A root architect's entry start can carry the decisions a person made while nobody
 // in its tree could hear them and news of the approved design together. At its send, a decision
 // whose issue has left the tree is dropped from the task (Deps.RootTask). The task's text and the
 // news it carries are written by the one render (Deps.DesignNews, and Deps.RootTask's own
-// narrowing through it), so a narrowed task carries exactly the news its text names: its published
-// message holds that news, its take credits exactly what that message named, and a later send
 // renders from the narrowed text, never naming the released decision again.
 
 const (
@@ -152,8 +149,6 @@ func TestANarrowedRootTaskIsSentWithTheNewsItCarriesAndCreditsOnlyThat(t *testin
 	}
 	wantNamesExactly(t, "at the take, the copy it credits", sent.Message, confirmed.Carried)
 
-	// The turn that took the task ends on the provider's failure, which keeps the task for the
-	// ladder's wait.
 	h.must(StreamAnswered{Claim: rootToken, Model: "anthropic/claude", StopReason: "error", Generation: h.generation()})
 	h.must(StreamTurnEnd{Claim: rootToken})
 	h.advance(promptRetryDelay(1))
