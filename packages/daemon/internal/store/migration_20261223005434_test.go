@@ -77,6 +77,56 @@ func TestTheRetiredMergeRowsLeaveTheOutbox(t *testing.T) {
 	}
 }
 
+func TestTheCutoverOpensPendingProductionChecksForDoneIssues(t *testing.T) {
+	t.Parallel()
+	store := emptyStore(t)
+	migrateThrough(t, store, retiredMergeRowsVersion-1)
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, dispatch_status)
+		select issue, issue, 'LEGION', 'test issue', phase, 4, status, 'A', 1, status
+		from (values ('LEGION-2','done','done'), ('LEGION-3','done','done'), ('LEGION-4','verifying','verifying'),
+			('LEGION-5','done','done'), ('LEGION-6','done','backlog')) as test(issue, phase, status)`,
+		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+			values ('LEGION-2', 4, 1, 'owner', 'artifact', 'legion-legion-legion-2-architect', now())`,
+		`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, needs)
+			values ('LEGION-2',4,'first',1,'Prepare the work.','done','{}'),
+			('LEGION-2',4,'finish',1,'Finish the work.','done','{first}')`,
+		`insert into pull_requests (issue, repo, number, branch, base, state, head_sha, head_updated_at,
+			failing, fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, merge_sha,
+			stacked_check_base, stacked_check_after)
+		select issue, 'acme/widgets', number, 'legion/' || issue, 'legion/LEGION-9', 'merged', 'head', now(),
+			'[]', 0, 0, '[]', generation, '', '', 'merge-' || number,
+			case when pending then 'legion/LEGION-9' else '' end, case when pending then now() end
+		from (values ('LEGION-2',42,true,4), ('LEGION-3',43,true,4), ('LEGION-4',44,true,4),
+			('LEGION-5',45,false,4), ('LEGION-6',46,true,3)) as test(issue, number, pending, generation)`,
+		`insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
+			role, looks, look_open, opened_generation, generation)
+		values ('LEGION-3','LEGION','LEGION-3','acme/widgets',43,'merge-43',now(),now() + interval '1 day',
+			'tester',2,true,4,4)`)
+	const checks = `select concat_ws(' ', issue, pr_number, merge_sha, role, looks, look_open, generation,
+		opened_generation, coalesce(look_id, 'no-id'), coalesce(nullif(task, ''), 'no-task'))
+		from production_checks where closed_at is null order by issue, opened_at`
+	const existing = "LEGION-3 43 merge-43 tester 2 t 4 4 no-id no-task"
+	if got, want := rowsAsText(t, store, checks), []string{existing}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("before migration: open production checks = %q, want only %q", got, want)
+	}
+	migrateThrough(t, store, retiredMergeRowsVersion)
+	const opened = "LEGION-2 42 merge-42 tester 1 t 4 4 no-id finish"
+	if got, want := rowsAsText(t, store, checks), []string{opened, existing}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after migration: open production checks = %q, want %q", got, want)
+	}
+	const deadlines = `select concat_ws(' ', o.issue, o.kind, coalesce(o.payload->>'look', '-'),
+		(o.payload->>'openedAt')::timestamptz = c.opened_at, extract(epoch from o.next_at - c.opened_at)::bigint)
+		from outbox o join production_checks c on c.issue = o.issue order by o.issue, o.kind`
+	if got, want := rowsAsText(t, store, deadlines),
+		[]string{"LEGION-2 check_bound - t 1209600", "LEGION-2 check_look 1 t 7200"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after migration: scheduled deadlines = %q, want %q", got, want)
+	}
+	const pending = `select issue from pull_requests where stacked_check_after is not null order by issue`
+	if got, want := rowsAsText(t, store, pending), []string{"LEGION-3", "LEGION-4", "LEGION-6"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("after migration: remaining waits = %q, want %q", got, want)
+	}
+}
+
 func TestTheCutoverReopensAmbiguousMergeReads(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)

@@ -15,21 +15,23 @@
 -- candidates, their order, other answers and the total attempts already spent. The ordinary
 -- bounded reader checks whether each candidate belongs to the issue.
 --
+-- A saved wait of an issue already done becomes a production check of its recorded pull request.
+-- The saved wait has no role or bound. Use tester and the 336-hour legacy default, and queue the
+-- normal two-hour deadline for look 1. The existing boot repair assigns the open look an ID and
+-- starts its task. The migration does not close any task's pull request.
+--
 -- What stays: pull_requests.merged_into_issue_base, pull_requests.stacked_check_base and
--- pull_requests.stacked_check_after, with the values each row holds, the check
--- pull_requests_stacked_check_shape and the partial indexes pull_requests_stacked_on_base and
--- pull_requests_stacked_check_wait. This release reads and writes none of them: a row it inserts
--- takes merged_into_issue_base's default, false, and a row it writes again keeps the value and the
--- stacked wait it held. The release before reads and writes all of them, so they stay for its way
--- back.
+-- pull_requests.stacked_check_after, the check pull_requests_stacked_check_shape and the indexes
+-- pull_requests_stacked_on_base and pull_requests_stacked_check_wait. Consume only waits for which
+-- this migration opens a check. The old daemon can still read the columns on rollback; the new
+-- daemon does not use them.
 --
 -- There is no down file: migrations here are forward-only. The way back is the one transaction that
--- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
--- database stopped and before the release before starts. The release before decodes every row
--- this release queues, and this migration changes no schema, so the way back deletes no row and
--- changes no table: it deletes the row schema_version records for this migration, so the roll
--- forward runs this file again, repeating the cleanup and invalidating answers the old release
--- saved. An invalidated answer is read again under whichever release runs next.
+-- closes this header (migrations.WayBack). Stop every daemon using the database before the way
+-- back. The earlier daemon decodes the production-check deadlines, so the way back removes only
+-- this migration's schema_version row. It does not restore a wait that became a check. A roll
+-- forward will not open a second check. An invalidated merge answer is read again under whichever
+-- release runs next.
 -- A deleted row cannot come back: after the rollback no architect is told of a merge into
 -- another issue's branch made before it, and no stacked carry read queued before it runs. The
 -- release before reads a merge this release recorded into another issue's branch as its issue's
@@ -54,3 +56,47 @@ set payload = jsonb_set(payload, '{progress}',
     next_at = least(next_at, now())
 where kind = 'merge_read'
     and jsonb_path_exists(payload, '$.progress.candidates[*].answer ? (@.merged == true && @.names == false)');
+
+with pending as (
+    select distinct on (p.issue, lower(p.repo), p.number)
+        p.issue, i.project, i.tree, i.generation, p.repo, p.number, p.merge_sha
+    from pull_requests p join issues i on i.key = p.issue
+    where p.stacked_check_after is not null and i.phase = 'done' and i.status = 'done'
+      and not exists (
+          select 1 from production_checks c
+          where c.issue = p.issue and lower(c.repo) = lower(p.repo) and c.pr_number = p.number
+            and coalesce(nullif(c.generation, 0), c.opened_generation, 0) in (0, i.generation)
+      )
+    order by p.issue, lower(p.repo), p.number, p.stacked_check_after desc
+), scheduled as (
+    select p.*,
+        greatest(now(), (select max(c.opened_at) from production_checks c where c.issue = p.issue))
+            + row_number() over (partition by p.issue order by lower(p.repo), p.number) * interval '1 microsecond' as opening,
+        coalesce((
+            select case when count(*) = 1 then min(t.task) end
+            from plan_tasks t
+            where t.issue = p.issue and t.generation = p.generation
+              and not exists (
+                  select 1 from plan_tasks u
+                  where u.issue = t.issue and u.generation = t.generation and t.task = any(u.needs)
+              )
+        ), '') as task
+    from pending p
+), opened as (
+    insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at,
+        role, looks, look_open, look_wake_at, last_wake_kind, last_wake_detail, last_wake_at,
+        opened_generation, generation, task)
+    select issue, project, tree, repo, number, merge_sha, opening, opening + interval '336 hours',
+        'tester', 1, true, opening, 'merge', merge_sha, opening, generation, generation, task
+    from scheduled
+    returning issue, repo, pr_number, opened_at, bound_at
+), consumed as (
+    update pull_requests p set stacked_check_base = '', stacked_check_after = null
+    from opened c
+    where p.issue = c.issue and lower(p.repo) = lower(c.repo) and p.number = c.pr_number
+      and p.stacked_check_after is not null
+)
+insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+select 'check_bound', issue, jsonb_build_object('openedAt', opened_at), 0, bound_at, '' from opened
+union all
+select 'check_look', issue, jsonb_build_object('openedAt', opened_at, 'look', 1), 0, opened_at + interval '2 hours', '' from opened;
