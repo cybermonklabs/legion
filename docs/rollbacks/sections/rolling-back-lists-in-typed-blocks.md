@@ -16,8 +16,9 @@ The page admission over the live servers admits no page of either build as writa
 Once the last server of this release stops, a page of this release stays read-only until it reloads onto the earlier build's page.
 
 **On the earlier build, a document that holds a list is outside the schema.**
-It answers `409 DOC_SCHEMA` on that build's routes, and its document socket closes with `4409` before it sends any of the document.
-Agents' reads of such a document, the Legion daemon's among them, answer `DOC_SCHEMA` there too, and a read by version number of a version that declares this release's schema version answers `DOC_NEWER_CONTENT`, so work whose plan holds a list waits for the roll forward.
+Its text and document reads of such a document answer `409 DOC_SCHEMA`, and its document socket closes with `4409` before it sends any of the document.
+A block read by version number, such as the Legion daemon's read of a plan, answers `409 DOC_NEWER_CONTENT` for a version that declares this release's schema version, so work whose plan holds a list waits for the roll forward.
+A plain read of a version still answers its stored Markdown, lists included.
 That build refuses a write that puts a list in one of the four types, and every other document works there as before.
 It offers every reader of a document outside its schema a repair upload, which replaces the whole document from its Markdown without its lists, and it takes that upload from any signed-in caller, so a repair or a rebuild asked of it rewrites such a document without its lists.
 
