@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { EmptyValue } from "@legion/design/compositions";
-import { Link, Priority as DesignPriority, Status } from "@legion/design/forms";
+import { Priority as DesignPriority, Link, Status } from "@legion/design/forms";
 import { Button, Count } from "@legion/design/ui";
 import type {
   ColumnDef,
