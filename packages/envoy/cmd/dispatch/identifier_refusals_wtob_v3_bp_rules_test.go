@@ -930,6 +930,56 @@ func wtobV3TestWB65(t *testing.T) {
 		wtobV3ExpectNamed(t, "another person in the stored answer", "is not the person", wtobFxEffects(compareWToB, keyed(closer("bob@example.test", "ses-a")), wtobWB65Answer))
 	})
 
+	t.Run("refusal", func(t *testing.T) {
+		// B's actingPerson refuses a broker token whose session parameter names another session;
+		// W closes the ask as the session the token proved.
+		mismatch := `{"code":"ACTOR_SESSION_MISMATCH","error":"` + wtobWB30BSessionMismatchText + `"}` + "\n"
+		proven := map[string]any{"kind": "session", "id": wtobFxBrokerSession}
+		varied := func(vary []string) http.Header {
+			h := wtobV3JSONHeader()
+			h["Vary"] = vary
+			return h
+		}
+		key := func(status int64, text string) r4TableRow {
+			return wtobFxRow("login=ada@example.test,idempotency_key=k-1", "added", nil,
+				map[string]any{"idempotency_key": "k-1", "status": wtobFxNum(status), "response": identifierEffectPayload([]byte(text))})
+		}
+		refusal := func(query, bBody string, bKeys []r4TableRow, wActor map[string]any) identifierWToBCase {
+			path := "/api/v1/asks/" + ask + "/resolve"
+			sent := &identifierSentRequest{Method: http.MethodPost, Pattern: resolve, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson, IdempotencyKey: "k-1"}
+			closed := wtobFxRow("id=41", "added", nil, map[string]any{"id": wtobFxNum(41), "type": "ask.resolved", "issue_key": "P7-1", "actor": wActor, "notify": false})
+			wBody := askJSON(other, wActor)
+			if bKeys == nil {
+				bKeys = []r4TableRow{key(403, bBody)}
+			}
+			w := wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"events": {closed}, "request_keys": {key(200, wBody)}},
+				map[string][]map[string]any{"nats": {{"subject": "notifications.dispatch.issue.P7-1.ask.resolved"}}}, map[string]int64{"nats_stream_head": 9})
+			b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"events": {}, "request_keys": bKeys}, map[string][]map[string]any{"nats": {}}, map[string]int64{"nats_stream_head": 8})
+			return identifierWToBCase{Mode: compareWToB, Answer: "answer",
+				Request: identifierWToBRequest{Method: http.MethodPost, Pattern: resolve, Path: path, RawQuery: query, Body: []byte(body), Credential: credBrokerPerson,
+					ProvedSession: wtobFxBrokerSession, IdempotencyKey: "k-1"},
+				W: wtobFxAnswer(http.MethodPost, http.StatusOK, wBody, varied(wtobVaryLines), w, sent),
+				B: wtobFxAnswer(http.MethodPost, http.StatusForbidden, bBody, varied(wtobVaryMerged), b, sent)}
+		}
+		const another = "session=ACTOKLEFTA%0D%0AACTOKRIGHTB"
+		recorded := refusal(another, mismatch, nil, proven)
+		wtobFxExpect(t, "B's refusal beside W's close", true, wtobFxAnswers(compareWToB, recorded, wtobWB65Answer))
+		wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB65Answer))
+		wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
+		wtobFxExpect(t, "a parameter naming the token's own session", false, wtobFxAnswers(compareWToB, refusal("session="+wtobFxBrokerSession, mismatch, nil, proven), wtobWB65Answer))
+		for name, tc := range map[string]struct {
+			c    identifierWToBCase
+			want string
+		}{
+			"another refusal text":         {refusal(another, `{"code":"ACTOR_SESSION_MISMATCH","error":"x"}`+"\n", nil, proven), "B's refusal is"},
+			"W's close by another session": {refusal(another, mismatch, nil, other), "not the session the token proved"},
+			"a second key row on B":        {refusal(another, mismatch, []r4TableRow{key(403, mismatch), key(403, mismatch)}, proven), "B's refusal changed request_keys row"},
+			"a key row of another answer":  {refusal(another, mismatch, []r4TableRow{key(403, `{"code":"X"}`)}, proven), "does not hold the 403 B sent"},
+		} {
+			wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB65Answer))
+		}
+	})
+
 	t.Run("event", func(t *testing.T) {
 		const owner, asker = "notifications.dispatch.issue.P7.P7-1.ask.resolved", "notifications.agent.ses-b"
 		created := wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)
