@@ -1015,11 +1015,115 @@ def SilentReplacement {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
             (ArchitectOwed (r.state (k + 1)) key ∨
               ∃ next ticket, next ≠ attempt ∧ ticket.key = key ∧ SubmittedStart r b k next ticket)))
 
+def NewStop {rules : Rules} (r : Runner rules) (n : Nat) (stop : StopReceipt) : Prop :=
+  r.owner n = .dispatch ∧ ∃ before after,
+    (world (r.state n)).dispatch.issues stop.stopped.issue = some before ∧
+    (world (r.state (n + 1))).dispatch.issues stop.stopped.issue = some after ∧
+    before.key stop.stopped.issue = stop.stopped ∧ before.stopped ≠ some stop ∧
+    after.stopped = some stop ∧ after.row.basis.epoch = stop.newEpoch
+
+/-- A real Dispatch compare-and-set ends the exact issue's drain. The
+covered old effects and held-grant handover are checked at that edge. -/
+def CutoverConclusion {rules : Rules} (r : Runner rules) (m issue epoch : Nat)
+    (old target : OpaqueModeDrain.Mode) (abort : Bool) : Prop :=
+  let s := r.state m
+  let next := r.state (m + 1)
+  let ledger := s.native.drain.ledger s.fleet issue
+  let generation := if abort then epoch + 1 else epoch
+  let decider := if abort then old else target
+  let native := if abort then NativeDrain.Event.abortSwitch issue epoch
+    else .finishSwitch issue epoch target
+  let attached := if abort then OpaqueModeDrain.Event.abortSwitch epoch
+    else .finishSwitch epoch target
+  r.owner m = .dispatch ∧
+  (r.event m = .drain native ∨ (s.modeIssue = some issue ∧ r.event m = .mode attached)) ∧
+  ledger.phase = .draining old target ∧ ledger.epoch = epoch ∧
+  s.native.drain.coveredAtSwitch s.fleet issue generation ∧
+  (next.native.drain.ledger next.fleet issue).phase = .active decider ∧
+  (next.native.drain.ledger next.fleet issue).epoch = generation ∧
+  (fleet next).occupied = (fleet s).occupied ∧ (fleet next).grants = (fleet s).grants ∧
+  (fleet next).grantReplies = (fleet s).grantReplies ∧
+  ∀ id, NativeDrain.HeldPendingGrant s.fleet issue id →
+    let addr := (OpaqueModeDrain.Kind.admissionGrant generation, id)
+    (next.native.drain.rows issue).effects addr = some ⟨id, .admissionGrant generation, decider, generation⟩ ∧
+    (next.native.drain.rows issue).receipts addr = none ∧
+    (next.native.drain.rows issue).dispositions addr = none ∧
+    (next.native.drain.rows issue).dispositions (s.native.drain.oldGrantAddr s.fleet issue id) =
+      some (.grantHandedOver generation)
+
+def CutoverRunAt (s : RuleRunner.State) (key : EscalationKey) (epoch : Nat)
+    (res : Admission.Reservation) : Prop :=
+  (∃ row, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧ row.modeEpoch = epoch) ∧
+    res ∈ (fleet s).occupied ∧ res.key = key
+
+/-- A terminal receipt ends this run rather than transferring its slot.
+The ordinary daemon release must remove that exact reservation, and stop
+cascade effects use the ordinary typed drain dispositions. -/
+def CutoverTerminalExit {rules : Rules} (r : Runner rules) (m : Nat) (key : EscalationKey)
+    (epoch : Nat) (res : Admission.Reservation) : Prop :=
+  let before := r.state m
+  let after := r.state (m + 1)
+  let rows := before.native.drain.rows key.issue
+  r.owner m = .dispatch ∧
+  (∃ row, (world after).dispatch.issues key.issue = some row ∧ row.modeEpoch = epoch ∧
+    ((row.row.status = .backlog ∧ ∃ stop, stop.stopped = key ∧ stop.newEpoch = key.epoch + 1 ∧
+      row.stopped = some stop ∧ NewStop r m stop) ∨
+    (row.row.status = .done ∧ row.closed = some key ∧
+      ∃ id actor authority, (fleet before).finalRequests id = some (.close key actor epoch authority) ∧
+        Seen r m (.base (.terminal (.answer id))) ∧ (fleet before).finalReplies id = none ∧
+        (fleet after).finalReplies id = some .committed))) ∧
+  (∃ k > m, r.owner k = .daemon ∧ Seen r k (.base (.admission (.release res.id))) ∧
+    res ∈ (fleet (r.state k)).occupied ∧ res ∉ (fleet (r.state (k + 1))).occupied ∧
+    ¬ Working (r.state (k + 1)) key) ∧
+  ∀ addr effect, rows.effects addr = some effect → rows.dispositions addr = none →
+    effect.kind ≠ .mergeAuthorization →
+    ∃ k > m, ∃ disposition,
+      let ledger := (r.state k).native.drain.ledger (timed (r.state k)) key.issue
+      ledger.epoch = epoch ∧ ledger.effects addr = some effect ∧ ledger.dispositions addr = none ∧
+      (NativeDispositionSelects key.issue epoch addr effect (r.state k) (r.event k) ∨
+        (addr = (.start, effect.id) ∧ r.event k = .drain (.cancelStart key.issue effect.id))) ∧
+      ((r.state (k + 1)).native.drain.rows key.issue).dispositions addr = some disposition ∧
+      (disposition = .completed → ∃ stamp, rows.receipts addr = some stamp)
+
+/-- An unresolved issue can wait for its exact drain while holding its slot.
+Dispatch either concludes that drain on the same run and reservation, or
+ends that run and lets the daemon release its slot. No runtime start is
+needed to make either exit. -/
+def CutoverOwed {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  let s := r.state n
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  ∃ row old target res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    res ∈ (fleet s).occupied ∧ res.key = key ∧
+    ledger.phase = .draining old target ∧ ledger.epoch = row.modeEpoch ∧
+    ∃ m ≥ n,
+      (∀ k, n ≤ k → k ≤ m →
+        CutoverRunAt (r.state k) key row.modeEpoch res ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).phase = .draining old target ∧
+        ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = row.modeEpoch) ∧
+      ((∃ abort, CutoverConclusion r m key.issue row.modeEpoch old target abort ∧
+        CutoverRunAt (r.state (m + 1)) key (if abort then row.modeEpoch + 1 else row.modeEpoch) res) ∨
+      CutoverTerminalExit r m key row.modeEpoch res)
+
+/-- A covered switch to the legacy decider (including abort back to it) is
+outside native start responsibility. The historical edge must account for
+the old typed effects; a bare issue mode or stale generation is not enough. -/
+def LegacyDeciderOwns {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
+  let s := r.state n
+  let ledger := s.native.drain.ledger s.fleet key.issue
+  ∃ row res, (world s).dispatch.issues key.issue = some row ∧ row.key key.issue = key ∧
+    row.stepless = false ∧ res ∈ (fleet s).occupied ∧ res.key = key ∧
+    ledger.phase = .active .a1 ∧ ledger.epoch = row.modeEpoch ∧
+    ∃ m < n, ∃ epoch old target abort,
+      CutoverConclusion r m key.issue epoch old target abort ∧
+      (if abort then old else target) = .a1 ∧
+      (if abort then epoch + 1 else epoch) = row.modeEpoch
+
 def r9B {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   (∀ n key x, Working (r.state n) key → (world (r.state n)).dispatch.issues key.issue = some x →
     x.key key.issue = key → x.row.status ≠ .done → (∀ stop, x.stopped = some stop → stop.stopped ≠ key) →
     ExecutableDuty r b n key ∨ LiveRelease r n key ∨
-      ∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∧
+      (∃ ask, CurrentWait (r.state n) key ask ∧ (world (r.state n)).dispatch.personAnswers ask = none) ∨
+      CutoverOwed r n key ∨ LegacyDeciderOwns r n key) ∧
   KeepPersonWait r b ∧ WakeProgress r b ∧ ParentProgress r b ∧ SilentReplacement r b ∧ WorkerRetention r b
 
 def FinalClose {rules : Rules} (r : Runner rules) (n : Nat) (key : EscalationKey) : Prop :=
@@ -1150,13 +1254,6 @@ def EpochSafe {rules : Rules} (r : Runner rules) : Prop :=
     (timed (r.state n)).current key ∧
     (∀ old a, (world (r.state n)).daemon.attempts old = some a → a.key.issue = key.issue →
       a.key.epoch < key.epoch → a.phase = .ended)
-
-def NewStop {rules : Rules} (r : Runner rules) (n : Nat) (stop : StopReceipt) : Prop :=
-  r.owner n = .dispatch ∧ ∃ before after,
-    (world (r.state n)).dispatch.issues stop.stopped.issue = some before ∧
-    (world (r.state (n + 1))).dispatch.issues stop.stopped.issue = some after ∧
-    before.key stop.stopped.issue = stop.stopped ∧ before.stopped ≠ some stop ∧
-    after.stopped = some stop ∧ after.row.basis.epoch = stop.newEpoch
 
 def StopFeedWithinBound {rules : Rules} (r : Runner rules) (b : Boundary)
     (n : Nat) (stop : StopReceipt) (arrival : Nat) : Prop :=
@@ -2347,7 +2444,7 @@ def SingleFault (m : Rules) : Prop :=
     m.admission ≠ Original.admission, m.gap ≠ Original.gap, m.readsGitBeforeSend ≠ Original.readsGitBeforeSend,
     m.request ≠ Original.request, m.parent ≠ Original.parent, m.replacesUnread ≠ Original.replacesUnread,
     m.dropsCrashedReady ≠ Original.dropsCrashedReady, m.authorsForeignStart ≠ Original.authorsForeignStart,
-    m.dropsDutyHandover ≠ Original.dropsDutyHandover]
+    m.dropsDutyHandover ≠ Original.dropsDutyHandover, m.replacesAfterFence ≠ Original.replacesAfterFence]
 
 def MatchedArrivals (i j : InputTrace) (n : Nat) (temporal : Bool) : Prop :=
   i.script = j.script ∧ i.limits = j.limits ∧ (∀ m ≤ n, i.arrival m = j.arrival m) ∧

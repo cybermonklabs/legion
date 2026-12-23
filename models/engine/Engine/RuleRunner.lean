@@ -238,6 +238,13 @@ structure Rules where
   dropsCrashedReady : Bool := false
   authorsForeignStart : Bool := false
   dropsDutyHandover : Bool := false
+  replacesAfterFence : Bool := false
+
+def Rules.permitsSilentReplacement (rules : Rules) (s : State) (key : EscalationKey) (id : SessionId) : Prop :=
+  (nativeDeciderOwns s.native.drain s.fleet key ∧
+    (s.native.drain.rows key.issue).effects (.start, id) =
+      some ⟨id, .start, .a2, (s.native.drain.ledger s.fleet key.issue).epoch⟩) ∨
+  rules.replacesAfterFence = true
 
 /-- A planted fault makes dispatching an owed start depend on the protected head.
     The correct engine receives only the recorded start intent. -/
@@ -1083,7 +1090,8 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
           s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
           max nudge delivered + limits.replace owed.key.issue ≤ s.fleet.now) ∨
         (rules.replacesUnread = true ∧ nudge + limits.replace owed.key.issue ≤ s.fleet.now))
-      (notRetained : s.native.workers.retained (id, owed.deadline) = none) :
+      (notRetained : s.native.workers.retained (id, owed.deadline) = none)
+      (ownership : rules.permitsSilentReplacement s owed.key attempt) :
       Step rules s .daemon (.replaceSilent id attempt) { s with
         fleet := { s.fleet with
           fleet := s.fleet.afterFailure attempt ⟨owed.key, .architect, s.fleet.now⟩ .endedWithoutAct } }
@@ -1206,12 +1214,26 @@ theorem Step.replacedDeliveredDuty {s t : State} {p id attempt}
       s.native.firstDeliveryAt (.work id, attempt) = some delivered ∧
       max nudged delivered + limit.replace owed.key.issue ≤ s.fleet.now := by
   cases step with
-  | replaceSilent _ _ owed limit nudge configured duty _ _ _ nudged _ due _ =>
+  | replaceSilent _ _ owed limit nudge configured duty _ _ _ nudged _ due _ _ =>
     rcases due with ⟨delivered, read, sample, elapsed⟩ | ⟨impossible, _⟩
     · exact ⟨owed, limit, nudge, delivered, configured, duty, duty, nudged, nudged, read, sample, elapsed⟩
     · cases impossible
 
 #print axioms Step.replacedDeliveredDuty
+
+theorem Step.replacementKeepsNativeOwnership {s t : State} {p id attempt}
+    (step : Step {} s p (.replaceSilent id attempt) t) :
+    ∃ owed, (NativeDuties.world s.fleet).dispatch.obligations id = some owed ∧
+      nativeDeciderOwns s.native.drain s.fleet owed.key ∧
+      (s.native.drain.rows owed.key.issue).effects (.start, attempt) =
+        some ⟨attempt, .start, .a2, (s.native.drain.ledger s.fleet owed.key.issue).epoch⟩ := by
+  cases step with
+  | replaceSilent _ _ owed _ _ _ duty _ _ _ _ _ _ _ ownership =>
+    rcases ownership with permitted | fault
+    · exact ⟨owed, duty, permitted⟩
+    · cases fault
+
+#print axioms Step.replacementKeepsNativeOwnership
 
 theorem Step.retireOlderEffect {rules : Rules} {s t : State} {p id}
     (step : Step rules s p (.retireOlder id) t) :
