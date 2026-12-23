@@ -91,6 +91,8 @@ baseline_history(
 # keep
 go_test_part(
     name = "baseline_prove_test",
+    size = "medium",
+    timeout = "moderate",
     of = "baseline_test",
     args = [
         "-test.run",
@@ -100,12 +102,11 @@ go_test_part(
         ]),
     ],
     data = [":baseline_history"],
-    deadline = 900,
+    deadline = 240,
     env = {
         "BASELINE_HISTORY": "$(rlocationpath :baseline_history)",
         "CGO_ENABLED": "0",
     },
-    size = "large",
     tags = [
         "x86_64",
     ],
