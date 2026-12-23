@@ -12,5 +12,9 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
-import Engine.Proofs.R9
+import Engine.Proofs.R9.KeepPersonWait
+import Engine.Proofs.R9.ParentProgress
+import Engine.Proofs.R9.WakeDischarge
+import Engine.Proofs.R9.WorkerRetention
+import Engine.Proofs.R9.NoStrandingLocal
 import Engine.Proofs.FairContinuation.All
