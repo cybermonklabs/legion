@@ -14,6 +14,46 @@ The Dispatch component renders this setting from its `verificationRepos` input.
 `Dispatch verification` uses the GitHub App named by `DISPATCH_APP_ID`.
 Configuring an entry does not change the merge window's approval settings.
 
+## GitHub App settings
+
+Set `ENVOY_VERIFICATION_APP_ID` to the same comma-separated list of GitHub App IDs on the listener and on Dispatch.
+For Dispatch, the component renders this setting from `verificationAppIds`.
+Use both App IDs during an App change.
+The record keeps each App's newest run, so a branch rule can still read the old App's result after the new App posts its run.
+When two records of the same head report that run, the window orders dated copies by GitHub time.
+An undated success cannot satisfy the pinned check, and an undated non-pass keeps it from passing until a newer result from its record replaces it.
+Within one record, an undated failure of Dispatch verification can replace a dated pass for the same run, even if the run is unmarked.
+An undated pass cannot replace a dated result.
+
+With the list set, the listener marks `Dispatch verification` runs from those Apps as Dispatch's own check.
+Dispatch applies the same rule when it recovers a run from GitHub.
+Both ignore runs of that name from other Apps.
+When the list is unset or blank, both include every finished run of that name in the ordinary continuous integration (CI) groups, including runs already marked in the record.
+Every write of the same `CheckRunID` preserves its stored mark, including an absent mark.
+At startup, the listener republishes a settled head with a stored mark when its last settlement used the other setting.
+On its next read of that CI record, the merge window updates the marked run's group even if the head's snapshot and generation did not change.
+A later unmarked completion recorded under another spelling of the repository can also replace the marked result for the pinned App.
+The setting does not change the CI snapshot or invalidate its verification.
+An unfinished run with a stored mark stays outside the CI groups and does not hold settlement, even with the list unset.
+When a stored marked run finishes, changes its terminal conclusion, or receives a later GitHub completion time, its record can move to a newer generation without changing the snapshot.
+This lets the window use the updated result even if it already read an earlier result for that run.
+If a settlement claim already stands, the listener lets it publish first and then publishes again at the newer generation without another verification request.
+If a marked run changes from a non-pass to a pass during that claim, readers keep its previous result and ordering time until the record advances.
+An update that only adds a GitHub time to the same conclusion is still visible.
+
+With the list set, a marked run stays in `check_runs` with its conclusion but does not appear in any CI group.
+It cannot hold or fail CI settlement.
+A new completed run or an update to a completed run's conclusion or GitHub completion time causes the listener to publish another settlement.
+If the head was already settled with a verified snapshot and that snapshot did not change, this does not require another verification request.
+
+The Legion daemon reads the marked run's own conclusion for merge readiness, not as a CI failure or cancellation.
+A new conclusion can wake the merger even when GitHub keeps the same run ID.
+
+The daemon stores `inNoGroup` and `conclusionGeneration` with the run in its pull request records and in `pull_request_settled_heads`.
+An older daemon ignores those fields and counts a stored failed run as a CI failure.
+Before rolling the daemon back below this release, unset `ENVOY_VERIFICATION_APP_ID` on the listener and Dispatch.
+Wait for the listener to republish the affected heads with their finished verification runs in the ordinary CI groups before rolling back the daemon.
+
 ## Verification documents
 
 A Verification check cannot use `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot` as its `ci_check`.

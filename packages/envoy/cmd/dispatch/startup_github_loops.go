@@ -136,6 +136,7 @@ func (startup *startupState) startGitHubLoops() {
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), startup.windowReconcileRecords, mergeWindow, slog.Default()).
+			WithVerificationApps(boot.VerificationAppIDs).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow).
 			WithEveryPullRequest(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),

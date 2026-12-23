@@ -249,17 +249,28 @@ A page built before the type existed reads it as an unknown event and offers a r
 `notifications.github.{owner}.{repo}.pr.{number}.checks` publishes once a commit of the pull request has its recorded checks and suites settle after the quiet period, whether or not that commit is still the head.
 The payload's `sha` names the commit, and a consumer decides which commit a settlement stands for.
 
-The payload's `check_runs` names the latest run of each check that has a run id, as `{name, id, conclusion, app_id}`, sorted by name.
-`conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`), passed on as GitHub gave it, a word GitHub adds later included;
-`fixtures/checks-settlement/listener-rules.json` holds one, `a_conclusion_github_adds_later`.
-It is left out where the listener's record holds no word for the run, and a listener of an earlier release sends it for no run.
-`app_id` is the id of the GitHub App that posted the run, a number, as a base branch's rules name a required check's App (`integration_id`).
-It is left out where the listener's record names no App for the run, a listener of an earlier release sends it for no run, and the snapshot does not include it.
-A consumer shows a check by its word and decides by the groups, not by the word:
-the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped` are the listener's rule, so a word a consumer does not know still lands in one group, and a completed run whose word the listener does not know is in `failed`.
-`skipped` names each check whose run GitHub concluded `skipped` or `neutral`, neither of which proves a pass:
-a `skipped` run ran nothing on the commit, and a `neutral` run ran and proved nothing, so a consumer that names them apart reads the word.
-A listener of an earlier release puts a `neutral` run in `passed`.
+The payload's `check_runs` names the latest run of each check that has a run ID, as `{name, id, conclusion, app_id}`, sorted by name.
+`conclusion` is GitHub's own word for that run (`success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `startup_failure` or `stale`).
+The listener preserves even new values from GitHub, as the `a_conclusion_github_adds_later` case in [`listener-rules.json`](fixtures/checks-settlement/listener-rules.json) shows.
+The listener omits it when GitHub has not supplied a conclusion.
+A listener of an earlier release sends no `conclusion` for any run.
+`app_id` is the numeric ID of the GitHub App that posted the run, like the `integration_id` in a branch rule.
+The listener omits it when the record has no App ID for that run.
+A listener of an earlier release sends no `app_id` for any run.
+It is not part of the snapshot.
+
+For CI checks, show the conclusion but decide by the groups `failed`, `running`, `passed`, `queued`, `cancelled` and `skipped`.
+A concluded CI run with an unrecognized conclusion is in `failed`.
+The `skipped` group contains `skipped` and `neutral`, neither of which proves a pass.
+Read the conclusion to distinguish a `skipped` run, which ran nothing, from a `neutral` run, which ran but proved nothing.
+An earlier listener may put a `neutral` run in `passed`.
+
+While the listener names GitHub Apps in `ENVOY_VERIFICATION_APP_ID`, a marked `Dispatch verification` run appears in `check_runs` with its GitHub conclusion, but in no group and not in `failing_checks`.
+With no Apps named, the listener groups a finished marked run by its conclusion like any other run.
+An unfinished marked run still appears only in `check_runs`, with no final conclusion.
+When all six groups are present and none names a run in `check_runs`, read that run by its own conclusion.
+If it has no conclusion, it has not finished.
+[`dispatch-verification-marked.json`](fixtures/checks-settlement/dispatch-verification-marked.json) shows an ungrouped run with a failure conclusion.
 
 The payload's `concluded_runs` names each check whose latest run GitHub concluded exactly `skipped` while an older run of the same name (a lower id) concluded otherwise, as `{name, id, conclusion, group}` of the newest such older run, sorted by name.
 A workflow run of the `pull_request` event can skip a job that a `workflow_dispatch` run of the same commit runs, and the skipped job's check run can have the higher id, so `check_runs` and the groups name the skipped run and say nothing of the dispatched run's result.
@@ -276,9 +287,27 @@ When a newer run from another App takes its place in `check_runs`, a consumer th
 The field is left out when it would contain only the runs already in `check_runs`.
 In that case, a consumer reads `check_runs` as each App's newest run.
 `check_runs` still names each check once, by its newest run; the Legion daemon rejects duplicate names there.
+Legion compares the secondary Apps' Dispatch verification results when deciding whether to wake a released agent or send a settlement message to a live agent.
+A change can tell a waiting merger even when the displayed CI summary is unchanged; an identical result does not tell it again.
 `check_runs`, the groups and `failing_checks` are unchanged by this field.
 `fixtures/checks-settlement/runs-of-two-apps.json` holds a settlement with it.
 Older consumers ignore the field; older listeners send none and drop the extra App runs when they next write the record.
+
+The optional `verification_updates` object maps each verification run's ID to its CI record's repository spelling and generation, GitHub observation time when available, and the recorder's update time in Unix microseconds.
+Every completed copy joins this ordering, with `unmarked: true` for an unmarked copy, even when a legacy record has neither a GitHub observation time nor a recorder stamp.
+For a run with results from multiple CI records, the merge window keeps the highest-generation result from each record, including records whose results did not win.
+Within one record and generation, the recorder stamp orders writes to the same run.
+Each accepted change to a tracked result advances the stamp, even if the recorder clock does not advance.
+At equal stamps, a dated copy replaces an undated copy.
+After choosing each record's latest copy, the window and the CI record reader rank undated non-passes first, then dated copies by GitHub time, then undated passes across records.
+Recorder time breaks ties, followed by a preference for a non-pass.
+For this ordering, `success`, `neutral` and `skipped` all count as passes because the window's review-mode rule accepts each of them.
+A marked run with only undated copies has no usable conclusion for this read.
+The pinned check cannot use an undated pass, whether its copy is marked or unmarked.
+This does not change the ordinary CI groups.
+A later GitHub observation of a finished marked run publishes again even when its conclusion is unchanged.
+Replaying an unchanged older unmarked result without an update stamp does not add a stamp or restart settlement.
+None of these fields changes the CI snapshot or groups.
 
 The payload's `statuses` names each commit status the record holds for that commit, as `{context, state, created_at}` in context order, with `state` one of `success`, `failure` and `error` and `created_at` GitHub's RFC 3339 text of when it created the status.
 The field is left out when the record holds no status.

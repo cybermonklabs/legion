@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/subjectforms"
 
@@ -1852,23 +1854,42 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	if defect != "" {
 		return nil, nil, "cancelled " + defect
 	}
-	if value, present := raw["skipped"]; present {
-		skipped, unreadable := rawStatusGroup(value)
-		if unreadable != "" {
-			unread = append(unread, "skipped "+unreadable+": no check run of "+headSHA+" is read as skipped")
+	skippedRaw, hasSkipped := raw["skipped"]
+	skipped, unreadable := rawStatusGroup(skippedRaw)
+	if hasSkipped && unreadable != "" {
+		unread = append(unread, "skipped "+unreadable+": no check run of "+headSHA+" is read as skipped")
+	}
+	for _, name := range skipped {
+		if i, found := slices.BinarySearchFunc(runs, name, func(run record.AttemptRun, name string) int {
+			return strings.Compare(run.Name, name)
+		}); found {
+			runs[i].Conclusion = record.RunSkipped
 		}
-		for _, name := range skipped {
-			if i, found := slices.BinarySearchFunc(runs, name, func(run record.AttemptRun, name string) int {
-				return strings.Compare(run.Name, name)
-			}); found {
-				runs[i].Conclusion = record.RunSkipped
+	}
+	verificationGroup := readUngroupedRuns(runs, raw, failed, cancelled, skipped, hasSkipped && unreadable == "")
+	for i := range runs {
+		if runs[i].Name == "Dispatch verification" {
+			results, defect := secondaryVerificationAppResults(raw["check_runs_by_app"], runs[i].AppID)
+			runs[i].SecondaryVerificationAppResults = results
+			if defect != "" {
+				unread = append(unread, "check_runs_by_app "+defect+": secondary verification App results were not read")
 			}
+			break
 		}
 	}
 	concluded, unreadConcluded := rawConcludedRuns(raw["concluded_runs"])
 	unread = append(unread, unreadConcluded...)
 	checks := PullRequestChecks{Repo: linkName(links, repository, number), Number: number, HeadSHA: headSHA, CheckRuns: runs, Generation: generation,
 		Snapshot: snapshot, Failing: failed, Cancelled: cancelled, Concluded: concluded}
+	inNoGroup := []string{}
+	for _, run := range runs {
+		if run.InNoGroup {
+			inNoGroup = append(inNoGroup, run.Name)
+		}
+	}
+	slog.Info("intake: checks settlement taken", "owner", repository.Owner(), "repo", repository.Name(),
+		"number", number, "sha", headSHA, "generation", generation, "in_no_group", inNoGroup,
+		"dispatch_verification_group", verificationGroup)
 	statuses, defect := rawStatuses(raw["statuses"])
 	if defect != "" {
 		checks.StatusesUnread = true
@@ -1876,6 +1897,55 @@ func decodeChecks(subject string, repository ghrepo.Repository, links *linkIndex
 	}
 	checks.Statuses = statuses
 	return checks, unread, ""
+}
+
+// A run is ungrouped only when we can read all six groups. Older or incomplete
+// settlements do not prove that a run missing from the named groups is outside CI.
+func readUngroupedRuns(runs []record.AttemptRun, raw map[string]json.RawMessage, failed, cancelled, skipped []string, readSkipped bool) string {
+	passed, passedDefect := rawStatusGroup(raw["passed"])
+	running, runningDefect := rawStatusGroup(raw["running"])
+	queued, queuedDefect := rawStatusGroup(raw["queued"])
+	complete := readSkipped && passedDefect == "" && runningDefect == "" && queuedDefect == ""
+	groups := make(map[string]string, len(passed)+len(failed)+len(cancelled)+len(skipped)+len(running)+len(queued))
+	for _, group := range []struct {
+		name   string
+		checks []string
+	}{
+		{"passed", passed}, {"failed", failed}, {"cancelled", cancelled},
+		{"skipped", skipped}, {"running", running}, {"queued", queued},
+	} {
+		for _, name := range group.checks {
+			groups[name] = group.name
+		}
+	}
+	verificationGroup := "none"
+	for i := range runs {
+		run := &runs[i]
+		if group, grouped := groups[run.Name]; grouped {
+			if run.Name == "Dispatch verification" {
+				verificationGroup = group
+			}
+			if complete && group == "passed" {
+				run.Conclusion = record.RunSucceeded
+			}
+			continue
+		}
+		if !complete {
+			continue
+		}
+		run.InNoGroup = true
+		switch cievidence.Conclusion(run.GitHubConclusion).Class() {
+		case cievidence.ClassPass:
+			run.Conclusion = record.RunSucceeded
+		case cievidence.ClassFail:
+			run.Conclusion = record.RunFailed
+		case cievidence.ClassCancelled:
+			run.Conclusion = record.RunCancelled
+		case cievidence.ClassNoResult:
+			run.Conclusion = record.RunSkipped
+		}
+	}
+	return verificationGroup
 }
 
 // concludedGroups is the conclusion each group a concluded run can be in comes to, as the
@@ -1993,6 +2063,55 @@ func rawCheckRuns(value json.RawMessage) (runs []record.AttemptRun, unread []str
 	}
 	sort.Slice(runs, func(i, j int) bool { return runs[i].Name < runs[j].Name })
 	return runs, unread, ""
+}
+
+// secondaryVerificationAppResults reads the App copies not represented in the named verification
+// result. Keep their order-independent identity for wake comparison, not as distinct CI checks
+// in the daemon's one-run-per-name fence.
+func secondaryVerificationAppResults(value json.RawMessage, primaryApp int64) (string, string) {
+	if value == nil {
+		return "", ""
+	}
+	var incoming []struct {
+		Name       string          `json:"name"`
+		ID         int64           `json:"id"`
+		AppID      json.RawMessage `json:"app_id"`
+		Conclusion json.RawMessage `json:"conclusion"`
+	}
+	if err := json.Unmarshal(value, &incoming); err != nil {
+		return "", "is not a list of check runs"
+	}
+	type result struct {
+		app, id int64
+		word    string
+	}
+	var results []result
+	for _, item := range incoming {
+		if item.Name != "Dispatch verification" {
+			continue
+		}
+		app, defect := rawAppID(item.AppID)
+		if defect != "" {
+			return "", "has a verification run with an invalid App"
+		}
+		if app == 0 || app == primaryApp {
+			continue
+		}
+		word, defect := rawConclusionWord(item.Conclusion)
+		if item.ID <= 0 || defect != "" {
+			return "", "has a secondary verification run with an invalid ID or conclusion"
+		}
+		results = append(results, result{app, item.ID, word})
+	}
+	sort.Slice(results, func(i, j int) bool { return results[i].app < results[j].app })
+	var key strings.Builder
+	for i, result := range results {
+		if i > 0 && results[i-1].app == result.app {
+			return "", "names a secondary verification App twice"
+		}
+		fmt.Fprintf(&key, "%d:%d:%s;", result.app, result.id, result.word)
+	}
+	return key.String(), ""
 }
 
 // rawAppID reads one check run's optional App id, a whole number above 0 as GitHub gives an App's

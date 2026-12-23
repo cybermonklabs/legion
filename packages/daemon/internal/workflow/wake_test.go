@@ -54,6 +54,10 @@ func newWakeRig(t *testing.T) wakeRig {
 // (standAsRows, or seedAt over them). With no ownPlan the issue stands at implementing on today's
 // default plan (seedAt).
 func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
+	return newWakeRigForPR(t, ownPlan, 42)
+}
+
+func newWakeRigForPR(t *testing.T, ownPlan func(pool *pgxpool.Pool), number int) wakeRig {
 	t.Helper()
 	pool := migratedPool(t)
 	logged := &bytes.Buffer{}
@@ -70,7 +74,7 @@ func newWakeRigOn(t *testing.T, ownPlan func(pool *pgxpool.Pool)) wakeRig {
 		ownPlan(pool)
 	}
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
-		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}})
+		Number: number, Branch: "legion/LEGION-208", HeadSHA: "head1", Failing: []string{}})
 	seedReleasedClaim(t, pool, claim.RoleImplementer, "session-implementer")
 	seedReleasedClaim(t, pool, claim.RoleArchitect, "session-architect")
 	return wakeRig{pool: pool, engine: engine, logged: logged, apply: applyFacts(t, pool, engine), clock: clock}

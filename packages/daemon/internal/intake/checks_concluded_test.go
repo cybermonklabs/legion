@@ -33,8 +33,8 @@ func concludedPayload(concluded any) map[string]any {
 // The listener names in concluded_runs, for a check whose latest run GitHub concluded skipped, the
 // newest older run of that name that concluded otherwise, with its word and the group it put that
 // run in. The daemon reads each entry into the fact's Concluded, sorted by name, with the
-// conclusion of its group and its word, and puts no conclusion on a run of check_runs: the skipped
-// runs stay skipped, and the failing and cancelled lists stay as the groups give them. Read
+// conclusion of its group and its word. Build stays succeeded, the skipped runs stay skipped,
+// and the failing and cancelled lists stay as the groups give them. Read
 // without the field, the same settlement decodes to the same fact with no Concluded, which is what
 // a daemon of the release before, whose decoder reads no such field, makes of it: a listener that
 // sends it changes nothing such a daemon decides.
@@ -57,7 +57,7 @@ func TestDecodeChecksReadsTheConcludedRunsBesideTheSkippedOnes(t *testing.T) {
 		t.Fatalf("decoded Concluded %+v, reported %q; want %+v and nothing unread", got.Concluded, decoded.Unread, wantConcluded)
 	}
 	wantRuns := []record.AttemptRun{
-		{Name: "build", ID: 11, GitHubConclusion: "success"},
+		{Name: "build", ID: 11, Conclusion: record.RunSucceeded, GitHubConclusion: "success"},
 		{Name: "daemon-go", ID: 20, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
 		{Name: "lint", ID: 21, Conclusion: record.RunSkipped, GitHubConclusion: "skipped"},
 	}

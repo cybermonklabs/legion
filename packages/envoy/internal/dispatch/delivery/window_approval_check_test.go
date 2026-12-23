@@ -209,7 +209,7 @@ func requireApprovalCheck(t *testing.T, step string, r *WindowReconcile, number 
 // run still in progress. The CI record keys the run by its name and names no App.
 func recordApprovalSettlement(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, run uint64, conclusion string) {
 	t.Helper()
-	s := cistore.SummaryOf(windowGreenRecord)
+	s := cistore.SummaryOf(windowGreenRecord, true)
 	s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: windowTestApprovalCheck.Name, ID: run, Conclusion: conclusion})
 	s.Repo, s.Number, s.SHA, s.Generation = "acme/widgets", strconv.Itoa(number), head, run
 	raw, err := json.Marshal(s)
@@ -709,7 +709,7 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 		fake.mu.Lock()
 		fake.direct[8] = answer("failure")
 		fake.mu.Unlock()
-		s := cistore.SummaryOf(windowGreenRecord)
+		s := cistore.SummaryOf(windowGreenRecord, true)
 		s.CheckRuns = append(s.CheckRuns, cistore.CheckRunRef{Name: check.Name, ID: 801, Conclusion: "failure"})
 		s.Repo, s.Number, s.SHA, s.Generation = "acme/widgets", "8", "head-8", 802
 		raw, err := json.Marshal(s)

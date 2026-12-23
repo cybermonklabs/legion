@@ -8,10 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // A required check counts only from the App that the rules name for it (spec, "Producers"). The
@@ -90,7 +94,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				Context: tc.context, State: tc.state, CreatedAt: w.h.Clock.Now().UTC().Format(time.RFC3339Nano),
 			}}
 			state.Generation++
-			body, err := json.Marshal(cistore.SummaryOf(state))
+			body, err := json.Marshal(cistore.SummaryOf(state, true))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -191,7 +195,7 @@ func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T)
 		if err := json.Unmarshal(raw, &record); err != nil {
 			t.Fatalf("decode the record %s: %v", raw, err)
 		}
-		body, err := json.Marshal(cistore.SummaryOf(record))
+		body, err := json.Marshal(cistore.SummaryOf(record, true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,4 +219,90 @@ func TestMergeBotReadyTakesThePinnedRunBesideANewerRunOfAnotherApp(t *testing.T)
 	if g := judge(map[string]any{"check_run_id": 11, "status": "completed", "conclusion": "success", "observed_at": "2026-12-20T09:06:00Z"}); !slices.Equal(botMembers(g), []int{1}) {
 		t.Fatalf("beside a newer run of lint by App %s, Actions' run that passed must decide lint and #1 be ready: group %+v, the window's pull requests %+v", other, g, snapshot.PullRequests)
 	}
+}
+
+func TestWindowAndBotReadThePinnedVerificationAppAfterCutover(t *testing.T) {
+	t.Parallel()
+	w := newBotWindow(t, mergebot.ModePrint)
+	const name, first, second = "Dispatch verification", "5341305", "5341240"
+	w.h.Exec(`update merge_window_repositories set required_checks = $1, required_check_apps = $2::jsonb, merge_queue = false where repo = $3`,
+		[]string{name}, `{"Dispatch verification":[5341305]}`, mergewindowtest.Repo)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	records, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("cutover"), cistore.WithVerificationApps([]string{first, second}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(records.StopWatch)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := cistore.OpenReader(conn, js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, present, err := w.h.CI.Head(t.Context(), "o", "r", "1", w.head)
+	if err != nil || !present {
+		t.Fatalf("initial CI record: present=%v, err=%v", present, err)
+	}
+	base.Number = "1"
+	generation := base.Generation + 1
+	var evaluation mergewindow.Evaluation
+	onEvaluation := w.h.Evaluator.OnEvaluation
+	w.h.Evaluator.OnEvaluation = func(ctx context.Context, repo string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
+		evaluation = e
+		onEvaluation(ctx, repo, s, e)
+	}
+	deliver := func(wantReady bool) {
+		t.Helper()
+		record, found, err := reader.Head(t.Context(), "o", "r", "1", w.head)
+		if err != nil || !found {
+			t.Fatalf("verification record: found=%t, err=%v", found, err)
+		}
+		base.Checks[name] = record.Checks[name]
+		base.ChecksByApp = record.ChecksByApp
+		base.Generation = generation + record.Generation
+		body, err := json.Marshal(cistore.SummaryOf(base, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		w.h.Deliver(payload)
+		w.h.Pass()
+		w.bot.Step(t.Context())
+		if len(evaluation.Admissions) != 1 {
+			t.Fatalf("window admissions = %+v, want one decision", evaluation.Admissions)
+		}
+		wantWindow := "approved at " + w.head[:7]
+		if !wantReady {
+			wantWindow = "not ready: the required check Dispatch verification failed at " + w.head[:7]
+		}
+		if got := evaluation.Admissions[0].Readiness; got != wantWindow {
+			t.Errorf("window readiness = %q, want %q", got, wantWindow)
+		}
+		groups := w.groups(t)
+		if len(groups) == 0 || slices.Contains(botMembers(groups[len(groups)-1]), 1) != wantReady {
+			t.Errorf("bot groups = %+v, want head admitted=%t", groups, wantReady)
+		}
+	}
+	run := contracts.CIObservation{Owner: "o", Repo: "r", Number: "1", SHA: w.head, CheckName: name,
+		AppID: first, CheckRunID: 200, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T00:10:00Z"}
+	newer := run
+	newer.AppID, newer.CheckRunID = second, 300
+	for _, observation := range []contracts.CIObservation{run, newer} {
+		if err := records.Record(t.Context(), observation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver(true)
+	run.Conclusion = "failure"
+	if err := records.Record(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	deliver(false)
 }

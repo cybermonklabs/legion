@@ -44,7 +44,7 @@ func TestTheMergeBotTakesACIOKSuccessFromAfterTheEvidenceEndFromTheWindowsChecks
 			pool, ctx := deliveryTestPool(t)
 			seedWindowRepository(t, ctx, pool)
 			seedApprovedSeven(t, ctx, pool, "h1")
-			settlement := cistore.SummaryOf(cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "h1", Generation: 1, Checks: row.checks})
+			settlement := cistore.SummaryOf(cistore.State{Owner: "acme", Repo: "widgets", Number: "7", SHA: "h1", Generation: 1, Checks: row.checks}, true)
 			recordWindowSettlement(t, ctx, pool, settlement)
 			snapshot, err := windowAttributor().LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
 			if err != nil {

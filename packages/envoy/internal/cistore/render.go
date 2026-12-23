@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
@@ -102,10 +103,12 @@ type Summary struct {
 	// (CheckRunRef.Conclusion). Consumers order settlements of one commit by it
 	// (within one record per-name ids never decrease) and by each status's
 	// created_at (Statuses), then by Generation where neither says which is newer.
-	// Consumers name a check by its conclusion word; which group a check is in
-	// stays the listener's rule (classify), so a word a consumer does not know
-	// still lands in one group.
-	CheckRuns            []CheckRunRef  `json:"check_runs"`
+	// The listener groups runs by its classification, including unfamiliar conclusions.
+	// A marked Dispatch verification run stays outside the groups while the listener
+	// reads marks or the run is unfinished (SummaryOf).
+	CheckRuns            []CheckRunRef `json:"check_runs"`
+	inNoGroup            []string
+	verificationGroup    string
 	Generation           uint64         `json:"generation"`
 	Snapshot             string         `json:"snapshot"`
 	SupersededSettlement string         `json:"superseded_settlement,omitempty"`
@@ -141,6 +144,70 @@ type Summary struct {
 	// each App's newest runs. check_runs, the groups and failing_checks are as without it, each
 	// name once, so a consumer of the release before, which ignores the field, decides as it did.
 	CheckRunsByApp []CheckRunRef `json:"check_runs_by_app,omitempty"`
+	// VerificationUpdates orders verification results for each run ID, independent of the
+	// primary run's App and the generation of a different record.
+	VerificationUpdates map[uint64]VerificationUpdate `json:"verification_updates,omitempty"`
+	// VerificationRecords holds the raw current copies in the window's stored view, not in
+	// published settlements. A raw undated pass must not become a non-pass in the next fold.
+	VerificationRecords []VerificationResult `json:"verification_records,omitempty"`
+}
+
+type VerificationResult struct {
+	Run   CheckRunRef        `json:"run"`
+	Order VerificationUpdate `json:"order"`
+}
+
+// VerificationUpdate carries the facts of one run copy and its record-local generation.
+// Repo is the spelling used for the physical CI record, not a window row key.
+type VerificationUpdate struct {
+	Repo       string `json:"repo"`
+	Generation uint64 `json:"generation"`
+	ObservedAt string `json:"observed_at,omitempty"`
+	UpdatedAt  int64  `json:"updated_at"`
+	Unmarked   bool   `json:"unmarked,omitempty"`
+}
+
+// Compare orders the results without comparing generations from different records.
+func (u VerificationUpdate) Compare(v VerificationUpdate, conclusion, heldConclusion string) int {
+	return compareVerificationResults(u.ObservedAt, u.UpdatedAt, conclusion, v.ObservedAt, v.UpdatedAt, heldConclusion)
+}
+
+// Dated reports whether GitHub supplied a usable observation time.
+func (u VerificationUpdate) Dated() bool {
+	return !verificationResultTime(u.ObservedAt).IsZero()
+}
+
+// ReadConclusion leaves ordinary CI alone. An undated marked copy cannot satisfy a check,
+// and when no dated copy exists the pinned read has no usable conclusion.
+func (u VerificationUpdate) ReadConclusion(conclusion string, hasDatedCopy bool) string {
+	if !u.Unmarked && !u.Dated() && (verificationMayPass(conclusion) || !hasDatedCopy) {
+		return ""
+	}
+	return conclusion
+}
+
+// CompareInRecord orders copies of one run from the same physical record. Within a
+// generation the recorder's monotone stamp identifies the latest write. Dated copies
+// win over undated copies when stamps tie, including legacy records without a stamp.
+// Across records use Compare instead; neither generations nor stamps are a write order there.
+func (u VerificationUpdate) CompareInRecord(v VerificationUpdate, conclusion, heldConclusion string) int {
+	if order := cmp.Or(cmp.Compare(u.Generation, v.Generation), cmp.Compare(u.UpdatedAt, v.UpdatedAt)); order != 0 {
+		return order
+	}
+	at, heldAt := verificationResultTime(u.ObservedAt), verificationResultTime(v.ObservedAt)
+	if order := boolOrder(!at.IsZero(), !heldAt.IsZero()); order != 0 {
+		return order
+	}
+	return compareVerificationResultsAt(at, heldAt, u.ObservedAt, u.UpdatedAt, conclusion, v.ObservedAt, v.UpdatedAt, heldConclusion)
+}
+
+// PinnedConclusion removes an undated pass even if the run was recorded without a mark.
+// The ordinary CI groups and the raw conclusion are not changed.
+func (u VerificationUpdate) PinnedConclusion(conclusion string) string {
+	if u.Repo != "" && !u.Dated() && verificationMayPass(conclusion) {
+		return ""
+	}
+	return conclusion
 }
 
 // ConcludedRunRef names a check's concluded run (Check.Concluded): the check's name, the run's id,
@@ -214,6 +281,9 @@ func checkRunsByApp(s State, runs []CheckRunRef) []CheckRunRef {
 	}
 	for name, byApp := range s.ChecksByApp {
 		for app, run := range byApp {
+			if name == checknames.DispatchVerificationCheck {
+				run = s.verificationRead(run)
+			}
 			keep(CheckRunRef{Name: name, ID: uint64(run.CheckRunID), Conclusion: run.Conclusion, AppID: appIDNumber(app)})
 		}
 	}
@@ -247,20 +317,35 @@ func statusFailed(state string) bool {
 // timestamp and JSON encoding. A consumer that reads a record rather than a settlement, Dispatch's
 // merge window reconcile, reads it in this shape, so the record and the settlement are one kind
 // of observation, ordered and named by one rule.
-func SummaryOf(s State) Summary {
+func SummaryOf(s State, readVerificationMarks bool) Summary {
 	groups := map[category][]string{}
 	failingChecks := make([]FailingCheck, 0)
 	checkRuns := make([]CheckRunRef, 0)
 	var concludedRuns []ConcludedRunRef
+	var inNoGroup []string
+	var verificationGroup string
 	for key, check := range s.Checks {
 		name := check.Name
 		if name == "" {
 			name = key
 		}
+		if name == checknames.DispatchVerificationCheck {
+			check = s.verificationCheckRead(check)
+		}
 		if check.CheckRunID > 0 {
 			checkRuns = append(checkRuns, CheckRunRef{Name: name, ID: uint64(check.CheckRunID), Conclusion: check.Conclusion, AppID: checkAppID(check)})
 		}
 		category := classify(check)
+		// A disabled writer may never conclude its run. Do not present it as a CI hold.
+		if check.Verification && (readVerificationMarks || category == catRunning || category == catQueued) {
+			if check.CheckRunID > 0 {
+				inNoGroup = append(inNoGroup, name)
+			}
+			continue
+		}
+		if name == checknames.DispatchVerificationCheck && check.CheckRunID > 0 {
+			verificationGroup = category.name()
+		}
 		groups[category] = append(groups[category], name)
 		if category == catFailed {
 			failingChecks = append(failingChecks, FailingCheck{Name: name, URL: check.URL})
@@ -278,25 +363,46 @@ func SummaryOf(s State) Summary {
 	})
 	sort.Slice(checkRuns, func(i, j int) bool { return checkRuns[i].Name < checkRuns[j].Name })
 	sort.Slice(concludedRuns, func(i, j int) bool { return concludedRuns[i].Name < concludedRuns[j].Name })
+	sort.Strings(inNoGroup)
 	failed := group(groups[catFailed])
 	sum := Summary{
-		Kind:          "checks",
-		Repo:          s.Owner + "/" + s.Repo,
-		Number:        s.Number,
-		SHA:           s.SHA,
-		CheckRuns:     checkRuns,
-		Generation:    s.Generation,
-		Snapshot:      s.Hash(),
-		Failed:        failed,
-		Running:       group(groups[catRunning]),
-		Passed:        group(groups[catPassed]),
-		Queued:        group(groups[catQueued]),
-		Cancelled:     group(groups[catCancelled]),
-		Skipped:       group(groups[catSkipped]),
-		FailingChecks: failingChecks,
-		ConcludedRuns: concludedRuns,
+		Kind:              "checks",
+		Repo:              s.Owner + "/" + s.Repo,
+		Number:            s.Number,
+		SHA:               s.SHA,
+		CheckRuns:         checkRuns,
+		inNoGroup:         inNoGroup,
+		verificationGroup: verificationGroup,
+		Generation:        s.Generation,
+		Snapshot:          s.Hash(),
+		Failed:            failed,
+		Running:           group(groups[catRunning]),
+		Passed:            group(groups[catPassed]),
+		Queued:            group(groups[catQueued]),
+		Cancelled:         group(groups[catCancelled]),
+		Skipped:           group(groups[catSkipped]),
+		FailingChecks:     failingChecks,
+		ConcludedRuns:     concludedRuns,
 	}
 	sum.CheckRunsByApp = checkRunsByApp(s, checkRuns)
+	const verification = checknames.DispatchVerificationCheck
+	addVerificationUpdate := func(run AppRun) {
+		run = s.verificationRead(run)
+		if run.CheckRunID == 0 || !verificationOrderApplies(run) {
+			return
+		}
+		if sum.VerificationUpdates == nil {
+			sum.VerificationUpdates = make(map[uint64]VerificationUpdate)
+		}
+		sum.VerificationUpdates[uint64(run.CheckRunID)] = VerificationUpdate{
+			Repo: sum.Repo, Generation: s.Generation, ObservedAt: run.ObservedAt, UpdatedAt: run.VerificationUpdatedAt,
+			Unmarked: !run.Verification,
+		}
+	}
+	addVerificationUpdate(s.Checks[verification].appRun())
+	for _, run := range s.ChecksByApp[verification] {
+		addVerificationUpdate(run)
+	}
 	if contexts := statusContexts(s.Statuses); contexts != nil {
 		sum.Statuses = make([]StatusRef, len(contexts))
 		for i, name := range contexts {

@@ -101,7 +101,7 @@ func TestMergeWindowReadyTakesARequiredCheckOnlyFromItsApp(t *testing.T) {
 				Context: tc.context, State: tc.state, CreatedAt: h.Clock.Now().UTC().Format(time.RFC3339Nano),
 			}}
 			state.Generation++
-			body, err := json.Marshal(cistore.SummaryOf(state))
+			body, err := json.Marshal(cistore.SummaryOf(state, true))
 			if err != nil {
 				t.Fatal(err)
 			}

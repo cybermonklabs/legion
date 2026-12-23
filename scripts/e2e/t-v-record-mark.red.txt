@@ -1,0 +1,60 @@
+go packages/envoy/internal/cistore ^TestADispatchVerificationRunOfItsAppIsMarked$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestADispatchVerificationRunOfAnotherAppIsDropped$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestARecordOfAMarkedVerificationRunAloneCarriesNothing$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedRunIsOrdinaryCIOnceTheAppIsUnset$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUnfinishedMarkedRunHoldsNoSettlementOnceTheAppIsUnset$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUnsettledMarkedRunEndsAtANewerGenerationAfterTheAppIsUnset$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedConclusionChangeKeepsTheClaimAndResettles$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedPassWaitsForTheClaimGenerationToAdvance$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheVerifyAnswerThatRecordsAMarkedCompletionPublishesWithoutASecondRequest$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestRecordHeldRejectsForeignVerificationRuns$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnAppLessVerificationUpdateKeepsItsKnownPublisher$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestASupersededMarkedRunRemainsReadableByApp$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestASecondaryMarkedVerificationRunRepublishesWithoutAnotherRequest$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestANewerTimeOfAMarkedVerificationRunRepublishes$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUndatedMarkedFailureReplacesADatedPass$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUndatedMarkedFailureIsVisibleBeforeTheClaimAdvances$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUndatedFailureReplacesAnUnmarkedVerificationPass$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/dispatch/mergebot ^TestWindowAndBotReadThePinnedVerificationAppAfterCutover$ packages/envoy/internal/dispatch/mergebot/check_producers_test.go
+go packages/envoy/internal/cistore ^TestTheSettlementLineNamesItsRunsInNoGroup$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowKeepsTheLatestVerificationResultOfEachApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowOrdersMarkedRunsWithMissingGitHubTimes$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowFoldsVerificationResultsByRecordBeforeTime$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileRegroupsTheSameMarkedRunAfterAnAppSettingChange$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/daemon/internal/intake ^TestTheDecoderLogsTheSettlementItTakes$ packages/daemon/internal/intake/checks_skipped_test.go
+go packages/envoy/internal/cistore ^TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt$/^a_marked_verification_run_does_not_hold_a_head_with_a_queued_suite$ packages/envoy/internal/cistore/held_head_test.go
+go packages/envoy/internal/cistore ^TestDroppedVerificationLogRemembersOnlyRecentRuns$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterDropsAVerificationRunOfAnotherApp$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterMarksANewVerificationRunOfItsApp$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterKeepsTheMarkOnASameIDWrite$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterFirstMarksNoOtherCheck$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestReplayingAnUnstampedVerificationRunDoesNotRearmCI$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestALegionMergeOrderRunOfTheWindowsAppIsMarked$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedVerificationRunLeavesTheSnapshotAlone$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedVerificationFailureIsInNoGroup$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedVerificationRunSettlesASettledHeadAgain$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAConclusionUpdateOfAMarkedVerificationRunSettlesAgain$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAnUnmarkedVerificationRunCountsAsAnyRun$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheMarkedVerificationSettlementMatchesItsFixture$ packages/envoy/internal/cistore/settlement_fixture_test.go packages/contracts/fixtures/checks-settlement/dispatch-verification-marked.json
+go packages/envoy/internal/webhook ^TestTheConfigReadsTheVerificationApps$ packages/envoy/internal/webhook/verification_config_test.go
+go packages/envoy/cmd/dispatch ^TestEverySettingReachesItsReader$/^ENVOY_VERIFICATION_APP_ID$ packages/envoy/cmd/dispatch/settings_github_test.go
+go packages/envoy/internal/contracts ^TestParseVerificationAppIDs$ packages/envoy/internal/contracts/verification_apps_test.go
+go packages/envoy/cmd/dispatch ^TestTheCIReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/ci_reconcile_test.go
+go packages/envoy/cmd/dispatch ^TestTheWindowReconcilerGetsTheVerificationApps$ packages/envoy/cmd/dispatch/window_off_test.go packages/envoy/cmd/dispatch/ci_reconcile_test.go
+go packages/envoy/infra/gcp ^TestDispatchRendersTheVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesMalformedVerificationAppIds$ packages/envoy/infra/gcp/dispatch_merge_window_test.go
+go packages/envoy/infra/gcp ^TestDispatchRefusesAnNKeySeedInAPlainInput$/^a_seed_in_a_verification_App_ID$ packages/envoy/infra/gcp/dispatch_test.go
+go packages/envoy/infra/gcp ^TestDispatchClusterOnlyRefusesEveryDispatchInput$/^verificationAppIds$ packages/envoy/infra/gcp/dispatch_cluster_only_test.go
+go packages/daemon/internal/classify ^TestAMarkedRunInNoGroupKeepsItsOwnConclusion$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/classify ^TestGreenContextsReadsAFailedOrRunningMarkedRunAsNotGreen$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/classify ^TestAMarkedRunsNewConclusionAtTheSameIDReplacesTheOld$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/classify ^TestAMarkedFailedRunIsInTheFenceAndInNoCIList$ packages/daemon/internal/classify/ungrouped_runs_test.go
+go packages/daemon/internal/intake ^TestTheDecoderReadsARunInNoGroupByItsOwnWord$ packages/daemon/internal/intake/checks_skipped_test.go packages/contracts/fixtures/checks-settlement/dispatch-verification-marked.json
+go packages/daemon/internal/workflow ^TestAMarkedRunsConclusionChangeWakesTheMerger$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
+go packages/daemon/internal/workflow ^TestASecondaryVerificationAppChangeWakesTheMergerBesideASkip$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
+go packages/daemon/internal/workflow ^TestASecondaryVerificationAppChangeTellsTheLiveMerger$ packages/daemon/internal/workflow/wake_settlement_merging_test.go packages/daemon/internal/workflow/wake_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAKeptVerificationRunTakesTheLiveFoldedCorrection$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAnOlderArchiveWriterReadsAgainAfterTheNewerWriterCommits$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go
+go packages/envoy/internal/dispatch/delivery ^TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt$ packages/envoy/internal/dispatch/delivery/ci_merged_heads_test.go

@@ -1962,9 +1962,9 @@ func main() {
 		}
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
 		if mergeWindowApp != "" {
-			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
+			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window or Legion merge order check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
 		} else {
-			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
+			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a new merge-window or Legion merge order check run counts as ordinary CI")
 		}
 		mergeBotApp := webhookCfg.GitHub.MergeBotAppID
 		if mergeBotApp != "" {
@@ -1972,8 +1972,12 @@ func main() {
 		} else {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
+		verificationApps := webhookCfg.GitHub.VerificationAppIDs
+		if len(verificationApps) != 0 {
+			logger.Info(webhook.VerificationAppEnvVar+" set: only these Apps can post Dispatch verification", slog.Any("app_ids", verificationApps))
+		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
+			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp), cistore.WithVerificationApps(verificationApps))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)
@@ -2782,6 +2786,11 @@ func main() {
 	// former name waits on its checks as much as on its comments.
 	summaryCtx, summaryCancel := context.WithCancel(context.Background())
 	if ciStore != nil {
+		go func() {
+			if err := ciStore.RearmMarkReads(summaryCtx); err != nil && summaryCtx.Err() == nil {
+				logger.Warn("checks could not re-arm every head for the verification setting", slog.Any("error", err))
+			}
+		}()
 		ciDebounce := envconf.Duration(logger.Slog(), os.LookupEnv, "ENVOY_CI_DEBOUNCE", 5*time.Second)
 		cistore.StartSummaryLoop(summaryCtx, ciStore, publisher, ciDebounce, listenerCISummaryTick, ciLegacyHeld, logger)
 	}

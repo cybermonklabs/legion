@@ -124,7 +124,7 @@ func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
 }
 
 func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	return precedingChecksObservationWrite(ctx, tx, number, head, cistore.SummaryOf(windowGreenRecord))
+	return precedingChecksObservationWrite(ctx, tx, number, head, cistore.SummaryOf(windowGreenRecord, true))
 }
 
 // The preceding build names no version or unread_causes column, so only the database can make
@@ -176,7 +176,7 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 func windowChangedSummary() cistore.Summary {
 	changed := cistore.State{Generation: windowGreenRecord.Generation + 1, Checks: maps.Clone(windowGreenRecord.Checks)}
 	changed.Checks["lint"] = cistore.Check{Name: "lint", CheckRunID: 3, Status: "completed", Conclusion: "success"}
-	return cistore.SummaryOf(changed)
+	return cistore.SummaryOf(changed, true)
 }
 
 func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {

@@ -436,7 +436,7 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 			ObservedAt: "2026-12-01T09:01:00Z", AppID: keptAppID},
 	}}
 	storeMarksHead(t, ctx, pool, "Acme/Widgets", 7, head, "open", "")
-	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, record, "backfill"); err != nil {
+	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, &windowTestCI{state: record, present: true}, "backfill"); err != nil {
 		t.Fatalf("keep the runs of open #7: %v", err)
 	}
 	if kept := keptRuns(t, ctx, pool, head); len(kept) != 0 {
@@ -445,13 +445,13 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged' where repo = 'Acme/Widgets' and number = 7`); err != nil {
 		t.Fatalf("merge #7: %v", err)
 	}
-	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, other, record, "backfill"); err != nil {
+	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, other, &windowTestCI{state: record, present: true}, "backfill"); err != nil {
 		t.Fatalf("keep the runs of #7 at a commit that is not its final head: %v", err)
 	}
 	if kept := keptRuns(t, ctx, pool, other); len(kept) != 0 {
 		t.Fatalf("the runs of #7 at a commit that is not its final head were kept: %v", kept)
 	}
-	if err := RecordMergedHeadCI(ctx, pool, "Acme/Widgets", 7, head, record, "backfill"); err != nil {
+	if err := RecordMergedHeadCI(ctx, pool, "Acme/Widgets", 7, head, &windowTestCI{state: record, present: true}, "backfill"); err != nil {
 		t.Fatalf("keep the runs of merged #7: %v", err)
 	}
 	wantKept(t, "after the backfill of merged #7", keptRuns(t, ctx, pool, head), record, 7, "backfill")
@@ -459,7 +459,7 @@ func TestAMergedHeadsRunsAreKeptOnlyThereAndReadUnderAnySpelling(t *testing.T) {
 	rerun := record.Checks["lint"]
 	rerun.Status, rerun.Conclusion, rerun.ObservedAt = "completed", "failure", "2026-12-01T09:05:00Z"
 	again := cistore.State{Checks: map[string]cistore.Check{"lint": rerun}}
-	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, again, mergedHeadSourceSettlement); err != nil {
+	if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", 7, head, &windowTestCI{state: again, present: true}, mergedHeadSourceSettlement); err != nil {
 		t.Fatalf("keep the ended lint run of #7 under the lowercase spelling: %v", err)
 	}
 	kept := keptRuns(t, ctx, pool, head)
@@ -497,12 +497,169 @@ func TestAKeptRunTakesTheAppIDItsRecordNamesInEitherOrder(t *testing.T) {
 		storeMarksHead(t, ctx, pool, "acme/widgets", number, head, "merged", "")
 		for _, check := range order {
 			if err := RecordMergedHeadCI(ctx, pool, "acme/widgets", number, head,
-				cistore.State{Checks: map[string]cistore.Check{"unit": check}}, "backfill"); err != nil {
+				&windowTestCI{state: cistore.State{Checks: map[string]cistore.Check{"unit": check}}, present: true}, "backfill"); err != nil {
 				t.Fatalf("keep the runs of #%d: %v", number, err)
 			}
 		}
 		if run := keptRuns(t, ctx, pool, head)["unit"]; run.appID != keptAppID {
 			t.Fatalf("#%d keeps unit naming App %q after the copies %q then %q, want %q", number, run.appID, order[0].AppID, order[1].AppID, keptAppID)
 		}
+	}
+}
+
+func TestAKeptVerificationRunTakesTheLiveFoldedCorrection(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, name = "acme/widgets", "Dispatch verification"
+	head := sha("a")
+	storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
+	record := cistore.State{Owner: "acme", Repo: "Widgets", Number: "7", SHA: head, Checks: map[string]cistore.Check{
+		name: {Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed", Conclusion: "failure", Verification: true},
+		"unit": {Name: "unit", CheckRunID: 300, AppID: keptAppID, Status: "completed", Conclusion: "success",
+			ObservedAt: "2026-12-01T09:00:00Z"},
+	}}
+	keep := func() map[string]keptRun {
+		t.Helper()
+		if err := RecordMergedHeadCI(ctx, pool, repo, 7, head, &windowTestCI{state: record, present: true}, mergedHeadSourceSettlement); err != nil {
+			t.Fatal(err)
+		}
+		return keptRuns(t, ctx, pool, head)
+	}
+	before := keep()
+	if got := before[name]; got.conclusion != "failure" {
+		t.Errorf("first kept result = %+v, want the live failure", got)
+	}
+	corrected := record.Checks[name]
+	corrected.Conclusion, corrected.ObservedAt = "success", "2026-12-01T09:10:00Z"
+	record.Generation++
+	record.Checks[name] = corrected
+	delete(record.Checks, "unit")
+	after := keep()
+	if got := after[name]; got.conclusion != "success" || got.observedAt != corrected.ObservedAt {
+		t.Errorf("kept result = %+v, want the live success of the same run", got)
+	}
+	if after["unit"] != before["unit"] {
+		t.Errorf("the unrelated run was changed: %+v", after["unit"])
+	}
+	corrected.CheckRunID--
+	record.Checks[name] = corrected
+	if got := keep()[name]; got != after[name] {
+		t.Errorf("an older run replaced the archived one: %+v", got)
+	}
+}
+
+func TestAnOlderCopyOfAKeptVerificationRunDoesNotReplaceIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, name = "acme/widgets", "Dispatch verification"
+	older := cistore.Check{Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed",
+		Conclusion: "success", ObservedAt: "2026-12-01T10:18:00+01:00", Verification: true}
+	newer := older
+	newer.Conclusion, newer.ObservedAt = "failure", "2026-12-01T09:28:00Z"
+	undated := older
+	undated.ObservedAt = ""
+	tied := older
+	tied.ObservedAt = "2026-12-01T10:28:00+01:00"
+	for i, tc := range []struct {
+		order [2]cistore.Check
+		want  cistore.Check
+	}{
+		{[2]cistore.Check{older, newer}, newer},
+		{[2]cistore.Check{newer, older}, newer},
+		{[2]cistore.Check{newer, undated}, newer},
+		{[2]cistore.Check{newer, tied}, tied},
+		{[2]cistore.Check{tied, newer}, newer},
+	} {
+		head := sha(strconv.Itoa(i + 1))
+		first := 7 + 2*i
+		storeMarksHead(t, ctx, pool, repo, first, head, "merged", "")
+		storeMarksHead(t, ctx, pool, repo, first+1, head, "merged", "")
+		for j, check := range tc.order {
+			number := first + j
+			record := cistore.State{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head,
+				Checks: map[string]cistore.Check{name: check}}
+			if err := RecordMergedHeadCI(ctx, pool, repo, number, head, &windowTestCI{state: record, present: true}, mergedHeadSourceSettlement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := keptRuns(t, ctx, pool, head)[name]; got.conclusion != tc.want.Conclusion || got.observedAt != tc.want.ObservedAt {
+			t.Errorf("after %+v: kept %+v, want %s at %s", tc.order, got, tc.want.Conclusion, tc.want.ObservedAt)
+		}
+	}
+}
+
+type mergedHeadReaderFunc func(context.Context, string, string, string, string) (cistore.State, bool, error)
+
+func (f mergedHeadReaderFunc) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	return f(ctx, owner, repo, number, sha)
+}
+
+func TestAnOlderArchiveWriterReadsAgainAfterTheNewerWriterCommits(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, name = "acme/widgets", "Dispatch verification"
+	head := sha("b")
+	storeMarksHead(t, ctx, pool, repo, 7, head, "merged", "")
+	before := cistore.State{Owner: "Acme", Repo: "Widgets", Number: "7", SHA: head, Generation: 1, Checks: map[string]cistore.Check{
+		name: {Name: name, CheckRunID: 200, AppID: keptAppID, Status: "completed", Conclusion: "failure",
+			ObservedAt: "2026-12-01T09:10:00Z", Verification: true},
+	}}
+	after := before
+	after.Generation++
+	run := before.Checks[name]
+	// At an equal GitHub time only the locked read prevents the stale failure from winning.
+	run.Conclusion = "success"
+	after.Checks = map[string]cistore.Check{name: run}
+	current := &windowTestCI{state: before, present: true}
+	olderStarted, newerCommitted := make(chan struct{}), make(chan struct{})
+	olderDone := make(chan error, 1)
+	go func() {
+		// The older delivery was prepared before the other writer read the corrected result.
+		stale, _, err := current.Head(ctx, "Acme", "Widgets", "7", head)
+		close(olderStarted)
+		if err != nil {
+			olderDone <- err
+			return
+		}
+		select {
+		case <-newerCommitted:
+		case <-ctx.Done():
+			olderDone <- ctx.Err()
+			return
+		}
+		reader := mergedHeadReaderFunc(func(ctx context.Context, owner, name, number, sha string) (cistore.State, bool, error) {
+			// A separate transaction can take this lock only if the writer has not taken it.
+			var unlocked bool
+			err := pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('ci-merged-head:' || lower($1) || ':' || $2))`,
+				repo, head).Scan(&unlocked)
+			if err != nil || unlocked {
+				return stale, err == nil, err
+			}
+			return current.Head(ctx, owner, name, number, sha)
+		})
+		olderDone <- RecordMergedHeadCI(ctx, pool, "Acme/Widgets", 7, head, reader, mergedHeadSourceMerge)
+	}()
+	select {
+	case <-olderStarted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	current.set(after, true, nil)
+	err := RecordMergedHeadCI(ctx, pool, repo, 7, head, current, mergedHeadSourceSettlement)
+	close(newerCommitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-olderDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	got := keptRuns(t, ctx, pool, head)[name]
+	if got.conclusion != "success" || got.source != mergedHeadSourceSettlement || got.observedAt != run.ObservedAt {
+		t.Fatalf("older writer committed its stale result: %+v", got)
 	}
 }

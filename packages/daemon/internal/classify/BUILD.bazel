@@ -44,6 +44,7 @@ go_test(
         "skipped_says_nothing_test.go",
         "statuses_test.go",
         "tree_steps_test.go",
+        "ungrouped_runs_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_classification_all",  # keep

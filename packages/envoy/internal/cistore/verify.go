@@ -28,33 +28,24 @@ import (
 // that revision as the record's VerifiedRev (Writer.MarkVerified). The loop publishes once the
 // record shows a VerifiedRev at or past the episode's request, the record is still ready to settle
 // on the merged runs, and its claim is still exactly the one it holds (ClaimStillHeld, the
-// authorization point). A run GitHub held before the episode's request is then in the record,
-// whichever listener or webhook lost it: Dispatch read the request's revision before it read
-// GitHub, so an answer at or past it read GitHub after a request written after the episode's claim
-// was taken, and anything that read brought that changed the record, but a run of the merge
-// window's or the merge bot's own, took the claim away.
+// authorization point). Dispatch reads the check runs after the claim's request; an answer for
+// that request therefore captures the CI runs the listener missed. A change to that CI snapshot
+// takes the claim away.
 //
-// The merge window's own run (Check.MergeWindow, applyCheckRun) and the merge bot's
-// (Check.MergeBot) are the changes that leave a waiting claim in place. The window posts its run
-// about the head's CI, never as part of it, and posts a new one each time its verdict on the head
-// changes, faster than Dispatch may answer, so a run that took the claim away would hold such a
-// head unsettled. The bot's run passes only after the head's group passed, which needs the review
-// a settlement wakes. The snapshot leaves both out, so they move no Generation and the claim's
-// request stands, and the settlement the answer publishes is built from the record as it then
-// stands, which names the newest such runs. On a head already settled, a new run of the window
-// settles the head again with no request (resettles): the CI runs the earlier answer verified
-// have not changed, and that is the one settlement published with no answer of its own. A new run
-// of the bot settles nothing again.
+// The snapshot excludes the stored marks for the merge window, the merge bot and Dispatch
+// verification. If a marked window run or a new verification conclusion arrives after a
+// verified settlement, the listener settles the same snapshot again without another request.
+// A new terminal conclusion at the same marked run ID advances the generation on an unsettled
+// head with no claim of that generation. If a claim already stands, its settlement completes
+// and the listener then re-arms the head at a newer generation without asking again.
+// The merge bot's run does not need to wake a waiting merger because it comes after the group passes.
 //
-// An episode has that one request, however long Dispatch takes to answer it: the loop never writes
-// it again, so no answer is left below a newer request of the same episode. The listener adds no
-// GitHub reads by rewriting a waiting request; Dispatch keeps its own retries after failures and
-// while check suites run. Within a surviving claim ID, Generation, never the snapshot, says the
-// episode still stands: rearm moves it at the first change of the record but a merge window or
-// merge bot run while a claim of that generation is held. A record whose runs or statuses change
-// and come back, even within one millisecond, carries the claim no more, though its snapshot and
-// LastEventAt are what they were. A recreated record can repeat those fields and Generation, but
-// gets a new claim ID.
+// An episode has that one request, however long Dispatch takes to answer it. The listener never
+// rewrites a request of the same episode. Dispatch keeps its own retries after failures and
+// while check suites run. The generation, not just the snapshot, says whether a claim still
+// stands. A record whose runs or statuses change and come back can lose the claim although its
+// snapshot and LastEventAt are what they were. A recreated record can repeat those fields and
+// generation, but gets a new claim ID.
 //
 // A claim that runs out keeps its request. A claim is taken on a record, by ClaimSettlement or by
 // a takeover (TakeOverClaim), and waits on the bucket's request only where that request names the

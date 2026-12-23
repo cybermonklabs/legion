@@ -25,16 +25,10 @@ import (
 // conclusion, so it never makes its name red. The names of such a row come to what the stored
 // Failing and Cancelled lists say of them, which is what they came to before.
 //
-// GitHubConclusion is the word GitHub gave the run (success, neutral, skipped, timed_out, or one
-// GitHub adds later), as the listener's settlement carried it, and only once intake's decoder
-// took it for a word (decodeChecks). No decision reads it: the fence, the merge gate and every
-// other decision read Conclusion, so two runs that differ only in their word decide alike. It is
-// kept so the texts the roles read name a run by GitHub's own word rather than by the coarser
-// conclusion, and the failing and cancelled lists they read take a run whose word is skipped as
-// saying nothing of its name (RanNothing), since the skipped group holds neutral runs
-// too, and a neutral run is a conclusion its job chose. It is optional in the stored
-// JSON too: a row written before dispatch://INFRA-4135 added it carries no word and reads as it
-// did, a run named by its conclusion, and a daemon of the release before this one ignores it.
+// GitHubConclusion is the raw word from the settlement. For a run outside the CI groups, intake
+// uses it to determine Conclusion. The daemon also uses the word for display and to distinguish
+// a run GitHub skipped from a neutral result, because only the former keeps the older CI verdict.
+// A record without the word displays the stored conclusion.
 //
 // Verdict is kept on a run GitHub concluded skipped (RanNothing) alone: the newest run
 // of its name below it that the settlements of the head reported and that was not skipped, which is
@@ -59,7 +53,16 @@ type AttemptRun struct {
 	Conclusion       RunConclusion `json:"conclusion,omitempty"`
 	GitHubConclusion string        `json:"githubConclusion,omitempty"`
 	AppID            int64         `json:"appId,omitempty"`
-	Verdict          RunVerdict    `json:"verdict,omitzero"`
+	// SecondaryVerificationAppResults is the ordered identity of the other Apps' results
+	// for Dispatch verification. The workflow compares them when deciding whether a settlement
+	// should wake or tell an agent. They do not decide the run's ordinary CI verdict.
+	SecondaryVerificationAppResults string `json:"secondaryVerificationAppResults,omitempty"`
+	// InNoGroup keeps the run's own result for merge readiness, apart from ordinary CI.
+	InNoGroup bool `json:"inNoGroup,omitempty"`
+	// ConclusionGeneration orders in-place conclusion updates to the same ungrouped run,
+	// even when an older settlement contributes a new run of a different check.
+	ConclusionGeneration int64      `json:"conclusionGeneration,omitempty"`
+	Verdict              RunVerdict `json:"verdict,omitzero"`
 }
 
 // RanNothing reports whether the run says nothing of what its check came to, for the failing and
@@ -97,8 +100,8 @@ type RunVerdict struct {
 // read name it differently, so no role is told that a check which never ran, or proved nothing,
 // passed; and the failing and cancelled lists they read take a run GitHub concluded skipped (not
 // neutral) as saying nothing of its name, so an older run's failure stands beside it
-// (classify.EffectiveOutcome, concludedBy). "" is a run recorded before the conclusion was kept
-// beside the id.
+// (classify.EffectiveOutcome, concludedBy). An ungrouped run uses its own conclusion but does not
+// contribute to either list. An empty conclusion is unknown, not succeeded.
 type RunConclusion string
 
 const (

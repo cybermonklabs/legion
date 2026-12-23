@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -192,6 +193,20 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 			fields: heldFields(3, []any{}, []any{queuedApp}),
 		},
 		{
+			name: "a marked verification run does not hold a head with a queued suite",
+			h:    head{"example-org", "example-repo", "42", "5e1d00000000000000000000000000000000000c"},
+			record: func(r *heldRig, h head) {
+				r.record(finishedChecks(h)...)
+				r.record(actionsSuites(h)...)
+				r.record(suiteObservation(h, "120620537894", contracts.GithubActionsAppID, "queued", "", "2026-11-19T15:56:07Z"))
+				run := h.check(checknames.DispatchVerificationCheck, 9104, "in_progress", "", "2026-11-19T15:57:00Z")
+				run.AppID = windowApp
+				r.record(run)
+			},
+			level:  "WARN",
+			fields: heldFields(4, []any{}, []any{queuedApp}),
+		},
+		{
 			name: "an Actions suite with no run and a suite of no App name both in one line",
 			h:    head{"example-org", "example-repo", "42", "5e1d000000000000000000000000000000000002"},
 			record: func(r *heldRig, h head) {
@@ -247,7 +262,7 @@ func TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newHeldRig(t)
+			r := newHeldRig(t, WithVerificationApps([]string{windowApp}))
 			tc.record(r, tc.h)
 			st := cachedAsStored(t, r.store, tc.h)
 			bound := st.LastEventAt + heldBound.Milliseconds()

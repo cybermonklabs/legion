@@ -269,7 +269,7 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read the listener record: found=%t, err=%v", found, err)
 		}
-		s := cistore.SummaryOf(st)
+		s := cistore.SummaryOf(st, true)
 		if len(s.CheckRuns) != 1 || s.CheckRuns[0].ID != 200 || len(s.CheckRunsByApp) != 2 {
 			t.Fatalf("want run 200 as the primary and both runs by App: %+v", s)
 		}

@@ -1,0 +1,5 @@
+kind: Fixed
+body: Preserve the conclusion of Dispatch verification runs for merge readiness without counting them as CI failures. Before rolling the daemon back below this release, unset `ENVOY_VERIFICATION_APP_ID` on the listener and Dispatch. Wait for the listener to republish the affected heads with their finished verification runs in the ordinary CI groups before rolling back the daemon.
+time: 2026-12-21T09:51:09.88663564Z
+custom:
+    Issue: pr11426

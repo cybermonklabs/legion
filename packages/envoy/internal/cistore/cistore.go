@@ -115,12 +115,12 @@ type Check struct {
 	// a Dispatch of an earlier release drops it at its next write of the record.
 	AppID string `json:"app_id,omitempty"`
 	// MergeWindow says the listener first wrote this run with the merge window's mark
-	// (mergeWindowRun, WithMergeWindowApp). The run is named checknames.MergeWindowCheck and its
-	// App matches that setting. The snapshot (Hash) leaves a marked run out.
+	// (mergeWindowRun, WithMergeWindowApp). The run is named checknames.MergeWindowCheck or
+	// checknames.MergeOrderCheck, and its App matches that setting. The snapshot (Hash) leaves it out.
 	// Every later write of the same CheckRunID keeps the stored mark, including an unmarked run.
-	// A Writer never first marks a run. A window run it discovers after a lost webhook is ordinary
-	// and can re-arm the head once. An earlier-release writer drops the mark, after which the same
-	// run remains ordinary even when a configured listener writes it again.
+	// A Writer never first marks a window run. A window run it discovers after a lost webhook is
+	// ordinary and can re-arm the head once. An earlier-release writer drops the mark, after which
+	// the same run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
 	// MergeBot says the listener first wrote this run with the merge bot's mark (mergeBotRun,
 	// WithMergeBotApp): the run is named checknames.MergeBotCheck and its App matches that setting.
@@ -128,6 +128,13 @@ type Check struct {
 	// the snapshot (Hash) leaves it out and it re-arms nothing (applyCheckRun). The mark follows
 	// its CheckRunID as MergeWindow does, and an earlier-release writer drops it the same way.
 	MergeBot bool `json:"merge_bot,omitempty"`
+	// Verification keeps Dispatch's approval check available to the merger without
+	// letting the check's own output become CI evidence that it can wait on.
+	// Like MergeBot, the mark follows the CheckRunID across writes.
+	Verification bool `json:"verification,omitempty"`
+	// VerificationUpdatedAt orders this marked run's results across records of the same head.
+	// It is the recorder's Unix time in microseconds for the last observed change to the result.
+	VerificationUpdatedAt int64 `json:"verification_updated_at,omitempty"`
 	// Concluded is the newest run of this name below CheckRunID that concluded (concludes), kept
 	// while the check's own run has not: with graph-only CI a pull_request workflow run skips a job
 	// that a workflow_dispatch run of the same head runs, and the skipped job's check run can have
@@ -172,15 +179,18 @@ type CIOKRun struct {
 // when the record observed it, which order two observations of one run as they order a check's
 // (observationMayReplace). It is a value, so two records' runs compare whole (keepAppRuns).
 type AppRun struct {
-	CheckRunID checkRunID `json:"check_run_id"`
-	Status     string     `json:"status"`
-	Conclusion string     `json:"conclusion"`
-	ObservedAt string     `json:"observed_at"`
+	CheckRunID            checkRunID `json:"check_run_id"`
+	Status                string     `json:"status"`
+	Conclusion            string     `json:"conclusion"`
+	Verification          bool       `json:"verification,omitempty"`
+	ObservedAt            string     `json:"observed_at"`
+	VerificationUpdatedAt int64      `json:"verification_updated_at,omitempty"`
 }
 
 // appRun is c as the newest run of its name by its App (State.ChecksByApp).
 func (c Check) appRun() AppRun {
-	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt}
+	return AppRun{CheckRunID: c.CheckRunID, Status: c.Status, Conclusion: c.Conclusion, ObservedAt: c.ObservedAt,
+		Verification: c.Verification, VerificationUpdatedAt: c.VerificationUpdatedAt}
 }
 
 // UnmarshalJSON reads records written by deployed listeners: their checks
@@ -263,6 +273,8 @@ type SettlementClaim struct {
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
 	Verify     bool   `json:"verify,omitempty"`
+	// VerificationChanged orders a same-ID terminal update after this claim's settlement.
+	VerificationChanged bool `json:"verification_changed,omitempty"`
 }
 
 // sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
@@ -289,8 +301,9 @@ type State struct {
 	// branch's rules name for the check; together the two hold the newest run of each check name
 	// per App, which the settlement names in check_runs_by_app (SummaryOf). It holds no run
 	// without an App and no run by the merge window or merge bot that matches that producer's
-	// own check. A same-name run from another App is still kept. A change here moves the
-	// snapshot (Hash) and re-arms the record (applyCheckRun). It is left out where no
+	// own check. A same-name run from another App is still kept. Marked Dispatch verification
+	// runs stay readable by App without moving the snapshot; other App runs move it and re-arm
+	// the record (applyCheckRun). This map is left out where no
 	// name has runs of two Apps, so such a record is written, hashed and settled in the bytes of
 	// the release before it. A listener or a Dispatch of an earlier release ignores it on read and
 	// drops it at its next write of the record, as it drops Check.Concluded, and its settlement
@@ -305,7 +318,11 @@ type State struct {
 	Generation     uint64            `json:"generation"`
 	EmittedCount   uint64            `json:"emitted_count"`
 	SettledEmitted bool              `json:"settled_emitted"`
-	Claim          *SettlementClaim  `json:"claim,omitempty"`
+	// SettledReadMarks records the interpretation used by the last settlement.
+	SettledReadMarks bool             `json:"settled_read_marks,omitempty"`
+	Claim            *SettlementClaim `json:"claim,omitempty"`
+	// HeldVerificationRuns preserve the prior observation when a claim delays a pass.
+	HeldVerificationRuns []AppRun `json:"held_verification_runs,omitempty"`
 	// Overflowed says the listener never settles this head again, because the head is past what it
 	// can publish: a check run or check suite was refused because it would take the record past
 	// maxRecordBytes or the record's settlement past maxSettlementBytes even with no commit status
@@ -377,8 +394,8 @@ type State struct {
 	// head's last observation was the bucket's TTL old: that head is given up for good, and its
 	// record expires. While the record still hashes to VerifyStopped and VerifyRetryAt has not
 	// come, no listener claims the head (verifyStopped); a new observation that moves the snapshot,
-	// which is any but a run of the merge window's or the merge bot's own (Check.MergeWindow,
-	// Check.MergeBot), ends the stop at once, and so does Dispatch's clear of it
+	// which excludes runs marked as the merge window's, merge bot's or Dispatch verification,
+	// ends the stop at once, and so does Dispatch's clear of it
 	// (Writer.ClearVerifyStop), which empties all three.
 	// A listener of an earlier release drops all three at its next write.
 	VerifyStopped string `json:"verify_stopped,omitempty"`
@@ -501,27 +518,21 @@ func Key(owner, repo, number, sha string) string {
 // conclusion, so such a run that arrives, or that moves on, moves the snapshot, and
 // a record that keeps none hashes as it did before the record kept them.
 //
-// It leaves out every run of the merge window's own (Check.MergeWindow) and of the
-// merge bot's (Check.MergeBot): the snapshot is the CI runs a verify answer verified,
-// apart from the runs the window and the bot post about them, so such a run moves
-// neither the snapshot nor, through sealRecord, the Generation, and a record with no
-// such run hashes as it did before the record marked them.
+// It hashes only CI evidence, not the checks that Dispatch posts about that evidence.
+// Those checks cannot invalidate the verify answer or, through sealRecord, its Generation.
 func (s State) Hash() string {
 	snapshot := s.snapshot()
 	return hex.EncodeToString(snapshot[:])
 }
 
 // snapshot is the fingerprint Hash writes, as its bytes: what the store's copy keeps of the
-// record's runs, suites and statuses (cachedRecord). It takes every check run but the merge
-// window's and the merge bot's own (Check.MergeWindow, Check.MergeBot; Hash says why). The
-// listener and Dispatch both write records and both compute it (sealRecord's generation, a
-// claim's hash), so it reads the record alone: the mark the writing store set, never a setting of
-// the store that computes it.
+// record's runs, suites and statuses (cachedRecord). The listener and Dispatch both compute
+// it, so this uses the stored marks, never the settings of the process now reading them.
 func (s State) snapshot() [sha256.Size]byte {
 	h := sha256.New()
 	checkNames := make([]string, 0, len(s.Checks))
 	for name, check := range s.Checks {
-		if !check.MergeWindow && !check.MergeBot {
+		if !check.MergeWindow && !check.MergeBot && !check.Verification {
 			checkNames = append(checkNames, name)
 		}
 	}
@@ -537,6 +548,9 @@ func (s State) snapshot() [sha256.Size]byte {
 		runs := s.ChecksByApp[name]
 		for _, app := range slices.Sorted(maps.Keys(runs)) {
 			run := runs[app]
+			if run.Verification {
+				continue
+			}
 			h.Write([]byte("app run\x00" + name + "\x00" + app + "\x00" + strconv.FormatUint(uint64(run.CheckRunID), 10) + "\x00" + run.Status + "\x00" + run.Conclusion + "\x01"))
 		}
 	}
@@ -641,14 +655,18 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
-	// mergeWindowApp is the GitHub App whose run named checknames.MergeWindowCheck the listener
-	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
+	// mergeWindowApp is the App whose merge-window and Legion merge order runs the listener marks.
 	// It is empty in every Writer and in a listener configured to mark no run.
 	mergeWindowApp string
 	// mergeBotApp is the GitHub App whose run named checknames.MergeBotCheck the listener marks as
 	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in every Writer and in a
 	// listener configured to mark no run.
-	mergeBotApp string
+	mergeBotApp         string
+	verificationApps    []string
+	dropLogMu           sync.Mutex
+	droppedVerification map[uint64]struct{}
+	dropLogOrder        []uint64
+	dropLogNext         int
 	// summaryObserver observes the natural summary passes when explicitly configured for a test.
 	summaryObserver SummaryObserver
 	// ttl is the expiry the store opened the bucket with (WithTTL): a verify wait whose head's last
@@ -677,13 +695,14 @@ type Store struct {
 }
 
 type openOpts struct {
-	replicas        int
-	ttl             time.Duration
-	clock           clock.Clock
-	verify          bool
-	summaryObserver SummaryObserver
-	mergeWindowApp  string
-	mergeBotApp     string
+	replicas         int
+	ttl              time.Duration
+	clock            clock.Clock
+	verify           bool
+	summaryObserver  SummaryObserver
+	mergeWindowApp   string
+	mergeBotApp      string
+	verificationApps []string
 }
 
 // Option configures Open.
@@ -728,12 +747,9 @@ func WithVerify(on bool) Option {
 	}
 }
 
-// WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named checknames.MergeWindowCheck that this App posted is
-// written into the head's record marked (Check.MergeWindow), unless the record already holds the
-// same run, which keeps the mark it holds, and while the head's settlement waits on its verify
-// answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
-// counts no run as the merge window's, so every run re-arms as it always did.
+// WithMergeWindowApp names the GitHub App that posts checknames.MergeWindowCheck and
+// checknames.MergeOrderCheck. A mark keeps a verified snapshot unless the run replaces an
+// ordinary run of that name. Empty, the default, marks no new window runs.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
@@ -746,6 +762,12 @@ func WithMergeWindowApp(id string) Option {
 // run as the merge bot's, so every run re-arms as it always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
+}
+
+// WithVerificationApps identifies the GitHub Apps allowed to post Dispatch verification.
+// With no Apps configured, a check of that name is ordinary CI.
+func WithVerificationApps(ids []string) Option {
+	return func(o *openOpts) { o.verificationApps = slices.Clone(ids) }
 }
 
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
@@ -778,17 +800,18 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		return nil, err
 	}
 	s := &Store{
-		combiners:       map[string]*keyCombiner{},
-		commits:         map[string]map[string]struct{}{},
-		rewatched:       make(chan struct{}),
-		changedWake:     make(chan struct{}, 1),
-		logger:          logger,
-		clock:           o.clock,
-		verify:          o.verify,
-		summaryObserver: o.summaryObserver,
-		ttl:             o.ttl,
-		mergeWindowApp:  o.mergeWindowApp,
-		mergeBotApp:     o.mergeBotApp,
+		combiners:        map[string]*keyCombiner{},
+		commits:          map[string]map[string]struct{}{},
+		rewatched:        make(chan struct{}),
+		changedWake:      make(chan struct{}, 1),
+		logger:           logger,
+		clock:            o.clock,
+		verify:           o.verify,
+		summaryObserver:  o.summaryObserver,
+		ttl:              o.ttl,
+		mergeWindowApp:   o.mergeWindowApp,
+		mergeBotApp:      o.mergeBotApp,
+		verificationApps: o.verificationApps,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -817,7 +840,8 @@ type Writer struct {
 }
 
 type writerOpts struct {
-	clock clock.Clock
+	clock            clock.Clock
+	verificationApps []string
 }
 
 // WriterOption configures OpenWriter.
@@ -834,6 +858,12 @@ func WithWriterClock(c clock.Clock) WriterOption {
 			o.clock = c
 		}
 	}
+}
+
+// WithWriterVerificationApps uses the listener's App allow-list for runs recovered from GitHub.
+func WithWriterVerificationApps(ids []string) WriterOption {
+	apps := slices.Clone(ids)
+	return func(o *writerOpts) { o.verificationApps = apps }
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
@@ -861,8 +891,7 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock). The listener's Open owns the bucket's
-// copies and TTL, verify, the merge-window and merge-bot Apps and the summary observer.
+// The listener alone owns the bucket's copy, TTL, verify, window and bot markings, and summary.
 // No Option of Open's reaches a Writer.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
@@ -874,10 +903,11 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		return nil, err
 	}
 	s := &Store{
-		combiners: map[string]*keyCombiner{},
-		rewatched: make(chan struct{}),
-		logger:    logger,
-		clock:     o.clock,
+		combiners:        map[string]*keyCombiner{},
+		rewatched:        make(chan struct{}),
+		logger:           logger,
+		clock:            o.clock,
+		verificationApps: o.verificationApps,
 	}
 	// One handle for the store's life: nothing moves it, since a writer has no watcher to
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
@@ -967,9 +997,9 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 type Carriage struct {
 	// Carried says the head is carried on with no one reading GitHub for it again. Of one record
 	// it is that record's own rule (carries): the record overflowed, or a webhook marked it and it
-	// holds a check run or a suite that holds the head. From CarriesHead it is the effective
-	// answer: a record carries the head, unless the head's records folded together (MergeStates)
-	// wait on an end (waitsOnAnEnd) and none of them is a marked record that itself waits on one.
+	// holds a check run other than marked Dispatch verification, or a suite that holds the head.
+	// From CarriesHead it is the effective answer: a record carries the head, unless the records
+	// folded together (MergeStates) wait on an end and none is a marked record that itself waits on one.
 	// A stopped record is not carried.
 	Carried bool
 	// Overflowed says a record overflowed (State.Overflowed), which no read mends.
@@ -989,16 +1019,13 @@ type Carriage struct {
 	Stream int64
 }
 
-// CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
-// head on by itself when a webhook has written it (State.Webhook) and it holds a check run, whose
-// head settles once its runs are terminal and, while one is not, has the listener ask for a read
-// of the head (read requests), or a suite that holds it (suiteHolds), which has the listener ask
-// for reads too, and when it overflowed. A record of commit statuses alone, or of finished suites
-// with no check run, carries nothing: no settlement comes of it and the listener asks no read of
-// it. Neither does a record without the webhook mark, which may be one only Dispatch's reads
-// change.
+// CarriesHead answers what the bucket's records of one head say (Carriage). An overflowed record
+// carries the head because no read repairs it. Otherwise, a webhook must have written the record,
+// and the record must hold a CI run other than marked Dispatch verification or a suite that holds
+// the head. The listener then settles the head or asks Dispatch to read it. A record with only
+// statuses, finished suites, or marked Dispatch verification still needs the reconcile to find CI.
 //
-// Nor does a stopped record (stoppedAt), whatever it holds: no listener claims the head while the
+// A stopped record (stoppedAt) does not carry its head, whatever it holds. No listener claims it while the
 // stop lasts, which may be for good, so a head whose pull request is open at it again would wait
 // for a new observation. CarriesHead answers it as stopped, with the values a clear of the stop
 // is guarded on and the stream they were read in, so the reader that reads the head again can
@@ -1269,7 +1296,8 @@ func (w *Writer) MaxAge() (time.Duration, error) {
 }
 
 // carries reports whether st carries its head on by itself (Writer.CarriesHead): it overflowed,
-// which no read mends, or it holds the webhook mark and a check run or a suite that holds it.
+// which no read mends, or a webhook wrote it and it holds a check other than marked Dispatch
+// verification or a suite that holds it. A verification-only record needs the reconcile to find its CI.
 func carries(st State) bool {
 	if st.Overflowed {
 		return true
@@ -1277,8 +1305,10 @@ func carries(st State) bool {
 	if !st.Webhook {
 		return false
 	}
-	if len(st.Checks) > 0 {
-		return true
+	for _, check := range st.Checks {
+		if !check.Verification {
+			return true
+		}
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {
@@ -1661,32 +1691,141 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
+// RearmMarkReads gives a settled head a new publication when startup changes how
+// the listener reads its stored verification mark. The snapshot and verify answer stay valid.
+func (s *Store) RearmMarkReads(ctx context.Context) error {
+	if err := s.WaitForCacheReady(ctx); err != nil {
+		return err
+	}
+	readMarks := s.readsVerificationMarks()
+	var keys []string
+	s.mu.RLock()
+	for key, row := range s.cache.All() {
+		if row.SettledEmitted && !row.Overflowed && row.verificationRunID != 0 && row.settledReadMarks != readMarks {
+			keys = append(keys, key)
+		}
+	}
+	s.mu.RUnlock()
+	count := 0
+	var failures error
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			failures = errors.Join(failures, err)
+			break
+		}
+		state, changed, err := s.casStateContext(ctx, key, func(st *State) (bool, error) {
+			if !st.SettledEmitted || st.Overflowed || st.SettledReadMarks == readMarks || st.markedVerificationRunID() == 0 {
+				return false, nil
+			}
+			rearm(st)
+			return true, nil
+		})
+		if err != nil {
+			if !errors.Is(err, nats.ErrKeyNotFound) {
+				failures = errors.Join(failures, fmt.Errorf("re-arm %s: %w", key, err))
+			}
+			continue
+		}
+		if changed {
+			count++
+			s.logger.Info("dispatch verification marks read again: head re-armed",
+				slog.String("owner", state.Owner), slog.String("repo", state.Repo),
+				slog.String("number", state.Number), slog.String("sha", state.SHA),
+				slog.Uint64("check_run_id", uint64(state.markedVerificationRunID())))
+		}
+	}
+	s.logger.Info("dispatch verification marks read again", slog.Int("count", count))
+	return failures
+}
+
+func (s *Store) readsVerificationMarks() bool {
+	return len(s.verificationApps) != 0
+}
+
+func (st State) markedVerificationRunID() checkRunID {
+	check := st.Checks[checknames.DispatchVerificationCheck]
+	if check.Verification {
+		return check.CheckRunID
+	}
+	return 0
+}
+
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
 // the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
-// use for. A write that first marks a run the merge bot's (mergeBotRun) logs mergeBotRunMarked
-// with the head and the run's id, so an operator can see which runs no settlement waits on.
+// use for. With verification Apps configured, another App's Dispatch verification run is dropped
+// unwritten, with one log per recent run ID. A first verification mark logs
+// "dispatch verification run marked" with the head and run ID, as mergeBotRunMarked does.
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
-	var markedBot bool
-	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
-		if !s.mergeBotRun(observation) {
-			return s.applyCheckRun(st, observation)
+	if observation.AppID != "" && s.dropForeignVerificationRun(observation) {
+		return nil
+	}
+	var markLog string
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", func(st *State) bool {
+		markLog = ""
+		observation := withKnownCheckApp(st, observation)
+		if s.dropForeignVerificationRun(observation) {
+			return false
 		}
-		before, held := st.Checks[observation.CheckName]
-		applied := s.applyCheckRun(st, observation)
+		before := st.Checks[observation.CheckName]
+		beforeApp := st.ChecksByApp[observation.CheckName][observation.AppID]
+		applied := s.marked(byWebhook, func(st *State) bool {
+			return s.applyAttributedCheckRun(st, observation)
+		})(st)
 		after := st.Checks[observation.CheckName]
-		markedBot = applied && after.MergeBot && !(held && before.CheckRunID == after.CheckRunID)
+		if applied && before.CheckRunID != after.CheckRunID {
+			switch {
+			case after.Verification:
+				markLog = "dispatch verification run marked"
+			case after.MergeBot:
+				markLog = mergeBotRunMarked
+			}
+		} else if applied && observation.CheckName == checknames.DispatchVerificationCheck {
+			afterApp := st.ChecksByApp[observation.CheckName][observation.AppID]
+			if afterApp.Verification && afterApp.CheckRunID != beforeApp.CheckRunID {
+				markLog = "dispatch verification run marked"
+			}
+		}
 		return applied
-	}))
-	if err == nil && changed && markedBot {
-		s.logger.Info(mergeBotRunMarked,
-			slog.String("owner", observation.Owner),
-			slog.String("repo", observation.Repo),
-			slog.String("number", observation.Number),
-			slog.String("sha", observation.SHA),
-			slog.Uint64("check_run_id", observation.CheckRunID))
+	})
+	if err == nil && changed && markLog != "" {
+		s.logOwnRun(markLog, observation)
 	}
 	return err
+}
+
+const verificationDropLogCapacity = 4096
+
+// Remember recent drops so webhook redeliveries do not repeatedly log them.
+// A stream of distinct foreign runs must not grow the listener's memory forever.
+func (s *Store) rememberForeignVerification(id uint64) bool {
+	s.dropLogMu.Lock()
+	defer s.dropLogMu.Unlock()
+	if _, seen := s.droppedVerification[id]; seen {
+		return false
+	}
+	if s.droppedVerification == nil {
+		s.droppedVerification = make(map[uint64]struct{})
+		s.dropLogOrder = make([]uint64, 0, verificationDropLogCapacity)
+	}
+	if len(s.dropLogOrder) < verificationDropLogCapacity {
+		s.dropLogOrder = append(s.dropLogOrder, id)
+	} else {
+		delete(s.droppedVerification, s.dropLogOrder[s.dropLogNext])
+		s.dropLogOrder[s.dropLogNext] = id
+		s.dropLogNext = (s.dropLogNext + 1) % verificationDropLogCapacity
+	}
+	s.droppedVerification[id] = struct{}{}
+	return true
+}
+
+func (s *Store) logOwnRun(message string, observation contracts.CIObservation) {
+	s.logger.Info(message,
+		slog.String("owner", observation.Owner),
+		slog.String("repo", observation.Repo),
+		slog.String("number", observation.Number),
+		slog.String("sha", observation.SHA),
+		slog.Uint64("check_run_id", observation.CheckRunID))
 }
 
 const mergeBotRunMarked = "merge bot run marked"
@@ -1838,7 +1977,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // held run as its concluded run where the held run concludes, and the held run's concluded run
 // where it does not; a run that concludes keeps none, since it decides its check alone.
 //
-// A change stamps the record's LastEventAt on the store's clock. The record keeps the App that
+// A CI change stamps the record's LastEventAt on the store's clock. The record keeps the App that
 // posted each run (Check.AppID) and the run's start (Check.StartedAt). An observation that differs
 // from the held run only in the App it names or its start is written and moves neither the
 // settlement nor the quiet period, as a suite's listing alone does (recordSuite): neither is a new
@@ -1853,10 +1992,9 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // an earlier-release writer that drops it leaves no run to take it again from, so it never
 // re-arms the record twice for one run.
 //
-// A run already held under the same CheckRunID keeps its stored marks (Check.MergeWindow,
-// Check.MergeBot). Only a new run takes the store's mark (mergeWindowRun, mergeBotRun), and a
-// Writer marks no new run.
-// A window run first found by Dispatch therefore counts as ordinary and can re-arm the head once.
+// The same CheckRunID keeps its stored marks. Only a new run takes the store's mark; the
+// reconciler can mark Dispatch verification, but only the listener can first mark the window's
+// or the bot's check.
 // The snapshot leaves marked runs out, so changing a stored mark at each writer's configuration
 // would move the snapshot and Generation and invalidate a waiting claim.
 // A configured listener therefore keeps an unmarked run unmarked, including a run whose mark an
@@ -1878,35 +2016,67 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // passed. It takes no claim away, starts no verify request, keeps SettledHash and publishes no
 // settlement again.
 //
-// Every other change -- a run that is neither the merge window's nor the merge bot's, and such a
-// run in the place of a run of its name that was not (a run of that name from another App, or an
-// earlier run that holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes
-// a held claim away, and clears SettledHash, whether or not rearm acted.
+// A new completed verification run, a changed conclusion, or an advanced GitHub time re-arms
+// a settled record. On an unsettled record, such a change at the same marked run ID advances
+// the generation. If the current generation has a claim, the advance waits for its publication:
+// the verification request remains valid, and readers take the update at the next settlement.
+//
+// A change that moves the CI snapshot, such as replacing an unmarked run with a marked one,
+// re-arms the record (rearm) and clears SettledHash.
 //
 // Beside the run of its name, the record keeps the newest run of each other App of that name
 // (State.ChecksByApp): a run of another App that is older than the name's own run, which the
 // rules above leave out, is kept there where it is the newest of its App's runs of the name, and
-// so is the run a newer run of another App takes the place of. Such a run, or a later observation
-// of one (as a run that completes after a newer run of another App's), moves the snapshot, so it
-// re-arms the record as any other change does, and clears SettledHash. A run whose observation
-// names no App is kept there for no App. The configured App or a mark on the held run identifies
+// so is the run a newer run of another App takes the place of. Ordinary runs beside the newest
+// run move the snapshot and re-arm the record. A marked verification run stays out of the
+// snapshot but can wake a reader that uses its App's conclusion. A run whose observation names
+// no App is kept there for no App. The configured App or a mark on the held run identifies
 // the publisher of the merge window's or merge bot's own check, including for an unconfigured
 // writer that rereads an older run from the same App.
 func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
-	name := observation.CheckName
-	current := st.Checks[name]
+	observation = withKnownCheckApp(st, observation)
+	if s.dropForeignVerificationRun(observation) {
+		return false
+	}
+	return s.applyAttributedCheckRun(st, observation)
+}
+
+// withKnownCheckApp fills a null publisher only from an observation of the same run ID.
+func withKnownCheckApp(st *State, observation contracts.CIObservation) contracts.CIObservation {
 	id := checkRunID(observation.CheckRunID)
-	// A null App in a later observation does not erase the publisher of the same run.
 	if observation.AppID == "" && id != 0 {
+		current := st.Checks[observation.CheckName]
 		if current.CheckRunID == id {
 			observation.AppID = current.AppID
 		} else {
-			for app, run := range st.ChecksByApp[name] {
+			for app, run := range st.ChecksByApp[observation.CheckName] {
 				if run.CheckRunID == id {
 					observation.AppID = app
 					break
 				}
 			}
+		}
+	}
+	return observation
+}
+
+func (s *Store) applyAttributedCheckRun(st *State, observation contracts.CIObservation) bool {
+	name := observation.CheckName
+	current := st.Checks[name]
+	id := checkRunID(observation.CheckRunID)
+	if name == checknames.DispatchVerificationCheck {
+		previous := st.ChecksByApp[name][observation.AppID]
+		var verification bool
+		switch {
+		case current.CheckRunID == id:
+			verification = current.Verification
+		case previous.CheckRunID == id:
+			verification = previous.Verification
+		default:
+			verification = s.verificationRun(observation)
+		}
+		if verification || current.Verification {
+			return s.applyVerificationRun(st, observation, current, previous, verification)
 		}
 	}
 	marked := current.MergeWindow || current.MergeBot
@@ -1918,13 +2088,18 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		current.CheckRunID == id && marked
 	if owned && len(st.ChecksByApp[name]) == 0 &&
 		(current.CheckRunID >= id || current.AppID == "" || marked) {
-		return s.applyNamedRun(st, observation)
+		return s.applyNamedRun(st, observation, false)
 	}
 	runs := appRunsOf(st, name, ownApp)
-	changed := s.applyNamedRun(st, observation)
+	changed := s.applyNamedRun(st, observation, false)
 	if !owned {
 		run := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion, ObservedAt: observation.ObservedAt}
-		runs = foldAppRun(runs, observation.AppID, run, appRunMayReplace)
+		replace := appRunMayReplace
+		if name == checknames.DispatchVerificationCheck {
+			run.VerificationUpdatedAt = s.verificationUpdateTime(run, st.ChecksByApp[name][observation.AppID])
+			replace = verificationRunMayReplace
+		}
+		runs = foldAppRun(runs, observation.AppID, run, replace)
 	}
 	if !keepAppRuns(st, name, runs) {
 		return changed
@@ -1935,11 +2110,46 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	return true
 }
 
+func (s *Store) applyVerificationRun(st *State, observation contracts.CIObservation, current Check, previous AppRun, marked bool) bool {
+	name, app := observation.CheckName, observation.AppID
+	id := checkRunID(observation.CheckRunID)
+	if len(st.ChecksByApp[name]) == 0 && (current.CheckRunID == 0 || current.AppID == app) {
+		if id < current.CheckRunID {
+			return false
+		}
+		return s.applyNamedRun(st, observation, marked)
+	}
+	runs := appRunsOf(st, name, "")
+	changed := false
+	if id >= current.CheckRunID {
+		changed = s.applyNamedRun(st, observation, marked)
+	}
+	if named := st.Checks[name]; id != named.CheckRunID && app != named.AppID {
+		next := AppRun{CheckRunID: id, Status: observation.Status, Conclusion: observation.Conclusion,
+			ObservedAt: observation.ObservedAt, Verification: marked}
+		next.VerificationUpdatedAt = s.verificationUpdateTime(next, previous)
+		runs = foldAppRun(runs, app, next, verificationRunMayReplace)
+	}
+	if !keepAppRuns(st, name, runs) {
+		return changed
+	}
+	if next := st.ChecksByApp[name][app]; next != previous && next.CheckRunID != 0 {
+		if next.Verification {
+			s.wakeForVerificationRun(st, next, previous)
+		} else {
+			st.LastEventAt = s.clock.Now().UnixMilli()
+			rearm(st)
+			st.SettledHash = ""
+		}
+	}
+	return true
+}
+
 // ownCheckApp is the configured publisher of one of our own checks. A check name alone does not
 // identify its publisher.
 func (s *Store) ownCheckApp(name string) string {
 	switch name {
-	case checknames.MergeWindowCheck:
+	case checknames.MergeWindowCheck, checknames.MergeOrderCheck:
 		return s.mergeWindowApp
 	case checknames.MergeBotCheck:
 		return s.mergeBotApp
@@ -1950,21 +2160,22 @@ func (s *Store) ownCheckApp(name string) string {
 
 // applyNamedRun folds observation into the run of its name (State.Checks) by applyCheckRun's
 // rules, and reports whether that changed st.
-func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bool {
+func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation, verification bool) bool {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
 	key := observation.CheckName
 	current, held := st.Checks[key]
 	next := Check{
-		Name:       observation.CheckName,
-		CheckRunID: checkRunID(observation.CheckRunID),
-		URL:        observation.URL,
-		Status:     observation.Status,
-		Conclusion: observation.Conclusion,
-		ObservedAt: observation.ObservedAt,
-		StartedAt:  observation.StartedAt,
-		AppID:      observation.AppID,
+		Name:         observation.CheckName,
+		CheckRunID:   checkRunID(observation.CheckRunID),
+		URL:          observation.URL,
+		Status:       observation.Status,
+		Conclusion:   observation.Conclusion,
+		ObservedAt:   observation.ObservedAt,
+		StartedAt:    observation.StartedAt,
+		AppID:        observation.AppID,
+		Verification: verification,
 	}
 	if held && next.CheckRunID == current.CheckRunID {
 		next.MergeWindow, next.MergeBot = current.MergeWindow, current.MergeBot
@@ -1995,10 +2206,16 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 			next = current
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
-			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
+			replace := appRunMayReplace
+			if key == checknames.DispatchVerificationCheck {
+				replace = verificationRunMayReplace
+			}
+			if !replace(next.appRun(), current.appRun()) {
 				return false
 			}
 			next.Concluded = current.Concluded
+		case current.Verification:
+			// Keep this displaced result by App, never as ordinary CI fallback.
 		case concludes(current):
 			next.Concluded = current.concludedRun()
 		default:
@@ -2010,6 +2227,11 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 		next.BeforeCIOKEnd = CIOKRun{}
 		foldBeforeCIOKEnd(key, &next, current)
 		foldBeforeCIOKEnd(key, &next, incoming)
+	}
+	if key == checknames.DispatchVerificationCheck {
+		next.VerificationUpdatedAt = s.verificationUpdateTime(next.appRun(), current.appRun())
+	}
+	if held {
 		if current == next {
 			return false
 		}
@@ -2021,6 +2243,10 @@ func (s *Store) applyNamedRun(st *State, observation contracts.CIObservation) bo
 		}
 	}
 	st.Checks[key] = next
+	if next.Verification && (!held || current.Verification) {
+		s.wakeForVerificationRun(st, next.appRun(), current.appRun())
+		return true
+	}
 	st.LastEventAt = s.clock.Now().UnixMilli()
 	if next.MergeBot && (!held || current.MergeBot) {
 		return true
@@ -2047,7 +2273,7 @@ func appRunsOf(st *State, name, ownApp string) map[string]AppRun {
 		delete(runs, ownApp)
 	}
 	if own, held := st.Checks[name]; held && !own.MergeWindow && !own.MergeBot && own.AppID != ownApp {
-		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove)
+		runs = foldAppRun(runs, own.AppID, own.appRun(), appRunRanksAbove(name))
 	}
 	return runs
 }
@@ -2064,8 +2290,17 @@ func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(ru
 	if run.CheckRunID == 0 || app == "" {
 		return runs
 	}
-	if held, found := runs[app]; found && (run.CheckRunID < held.CheckRunID || run.CheckRunID == held.CheckRunID && !replaces(run, held)) {
-		return runs
+	if held, found := runs[app]; found {
+		if run.CheckRunID < held.CheckRunID {
+			return runs
+		}
+		if run.CheckRunID == held.CheckRunID {
+			verification := run.Verification || held.Verification
+			if !replaces(run, held) {
+				run = held
+			}
+			run.Verification = verification
+		}
 	}
 	if runs == nil {
 		runs = map[string]AppRun{}
@@ -2074,16 +2309,28 @@ func foldAppRun(runs map[string]AppRun, app string, run AppRun, replaces func(ru
 	return runs
 }
 
-// appRunMayReplace is whether run, a new observation, may take the place of held, the same run
-// the record keeps, by the rule of two observations of one run (observationMayReplace).
+// appRunMayReplace reports whether an observation may replace the same run in the record.
 func appRunMayReplace(run, held AppRun) bool {
 	return observationMayReplace(run.ObservedAt, held.ObservedAt, run.Status, held.Status)
 }
 
+func verificationRunMayReplace(run, held AppRun) bool {
+	return appRunMayReplace(run, held) || undatedVerificationBlocksPass(run, held)
+}
+
+// The exception applies only to Dispatch verification, even during rollback.
+func undatedVerificationBlocksPass(run, held AppRun) bool {
+	return run.CheckRunID != 0 && run.CheckRunID == held.CheckRunID &&
+		run.Status == "completed" && verificationMayPass(held.Conclusion) && !verificationMayPass(run.Conclusion) &&
+		cievidence.Conclusion(run.Conclusion).Class() != cievidence.ClassNotCompleted &&
+		verificationResultTime(run.ObservedAt).IsZero()
+}
+
 // appRunRanksAbove is whether run ranks above held, two copies of one run (appRunOrder), the rule
 // by which records fold in any order (MergeStates).
-func appRunRanksAbove(run, held AppRun) bool {
-	return appRunOrder(run, held) > 0
+func appRunRanksAbove(name string) func(AppRun, AppRun) bool {
+	verification := name == checknames.DispatchVerificationCheck
+	return func(run, held AppRun) bool { return appRunOrder(run, held, verification) > 0 }
 }
 
 // keepAppRuns stores runs beside the primary run, excluding its App and any copy of its run ID.
@@ -2201,11 +2448,98 @@ func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
 	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
-// mergeWindowRun reports whether the listener may first mark observation as the window's run:
-// its name is checknames.MergeWindowCheck and its App matches WithMergeWindowApp.
-// The name alone proves nothing. A Writer or a listener given no App marks no new run.
+// mergeWindowRun reports whether a check of either window name came from the configured App.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
-	return s.mergeWindowApp != "" && observation.CheckName == checknames.MergeWindowCheck && observation.AppID == s.mergeWindowApp
+	return s.mergeWindowApp != "" && observation.AppID == s.mergeWindowApp &&
+		(observation.CheckName == checknames.MergeWindowCheck || observation.CheckName == checknames.MergeOrderCheck)
+}
+
+func (s *Store) verificationRun(observation contracts.CIObservation) bool {
+	return observation.CheckName == checknames.DispatchVerificationCheck && slices.Contains(s.verificationApps, observation.AppID)
+}
+
+func (s *Store) dropForeignVerificationRun(observation contracts.CIObservation) bool {
+	if len(s.verificationApps) == 0 || observation.CheckName != checknames.DispatchVerificationCheck || s.verificationRun(observation) {
+		return false
+	}
+	if s.rememberForeignVerification(observation.CheckRunID) {
+		s.logOwnRun("dispatch verification run of another app dropped", observation)
+	}
+	return true
+}
+
+func verificationWakes(next, previous AppRun) bool {
+	return next.Verification && next.Status == "completed" &&
+		classify(Check{Status: next.Status, Conclusion: next.Conclusion}) != catRunning &&
+		verificationResultChanged(next, previous)
+}
+
+// A time-only change matters because readers order a verification result across records by
+// that GitHub time. Equivalent timestamps and older observations are not new results.
+func verificationResultChanged(next, previous AppRun) bool {
+	return next.CheckRunID != previous.CheckRunID || next.Status != previous.Status ||
+		next.Conclusion != previous.Conclusion ||
+		(next.ObservedAt != previous.ObservedAt && observedOrder(next.ObservedAt, previous.ObservedAt) > 0)
+}
+
+func (s *Store) verificationUpdateTime(next, previous AppRun) int64 {
+	// Restoring the setting must not drop ordering data already written for this run.
+	alreadyTracked := next.CheckRunID == previous.CheckRunID && previous.VerificationUpdatedAt > 0
+	if !next.Verification && (next.Status != "completed" ||
+		(len(s.verificationApps) != 0 && !alreadyTracked && !undatedVerificationBlocksPass(next, previous))) {
+		return 0
+	}
+	// An exact replay of an unstamped legacy run must not re-arm its settled CI.
+	if !verificationResultChanged(next, previous) {
+		return previous.VerificationUpdatedAt
+	}
+	return max(s.clock.Now().UnixMicro(), previous.VerificationUpdatedAt+1)
+}
+
+func (s *Store) wakeForVerificationRun(st *State, next, previous AppRun) {
+	if !verificationWakes(next, previous) {
+		return
+	}
+	st.LastEventAt = s.clock.Now().UnixMilli()
+	if st.SettledEmitted {
+		rearm(st)
+	} else if next.CheckRunID == previous.CheckRunID {
+		// A reader can already have this run at this generation. Preserve a current claim,
+		// then supersede its settlement.
+		if st.Claim != nil && st.Claim.Generation == st.Generation {
+			st.Claim.VerificationChanged = true
+			if !verificationMayPass(previous.Conclusion) && verificationMayPass(next.Conclusion) {
+				i := slices.IndexFunc(st.HeldVerificationRuns, func(run AppRun) bool {
+					return run.CheckRunID == previous.CheckRunID
+				})
+				if i < 0 {
+					st.HeldVerificationRuns = append(st.HeldVerificationRuns, previous)
+				} else {
+					st.HeldVerificationRuns[i] = previous
+				}
+			}
+		} else {
+			bumpGeneration(st)
+		}
+	}
+}
+
+func (s State) verificationRead(run AppRun) AppRun {
+	if verificationMayPass(run.Conclusion) {
+		for _, held := range s.HeldVerificationRuns {
+			if held.CheckRunID == run.CheckRunID {
+				return held
+			}
+		}
+	}
+	return run
+}
+
+func (s State) verificationCheckRead(check Check) Check {
+	run := s.verificationRead(check.appRun())
+	check.Status, check.Conclusion = run.Status, run.Conclusion
+	check.ObservedAt, check.VerificationUpdatedAt = run.ObservedAt, run.VerificationUpdatedAt
+	return check
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
@@ -2347,6 +2681,7 @@ func rearm(st *State) {
 // identity of the snapshot that was published.
 func bumpGeneration(st *State) {
 	st.Generation++
+	st.HeldVerificationRuns = nil
 }
 
 func observationMayReplace(incomingAt, storedAt, incomingStatus, storedStatus string) bool {
@@ -2416,19 +2751,101 @@ func MergeStates(states ...State) State {
 	merged := State{Owner: first.Owner, Repo: first.Repo, Number: first.Number, SHA: first.SHA,
 		Checks: map[string]Check{}, Suites: map[string]Suite{}}
 	byApp := map[string]map[string]AppRun{}
+	const verification = checknames.DispatchVerificationCheck
+	// Compare versions of the same run in each physical record before comparing records.
+	// After expiry a newer run ID from the recreated key still takes precedence.
+	type source struct {
+		key string
+		id  checkRunID
+	}
+	type recordResult struct {
+		order      VerificationUpdate
+		conclusion string
+	}
+	orderOf := func(generation uint64, run AppRun) VerificationUpdate {
+		return VerificationUpdate{Generation: generation, ObservedAt: run.ObservedAt, UpdatedAt: run.VerificationUpdatedAt}
+	}
+	var current map[source]recordResult
+	if len(states) > 1 {
+		for _, st := range states {
+			var key string
+			keep := func(run AppRun) {
+				if !verificationOrderApplies(run) {
+					return
+				}
+				if current == nil {
+					current = make(map[source]recordResult)
+				}
+				if key == "" {
+					key = Key(st.Owner, st.Repo, st.Number, st.SHA)
+				}
+				ref := source{key, run.CheckRunID}
+				run = st.verificationRead(run)
+				next := orderOf(st.Generation, run)
+				if prior, found := current[ref]; !found || next.CompareInRecord(prior.order, run.Conclusion, prior.conclusion) > 0 {
+					current[ref] = recordResult{next, run.Conclusion}
+				}
+			}
+			keep(st.Checks[verification].appRun())
+			for _, run := range st.ChecksByApp[verification] {
+				keep(run)
+			}
+		}
+	}
+	var dated map[checkRunID]bool
+	noteDated := func(run AppRun) {
+		if verificationOrderApplies(run) && !verificationResultTime(run.ObservedAt).IsZero() {
+			if dated == nil {
+				dated = make(map[checkRunID]bool)
+			}
+			dated[run.CheckRunID] = true
+		}
+	}
 	for _, st := range states {
+		var key string
+		olderVerification := func(run AppRun) bool {
+			if len(current) == 0 || !verificationOrderApplies(run) {
+				return false
+			}
+			if key == "" {
+				key = Key(st.Owner, st.Repo, st.Number, st.SHA)
+			}
+			held, found := current[source{key, run.CheckRunID}]
+			return found && orderOf(st.Generation, run).CompareInRecord(held.order, run.Conclusion, held.conclusion) < 0
+		}
 		for name, check := range st.Checks {
-			if held, ok := merged.Checks[name]; !ok || checkOrder(check, held) > 0 {
+			if name == verification {
+				check = st.verificationCheckRead(check)
+				if olderVerification(check.appRun()) {
+					continue
+				}
+				noteDated(check.appRun())
+			}
+			held, ok := merged.Checks[name]
+			if !ok || checkOrder(name, check, held) > 0 {
 				merged.Checks[name] = check
 			}
+			if ok && check.CheckRunID == held.CheckRunID && (check.Verification || held.Verification) {
+				kept := merged.Checks[name]
+				kept.Verification = true
+				merged.Checks[name] = kept
+			}
 			if !check.MergeWindow && !check.MergeBot && check.AppID != "" && check.CheckRunID != 0 {
-				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove)
+				byApp[name] = foldAppRun(byApp[name], check.AppID, check.appRun(), appRunRanksAbove(name))
 			}
 		}
 		for name, appRuns := range st.ChecksByApp {
 			runs := byApp[name]
+			ranksAbove := appRunRanksAbove(name)
 			for app, run := range appRuns {
-				runs = foldAppRun(runs, app, run, appRunRanksAbove)
+				if name == verification {
+					run = st.verificationRead(run)
+					if olderVerification(run) {
+						continue
+					}
+					noteDated(run)
+				}
+				runs = foldAppRun(runs, app, run, ranksAbove)
 			}
 			if len(runs) > 0 {
 				byApp[name] = runs
@@ -2474,6 +2891,16 @@ func MergeStates(states ...State) State {
 	for name, runs := range byApp {
 		keepAppRuns(&merged, name, runs)
 	}
+	if check, ok := merged.Checks[verification]; ok && check.Verification {
+		check.Conclusion = (VerificationUpdate{ObservedAt: check.ObservedAt}).ReadConclusion(check.Conclusion, dated[check.CheckRunID])
+		merged.Checks[verification] = check
+	}
+	for app, run := range merged.ChecksByApp[verification] {
+		if run.Verification {
+			run.Conclusion = (VerificationUpdate{ObservedAt: run.ObservedAt}).ReadConclusion(run.Conclusion, dated[run.CheckRunID])
+			merged.ChecksByApp[verification][app] = run
+		}
+	}
 	return merged
 }
 
@@ -2493,8 +2920,8 @@ func identityOrder(a, b State) int {
 // as written, so two copies that differ in anything rank the same way in any order. Of two copies
 // of one run neither of which carries a time, the one that finished ranks highest, where the
 // listener would keep whichever came last.
-func checkOrder(a, b Check) int {
-	if order := appRunOrder(a.appRun(), b.appRun()); order != 0 {
+func checkOrder(name string, a, b Check) int {
+	if order := appRunOrder(a.appRun(), b.appRun(), name == checknames.DispatchVerificationCheck); order != 0 {
 		return order
 	}
 	return cmp.Or(
@@ -2509,15 +2936,75 @@ func checkOrder(a, b Check) int {
 // time it was observed at, then the further status, then a conclusion over none, and last the
 // rest of the copy as written, so two copies that differ in anything rank the same way in any
 // order.
-func appRunOrder(a, b AppRun) int {
+func appRunOrder(a, b AppRun, verification bool) int {
+	if id := cmp.Compare(a.CheckRunID, b.CheckRunID); id != 0 {
+		return id
+	}
+	if verification {
+		orderedA, orderedB := verificationOrderApplies(a), verificationOrderApplies(b)
+		if ranked := boolOrder(orderedA, orderedB); ranked != 0 {
+			return ranked
+		}
+		if orderedA {
+			if order := compareVerificationResults(a.ObservedAt, a.VerificationUpdatedAt, a.Conclusion, b.ObservedAt, b.VerificationUpdatedAt, b.Conclusion); order != 0 {
+				return order
+			}
+		}
+	}
+	if order := observedOrder(a.ObservedAt, b.ObservedAt); order != 0 {
+		return order
+	}
 	return cmp.Or(
-		cmp.Compare(a.CheckRunID, b.CheckRunID),
-		observedOrder(a.ObservedAt, b.ObservedAt),
 		cmp.Compare(progressRank(a.Status), progressRank(b.Status)),
 		concludedOrder(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Conclusion, b.Conclusion),
 		strings.Compare(a.Status, b.Status),
 		strings.Compare(a.ObservedAt, b.ObservedAt))
+}
+
+// verificationOrderApplies leaves ordinary, unfinished unmarked copies in the ordinary CI fold.
+// Completed copies join even when a previous release left both times unset.
+func verificationOrderApplies(run AppRun) bool {
+	return run.Verification || run.Status == "completed"
+}
+
+func verificationResultTime(observed string) time.Time {
+	at, _ := time.Parse(time.RFC3339, observed)
+	return at
+}
+
+// A successful run and a no-result run both satisfy the window's review-mode rule.
+func verificationMayPass(conclusion string) bool {
+	class := cievidence.Conclusion(conclusion).Class()
+	return class == cievidence.ClassPass || class == cievidence.ClassNoResult
+}
+
+func verificationTimeRank(at time.Time, conclusion string) int {
+	if !at.IsZero() {
+		return 1
+	}
+	if verificationMayPass(conclusion) {
+		return 0
+	}
+	return 2
+}
+
+// compareVerificationResults is the common order for the same verification run in the record
+// fold and in the window. A missing GitHub time cannot prove a success over a dated result,
+// and an undated non-pass keeps the check from passing. Recorder time breaks ties.
+func compareVerificationResults(observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
+	at, heldAt := verificationResultTime(observed), verificationResultTime(heldObserved)
+	return compareVerificationResultsAt(at, heldAt, observed, updated, conclusion, heldObserved, heldUpdated, heldConclusion)
+}
+
+func compareVerificationResultsAt(at, heldAt time.Time, observed string, updated int64, conclusion string, heldObserved string, heldUpdated int64, heldConclusion string) int {
+	return cmp.Or(
+		cmp.Compare(verificationTimeRank(at, conclusion), verificationTimeRank(heldAt, heldConclusion)),
+		at.Compare(heldAt),
+		cmp.Compare(updated, heldUpdated),
+		boolOrder(!verificationMayPass(conclusion), !verificationMayPass(heldConclusion)),
+		strings.Compare(conclusion, heldConclusion),
+		strings.Compare(observed, heldObserved))
 }
 
 // suiteOrder ranks two records' copies of one suite as checkOrder ranks a check's, with no run id:
@@ -2638,8 +3125,12 @@ func casBackoff(attempt int) time.Duration {
 // bucket the write went to is the one the watcher reads: a revision of a bucket since recreated
 // would fence out the new bucket's, which number from 1 again.
 func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
+	return s.casStateContext(context.Background(), key, apply)
+}
+
+func (s *Store) casStateContext(ctx context.Context, key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
 	kv, epoch := s.watcher.Handle()
-	state, revision, ok, err := s.casRecord(context.Background(), kv, key, kv.Update, func(st *State) (bool, error) {
+	state, revision, ok, err := s.casRecord(ctx, kv, key, kv.Update, func(st *State) (bool, error) {
 		ok, err := apply(st)
 		if ok && err == nil {
 			st.Schema = recordSchema
@@ -2942,9 +3433,8 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 // fact that the obsolete snapshot emitted. published is the record the settlement was built from
 // (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
 // A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
-// Every other publication clears it. A merge-window run that arrived after the authorization
-// read moved no generation, so the mark re-arms the record to include that run in another
-// settlement. Only an already-verified snapshot can settle again without a verify request.
+// Every other publication clears it. A marked window run or a changed verification result that
+// arrived after the authorization read can require a fresh settlement at the same verified hash.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
@@ -2957,12 +3447,13 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted = true
+			state.SettledReadMarks = s.readsVerificationMarks()
 			if state.Claim.Verify || resettles(state.SettledHash, state.Claim.Hash) {
 				state.SettledHash = state.Claim.Hash
 			} else {
 				state.SettledHash = ""
 			}
-			if !sameMergeWindowRuns(*state, published) {
+			if state.Claim.VerificationChanged || settlementWakeRunsChanged(*state, published) {
 				rearm(state)
 			}
 		}
@@ -2972,24 +3463,40 @@ func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	return marked, err
 }
 
-// sameMergeWindowRuns reports whether a and b hold the same runs of the merge window's own
-// (Check.MergeWindow), each the same Check.
-func sameMergeWindowRuns(a, b State) bool {
-	for name, check := range a.Checks {
-		if check.MergeWindow && b.Checks[name] != check {
-			return false
+// settlementWakeRunsChanged reports whether a window run or a waking verification run differs
+// between published and current: such a run can land while the previous settlement is being
+// published, and needs a settlement of its own.
+func settlementWakeRunsChanged(current, published State) bool {
+	for name, check := range current.Checks {
+		if !check.MergeWindow && !check.Verification {
+			continue
+		}
+		previous := published.Checks[name]
+		if (check.MergeWindow && previous != check) || verificationWakes(check.appRun(), previous.appRun()) {
+			return true
 		}
 	}
-	for name, check := range b.Checks {
-		if check.MergeWindow && a.Checks[name] != check {
-			return false
+	for name, check := range published.Checks {
+		if check.MergeWindow && current.Checks[name] != check {
+			return true
 		}
 	}
-	return true
+	const verification = checknames.DispatchVerificationCheck
+	for app, run := range current.ChecksByApp[verification] {
+		previous := published.ChecksByApp[verification][app]
+		if named := published.Checks[verification]; named.AppID == app {
+			previous = named.appRun()
+		}
+		if verificationWakes(run, previous) {
+			return true
+		}
+	}
+	return false
 }
 
 // resettles reports whether hash is the verified snapshot retained in State.SettledHash.
-// A marked merge-window run can re-arm a settled record without changing that snapshot.
+// A marked window run or an updated terminal verification run can re-arm a settled record
+// without changing that snapshot.
 // The next settlement then needs no verify request of its own.
 // An unverified publication establishes no SettledHash, and every ordinary CI change clears it.
 func resettles(settledHash, hash string) bool {
@@ -3107,7 +3614,7 @@ func suiteHolds(suite Suite) bool {
 // does not settle (SettlementReady), and its held line names it (logHeld).
 func hasCheckRunID(st State) bool {
 	for _, check := range st.Checks {
-		if check.CheckRunID > 0 {
+		if check.CheckRunID > 0 && !check.Verification {
 			return true
 		}
 	}
@@ -3119,6 +3626,9 @@ func terminal(st State) bool {
 		return false
 	}
 	for _, check := range st.Checks {
+		if check.Verification {
+			continue
+		}
 		switch classify(check) {
 		case catRunning, catQueued:
 			return false

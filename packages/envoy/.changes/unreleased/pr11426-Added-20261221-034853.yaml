@@ -1,0 +1,5 @@
+kind: Added
+body: Keep each configured App's Dispatch verification result visible to the window and merger during an App change, without counting marked runs as CI failures.
+time: 2026-12-21T03:48:53.448892605Z
+custom:
+    Issue: pr11426

@@ -19,8 +19,8 @@ const statusesSubject = "notifications.github.sjawhar.legion.pr.42.checks"
 // statusesHead is the head every settlement below is of.
 const statusesHead = "abcdef1234567890abcdef1234567890abcdef12"
 
-// settlementPayload is a settlement of statusesHead as Envoy's listener writes one, with the check
-// runs, failed and cancelled names given and no statuses field.
+// settlementPayload builds a partial settlement for tests that supply only failed and cancelled
+// names. A test of a complete grouping also supplies passed, rather than assuming it is empty.
 func settlementPayload(runs []record.AttemptRun, failed, cancelled []string) map[string]any {
 	listed := make([]map[string]any, 0, len(runs))
 	for _, run := range runs {
@@ -28,7 +28,7 @@ func settlementPayload(runs []record.AttemptRun, failed, cancelled []string) map
 	}
 	return map[string]any{"kind": "checks", "repo": "sjawhar/legion", "number": "42", "sha": statusesHead,
 		"check_runs": listed, "generation": 3, "snapshot": "snapshot-3", "settled_at": 1790124840596,
-		"failed": checkGroup(failed), "cancelled": checkGroup(cancelled), "passed": checkGroup(nil), "running": checkGroup(nil),
+		"failed": checkGroup(failed), "cancelled": checkGroup(cancelled), "running": checkGroup(nil),
 		"queued": checkGroup(nil), "skipped": checkGroup(nil)}
 }
 

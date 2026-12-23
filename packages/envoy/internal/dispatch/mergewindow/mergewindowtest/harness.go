@@ -986,7 +986,7 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
 	state, _, _ := h.CI.Head(h.t.Context(), "o", "r", strconv.Itoa(n), head)
-	summary := cistore.SummaryOf(state)
+	summary := cistore.SummaryOf(state, true)
 	// The fake CI record is per head and carries no pull request number; its owner, repository
 	// and SHA (CIRecords.give) give the settlement Repo and head.
 	summary.Number = strconv.Itoa(n)

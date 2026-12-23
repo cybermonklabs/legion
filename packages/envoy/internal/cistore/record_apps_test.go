@@ -55,7 +55,7 @@ func appsRun(id uint64, app, status, conclusion, observedAt string) contracts.CI
 // it, nil where the payload leaves the field out.
 func settledRunsByApp(t *testing.T, st State) []CheckRunRef {
 	t.Helper()
-	raw, err := json.Marshal(SummaryOf(st))
+	raw, err := json.Marshal(SummaryOf(st, true))
 	if err != nil {
 		t.Fatalf("encode the settlement: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestCIRecordKeepsTheNewestRunOfEachApp(t *testing.T) {
 				t.Fatalf("run %d of App %s did not change the record as a change does: before %+v, after %+v", row.then.CheckRunID, row.then.AppID, settled, st)
 			}
 			wantRuns := []CheckRunRef{{Name: "build", ID: 50, Conclusion: "success", AppID: 15368}, {Name: appsCIOK, ID: 200, Conclusion: "failure", AppID: 5341240}}
-			if got := SummaryOf(st).CheckRuns; !slices.Equal(got, wantRuns) {
+			if got := SummaryOf(st, true).CheckRuns; !slices.Equal(got, wantRuns) {
 				t.Fatalf("the settlement's check_runs are %+v, want each name once, by its newest run: %+v", got, wantRuns)
 			}
 			wantByApp := []CheckRunRef{
@@ -173,7 +173,7 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	waitCached(t, s, key, func(st State) bool { return settledRunsByApp(t, st) == nil })
 	st, _ := recordRunsStored(t, s)
 	wantRuns := []CheckRunRef{{Name: appsCIOK, ID: 200, Conclusion: "failure", AppID: 5341240}}
-	if got := SummaryOf(st).CheckRuns; !slices.Equal(got, wantRuns) {
+	if got := SummaryOf(st, true).CheckRuns; !slices.Equal(got, wantRuns) {
 		t.Fatalf("the record of the earlier form settles check_runs %+v, want %+v", got, wantRuns)
 	}
 	if got := settledRunsByApp(t, st); got != nil {
@@ -189,7 +189,7 @@ func TestARecordOfTheReleaseBeforeReadsByItsChecksAlone(t *testing.T) {
 	if got := settledRunsByApp(t, st); !slices.Equal(got, wantByApp) {
 		t.Fatalf("after the named App's run is written again, check_runs_by_app is %+v, want %+v", got, wantByApp)
 	}
-	if got := SummaryOf(st).CheckRuns; !slices.Equal(got, wantRuns) {
+	if got := SummaryOf(st, true).CheckRuns; !slices.Equal(got, wantRuns) {
 		t.Fatalf("after the named App's run is written again, check_runs is %+v, want %+v", got, wantRuns)
 	}
 }

@@ -15,8 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -48,7 +50,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
 		t.Parallel()
-		process, github := startWindowOffRun(t, true)
+		process, github, _ := startWindowOffRunWithApps(t, true, "", "")
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
 		if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
@@ -63,7 +65,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
-		process, github := startWindowOffRun(t, false)
+		process, github, _ := startWindowOffRunWithApps(t, false, "", "")
 		// Startup starts the merge window's evaluator and its reconcile before the process serves,
 		// and only when a repository is named, so their goroutines are the state to read.
 		if evaluator, reconcile, stacks := windowLoops(t, process); evaluator || reconcile {
@@ -76,6 +78,37 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 			t.Errorf("Dispatch logged a merge window start with no repository named:\n%s", lines)
 		}
 	})
+}
+
+func TestTheWindowReconcilerGetsTheVerificationApps(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, app string
+		want      []string
+	}{
+		{name: "configured", app: "5341305"},
+		{name: "unset", want: []string{checknames.DispatchVerificationCheck}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			process, _, database := startWindowOffRunWithApps(t, true, "5341305", tc.app)
+			summary := testwait.Until(t, "the window to store the CI bucket's check runs", func() (cistore.Summary, bool) {
+				var raw []byte
+				err := database.Pool.QueryRow(t.Context(), `select settlement from pull_request_window_checks
+					where repo = $1 and number = 7 and head_sha = $2 and not unread`,
+					windowOffRepo, windowOffHead).Scan(&raw)
+				var summary cistore.Summary
+				if err != nil || json.Unmarshal(raw, &summary) != nil {
+					return summary, false
+				}
+				return summary, slices.ContainsFunc(summary.CheckRuns, func(run cistore.CheckRunRef) bool {
+					return run.Name == checknames.DispatchVerificationCheck && run.ID == 2 && run.Conclusion == "failure"
+				})
+			})
+			if !slices.Equal(summary.Failed.Checks, tc.want) {
+				t.Fatalf("window failed group = %v, want %v\n%s", summary.Failed.Checks, tc.want, process.Output.String())
+			}
+		})
+	}
 }
 
 // windowLoops reads the goroutine stacks from the process's profiler and reports whether the merge
@@ -104,7 +137,7 @@ func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile b
 	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run("), stacks
 }
 
-func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
+func startWindowOffRunWithApps(t *testing.T, enabled bool, listenerApp, dispatchApp string) (*dispatchProcess, *windowOffGitHub, *store.Store) {
 	t.Helper()
 	database := storetest.Open(t)
 	// The pull request's body trailer names this real issue and outranks commit trailers, so the
@@ -118,12 +151,25 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	ci := makeCIStateBucket(t, natsURL)
+	var options []cistore.Option
+	if listenerApp != "" {
+		options = append(options, cistore.WithVerificationApps([]string{listenerApp}))
+	}
+	ci := makeCIStateBucket(t, natsURL, options...)
 	if err := ci.Record(t.Context(), contracts.CIObservation{
 		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
 		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
+	}
+	if listenerApp != "" {
+		if err := ci.Record(t.Context(), contracts.CIObservation{
+			Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead,
+			CheckName: checknames.DispatchVerificationCheck, CheckRunID: 2, AppID: listenerApp,
+			Status: "completed", Conclusion: "failure", ObservedAt: time.Now().Format(time.RFC3339),
+		}); err != nil {
+			t.Fatalf("record the marked verification run: %v", err)
+		}
 	}
 	publisher := connectEventPublisher(t, natsURL)
 
@@ -142,6 +188,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		// The profiler serves the goroutine stacks windowLoops reads.
 		"DISPATCH_PPROF_PORT": "0",
 	}
+	env[contracts.VerificationAppEnvVar] = dispatchApp
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
 		env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = startWindowOffWorker(t)
@@ -173,7 +220,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v\n%s", windowOffHead, state, head, err, process.Output.String())
 	}
 	close(handled)
-	return process, github
+	return process, github, database
 }
 
 func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {

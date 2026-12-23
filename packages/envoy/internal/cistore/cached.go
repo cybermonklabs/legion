@@ -24,18 +24,20 @@ type cachedRecord struct {
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
 	// no marker, and the copy drops the row for it (Store.expired).
-	stored           int64
-	Generation       uint64
-	LastEventAt      int64
-	SettledEmitted   bool
-	Overflowed       bool
-	Schema           int
-	Claim            *SettlementClaim
-	VerifiedRev      uint64
-	VerifyRetryAt    int64
-	VerifyHeldRev    uint64
-	VerifyHeldStream int64
-	VerifyHeldAt     int64
+	stored            int64
+	Generation        uint64
+	LastEventAt       int64
+	SettledEmitted    bool
+	verificationRunID checkRunID
+	settledReadMarks  bool
+	Overflowed        bool
+	Schema            int
+	Claim             *SettlementClaim
+	VerifiedRev       uint64
+	VerifyRetryAt     int64
+	VerifyHeldRev     uint64
+	VerifyHeldStream  int64
+	VerifyHeldAt      int64
 	// ready is SettlementReady of the record.
 	ready bool
 	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
@@ -55,23 +57,25 @@ type cachedRecord struct {
 func cachedOf(st State, revision uint64) cachedRecord {
 	snapshot := st.snapshot()
 	return cachedRecord{
-		CIHead:           st.head(),
-		Revision:         revision,
-		Generation:       st.Generation,
-		LastEventAt:      st.LastEventAt,
-		SettledEmitted:   st.SettledEmitted,
-		Overflowed:       st.Overflowed,
-		Schema:           st.Schema,
-		Claim:            st.Claim,
-		VerifiedRev:      st.VerifiedRev,
-		VerifyRetryAt:    st.VerifyRetryAt,
-		VerifyHeldRev:    st.VerifyHeldRev,
-		VerifyHeldStream: st.VerifyHeldStream,
-		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            SettlementReady(st),
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
-		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		snapshot:         snapshot,
+		CIHead:            st.head(),
+		Revision:          revision,
+		Generation:        st.Generation,
+		LastEventAt:       st.LastEventAt,
+		SettledEmitted:    st.SettledEmitted,
+		verificationRunID: st.markedVerificationRunID(),
+		settledReadMarks:  st.SettledReadMarks,
+		Overflowed:        st.Overflowed,
+		Schema:            st.Schema,
+		Claim:             st.Claim,
+		VerifiedRev:       st.VerifiedRev,
+		VerifyRetryAt:     st.VerifyRetryAt,
+		VerifyHeldRev:     st.VerifyHeldRev,
+		VerifyHeldStream:  st.VerifyHeldStream,
+		VerifyHeldAt:      st.VerifyHeldAt,
+		ready:             SettlementReady(st),
+		waiting:           waitsOnAnEnd(st) && st.Webhook,
+		stopped:           st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		snapshot:          snapshot,
 	}
 }
 
@@ -103,11 +107,8 @@ func waitsOnAnEnd(st State) bool {
 	if st.Overflowed {
 		return false
 	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
+	if len(st.Checks) != 0 && !terminal(st) {
+		return true
 	}
 	for _, suite := range st.Suites {
 		if suiteHolds(suite) {

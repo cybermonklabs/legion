@@ -642,7 +642,7 @@ func (line owedLine) headFields() []slog.Attr {
 // logHeld logs `checks held a head`, the line that names what holds a head, owed as line, from st,
 // the record line's row was made from: the head and its holds (headFields: overflowed, no schema --
 // a head-gated listener's leftover, legacy -- and a claim held, the holds Hash does not take); the
-// check count; each check that is not terminal as name:status (sorted, the first heldRunningNamed,
+// check count; each check that can still hold the head as name:status (sorted, the first heldRunningNamed,
 // and running_count); each suite that holds it (suiteHolds), sorted by id, as `<id> app=<app id>
 // status=<status>`, with ` conclusion=<conclusion>` after every one that has a conclusion, whatever
 // its status, so a workflow run waiting for approval reads `status=waiting
@@ -652,6 +652,9 @@ func (line owedLine) headFields() []slog.Attr {
 func logHeld(logger *logging.Logger, line owedLine, st State) {
 	running := make([]string, 0)
 	for name, check := range st.Checks {
+		if check.Verification {
+			continue
+		}
 		switch classify(check) {
 		case catRunning, catQueued:
 			if check.Name != "" {
@@ -797,7 +800,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	if !held {
 		return publishRefused
 	}
-	env, err := settlementEnvelope(state, contracts.NowMillis())
+	sum := SummaryOf(state, store.readsVerificationMarks())
+	env, err := settlementEnvelope(state, sum, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
 		return publishEnded
@@ -833,6 +837,14 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		}
 		return publishEnded
 	}
+	inNoGroup := sum.inNoGroup
+	if inNoGroup == nil {
+		inNoGroup = []string{}
+	}
+	verificationGroup := sum.verificationGroup
+	if verificationGroup == "" {
+		verificationGroup = "none"
+	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
 		slog.String("repo", state.Repo),
@@ -842,6 +854,8 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.String("snapshot", snapshot),
 		slog.Bool("superseded", state.EmittedCount > 0),
 		slog.Uint64("verify_request", requested),
+		slog.Any("in_no_group", inNoGroup),
+		slog.String("dispatch_verification_group", verificationGroup),
 	)
 	marked, err := store.MarkSettled(key, state)
 	if err != nil {
@@ -861,8 +875,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 }
 
 // settlementEnvelope is the checks envelope that settles state, issued at issuedAt.
-func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
-	sum := SummaryOf(state)
+func settlementEnvelope(state State, sum Summary, issuedAt int64) (contracts.Envelope, error) {
 	payload, err := json.Marshal(sum)
 	if err != nil {
 		return contracts.Envelope{}, err

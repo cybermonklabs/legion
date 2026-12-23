@@ -23,6 +23,9 @@ const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 // MergeBotAppEnvVar names the merge bot's App (GitHubWebhook.MergeBotAppID).
 const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
 
+// VerificationAppEnvVar names the Apps allowed to post Dispatch verification.
+const VerificationAppEnvVar = contracts.VerificationAppEnvVar
+
 // CILaneEnvVar turns the GitHub route's CI lane on (GitHubWebhook.CILane).
 const CILaneEnvVar = "ENVOY_CI_LANE"
 
@@ -56,11 +59,11 @@ type GitHubWebhook struct {
 	// start that sets neither.
 	VerdictAppID string
 	// MergeWindowAppID is the merge window's App id, trimmed, from ENVOY_MERGE_WINDOW_APP_ID: the
-	// App that posts the `merge-window` check run. Such a run of that App, when the listener writes
-	// it first, is marked the merge window's own in the CI record (cistore.WithMergeWindowApp), and
-	// while a head's settlement waits on its verify answer it takes no claim away. Empty where the
-	// variable is unset or blank, where the listener marks no run. Only the listener may first
-	// mark a run; every writer preserves the stored mark for the
+	// App that posts the `merge-window` and `Legion merge order` check runs, Dispatch's own App.
+	// A window run of that App, when the listener writes it first, is marked as the window's own
+	// (cistore.WithMergeWindowApp), and while a head's settlement waits on its verify answer it
+	// takes no claim away. Empty where the variable is unset or blank, where the listener marks no
+	// run. Only the listener may first mark a run; every writer preserves the stored mark for the
 	// same CheckRunID, including an absent mark. A run first found by Dispatch stays ordinary.
 	// The merge window's App is also the one App whose webhook may deliver a `status` the listener
 	// publishes a copy of on GitHub's lane (WithStatusApp); empty, it publishes no status's copy.
@@ -74,6 +77,10 @@ type GitHubWebhook struct {
 	// the same CheckRunID, as for MergeWindowAppID. A value that is not a GitHub App id refuses the
 	// start.
 	MergeBotAppID string
+	// VerificationAppIDs lists the Apps allowed to post Dispatch verification.
+	// Unset or blank makes new runs ordinary CI. A malformed ID refuses startup.
+	// A later write of the same run preserves its stored mark regardless of this setting.
+	VerificationAppIDs []string
 	// RepositoryRenames is each repository GitHub renamed, as ENVOY_GITHUB_REPOSITORY_RENAMES
 	// configures it: the listener publishes a copy of every envelope of the current repository
 	// under the former name, so a session that subscribed before the rename keeps hearing about
@@ -198,6 +205,10 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeBotAppID != "" && !contracts.IsGithubAppID(mergeBotAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeBotAppEnvVar, mergeBotAppID)
 	}
+	verificationAppIDs, err := contracts.ParseVerificationAppIDs(os.Getenv(VerificationAppEnvVar))
+	if err != nil {
+		return err
+	}
 	ciLane, err := onOrUnset(CILaneEnvVar)
 	if err != nil {
 		return err
@@ -211,15 +222,16 @@ func loadGitHub(cfg *WebhookConfig) error {
 		return err
 	}
 	cfg.GitHub = &GitHubWebhook{
-		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
-		MentionTrigger:    trigger,
-		VerdictAppID:      verdictAppID,
-		MergeWindowAppID:  mergeWindowAppID,
-		MergeBotAppID:     mergeBotAppID,
-		RepositoryRenames: renames,
-		CILane:            ciLane,
-		CICopies:          ciCopies,
-		Bodies:            bodies,
+		Secret:             strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
+		MentionTrigger:     trigger,
+		VerdictAppID:       verdictAppID,
+		MergeWindowAppID:   mergeWindowAppID,
+		MergeBotAppID:      mergeBotAppID,
+		VerificationAppIDs: verificationAppIDs,
+		RepositoryRenames:  renames,
+		CILane:             ciLane,
+		CICopies:           ciCopies,
+		Bodies:             bodies,
 	}
 	return nil
 }

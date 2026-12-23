@@ -76,6 +76,7 @@ var sharedFiles = []string{
 	"internal/cistore/summary_loop_test.go", "internal/cistore/summary_request_context_test.go",
 	"internal/cistore/verdict_app_suite_test.go", "internal/cistore/verify_held_test.go",
 	"internal/cistore/verify_retire_test.go", "internal/cistore/verify_stop_label_test.go",
+	"internal/cistore/verification_run_test.go",
 	"internal/cistore/verify_suite_test.go", "internal/cistore/verify_test.go",
 	"internal/cistore/whole_reads_test.go", "internal/cistore/write_close_test.go",
 	"internal/cistore/write_loss_recovery_test.go", "internal/cistore/writer_test.go",
@@ -86,6 +87,7 @@ var sharedFiles = []string{
 	"internal/contracts/listenerwire.go", "internal/contracts/message_envelope.go",
 	"internal/contracts/normalize.go", "internal/contracts/plan_rating.go", "internal/contracts/step_answers.go",
 	"internal/contracts/step_place.go", "internal/contracts/subject_project.go", "internal/contracts/task_subagent.go",
+	"internal/contracts/verification_apps.go",
 	"internal/contracts/approval_frame_test.go",
 	"internal/contracts/ci_lane_test.go", "internal/contracts/ci_observations_test.go", "internal/contracts/ci_repair_test.go",
 	"internal/contracts/ci_unattributed_test.go", "internal/contracts/dedupe_test.go",
@@ -100,6 +102,7 @@ var sharedFiles = []string{
 	"internal/contracts/plan_rating_test.go", "internal/contracts/push_subject_test.go",
 	"internal/contracts/step_answers_test.go", "internal/contracts/subject_project_test.go",
 	"internal/contracts/verdict_app_test.go",
+	"internal/contracts/verification_apps_test.go",
 }
 
 // TestTheLintCoversEveryDispatchPackageOfTheRepository reads the checkout's module

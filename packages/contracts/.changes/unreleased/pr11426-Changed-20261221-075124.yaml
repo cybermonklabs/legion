@@ -1,0 +1,5 @@
+kind: Changed
+body: Keep marked Dispatch verification runs out of CI groups, and include the update order for each App's run in settlements.
+time: 2026-12-21T07:51:24.955940793Z
+custom:
+    Issue: pr11426

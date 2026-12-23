@@ -484,10 +484,11 @@ func settledChecks(pr record.PullRequest) string {
 // so the line and the test of what a settlement changes of the one standing before it
 // (changesOnlySkippedRuns) read the same words and cannot drift apart.
 type settledView struct {
-	head     string
-	shown    map[string]string
-	runs     map[string]int64
-	statuses string
+	head                            string
+	shown                           map[string]string
+	runs                            map[string]int64
+	statuses                        string
+	secondaryVerificationAppResults string
 }
 
 // settledViewOf is the settledView of pr, each part read as settledChecks says.
@@ -514,11 +515,20 @@ func settledViewOf(pr record.PullRequest) settledView {
 	}
 	// The fence holds one run per name (classify's mergeAttemptSets), the run that decided it.
 	runs := make(map[string]int64, len(pr.CheckRuns))
+	var secondaryVerificationAppResults string
 	for _, run := range pr.CheckRuns {
-		shown[run.Name] = shownAs(run, conclusions[run.Name])
+		conclusion := conclusions[run.Name]
+		if run.InNoGroup {
+			conclusion = run.Conclusion
+		}
+		shown[run.Name] = shownAs(run, conclusion)
 		runs[run.Name] = run.ID
+		if run.SecondaryVerificationAppResults != "" {
+			secondaryVerificationAppResults = run.SecondaryVerificationAppResults
+		}
 	}
-	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead))}
+	return settledView{head: pr.CheckedHead, shown: shown, runs: runs, statuses: namedStatuses(keptStatuses(pr, pr.CheckedHead)),
+		secondaryVerificationAppResults: secondaryVerificationAppResults}
 }
 
 // line is the view spelled as settledChecks says: "" while no settlement stands.
@@ -568,7 +578,8 @@ func (v settledView) line() string {
 // cancelled, since that check's word changed, nor one that adds a run of a check new to the head
 // that is not skipped, nor one that changes a commit status beside its skipped runs.
 func (v settledView) changesOnlySkippedRuns(told settledView) bool {
-	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
+	if told.head == "" || v.head != told.head || v.statuses != told.statuses ||
+		v.secondaryVerificationAppResults != told.secondaryVerificationAppResults {
 		return false
 	}
 	for name, word := range told.shown {
@@ -650,6 +661,9 @@ func headChecks(pr record.PullRequest) string {
 func shownAs(run record.AttemptRun, conclusion record.RunConclusion) string {
 	if run.GitHubConclusion != "" && run.Conclusion == conclusion {
 		return run.GitHubConclusion
+	}
+	if run.InNoGroup && conclusion == "" {
+		return "not concluded"
 	}
 	return string(conclusion)
 }
@@ -742,13 +756,13 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 // task's agent of the same role hears nothing. A pull request no one task holds (a link of the
 // issue, or a branch no task holds) reaches the whole issue, as before tasks held branches of their
 // own: each running step at the phase the issue stands in is told, by its task, and the
-// implementation agent, which names no task, is the role's one worker. A repeated settlement that
-// changes no conclusions tells nobody: what is new is the settlement's line, which names no App and
-// no run id, so a settlement that changes an App alone tells nobody again. Linger holds a member of
-// a closed tree where it stood (record.TreeLingers): every role of the tree is suspended there, so
-// the settlement is recorded and nobody is told. A parent waiting in awaiting_children is told
-// nothing either, and neither is the architect that owns it: no role works the parent while it
-// waits, and its next testing round runs the checks on its head merged with the base's tip
+// implementation agent, which names no task, is the role's one worker. A repeated settlement tells
+// nobody when both its CI line and the secondary Apps' Dispatch verification results are unchanged.
+// A secondary App can supply the result that decides whether a waiting merger can proceed.
+// Linger holds a member of a closed tree where it stood (record.TreeLingers): every role of the
+// tree is suspended there, so the settlement is recorded and nobody is told. While a parent
+// waits in awaiting_children, neither it nor its owning architect is told: no role works the
+// parent, and its next testing round runs the checks on its head merged with the base's tip
 // (dispatch://INFRA-3320 R11, R12), so the settlement is recorded and no message goes out.
 //
 // Nor is a settlement of the same head told whose only change since told is runs of checks it
@@ -798,7 +812,9 @@ const settlementUnnamedLine = "workflow: a CI settlement left out a recipient wh
 func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, told settledView, woken []claim.Token, statusesUnread bool) error {
 	now := settledViewOf(*pr)
 	settled := now.line()
-	if settled == "" || settled == told.line() || now.changesOnlySkippedRuns(told) {
+	if settled == "" ||
+		(settled == told.line() && now.secondaryVerificationAppResults == told.secondaryVerificationAppResults) ||
+		now.changesOnlySkippedRuns(told) {
 		return nil
 	}
 	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
