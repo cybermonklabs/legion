@@ -177,8 +177,8 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
-    shared_inner = True,  # keep
     shards = 112,  # keep
+    shared_inner = True,  # keep
     tags = [
         "cpu:16",
         "exclusive-if-local",
