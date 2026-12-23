@@ -186,6 +186,7 @@ def test_census(module, packages, race, cache):
 
 def route(root, steps, rules, command, race):
     pg_stat = {}
+    bun = set()
     overrides = None
     for line in rules:
         rule = json.loads(line).get("rule")
@@ -201,6 +202,8 @@ def route(root, steps, rules, command, race):
         env = {entry["key"]: entry["value"]
                for entry in attribute(name, attrs, "env", "stringDictValue")}
         services = attribute(name, attrs, "services", "stringListValue")
+        if "//bazel/postgres:server_bun" in services:
+            bun.add(pkg)
         if "DISPATCH_TEST_DATABASE_URL_FROM" not in env:
             if SERVER in services or "postgres_pg_stat" in services:
                 sys.exit(f"{name}: pg_stat service has no DISPATCH_TEST_DATABASE_URL_FROM")
@@ -231,6 +234,8 @@ def route(root, steps, rules, command, race):
             pkg, metadata = next(iter(packages.items()))
             result = dict(dir=step["dir"], packages=[metadata["path"]], tests=[],
                           whole_package=True, pg_stat_tests=sorted(pg_stat.get(pkg, ())))
+            if pkg in bun:
+                result["database"] = "postgres_bun"
             if ordinary_without_bazel:
                 result["ordinary_without_bazel"] = [metadata["path"]]
             routed.append(result)
@@ -247,16 +252,28 @@ def route(root, steps, rules, command, race):
             for name in step["tests"]:
                 if name in ownership[pkg]:
                     (stat_tests if name in pg_stat.get(pkg, ()) else ordinary_tests).append(name)
-            for stat, tests in ((False, ordinary_tests), (True, stat_tests)):
+            primary = "postgres_bun" if pkg in bun else "postgres"
+            for database, tests in ((primary, ordinary_tests), ("pg_stat", stat_tests)):
                 if tests:
-                    groups.setdefault((stat, tuple(tests)), []).append(metadata["path"])
-        # The ordinary server still runs first. Only packages with identical routes and test
-        # lists can share a go test invocation.
-        for (stat, tests), packages in sorted(groups.items(), key=lambda item: item[0][0]):
-            result = dict(dir=step["dir"], packages=packages, tests=list(tests))
-            if stat:
-                result["database"] = "pg_stat"
-            if probes := [package for package in packages if package in ordinary_without_bazel]:
+                    groups.setdefault((database, tuple(tests)), []).append(metadata["path"])
+        ordered = sorted(groups.items(), key=lambda item: item[0][0] == "pg_stat")
+        signatures = {(pkg in bun, frozenset(pg_stat.get(pkg, ()))) for pkg in packages}
+        if len(signatures) > 1:
+            runs = [dict(database=database, packages=paths, tests=list(tests))
+                    for (database, tests), paths in ordered]
+            result = dict(dir=step["dir"], packages=[pkg["path"] for pkg in packages.values()],
+                          tests=step["tests"], runs=runs)
+            if ordinary_without_bazel:
+                result["ordinary_without_bazel"] = [
+                    path for path in result["packages"] if path in ordinary_without_bazel
+                ]
+            routed.append(result)
+            continue
+        for (database, tests), paths in ordered:
+            result = dict(dir=step["dir"], packages=paths, tests=list(tests))
+            if database != "postgres":
+                result["database"] = database
+            if probes := [path for path in paths if path in ordinary_without_bazel]:
                 result["ordinary_without_bazel"] = probes
             routed.append(result)
     return dict(steps=routed, postgres_settings=ordinary,

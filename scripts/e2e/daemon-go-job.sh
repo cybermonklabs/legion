@@ -51,8 +51,10 @@ for pair in "${envs[@]}"; do
 done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-nats-image.py report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
     -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
+    .github/scripts/ci-targets/targets.py \
+    scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
@@ -249,24 +251,92 @@ daemon_go_fetch_jj() {
 daemon_go_snapshot() { { git -C "$root" rev-list --objects --no-walk "$1" && git -C "$root" rev-list --objects --filter=blob:none "$1"; } | git -C "$root" pack-objects --stdout -q > "$2"; }
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_modules() {
-  local tree=$work/modules proxy dir want work_file
-  mkdir -p "$tree" "$work/gomod/cache/download" || return 1
+  local tree=$work/modules cache cache_dir proxy dir want work_file use_dir graph_root
+  local -A staged_graphs=()
+  mkdir -p "$tree" || return 1
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}" || return 1
-  proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
+  cache=$(go env GOMODCACHE) || return 1
+  cache_dir=$(realpath -ms -- "$cache/cache") || return 1
+  proxy=$(go env GOPROXY) || return 1
+  proxy="file://$cache/cache/download,$proxy"
+  : > "$work/module-downloads.json" &&
+    : > "$work/graph-downloads.list" || return 1
   for dir in "${module_dirs[@]}"; do
-    GOWORK=auto GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
+    GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+      go -C "$tree/$dir" mod download -json >> "$work/module-downloads.json" || {
+        jq -r '.Error // empty' "$work/module-downloads.json" >&2
+        return 1
+      }
   done
   for dir in "${module_dirs[@]}"; do
     work_file=$(GOWORK=auto go -C "$tree/$dir" env GOWORK) || return 1
     if [ -n "$work_file" ] && [ "$work_file" != off ]; then
       want=$(go work edit -json "$work_file") || return 1
+      graph_root=$work_file
     else
       want=$(go mod edit -json "$tree/$dir/go.mod") || return 1
+      graph_root="$tree/$dir/go.mod"
+    fi
+    if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
+      # Resolve older .mod files in this graph before combining files from all steps.
+      GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
+        go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
+      : > "$work/module-replacements.json" || return 1
+      if [ "$graph_root" = "$work_file" ]; then
+        jq -r '.Use[]?.DiskPath' <<<"$want" > "$work/module-uses" || return 1
+        while IFS= read -r use_dir; do
+          [[ $use_dir = /* ]] || use_dir=${work_file%/*}/$use_dir
+          go mod edit -json "$use_dir/go.mod" >> "$work/module-replacements.json" || return 1
+        done < "$work/module-uses"
+      fi
+      printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
+      # Go checks go.work first, then takes the last matching workspace module.
+      jq -cs 'reverse | map([.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]])' \
+        "$work/module-replacements.json" | python3 -c '
+import json, sys
+from pathlib import Path
+
+cache, graph = map(Path, sys.argv[1:])
+replacements = [{(a, av): (b, bv) for a, av, b, bv in table} for table in json.load(sys.stdin)]
+
+def effective(node):
+    for table in replacements:
+        target = table.get(node, table.get((node[0], "")))
+        if target is not None:
+            return target
+    return node
+
+def escape(value):
+    return "".join("!" + char.lower() if "A" <= char <= "Z" else char for char in value)
+
+nodes = {tuple(node.rsplit("@", 1)) for node in graph.read_text().split() if "@v" in node}
+for path, version in {effective(node) for node in nodes}:
+    if not version:
+        continue
+    name = f"download/{escape(path)}/@v/{escape(version)}.mod"
+    if (cache / name).is_file():
+        print(name)
+' "$cache_dir" "$work/module-graph" >> "$work/graph-downloads.list" || return 1
+      staged_graphs["$graph_root"]=true
     fi
     want=$(jq -r '"go" + .Go, (.Toolchain // "default" | select(. != "default")) | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want" | sort -V | tail -n 1) || return 1
-    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" || return 1
+    GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS=-modcacherw \
+      go -C "$tree" mod download -json "golang.org/toolchain@v0.0.1-$want.linux-amd64" >> "$work/module-downloads.json" || {
+        jq -r '.Error // empty' "$work/module-downloads.json" >&2
+        return 1
+      }
   done
-  tar -C "$work/gomod/cache" -cf "$1" download
+  # Go uses the zip hash to reuse a cached zip without rehashing it.
+  {
+    jq -r --arg prefix "$cache_dir/" '
+      (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
+      | select(. != null)
+      | if startswith($prefix + "download/") then ltrimstr($prefix)
+        else error("Go returned a path outside its module download cache") end
+    ' "$work/module-downloads.json" &&
+    cat "$work/graph-downloads.list"
+  } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
+  tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
 # daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
 # of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
@@ -556,13 +626,26 @@ while IFS= read -r step; do
     fi
   done <<<"$skip_details"
 done <<<"$check_steps"
+jq -r '.fixture_notice // empty' "$out/run.json"
+jq -r '
+  (.ci_only // [])[] |
+  ([
+    (.targets[].requires.tags[] |
+      if . == "requires-docker" then "Docker"
+      elif . == "requires-userns" then "an unprivileged user namespace"
+      else "the Bazel tag \(.)" end),
+    (.targets[].requires.services[] | "the Bazel service \(.)")
+  ] | unique | join(" and ")) as $need |
+  "CI only, not run here: \(.test) in \(.package). This Job lacks \($need)."
+' "$out/run.json"
+ci_only_count=$(jq '(.ci_only // []) | length' "$out/run.json")
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
-  case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
+  case "$job_verdict" in PASS|FAIL|SKIP|MISSING|NOT_RUN) ;; *) exit 3 ;; esac
   subtest_key=$number:$name
   printf 'RESULT %s %s packages=%s skipped_subtests=%s\n' "$name" "${job_verdict,,}" "$packages" "${subtest_skips[$subtest_key]:-0}"
   case "$job_verdict" in
-    PASS) ;;
+    PASS|NOT_RUN) ;;
     SKIP)
       if [[ ${checked_envoy_steps[$number]:-} ]]; then
         [[ ${envoy_skips[$subtest_key]:-} ]] || { echo "step $number: no Envoy skip detail for $name" >&2; exit 3; }
@@ -572,7 +655,7 @@ while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
     *) result=1 ;;
   esac
 done < "$work/verdict.tsv"
-if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+if [ "$result" = 0 ] && { [ "${#skipped[@]}" -gt 0 ] || [ "$ci_only_count" -gt 0 ]; }; then result=4; fi
 cache_report=$(jq -er '
   .go_module_cache_misses as $misses |
   if $misses == null and .go_module_cache_miss_count == null then "Go module cache misses: not reported"
@@ -587,7 +670,10 @@ printf '%s\n' "$cache_report"
 mv "$work/verdict.tsv" "$out/verdict.tsv"
 case "$result" in
   0) echo 'VERDICT pass' ;;
-  4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;
+  4)
+    printf 'VERDICT skip tests=%s' "$(IFS=,; echo "${skipped[*]}")"
+    if [ "$ci_only_count" -gt 0 ]; then printf ' not_run=%s' "$ci_only_count"; fi
+    printf '\n' ;;
   *) echo 'VERDICT fail' ;;
 esac
 finished=true

@@ -15,6 +15,7 @@ isolatePaneEnvironment()
 
 const scratchState = useScratchState()
 
+// If this test fails because it is brittle, delete it.
 test("the shutdown deregistration waits for a stalled registration, then goes out anyway", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
@@ -47,6 +48,7 @@ test("the shutdown deregistration waits for a stalled registration, then goes ou
   }
 })
 
+// If this test fails because it is brittle, delete it.
 test("the shutdown deregistration spends a quarter second settling, not the whole of both waits", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
