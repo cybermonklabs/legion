@@ -65,6 +65,7 @@ test("a restricted member's ranked Issues pages and totals include only their pr
   const hidden = await createIssue({ project: "CC", title: "Unseen private work" });
   const unlisted = await createIssue({ project: "DD", title: "Unlisted public work" });
   await patchIssue(first.key, { blocked_by: [hidden.key] });
+  await patchIssue(second.key, { parent: hidden.key });
   await sql(
     "update projects set owner = 'alice', visibility = 'private' where key = 'CC'",
     "insert into people (email, member_kind) values ('bob', 'restricted') on conflict (email) do update set member_kind = excluded.member_kind",
@@ -97,6 +98,17 @@ test("a restricted member's ranked Issues pages and totals include only their pr
     expect(pageTwo.items.map((issue: { key: string }) => issue.key)).toEqual([second.key]);
     expect(pageTwo.total).toBe(2);
     expect(pageTwo.next_cursor).toBeUndefined();
+    expect(pageTwo.items[0].parent).toBeNull();
+    const readChildren = async (parent: string) => {
+      const response = await context.request.get("/api/v2/issues", {
+        params: { parent, limit: 1, open: true, sort: "rank" },
+      });
+      expect(response.status()).toBe(200);
+      return await response.json();
+    };
+    const missingParent = await readChildren("CC-9999");
+    expect(missingParent).toEqual({ items: [], limit: 1, offset: 0, total: 0 });
+    expect(await readChildren(hidden.key)).toEqual(missingParent);
     const hiddenPage = await context.request.get("/api/v2/issues", {
       params: new URLSearchParams([
         ["project", "CC"],
