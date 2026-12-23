@@ -17,7 +17,7 @@ const (
 	passSkippedLine = "catch-up starts no collection pass while it serves nothing"
 )
 
-// hubCheck is the replica's hub check: INFRA-7052's shared check (bus.HubGate) of the connections
+// hubCheck is the replica's hub check: the shared hub check (bus.HubGate) of the connections
 // the replica holds open, and what its gate was made over. A gate keeps the verdict of a connection
 // while it stays on the server it read, so the check makes the gate again at each connection event,
 // and so reads anew the server a reconnect or a new dial reaches, whatever its server ID.

@@ -250,7 +250,7 @@ func (h *hubReplica) startCheck(t *testing.T) map[string]any {
 	return checks[0]
 }
 
-// Catch-up serves exactly where INFRA-7052's shared check passes for service catch-up: over every
+// Catch-up serves exactly where the shared hub check passes for service catch-up: over every
 // combination of General set or unset, a hold that names catch-up and fan-out, names only the role
 // service, or none, and a minimum set or unset, against servers that announce the listed patched
 // build, an unlisted build of its version, the minimum, a later release and a refused version, the
