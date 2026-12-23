@@ -1,5 +1,9 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_test")
 
+# gazelle:exclude fixture_common.go
+# gazelle:exclude fixture_join.go
+# gazelle:exclude fixture_split.go
+
 genrule(
     name = "tool_sources",
     testonly = True,
