@@ -137,7 +137,6 @@ func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
-	postSystemMessage := &state.postSystemMessage
 	answersLatency, waitIntakes, waitCancel := state.answersLatency, state.waitIntakes, state.waitCancel
 	leases := state.leases
 	textVersionsLeases := leases.textVersions
@@ -159,6 +158,7 @@ func (state *startupState) prepareServer() {
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 		Lists:  startup.BuildLists{Emits: model.RecordEventTypes, EmitsFields: model.RecordEventFields},
 		Agreed: api.DeliveryRankCutover(api.Deps{Store: database, Events: state.broker}, buildCommit),
 	})
@@ -168,9 +168,18 @@ func (state *startupState) prepareServer() {
 		slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
 		cancel()
 		waitIntakes()
+		// exitBoot's os.Exit skips main's deferred stop of the rate publisher.
+		state.stopGitHubRate()
 		state.exitBoot()
 	}
-	postSystemMessage.Store(&background.PostSystemMessage)
+	// Every registration on the process's one LISTEN hub has been made now - the loops' wakes,
+	// the document rooms' room sync and, in routes.New above, the API's handler for the relay's
+	// settle notices - so the hub dials and LISTENs on all of them here. A registration after
+	// this line panics (pglisten.Hub). Nothing waits for its first connection: each subscriber
+	// runs its own boot pass, and the hub signals every wake and every OnConnected callback
+	// after each successful LISTEN, so a notice sent before this line costs a pass, never work.
+	// Per-process worker for woken loops.
+	go state.listenerHub.Run(ctx)
 	// The keyword fill (textversions.Run) writes search_text_versions, the keyword table of each
 	// past version of the searchable text, from the event log. It is a held duty, not a loop woken
 	// per pass: one process holds its duty.Hold (search-text-versions-fill) for as long as it
@@ -253,7 +262,8 @@ func (state *startupState) prepareServer() {
 	}()
 	waitCounts := func() { <-countsStopped }
 	waitPush := state.startPush()
-	// Cancel and wait for the workers to release their holds on boot refusal.
+	// Boot refusal must cancel and wait for workers to release their holds before exiting.
+	// The deferred intake and GitHub rate stops do not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
@@ -261,6 +271,7 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		waitCancel()
 		waitPush()
+		state.stopGitHubRate()
 		state.exitBoot()
 	}
 	state.announcer = announcer
@@ -390,8 +401,7 @@ func (state *startupState) serve() {
 		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
 		issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry, repairParentStatuses: boot.MigrateStep,
 	})
-	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
-	// loop, whose goroutines prepareServer started, begin.
+	// The process can serve: the outbox, keyword fill, coverage counts and push sender begin.
 	close(serving)
 	// A step-on process runs no migration while it serves: `envoy-dispatch migrate` applied the
 	// optional indexes with every other migration before readiness let this process in.
@@ -409,10 +419,8 @@ func (state *startupState) serve() {
 	}
 	// The importer's flights outlive the ticker's context, so they are closed inside the
 	// background wait: shutdown runs it before waitUntilIdle and pool.Close, and a sync still
-	// fetching then would write into a closing pool. The keyword fill is waited for here too, so
-	// its hold is released before the pool closes, and so is the coverage counts loop, whose
-	// statement in flight rolls back through the pool, and the merge-group cancel's worker, which
-	// releases through the pool the events it left waiting.
+	// fetching then would write into a closing pool.
+	// The held duties also release before the pool closes.
 	waitBackground := func() {
 		background.Wait()
 		repairWorkers.Wait()
@@ -432,6 +440,9 @@ func (state *startupState) serve() {
 	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
+		// os.Exit skips main's deferred stop of the rate publisher: stop it here, within the exit
+		// deadline, so the calls of the drain and the last minute reach their messages.
+		state.stopGitHubRate()
 		os.Exit(1)
 	}
 }

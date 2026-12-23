@@ -133,14 +133,18 @@ func newRouteTour(t *testing.T) *routeTour {
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     serviceTokens.verifier(t),
 		projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		accessAccounts:           []ServiceSubject{{Subject: tourAccessAccount}},
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
 		agentStream:              agentStream,
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
 		identity:                 principals,
-		tracer:                   statements,
-		ciStamps:                 stampedCIStamps{},
-		pushPublicKey:            pushTestPublicKey,
+		// alice, every step's person, is the tour's administrator, so the member routes and every
+		// project's access record answer her (routes_v2_tour_access_test.go).
+		admins:        []string{"alice"},
+		tracer:        statements,
+		ciStamps:      stampedCIStamps{},
+		pushPublicKey: pushTestPublicKey,
 	})
 	// The database exists once the server does, and no request has been sent yet.
 	principals.header = headerIdentity(database)
@@ -268,6 +272,23 @@ func (tour *routeTour) eventCount(t *testing.T, issue, eventType string) int {
 		select count(*) from events where ($1 = '' or issue_key = $1) and ($2 = '' or type = $2)`,
 		issue, eventType).Scan(&count); err != nil {
 		t.Fatalf("count events: %v", err)
+	}
+	return count
+}
+
+// eventsBesideReceipts is how many events the whole log holds that no delivery receipt is. The
+// relay settles the delivery intents a write commits after that write has answered, and each
+// settle appends its attempt's receipt (dispatch://INFRA-7343), so a count taken to say what a
+// request wrote leaves those out: a receipt that lands between two counts is the first write's,
+// never the repeat's.
+func (tour *routeTour) eventsBesideReceipts(t *testing.T) int {
+	t.Helper()
+	awaitBackgroundWrites(t, tour.served)
+	var count int
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select count(*) from events where type not in ('comment.delivery', 'message.delivery')
+	`).Scan(&count); err != nil {
+		t.Fatalf("count the events that are no delivery receipt: %v", err)
 	}
 	return count
 }

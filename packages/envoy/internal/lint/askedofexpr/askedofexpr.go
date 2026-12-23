@@ -41,11 +41,8 @@ const RuleFile = "internal/dispatch/inbox/inboxsql/asks.go"
 // RulePackage is the package RuleFile is a file of.
 const RulePackage = "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
-// expressionName is the identifier every read must name instead of spelling the rule again.
 const expressionName = "AskedOfPersonExpression"
 
-// reads are the nine declarations that name the person an ask waits on, by package. A value is
-// named directly and a function is named with the suffix "'s query".
 var reads = map[string][]string{
 	routes.APIPackage: {
 		"readInboxAsks's query", "listOpenAsks's query",
@@ -55,13 +52,6 @@ var reads = map[string][]string{
 	RulePackage: {"AskReadColumns", "myRepliesNotOpenAsk"},
 }
 
-// The SQL lexical rules RuleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):
-//   - sqlSpace is a character of space between two tokens (scan.l's space).
-//   - sqlIdentifierCont is a character an unquoted identifier goes on with (ident_cont): a letter,
-//     `_`, a digit, `$` and any character past ASCII. Its first character is any of these but a
-//     digit or `$` (ident_start).
-//   - sqlIdentifier is one identifier: unquoted; quoted, in which a doubled quote stands for one;
-//     or quoted with Unicode escapes (U&"…"), with the UESCAPE clause that may follow it.
 const (
 	sqlSpace          = `[\t\n\v\f\r ]`
 	sqlIdentifierCont = `a-z0-9_$\x{80}-\x{10FFFF}`
@@ -77,15 +67,8 @@ const (
 var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
-// ruleJoin is the join the rule needs that makes it its own, the project reached through either
-// owner; the other two left joins are ordinary beside any ask. Its words are apart by \s+, so this
-// source spells no join of its own.
 var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
 
-// spellings are the two texts written once, in RuleFile, each with how a message names it, and
-// holds, a text every match holds once the file is lower-cased, or "" where the rule reads the
-// file whole. RuleNeedle's (?i) lets no letter of "coale" stand for anything but its two cases,
-// and the needle stops before the s, which it also matches as ſ.
 var spellings = []struct {
 	pattern *regexp.Regexp
 	name    string
@@ -123,7 +106,6 @@ func run(pass *analysis.Pass) (any, error) {
 		ruleFileRead = ruleFileRead || isRuleFile
 		lower := bytes.ToLower(text)
 		for _, spelling := range spellings {
-			// A file that cannot hold a match is not searched; no match takes the same branch.
 			var matches [][]int
 			if spelling.holds == "" || bytes.Contains(lower, []byte(spelling.holds)) {
 				matches = spelling.pattern.FindAllIndex(text, -1)
@@ -150,8 +132,6 @@ func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() == RulePackage && !ruleFileRead {
 		report.Absence(pass, token.NoPos, "%s is gone from package %s, so the rule for which person an ask waits on is written nowhere the rule can hold it to", RuleFile, pass.Pkg.Name())
 	}
-	// declarations are each declaration of the package by the name a read is listed under, with
-	// the place a finding names it at.
 	type declaration struct {
 		node ast.Node
 		at   token.Pos
@@ -188,7 +168,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// namesTheExpression reports whether a declaration or a function body mentions expressionName.
 func namesTheExpression(node ast.Node) bool {
 	named := false
 	ast.Inspect(node, func(inner ast.Node) bool {

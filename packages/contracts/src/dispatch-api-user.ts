@@ -79,6 +79,11 @@ export interface AuthenticatedUser {
  *  The kind stays `agent` for a personal token holding `person`, because the kind names the
  *  credential and not the act; the person it acts for is `owner`.
  *
+ *  `member_kind`, on both forms, is the member kind of the person the caller acts for: `full`,
+ *  who sees every public project and the private projects whose lists name them, or `restricted`,
+ *  who sees only the projects whose lists name them. It is absent for a credential that acts for no
+ *  person, and from a Dispatch older than the field.
+ *
  *  `origins`, on both forms, is the server's origins as `GET /auth/whoami` names them (the
  *  canonical origin, the served addresses, the former addresses), absent where neither list is
  *  configured. */
