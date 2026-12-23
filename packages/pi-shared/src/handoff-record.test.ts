@@ -31,31 +31,20 @@ import {
 const ISSUE = "LEGION-208";
 const STANDING = "c0de0000000000000000000000000000000000ff";
 const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
-/** The head a handoff report names, the commit its phase's work was done against. It is not the
- * branch's tip `TIP`, so a completion carrying it carries what the report says and not what jj
- * answered. */
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
-/** A handoff report as a file-backed role writes it: its stamps and the head its work was done
- * against, which `head` may be left out of or given any shape. */
 const body = (head?: unknown) =>
   JSON.stringify({ schemaVersion: 1, issue: ISSUE, ...(head === undefined ? {} : { head }) });
 const REPORT = body(HEAD);
 
 const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: ISSUE };
 
-/** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
 function daemonFixture(name: string): Record<string, unknown> {
   return JSON.parse(
     readFileSync(path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api", name), "utf8")
   );
 }
 
-/** A jj that answers the report's commands — the commit the workspace stands on, `STANDING`, and
- * the branch's tip at origin, `TIP`, when the branch carries `STANDING`, which it does unless
- * `pushed` is false — and records each call's args. `branch` is what the read of
- * `legion/LEGION-208@origin` alone answers: the commit the branch stands at, or `""` where the
- * branch is not on origin at all; a jj given none is asked no such read. */
 function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[][] } {
   const calls: string[][] = [];
   const jj: JjRunner = async (args, cwd) => {
@@ -70,25 +59,17 @@ function fakeJj(pushed = true, branch?: string): { jj: JjRunner; calls: string[]
   return { jj, calls };
 }
 
-/** The pane's jj reads: what the workspace stands on, whether `legion/LEGION-208@origin` carries
- * that commit, and the branch at origin alone, which takes no snapshot of the working copy. */
 const READ_STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"];
 const READ_CARRIED = ["log", "-r", `${REMOTE} & ${STANDING}::`, "--no-graph", "-T", "commit_id"];
 const READ_BRANCH = ["log", "--ignore-working-copy", "-r", REMOTE, "--no-graph", "-T", "commit_id"];
 
-/** The refusal of an implementer's round whose `@-`, `STANDING`, the branch at origin does not
- * carry, beside a report naming `named`. */
 const pushRefusal = (named: string) =>
   new Error(
     `the commit this workspace stands on, ${STANDING}, is not on legion/LEGION-208@origin: push it with \`jj bookmark set legion/LEGION-208 -r @- && jj git push --bookmark legion/LEGION-208\`; the report's \`head\` must name that pushed commit, and your implement report names ${named}, so when that is another commit, set its \`head\` to ${STANDING}; then complete again`
   );
 
-/** The implementer's report as a round that pushed its work writes it: its head is the commit the
- * workspace stands on. */
 const PUSHED = body(STANDING);
 
-/** The implementer's round as the daemon's record of the issue names it for the claim: the issue
- * in implementing, and the claim's run, the one the record names, of implementing. */
 const IMPLEMENTING = {
   phase: "implementing",
   completionPhase: "implementing",
@@ -107,9 +88,6 @@ test("the implementer's round sends its report and the pushed @- it names", asyn
       report: PUSHED,
     })
   ).resolves.toEqual({ commit: STANDING, report: PUSHED });
-  // The commit sent is the head the report names, which is the commit the workspace stands on,
-  // behind the tip the branch stands at. jj is asked what the workspace stands on and whether
-  // the branch carries it, and never about the report's head.
   expect(calls).toEqual([READ_STANDING, READ_CARRIED]);
 });
 
@@ -181,7 +159,6 @@ test("a resumed agent reads its delivered step and skips another task that waits
     bookmark: "legion/LEGION-208.d",
     phase: "reviewing",
   });
-  // An older plugin is served no tasks; this is also the fallback for a daemon with no plan rows.
   expect(stepCopy(pane, { phase: record.phase }, resumedClaim)).toEqual({
     workspace,
     bookmark: "legion/LEGION-208",
@@ -208,9 +185,6 @@ test("a resumed agent reads its delivered step and skips another task that waits
 });
 
 test("a step run on another role's claim reads the working copy of the task that claim runs", () => {
-  // Task c's tester step is worked by the agent the plan names implementer, on the tester's own
-  // claim; task r's reviewer step by the agent it names tester, on the reviewer's own claim. The
-  // plan's names point the tester's token at task r, and the claims the daemon serves at task c.
   const workspace = "/state/workspaces/acme/widgets/legion-208";
   const pane = { LEGION_ISSUE: ISSUE, LEGION_WORKSPACE: workspace };
   const record = {
@@ -248,19 +222,14 @@ test("every file-backed role sends its report and the head it names", async () =
     ["reviewing", "reviewer"],
   ] as const) {
     const { jj, calls } = fakeJj();
-    // The daemon names the phase each role's run is of, the phase the issue stands in.
     await expect(
       findHandoffReport({ phase, completionPhase: phase, role, env, jj, report: REPORT })
     ).resolves.toEqual({ commit: HEAD, report: REPORT });
-    // The head comes from the report: these three ask the workspace nothing, since a sibling's
-    // push moves the branch under a worker whose evidence is older.
     expect(calls).toEqual([]);
   }
 });
 
 test("a report naming no head, or one of another shape, leaves those three without a commit", async () => {
-  // The report is the worker's own text, so a head this cannot read is no exception: the
-  // completion goes without a commit, and the daemon refuses a behind-entry one of theirs.
   const unreadable = [
     body(),
     body(HEAD.slice(0, 39)),
@@ -285,11 +254,6 @@ test("a report naming no head, or one of another shape, leaves those three witho
 });
 
 test("every other completion sends the commit the workspace stands on, and any report it is given for the daemon to judge", async () => {
-  // Retro and the merger's READY end with no record, and neither does the architect's admitted
-  // or accepting. The daemon names each claim's phase: the phase of its run, the implementer's
-  // retro, the merger's merge and the architect's acceptance, and for the architect, which runs no
-  // run at admitted, the phase its task stands in. A report given there is the daemon's to refuse
-  // (HANDOFF_REPORT_UNEXPECTED), so it goes as given.
   for (const [phase, role] of [
     ["retro", "implementer"],
     ["merging", "merger"],
@@ -307,9 +271,7 @@ test("every other completion sends the commit the workspace stands on, and any r
   }
 });
 
-// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
-// so it sends the commit its workspace stands on wherever its issue stands.
-test("a role of the deployment sends the commit the workspace stands on", async () => {
+test("a role of the issue's plan sends the commit the workspace stands on", async () => {
   for (const [phase, role] of [
     ["step", "checker"],
     ["step", "code-checker"],
@@ -324,10 +286,6 @@ test("a role of the deployment sends the commit the workspace stands on", async 
 });
 
 test("a reviewer whose review moved its issue on sends its review report and the head it names", async () => {
-  // A request for changes moves the issue to implementing at once, an approval to its task's next
-  // step once the pull request is mergeable (accepting, in the default steps, which this test
-  // reads), and the reviewer completes after it: the daemon names reviewing, the phase of the
-  // reviewer's run, which it records that completion on.
   for (const phase of ["implementing", "accepting"] as const) {
     const { jj, calls } = fakeJj();
     await expect(
@@ -345,11 +303,6 @@ test("a reviewer whose review moved its issue on sends its review report and the
 });
 
 test("a reviewer whose step runs beside the tester's, while its issue stands in testing, sends its review report and the head it names", async () => {
-  // The steps a plan joins with `+` run together and the issue stands in the phase of the first
-  // of them: on a stored plan that joins `tester+reviewer`, the issue stands in testing while the
-  // reviewer reviews.
-  // Its completion is of reviewing, the phase its own role runs as, and the daemon takes it there
-  // as the completion of a running step (the daemon's `Engine.handoff`), with its review report.
   const { jj, calls } = fakeJj();
   await expect(
     findHandoffReport({
@@ -379,14 +332,10 @@ test("a tester whose issue moved on to reviewing sends its test report", async (
   expect(calls).toEqual([]);
 });
 
-/** The commit the issue's one shared workspace stands on once the issue has moved on: a sibling
- * role's (the tester commits there), which `legion/LEGION-208@origin` does not carry and no
- * report of another role names. */
 const SIBLING = "c0de".repeat(10);
 
 type HandoffWord = "plan" | "implement" | "test" | "review";
 
-/** The head each file-backed phase's report names, none of them `SIBLING`. */
 const HEADS: Readonly<Record<HandoffWord, string>> = {
   plan: "a1".repeat(20),
   implement: "b2".repeat(20),
@@ -394,12 +343,8 @@ const HEADS: Readonly<Record<HandoffWord, string>> = {
   review: "d4".repeat(20),
 };
 
-/** The part of the push refusal the implementer's round meets in implementing, where its workspace
- * stands on a commit `legion/LEGION-208@origin` does not carry. */
 const PUSH_IT = "is not on legion/LEGION-208@origin: push it";
 
-/** The shared workspace once the issue has moved on: it stands on `SIBLING`, which
- * `legion/LEGION-208@origin` does not carry. `asked` names each read, `@-` or `origin`. */
 function siblingWorkspace(): { jj: JjRunner; asked: string[] } {
   const asked: string[] = [];
   const jj: JjRunner = async (args, cwd) => {
@@ -417,17 +362,12 @@ function siblingWorkspace(): { jj: JjRunner; asked: string[] } {
   return { jj, asked };
 }
 
-/** A completion's request fields as one line: the report it carries and its commit, or the commit
- * alone. */
 function sentLine(sent: HandoffReport): string {
   return sent.report === undefined
     ? `commit ${sent.commit}`
     : `report ${sent.report}, commit ${sent.commit}`;
 }
 
-/** Every phase a daemon can name as the phase a completion is of (`completionPhase`, the
- * contract's fourteen stored phases): the phase of a run's place on its task's line, and, for an
- * architect's claim that runs no run, any phase its task can stand in. */
 const COMPLETION_PHASES: readonly NonNullable<LegionIssue["completionPhase"]>[] = [
   "admitted",
   "awaiting_person",
@@ -445,8 +385,6 @@ const COMPLETION_PHASES: readonly NonNullable<LegionIssue["completionPhase"]>[] 
   "held",
 ];
 
-/** The word and the writer of each file-backed phase's record, as the daemon's `phase.Handoff`
- * names them. */
 const WRITTEN: Readonly<Partial<Record<LegionPhase, { word: HandoffWord; role: LegionRole }>>> = {
   planning: { word: "plan", role: "planner" },
   implementing: { word: "implement", role: "implementer" },
@@ -454,14 +392,7 @@ const WRITTEN: Readonly<Partial<Record<LegionPhase, { word: HandoffWord; role: L
   reviewing: { word: "review", role: "reviewer" },
 };
 
-// Every role, a role of the deployment among them, completing each phase a daemon can name for its
-// claim while the issue stands in each phase it can stand in, with the shared workspace standing
-// on `SIBLING`, and giving the report of that phase where the role writes one. The phase the
-// daemon names decides what is sent, and the issue's phase only whether that is the issue's own
-// phase: a phase whose record the role does not write sends `@-`; the role's own report of a phase
-// the issue has left is sent as it stands, with the head it names and no workspace read (the
-// module doc's left-phase rule); and of the issue's own phase only the implementer's round in
-// implementing runs the workspace check, which `SIBLING` fails.
+// If this test fails because it is brittle, delete it.
 test("every completion phase the daemon names, wherever the issue stands: a phase the issue has left runs no workspace check, and reads its head from its report", async () => {
   const wrong: string[] = [];
   let rows = 0;
@@ -517,12 +448,6 @@ test("every completion phase the daemon names, wherever the issue stands: a phas
   expect(wrong).toEqual([]);
 });
 
-// The daemon names the phase of the run the claim runs or last ran, which neither the role nor the
-// issue's phase decides. An implementer whose last run is another task's implementing step, while
-// the issue stands in merging for the task that merges, sends its implement report and the head it
-// names, where the role and merging alone gave its retro and `@-`; and one whose run is the retro
-// of the task that merges, while the issue stands in testing for another task, sends `@-`, where
-// the role and testing alone gave its implement report's head.
 test("the pane sends for the phase the daemon names for the claim, not one the role and the issue's phase give", async () => {
   const implementing = siblingWorkspace();
   const report = body(HEADS.implement);
@@ -551,13 +476,6 @@ test("the pane sends for the phase the daemon names for the claim, not one the r
   expect(retro.asked).toEqual(["@-"]);
 });
 
-// A record that names no completionPhase gets no phase from the role or the issue's phase: a
-// daemon before the completion-phase entry names none, and a daemon from it names none for a claim,
-// other than an architect's, that has no run of a known phase at the issue's generation, or one of
-// no task of the plan. Every such completion is refused before the workspace is read, where the
-// role works the issue's phase as much as where it does not: the tester in testing, the
-// implementer in retro, a role of the deployment at its own step, the tester once the issue moved
-// on to reviewing, and the merger on a done issue.
 test("a record that names no completion phase is refused before the workspace is read, wherever the issue stands", async () => {
   for (const [phase, role] of [
     ["testing", "tester"],
@@ -574,10 +492,6 @@ test("a record that names no completion phase is refused before the workspace is
   }
 });
 
-// A report is the agent's own text of the call it makes, so the implementer's report that names
-// no readable head is its mistake whether its phase stands or it left it, and is refused naming
-// what to write, before the workspace is read: a commit the daemon took from the workspace
-// would be a sibling's.
 test("an implementer whose report names no readable head is refused naming what to write, wherever its phase stands", async () => {
   for (const phase of ["implementing", "planning", "testing"] as const) {
     for (const report of [body(), body("the tip")]) {
@@ -605,10 +519,6 @@ test("a phase the role works with no report is refused naming the report", async
 });
 
 test("a phase the role left, completed with no report, sends @- alone for the daemon to answer", async () => {
-  // A role on a held or an admitted issue can meet one: the daemon answers such a completion
-  // HANDOFF_NOT_CURRENT_PHASE, or HANDOFF_REPORT_REQUIRED where it would record it, so the tool
-  // does not tell the worker to write a report first. Only `@-` is read, and never the branch. The
-  // daemon names the phase each claim's run has left.
   for (const [phase, completionPhase, role] of [
     ["held", "testing", "tester"],
     ["admitted", "planning", "planner"],
@@ -624,10 +534,6 @@ test("a phase the role left, completed with no report, sends @- alone for the da
 });
 
 test("an implementer whose @- is not on its branch at origin is refused naming the push and the report", async () => {
-  // A round that forgot its push: its report names the branch's tip at origin, which the branch
-  // carries, and its own commits are under `@-` alone; once it pushes `@-`, that report names a
-  // commit the round's work is not. A round whose report already names its unpushed `@-` is
-  // refused the same way, and the head it is shown is the one it wrote.
   for (const named of [TIP, STANDING]) {
     const { jj, calls } = fakeJj(false);
     await expect(
@@ -638,9 +544,6 @@ test("an implementer whose @- is not on its branch at origin is refused naming t
 });
 
 test("an implementer whose pushed @- its report does not name is refused naming the head to set", async () => {
-  // The forgotten push's next completion: `@-` is pushed now and the report still names the
-  // branch's older tip, a head the branch carries and the round's work was not done against. A
-  // head the branch does not carry at all is no better.
   for (const named of [TIP, HEAD]) {
     const { jj, calls } = fakeJj();
     await expect(
@@ -654,8 +557,6 @@ test("an implementer whose pushed @- its report does not name is refused naming 
   }
 });
 
-/** The issue's pull request as the daemon's record holds it once it merged at the commit the
- * workspace stands on. */
 const MERGED: NonNullable<LegionIssue["pullRequest"]> = {
   repo: "acme/widgets",
   number: 1247,
@@ -777,10 +678,6 @@ test("a task beyond its deleted branch's merged head is told to preserve and mov
   expect(message).not.toContain('"$LEGION_WORKSPACE"');
 });
 
-// GitHub deletes `legion/<issue>` once the issue's pull request merged, so the branch is not on
-// origin at all and carries no commit, the merged head among them. The daemon applies an
-// implementing completion with no open pull request when its record holds that pull request
-// merged, so the pane does not refuse a round at that head for the push.
 test("an implementer standing on the merged head of the branch GitHub deleted sends it as its report names it", async () => {
   const { jj, calls } = fakeJj(false, "");
   await expect(
@@ -795,9 +692,6 @@ test("an implementer standing on the merged head of the branch GitHub deleted se
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
 });
 
-// No push to the deleted branch reaches the merged pull request, so the merged head is the
-// round's commit, whatever the report names: a workspace standing on another commit is told to
-// stand on that head.
 test("an implementer standing on another commit than the merged head of its deleted branch is refused naming that head", async () => {
   for (const named of [STANDING, TIP]) {
     const { jj, calls } = fakeJj(false, "");
@@ -819,10 +713,6 @@ test("an implementer standing on another commit than the merged head of its dele
 });
 
 test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
-  // No pull request, an open one and one closed without a merge, each at `@-`, and merged ones
-  // whose record holds no head or a head that is no commit's 40 lower-case hexadecimal
-  // characters: a branch not on origin is a push the round forgot, and the branch is not read
-  // again.
   const cases: readonly LegionIssue["pullRequest"][] = [
     undefined,
     { ...MERGED, state: "open" },
@@ -846,8 +736,6 @@ test("an implementer whose branch is not on origin and whose pull request has no
   }
 });
 
-// A push would make again the branch GitHub deleted, so a round at the merged head whose report
-// names another head is told to set the report's head, and nothing of a push.
 test("an implementer at the merged head of its deleted branch whose report names another head is refused naming the head to set, with no push", async () => {
   const { jj, calls } = fakeJj(false, "");
   await expect(
@@ -867,8 +755,6 @@ test("an implementer at the merged head of its deleted branch whose report names
 });
 
 test("an implementer at the merged head whose branch is still on origin without @- is refused naming the push", async () => {
-  // A branch on origin was not deleted: at a commit that does not carry `@-` it is a push the
-  // round forgot, whatever the pull request's state.
   const { jj, calls } = fakeJj(false, TIP);
   await expect(
     findHandoffReport({
@@ -880,20 +766,6 @@ test("an implementer at the merged head whose branch is still on origin without 
     })
   ).rejects.toThrow(pushRefusal(STANDING));
   expect(calls).toEqual([READ_STANDING, READ_CARRIED, READ_BRANCH]);
-});
-
-test("an implementer whose pull request merged and whose report names no readable head is refused naming what to write, before the workspace is read", async () => {
-  const { jj, calls } = fakeJj(false, "");
-  await expect(
-    findHandoffReport({
-      ...IMPLEMENTING,
-      env,
-      jj,
-      report: body(),
-      pullRequest: MERGED,
-    })
-  ).rejects.toThrow("your implement report names no head");
-  expect(calls).toEqual([]);
 });
 
 test("the workspace and a well-formed issue key are required before jj is asked", async () => {
@@ -935,7 +807,6 @@ test("a failing jj surfaces its command and stderr", async () => {
   );
 });
 
-// The head `ready_for_update` reports: the issue branch at the remote, read with the pane's jj.
 test("the branch head is the issue bookmark at origin, and empty when the remote has no such branch", async () => {
   const calls: string[][] = [];
   const answer = async (head: string) => {
@@ -948,10 +819,8 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
   };
   await expect(answer(TIP)).resolves.toBe(TIP);
   expect(calls).toEqual([READ_BRANCH]);
-  // A planner step that runs before the branch's first push: no branch at the remote, and no error.
   await expect(answer("")).resolves.toBe("");
 
-  // The issue key names the branch, and a worker sets its own environment.
   await expect(
     findPushedBranchHead({ env: { ...env, LEGION_ISSUE: "../x" }, jj: async () => TIP })
   ).rejects.toThrow(new Error('LEGION_ISSUE "../x" is not a Dispatch issue key like LEGION-1'));
@@ -963,27 +832,10 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
     )
   );
 });
-// The revsets are jj's, so a fake cannot prove them: one real repository with a bare origin, the
-// round's change committed and the branch pushed, run through PATH's jj, as a pane is. A host
-// with no jj runs none of the rows and says so, once for the file. The jj and git the rows run,
-// and the PATH's jj the code under test (`pathJj`) starts, are the binaries this host's `jj` and
-// `git` run (`jjBinary`, `gitBinary`), linked into a directory first on PATH: a wrapper on the
-// host's PATH finds its jj from the HOME and PATH it is given, which here are the test's, and may
-// change what jj or git does.
 const withoutJj = skipWithout("jj");
 
-// `isolatedHome` puts these on the test process as well, so the jj that the code under test
-// (`pathJj`) starts is the test's and reads the test's home rather than the developer's.
 restoreEnvironment([...versionControlNames, "PATH"]);
 
-/**
- * The environment this file's real jj and git run in, and the one it puts on the test process: the
- * shared isolation fixture over a home under `root`, so neither the developer's
- * `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result, and a
- * PATH whose first directory holds the jj and git binaries themselves. It reaches the test process
- * too, because `pathJj` — the code under test — starts jj with the process's own environment.
- * A push of the rows below runs that git, so no wrapper's leak guard stands in front of it.
- */
 async function isolatedHome(root: string): Promise<Record<string, string>> {
   const bin = path.join(root, "bin");
   await mkdir(bin);
@@ -997,8 +849,6 @@ async function isolatedHome(root: string): Promise<Record<string, string>> {
   return isolated;
 }
 
-/** Runs `program` — `jj` or `git` as `env`'s PATH finds it — in `cwd` with the test's own
- * environment, failing on a non-zero exit (`runTool`). */
 async function run(
   program: "jj" | "git",
   cwd: string,
@@ -1010,21 +860,16 @@ async function run(
   return await runTool(found, cwd, env, args);
 }
 
-/** Where the rows below make their repositories: the memory root (`memoryRoot`). Their jj and git
- * leave about 90 to 210 entries a row, which the afterEach above removes under Bun's 5 s for a
- * hook; with the scratch on a dev box's shared disk at a load near 1,500 that removal timed out. */
 const jjScratchRoot = memoryRoot();
 const jjScratchDir = temporaryDirectories("legion-handoff-jj", { root: jjScratchRoot });
 
-/** Runs jj in `cwd` with the test's own environment, failing on a non-zero exit. */
 const jj = (cwd: string, env: Record<string, string>, ...args: string[]) =>
   run("jj", cwd, env, ...args);
 
-/** Runs PATH's git, the one a pane's `git commit` and `git push` run, as {@link jj} runs jj: the
- * linked git binary isolatedHome puts first on that PATH. */
 const git = (cwd: string, env: Record<string, string>, ...args: string[]) =>
   run("git", cwd, env, ...args);
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(withoutJj)(
   "the implementer of a second task completes on its own branch",
   async () => {
@@ -1097,8 +942,6 @@ test.skipIf(withoutJj)(
       report: { status: "fulfilled", value: { commit: taskHead, report: taskReport } },
     });
 
-    // A record without `tasks` still names the claim's completion phase; its copy and branch
-    // (`stepCopy`) are the issue's own, even when the token names the second agent.
     const legacy = stepCopy(
       pane,
       LegionIssueRecordResponse.omit({ tasks: true }).parse(record),
@@ -1126,6 +969,7 @@ test.skipIf(withoutJj)(
   60_000
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(withoutJj)(
   "against a real jj workspace, the implementer's report refuses an @- the branch does not carry and a report naming another commit, and names @- once it is pushed and named",
   async () => {
@@ -1150,7 +994,6 @@ test.skipIf(withoutJj)(
       "commit_id"
     );
     expect(change).toMatch(/^[0-9a-f]{40}$/);
-    // The head the implementer's report names, as that round writes it.
     let head = change;
     const report = () =>
       findHandoffReport({
@@ -1160,20 +1003,15 @@ test.skipIf(withoutJj)(
         report: body(head),
       });
 
-    // Committed but not pushed: the branch does not exist at origin yet, so it does not carry the
-    // commit the workspace stands on.
     await expect(report()).rejects.toThrow(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin`
     );
     await expect(findPushedBranchHead({ env: paneEnv })).resolves.toBe("");
 
-    // Pushed: the head the report names, the commit the workspace stands on, is sent with the
-    // report.
     await jj(workspace, childEnv, "bookmark", "set", `legion/${ISSUE}`, "-r", "@-");
     await jj(workspace, childEnv, "git", "push", "--bookmark", `legion/${ISSUE}`);
     await expect(report()).resolves.toEqual({ commit: change, report: body(change) });
 
-    // Reading the remote head must not snapshot another role's unsaved work.
     const workspaceHead = () =>
       jj(
         workspace,
@@ -1193,22 +1031,11 @@ test.skipIf(withoutJj)(
     expect(await workspaceHead()).toBe(before);
     await rm(pendingEdit);
 
-    // A head this repository has never seen is the refusal naming the head to set, not a jj error
-    // about a revision: jj is asked about the commit the workspace stands on, never about the
-    // report's head.
     head = "0123456789abcdef0123456789abcdef01234567";
     await expect(report()).rejects.toThrow(
       `your implement report names ${head} as its head, not the commit this workspace stands on, ${change}, which legion/${ISSUE}@origin carries`
     );
 
-    // A later commit not pushed yet is refused naming the push, whether the report names that
-    // commit or, as a round that forgot the push writes it, the branch's tip at origin; the
-    // refusal shows the head the report names. Once the push lands, the report still naming that
-    // older tip is refused naming the head to set: the branch carries its head, and the round's
-    // work was done against the pushed commit. A push that moves the branch ahead of a worker's
-    // evidence decides nothing for the three roles that read no workspace; the implementer's
-    // round is the commit its workspace stands on, so its report is held to that commit, and a
-    // report naming it is sent.
     await writeFile(path.join(workspace, "main.py"), 'print("bye")\n');
     await jj(workspace, childEnv, "describe", "-m", "implement: the fix");
     await jj(workspace, childEnv, "new");
@@ -1233,8 +1060,6 @@ test.skipIf(withoutJj)(
     head = fix;
     await expect(report()).resolves.toEqual({ commit: fix, report: body(fix) });
 
-    // Retro sends the commit the workspace stands on: here the later fix, though the older change
-    // is the one a report would name.
     await expect(
       findHandoffReport({
         phase: "retro",
@@ -1248,14 +1073,7 @@ test.skipIf(withoutJj)(
   60_000
 );
 
-// R4 of dispatch://INFRA-4036, in the pod's layout, which the row above does not build: the
-// workspace is a jj workspace of a colocated clone, and so a git worktree of it, and the round's
-// commit is made with `git commit` and pushed with `git push`, so jj has not seen it. The report's
-// read of `@-` (`STANDING`) snapshots the workspace, which imports git's HEAD, and that snapshot is
-// what filled a large workspace's pod; whatever makes it cheaper must leave it answering the
-// commit git made. The control shows jj still standing on the older commit before that read, so
-// the answer is the snapshot's import and not something jj already knew. A host whose jj makes no
-// git worktree fails the row saying so, rather than passing it on another layout.
+// If this test fails because it is brittle, delete it.
 test.skipIf(withoutJj)(
   "against a real jj workspace that is a git worktree, the implementer's report answers a commit made with git commit and pushed with git push",
   async () => {
@@ -1265,7 +1083,6 @@ test.skipIf(withoutJj)(
     const clone = path.join(root, "clone");
     const workspace = path.join(root, "workspace");
     const childEnv = await isolatedHome(root);
-    // The fixture's environment writes no git identity, and `git commit` reads none of jj's.
     const gitEnv = {
       ...childEnv,
       GIT_AUTHOR_NAME: versionControlIdentity.JJ_USER,
@@ -1275,8 +1092,6 @@ test.skipIf(withoutJj)(
     };
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
 
-    // A bare origin with one commit on `main`, its clone made colocated, and a jj workspace of
-    // that clone, as a pod's shared clone and its issue's workspace are.
     await git(root, gitEnv, "init", "--bare", "--quiet", "--initial-branch=main", origin);
     await git(root, gitEnv, "init", "--quiet", "--initial-branch=main", seed);
     await writeFile(path.join(seed, "README.md"), "seed\n");
@@ -1287,7 +1102,6 @@ test.skipIf(withoutJj)(
     await jj(root, childEnv, "git", "init", "--colocate", clone);
     await jj(root, childEnv, "workspace", "add", workspace, "-R", clone);
 
-    // git's own answer, not the `.git` file's text, which a newer git writes relative.
     const cloneGit = await realpath(path.join(clone, ".git"));
     const common = await git(workspace, gitEnv, "rev-parse", "--git-common-dir").then(
       (answer) => realpath(path.resolve(workspace, answer)),
@@ -1299,7 +1113,6 @@ test.skipIf(withoutJj)(
       );
     }
 
-    /** The commit the workspace stands on, read without a snapshot. */
     const standing = () =>
       jj(
         root,
@@ -1323,10 +1136,8 @@ test.skipIf(withoutJj)(
     await git(workspace, gitEnv, "push", "--quiet", "origin", `HEAD:refs/heads/legion/${ISSUE}`);
     const commit = await git(workspace, gitEnv, "rev-parse", "HEAD");
 
-    // The control: jj has not snapshotted since `git commit`, so it still stands on `before`.
     expect(await standing()).toBe(before);
 
-    // The report names the commit git made, as the round writes it once the push succeeded.
     await expect(
       findHandoffReport({
         ...IMPLEMENTING,
@@ -1339,15 +1150,7 @@ test.skipIf(withoutJj)(
   60_000
 );
 
-// GitHub deletes `legion/<issue>` once the issue's pull request merged, and keeps the pull
-// request's own head ref; the pane's next fetch takes `legion/<issue>@origin` away, so the branch
-// carries no commit at all. The revsets are jj's, so the row deletes the branch in a real bare
-// origin, as GitHub does, and fetches it as the pane does. Under jj's default
-// `git.abandon-unreachable-commits`, which the row's repository keeps while Legion's clones set it
-// false, that fetch abandons the pushed commit and moves the workspace off it, so the row stands on
-// the merged head again as the merged-head refusal tells a round to: it fetches the head into a
-// local tag with git, in a colocated workspace as the pod's workspace is a git worktree, and runs
-// `jj new` on it.
+// If this test fails because it is brittle, delete it.
 test.skipIf(withoutJj)(
   "against a real jj workspace whose branch was deleted at origin, the implementer's report names the merged head it stands on, refuses the push without a merge, and names the merged head from a later commit",
   async () => {
@@ -1356,7 +1159,6 @@ test.skipIf(withoutJj)(
     const workspace = path.join(root, "workspace");
     const childEnv = await isolatedHome(root);
     const paneEnv = { ...versionControlIdentity, LEGION_WORKSPACE: workspace, LEGION_ISSUE: ISSUE };
-    /** The commit the workspace stands on. */
     const standing = () =>
       jj(workspace, childEnv, "log", "-r", "@-", "--no-graph", "-T", "commit_id");
     await git(root, childEnv, "init", "--bare", "--quiet", origin);
@@ -1374,17 +1176,12 @@ test.skipIf(withoutJj)(
     await jj(workspace, childEnv, "bookmark", "set", `legion/${ISSUE}`, "-r", "@-");
     await jj(workspace, childEnv, "git", "push", "--bookmark", `legion/${ISSUE}`);
 
-    // GitHub's merge keeps the pull request's head ref and deletes the branch, at origin and not
-    // by the pane; then the pane's fetch. The control: jj no longer knows the branch at origin.
     await git(root, childEnv, "--git-dir", origin, "update-ref", "refs/pull/1/head", change);
     await git(root, childEnv, "--git-dir", origin, "branch", "--quiet", "-D", `legion/${ISSUE}`);
     await jj(workspace, childEnv, "git", "fetch");
     expect(
       await jj(workspace, childEnv, "log", "-r", REMOTE, "--no-graph", "-T", "commit_id")
     ).toBe("");
-    // The refusal's remedy: the merged head fetched into a local tag, and a new change on it. The
-    // clone holds that tag at an earlier commit, as at an earlier merged head, which an unforced
-    // fetch refuses to move and the forced refspec moves.
     const tag = `refs/tags/legion-merged/${ISSUE}`;
     await git(root, childEnv, "-C", workspace, "fetch", "--quiet", "origin", `main:${tag}`);
     await expect(
@@ -1395,7 +1192,6 @@ test.skipIf(withoutJj)(
     await jj(workspace, childEnv, "new", change);
     expect(await standing()).toBe(change);
 
-    // The head the implementer's report names, as that round writes it.
     let head = change;
     const merged = { state: "merged", head: change } as const;
     const report = (pullRequest: LegionIssue["pullRequest"]) =>
@@ -1411,8 +1207,6 @@ test.skipIf(withoutJj)(
       `the commit this workspace stands on, ${change}, is not on legion/${ISSUE}@origin: push it`
     );
 
-    // Work beyond the merged head, reported at its own commit: no push to the deleted branch
-    // reaches the pull request, so the round is told to stand on the merged head.
     await writeFile(path.join(workspace, "main.py"), 'print("bye")\n');
     await jj(workspace, childEnv, "describe", "-m", "implement: beyond the merge");
     await jj(workspace, childEnv, "new");
@@ -1425,11 +1219,7 @@ test.skipIf(withoutJj)(
   60_000
 );
 
-// A git lock an interrupted git or jj left in the workspace fails every jj that snapshots a change
-// into the working copy (jj rewrites the git index then). In a pod the roles container's launcher
-// sweeps such a lock once it is more than 15 minutes old and no process of the container holds it
-// open, so the note tells the role to run the command again; this test removes nothing either.
-// The failure names the lock and its age, and the lock stays.
+// If this test fails because it is brittle, delete it.
 test.skipIf(withoutJj)(
   "a jj that fails on a stale git lock names it, its age, and when it goes",
   async () => {

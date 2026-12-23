@@ -46,22 +46,10 @@ import {
   textOf,
 } from "./relay-too-large-formats";
 
-// The committed fixtures of the live check (scripts/e2e/testdata/relay-too-large/): the fixtures
-// that hold each output shape the check reads, the manifest.json that names each one's source and
-// expected value, and the judgment of a set of them. The head's fixtures must read as manifest.json
-// expects and pass every criterion of relay-too-large-criteria.ts; the baseline's must read as it
-// expects and fail those criteria for the reasons main's code gives them. The head and baseline
-// captures ran an Oh My Pi and a Claude Code session; the Codex fixtures beside them are composed
-// (sides.codex), and their head rollouts and banners are held to the same criteria.
-
 const FIXTURE_SCHEMA = "relay-too-large-fixtures/1";
 
-/** The composed banners: of a run that requested all three sessions, and of a Codex-only run. */
 export const CODEX_BANNERS = ["serve-banner-all.txt", "serve-banner-codex.txt"] as const;
 
-/** Each output shape the check reads, under the name a missing fixture's diagnostic gives it (the
- *  outputs of the live check's steps, then the last five: the further formats its discovery and
- *  its baseline read), and the fixtures that hold it. */
 export const FIXTURE_ROWS: readonly { row: string; files: readonly string[] }[] = [
   {
     row: "nats consumer info --json before and after settlement",
@@ -143,7 +131,6 @@ export const FIXTURE_ROWS: readonly { row: string; files: readonly string[] }[] 
   },
 ];
 
-/** The keys of manifest.json's `expected`: a fixture's name, or the stem of a pair of them. */
 export const EXPECTED_KEYS: readonly string[] = [
   "serve-banner-head.txt",
   "serve-banner-baseline.txt",
@@ -181,7 +168,6 @@ export const EXPECTED_KEYS: readonly string[] = [
   "serve-banner-codex.txt",
 ];
 
-/** What the head's rejection of the baseline must name: main's behaviour, each in its words. */
 const BASELINE_REASONS: readonly string[] = [
   "pi transcript holds 0 notice records",
   "cc transcript holds 0 notice records",
@@ -192,7 +178,6 @@ const BASELINE_REASONS: readonly string[] = [
   "was answered 200, not 413",
 ];
 
-/** The sessions the two real captures ran. */
 type Captured = "pi" | "cc";
 const CAPTURED: readonly Captured[] = ["pi", "cc"];
 
@@ -204,8 +189,6 @@ interface SideFacts {
   admittedBandProbes: Record<Captured, number>;
 }
 
-/** The composed Codex fixtures' facts: the Codex session of the head's rollouts and of the
- *  baseline's, and the run's own record behind each composed banner, by its fixture's name. */
 interface CodexFacts {
   head: ClientFacts;
   baseline: ClientFacts;
@@ -222,15 +205,12 @@ export interface FixtureManifest {
   codex: CodexFacts;
 }
 
-/** The keys of an independent record that name each session's fields. */
 const RECORD_KEYS: Readonly<Record<Label, { id: string; transcript: string; home?: string }>> = {
   pi: { id: "piSession", transcript: "piTranscript" },
   cc: { id: "ccSession", transcript: "ccTranscript", home: "ccConfigDir" },
   codex: { id: "codexSession", transcript: "codexTranscript", home: "codexHome" },
 };
 
-/** An independent record of a banner: the sessions it requested (sessions), each one's fields,
- *  and no field of a session it did not request. */
 function readIndependentBanner(value: unknown, where: string): IndependentBanner {
   const record = objectOf(value, where);
   const listed = record.sessions;
@@ -361,7 +341,6 @@ export function readFixtureManifest(value: unknown): FixtureManifest {
   };
 }
 
-/** The head's discovery fixtures, and below them the baseline's, which hold no natsd /varz. */
 const HEAD_DISCOVERY: DiscoveryFiles = {
   banner: "serve-banner-head.txt",
   listener: "ports/keep-listener-shared-head.port",
@@ -386,7 +365,6 @@ const HEALTHZ: readonly [string, HealthzKind][] = [
   ["natsd-healthz.body", "natsd"],
 ];
 
-/** The head's fixtures against their expected values and every criterion of the check. */
 function headFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]): void {
   const side = m.head;
   const { pi, cc } = side.clients;
@@ -439,8 +417,6 @@ function headFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]):
   if (relay !== null) failures.push(...probeAnswerFailures(last, relay, "last", m.maxPayload));
 }
 
-/** The baseline's fixtures against their expected values; returns what the head's criteria say of
- *  them, which must name each of BASELINE_REASONS, and holds main's WARN lines to 1, then 1 + k. */
 function baselineFixtureFailures(r: Reader, m: FixtureManifest, failures: string[]): string[] {
   const side = m.baseline;
   const { pi, cc } = side.clients;
@@ -506,8 +482,6 @@ interface FixtureJudgment {
   rejection: string[];
 }
 
-/** Every failure of a set of fixtures (none when the head passes and the baseline is rejected for
- *  main's reasons), and the baseline's rejection. */
 export function judgeFixtures(files: ReadonlyMap<string, string>): FixtureJudgment {
   const text = files.get(MANIFEST);
   if (text === undefined) return { failures: [`fixture ${MANIFEST} is missing`], rejection: [] };
@@ -537,7 +511,6 @@ export function judgeFixtures(files: ReadonlyMap<string, string>): FixtureJudgme
   return { failures: [...new Set(failures)], rejection };
 }
 
-/** manifest.json and every fixture of FIXTURE_ROWS that DIR holds, by name. */
 export function loadFixtureSet(dir: string): Map<string, string> {
   const files = new Map<string, string>();
   for (const name of [MANIFEST, ...FIXTURE_ROWS.flatMap((row) => row.files)]) {
