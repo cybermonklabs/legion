@@ -63,22 +63,37 @@ type causeCache struct {
 	change   func(context.Context, QueueEntry) (MemberChange, error)
 }
 
-func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache) (Cause, error) {
+func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run GroupRun, members []QueueEntry, cache *causeCache, readBase func() []BaseFile) (Cause, error) {
 	failures, err := readRunFailures(ctx, reads, repo, run, cache)
 	if err != nil {
 		return Cause{}, err
 	}
-	if slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
+	var changes []MemberChange
+	if failures.usesMemberChanges() {
+		changes, err = causeMemberChanges(ctx, reads, repo, members, cache)
+		if err != nil {
+			return Cause{}, err
+		}
+	}
+	var base []BaseFile
+	if readBase != nil && failures.hasFailureRecords() {
+		base = readBase()
+	}
+	return failures.StagingCause(changes, base), nil
+}
+
+// StagingCause applies the staging job policy and the base comparison to one run.
+func (f RunFailures) StagingCause(changes []MemberChange, base []BaseFile) Cause {
+	if slices.ContainsFunc(f.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
 		// The cached listing stays whole: drop setup-only jobs from a copy.
-		failures.Jobs = slices.DeleteFunc(slices.Clone(failures.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
+		f.Jobs = slices.DeleteFunc(slices.Clone(f.Jobs), func(job FailedJob) bool { return job.SetupOnly && !job.Evidence.Present() })
 		// Like cancelled work, setup that never ran its tests forbids landing,
 		// but cannot erase a test target's independently known attribution.
-		failures.Cancelled = true
+		f.Cancelled = true
 	}
-	if !failures.usesMemberChanges() {
-		return failures.cause(nil), nil
-	}
-	return causeFromFailures(ctx, reads, repo, failures, members, cache)
+	cause := FindStagingCause(f.Jobs, changes, base)
+	cause.Cancelled = f.Cancelled
+	return cause
 }
 
 func readRunFailures(ctx context.Context, reads CauseReads, repo string, run GroupRun, cache *causeCache) (RunFailures, error) {
@@ -109,6 +124,11 @@ func (f RunFailures) usesMemberChanges() bool {
 }
 
 func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failures RunFailures, members []QueueEntry, cache *causeCache) (Cause, error) {
+	changes, err := causeMemberChanges(ctx, reads, repo, members, cache)
+	return failures.cause(changes), err
+}
+
+func causeMemberChanges(ctx context.Context, reads CauseReads, repo string, members []QueueEntry, cache *causeCache) ([]MemberChange, error) {
 	if cache.changes == nil {
 		cache.changes = map[headKey]MemberChange{}
 	}
@@ -131,11 +151,11 @@ func causeFromFailures(ctx context.Context, reads CauseReads, repo string, failu
 				change, err = reads.Changes(ctx, repo, m.Number, m.Head)
 			}
 			if err != nil {
-				return failures.cause(changes), err
+				return changes, err
 			}
 			cache.changes[head] = change
 		}
 		changes = append(changes, change)
 	}
-	return failures.cause(changes), nil
+	return changes, nil
 }

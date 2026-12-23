@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -46,17 +47,22 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
-	mu        sync.Mutex
-	builder   *stagingBuilder
-	jobs      map[int64][]mergebot.RunJob
-	failures  map[int64]mergebot.RunFailures
-	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
-	noRuns    bool                  // the run listing shows no run
-	keepHeads bool
-	onJobs    func(int64)
-	pull      map[int]mergebot.PullRequestState
-	pullErr   error
-	pullErrs  map[int]error // a failed read of one pull request, beside pullErr's of every one
+	mu              sync.Mutex
+	builder         *stagingBuilder
+	jobs            map[int64][]mergebot.RunJob
+	failures        map[int64]mergebot.RunFailures
+	runs            []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
+	noRuns          bool                  // the run listing shows no run
+	keepHeads       bool
+	onJobs          func(int64)
+	pull            map[int]mergebot.PullRequestState
+	pullErr         error
+	pullErrs        map[int]error // a failed read of one pull request, beside pullErr's of every one
+	baseRuns        map[int64]mergebot.GroupRun
+	mainBaseSHA     string
+	mainRuns        []mergebot.StagingRun
+	mainInputs      map[int64]json.RawMessage
+	attemptFailures map[int]map[int64]mergebot.RunFailures
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, _ string, run int64) ([]mergebot.RunJob, error) {
@@ -108,7 +114,15 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // worker sent started run n*100 on its branch (stagingPushRuns). A test that scripts runs sets
 // which exist and whether each ended; a run it marks completed without a conclusion ends as
 // GitHub ends it from its jobs.
-func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]mergebot.StagingRun, error) {
+func (g *stagingReads) EventRuns(_ context.Context, _, sha, event string) ([]mergebot.StagingRun, error) {
+	if event == "workflow_dispatch" {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if sha != g.mainBaseSHA {
+			return nil, nil
+		}
+		return slices.Clone(g.mainRuns), nil
+	}
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -149,13 +163,49 @@ func (g *stagingReads) EventRuns(_ context.Context, _, _, event string) ([]merge
 	return runs, nil
 }
 func (g *stagingReads) FailedTargets(_ context.Context, _ string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
-	if run.Attempt != 1 {
-		return mergebot.RunFailures{}, errors.New("read another attempt")
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if run.Attempt != 1 {
+		if failures, ok := g.attemptFailures[run.Attempt][run.ID]; ok {
+			return failures, nil
+		}
+		return mergebot.RunFailures{}, errors.New("read another attempt")
+	}
 	return g.failures[run.ID], nil
 }
+func (g *stagingReads) RunState(_ context.Context, _, _ string, run int64) (mergebot.GroupRun, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state, ok := g.baseRuns[run]
+	if !ok {
+		return mergebot.GroupRun{}, fmt.Errorf("no base run %d", run)
+	}
+	return state, nil
+}
+
+func (g *stagingReads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, "workflow_dispatch")
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.GroupRun
+	for _, run := range runs {
+		if run.Branch == "main" {
+			out = append(out, run.GroupRun)
+		}
+	}
+	return out, nil
+}
+
+func (g *stagingReads) MainRunInputs(_ context.Context, _, sha string, run int64) (json.RawMessage, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if sha != g.mainBaseSHA {
+		return nil, fmt.Errorf("read event fields at another base %s", sha)
+	}
+	return g.mainInputs[run], nil
+}
+
 func (g *stagingReads) Changes(_ context.Context, _ string, n int, _ string) (mergebot.MemberChange, error) {
 	p := fmt.Sprintf("other/%d.go", n)
 	if n == 2 {
