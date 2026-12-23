@@ -420,8 +420,8 @@ func (p pinningSpecs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime
 // pin's OMPProfile sets in a tmux launch's environment (internal/ompdirs' profileOf reads it).
 const OMPProfileVariable = "OMP_PROFILE"
 
-// Pinned is whether a pin names c's plan task: such a claim is one no install of the daemon's own
-// pair moves (internal/daemon's noPluginInstall).
+// Pinned is whether a pin names c, by c's plan task or by c's agent (Pin.names): such a claim is
+// one no install of the daemon's own pair moves (internal/daemon's noPluginInstall).
 func (s *Seam) Pinned(c supervise.Claim) bool {
 	_, ok := s.pin(c)
 	return ok

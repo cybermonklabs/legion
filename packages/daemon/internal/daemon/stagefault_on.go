@@ -40,7 +40,8 @@ func stagedSupervision(conns runtime.Conns, specs supervise.Specs, sup *supervis
 	return seam.Conns(conns, published), seam.Specs(specs)
 }
 
-// stagedNoInstall is whether a pin of the seam names c's plan task (stagefault.Seam.Pinned).
+// stagedNoInstall is whether a pin of the seam names c, by its plan task or by its agent
+// (stagefault.Seam.Pinned).
 func stagedNoInstall(c supervise.Claim) bool {
 	seam := stageSeam.Load()
 	return seam != nil && seam.Pinned(c)
