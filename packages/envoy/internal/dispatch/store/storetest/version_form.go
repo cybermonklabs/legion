@@ -44,44 +44,42 @@ func OpenBeforeVersionForm(t testing.TB) *store.Store {
 // embedded one (store.Migrations): every embedded file but those of VersionFormMigrations and each
 // baseline that covers one of them, which refuses a set without a file it covers. It refuses an
 // embedded set that holds no file of one of them, since a set made from it would not be the
-// schema before the version form.
+// schema before the version form. It reads only the baselines' headers, since migrateWith loads and
+// checks the set it returns.
 func beforeVersionFormSet() (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
-	migrations, err := pgmigrate.Load(embedded, "migrations")
-	if err != nil {
-		return nil, fmt.Errorf("load the embedded migrations: %w", err)
-	}
-	coversVersionForm := map[string]bool{}
-	for _, migration := range migrations {
-		if migration.Baseline != nil && slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
-			return slices.Contains(VersionFormMigrations, covered.Version)
-		}) {
-			coversVersionForm[migration.Name] = true
-		}
-	}
 	set := fstest.MapFS{}
 	leftOut := map[int]bool{}
 	for _, entry := range entries {
 		name := entry.Name()
-		if coversVersionForm[name] {
-			continue
-		}
-		digits, _, _ := strings.Cut(name, "_")
-		version, err := strconv.Atoi(digits)
-		if err != nil {
-			return nil, fmt.Errorf("read the version of the embedded migration %s: %w", name, err)
-		}
-		if slices.Contains(VersionFormMigrations, version) {
-			leftOut[version] = true
-			continue
-		}
 		data, err := fs.ReadFile(embedded, "migrations/"+name)
 		if err != nil {
 			return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
+		}
+		if pgmigrate.IsBaselineText(string(data)) {
+			baseline, err := pgmigrate.ReadBaseline(name, string(data))
+			if err != nil {
+				return nil, err
+			}
+			if slices.ContainsFunc(baseline.Covers, func(covered pgmigrate.Covered) bool {
+				return slices.Contains(VersionFormMigrations, covered.Version)
+			}) {
+				continue
+			}
+		} else {
+			digits, _, _ := strings.Cut(name, "_")
+			version, err := strconv.Atoi(digits)
+			if err != nil {
+				return nil, fmt.Errorf("read the version of the embedded migration %s: %w", name, err)
+			}
+			if slices.Contains(VersionFormMigrations, version) {
+				leftOut[version] = true
+				continue
+			}
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}
 	}
