@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+index ac1b686..38dcf6b 100644
+--- a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
++++ b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+@@ -545,7 +545,6 @@ export function useAskAnswerForm({
+       const drawn = pressWriteOut(focus);
+       void readWithinBound(
+         Promise.all([
+-          queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] }),
+           invalidateOwnerReads(queryClient, press.ask),
+         ])
+       ).then(drawn);
