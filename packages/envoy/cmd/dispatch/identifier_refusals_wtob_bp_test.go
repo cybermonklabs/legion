@@ -2025,3 +2025,77 @@ func wtobWB70Row(left, right any) (any, any, bool, error) {
 	}
 	return left, o, false, nil
 }
+
+// ---- WB-79: B' names the session an unkeyed shared-token claim release named ----
+
+// wtobWB79Pattern is the release WB-79 states: the /api/v1 route, which keeps a DELETE unkeyed
+// (keyedMethod, api/request_keys.go:349 at W 6cece6d2).
+const wtobWB79Pattern = "/api/v1/issues/{key}/claim"
+
+func wtobWB79Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
+
+// wtobWB79Observation permits, on the one access line of an unkeyed release the shared agent token
+// sent (DELETE /api/v1/issues/{key}/claim), W's shared-token caller with no caller id and no
+// credential where B's line names the session the request's body named, with credential
+// shared-token. Both builds note that session (bearerSessionActor, api/server.go:1868 at W, :2424 at
+// B ccd91893). W's release then reads the person scope through a second resolution
+// (callerHoldsScope, api/issue_claim.go:866 and api/server.go:2478-2484 at W), whose note of the
+// shared token (:1632) replaces the session's; B's sight gate carries the caller it resolved
+// (holdToSight, api/server.go:1527 and api/sight.go:446-449,504-506 at B; af0b5cf35a, #9626), so
+// no later resolution notes anything. Another caller on either side, a keyed release, another
+// credential and two bodies fail by name; another route is not the entry's.
+func wtobWB79Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
+	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
+		name, isAccess := strings.CutPrefix(stream, "access/")
+		if !isAccess {
+			name, isAccess = strings.CutPrefix(stream, "access|")
+		}
+		w, b := c.W.Logs[stream], c.B.Logs[stream]
+		if !isAccess || len(w) != 1 || len(b) != 1 || !wtobFxLine(w[0], "INFO", identifierAccessLogMessage) || !wtobFxLine(b[0], "INFO", identifierAccessLogMessage) {
+			continue
+		}
+		wKind, wCaller := wtobFxText(w[0].Attrs["caller_kind"]), wtobFxText(w[0].Attrs["caller"])
+		bKind, bCaller := wtobFxText(b[0].Attrs["caller_kind"]), wtobFxText(b[0].Attrs["caller"])
+		if wKind == bKind && wCaller == bCaller {
+			continue
+		}
+		sent, wSent := c.B.Answers[name].Sent, c.W.Answers[name].Sent
+		if sent == nil || sent.Method != http.MethodDelete || sent.Pattern != wtobWB79Pattern {
+			continue
+		}
+		var body struct {
+			Actor *struct {
+				Kind string `json:"kind"`
+				ID   string `json:"id"`
+			} `json:"actor"`
+		}
+		_, wCredential := w[0].Attrs["credential"]
+		switch {
+		case sent.Credential != credSharedAgent:
+			return fmt.Errorf("WB-79: log:%s: the release was sent with the %s credential, where the entry takes the shared agent token's", stream, sent.Credential)
+		case sent.IdempotencyKey != "":
+			return fmt.Errorf("WB-79: log:%s: the release is keyed, where the key's layer carries the caller it resolved on both builds", stream)
+		case wSent == nil || string(wSent.Body) != string(sent.Body):
+			return fmt.Errorf("WB-79: log:%s: W and B were not sent one body", stream)
+		case json.Unmarshal(sent.Body, &body) != nil || body.Actor == nil || body.Actor.Kind != "session" || body.Actor.ID == "":
+			return fmt.Errorf("WB-79: log:%s: the release's body names no session actor", stream)
+		case wKind != "shared-token" || wCaller != "" || wCredential:
+			return fmt.Errorf("WB-79: log:%s: W's line names caller_kind %q caller %q, where W's second resolution notes the shared token alone", stream, wKind, wCaller)
+		case bKind != "session" || bCaller != body.Actor.ID:
+			return fmt.Errorf("WB-79: log:%s: B's line names caller_kind %q caller %q, not the session %q the release's body named", stream, bKind, bCaller, body.Actor.ID)
+		case wtobFxText(b[0].Attrs["credential"]) != "shared-token":
+			return fmt.Errorf("WB-79: log:%s: B's line names credential %q, not shared-token", stream, wtobFxText(b[0].Attrs["credential"]))
+		}
+		for attr, pair := range map[string][2]string{"caller_kind": {wKind, bKind}, "caller": {wCaller, bCaller}} {
+			out.Paths = append(out.Paths, wtobFxPath("WB-79", "log:"+stream+"[*]."+attr, func(left, right any) (any, any, bool, error) {
+				if wtobFxText(left) != pair[0] || wtobFxText(right) != pair[1] {
+					return nil, nil, false, fmt.Errorf("WB-79: %s %q and %q are not the release's %q and %q", attr, wtobFxText(left), wtobFxText(right), pair[0], pair[1])
+				}
+				return nil, nil, true, nil
+			}))
+		}
+		out.TakeOuts = append(out.TakeOuts, identifierWToBTakeOut{Entry: "WB-79", Source: "the credential of the session B's release names", Side: 1,
+			Stream: stream, Lines: []int{0}, Attrs: []string{"credential"}})
+	}
+	return nil
+}
