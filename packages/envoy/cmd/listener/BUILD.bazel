@@ -353,6 +353,7 @@ _LISTENER_TEST_DATA = glob(
     "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
     "//packages/contracts:fixtures/envoy-session-no-interests.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
+    "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
 ]
 
@@ -1011,10 +1012,7 @@ go_test_part(
         "-test.run",
         anchored(EVENT_STORE),
     ],
-    data = _LISTENER_TEST_DATA + [
-        "//packages/envoy/internal/dispatch/telemetry:testdata",
-        "//packages/envoy/internal/eventstoreimage",
-    ],
+    data = _LISTENER_TEST_DATA + ["//packages/envoy/internal/eventstoreimage"],
     deadline = 1800,
     env = {
         "ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES,
