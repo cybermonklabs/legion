@@ -2198,10 +2198,11 @@ def ModeFence {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
           (effect.kind = .start →
             (∃ id ticket, id = effect.id ∧ PendingStart (r.state n) id ticket ∧ ticket.key.issue = issue) →
             b.cancelledStart n effect.id)
-      | .transferred dl => (b.modeLedger n issue).receipts addr = none ∧ dl = effect.kind.deadline ∧
+      | .transferred dl => (b.modeLedger n issue).receipts addr = none ∧
           ∃ obligation owed, b.drainTransfer n issue addr obligation ∧
             (world (r.state n)).dispatch.obligations obligation = none ∧
             (world (r.state (n + 1))).dispatch.obligations obligation = some owed ∧ owed.key.issue = issue ∧
+            dl = ((r.state n).native.drain.transferTime (timed (r.state n)) owed.key effect).clock ∧
             (∀ deadline, dl = some deadline → owed.deadline = deadline)
       | .grantHandedOver new => ∃ old, addr = (.admissionGrant old, effect.id) ∧
           GrantHandoverAt r n issue effect.id old new)) ∧
