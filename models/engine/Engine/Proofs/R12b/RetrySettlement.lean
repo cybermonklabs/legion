@@ -185,4 +185,6 @@ def strandedRetryHistory (merge : OpaqueMerge.State) : Prefix { request := .drop
 #print axioms lostShutdown
 #print axioms retryShutdownPreservesReceipts
 
+end
+
 end Engine.V7.Proofs.R12b.RetryTrace
