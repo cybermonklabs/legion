@@ -468,6 +468,12 @@ GO
 # points that ran during it. The head runs both writers and the control writer that walks the
 # fragment once for each changed block; the child base has the first writer alone. Historical docs
 # overlays belong to dedicated remote control runs, not this runner.
+#
+# The samples run with the collector off (GOGC=off), and only these: the benchmark collects before
+# each write, so under GOGC=20 a 64-run write fits inside its headroom and pays no collection while
+# a 512-run write pays about six, and the series reads a step that is no part of the walk. The
+# verdict holds each writer's bytes per replaced run at 512 to 1.5 times those at 64 in its place,
+# since collection cost follows allocation.
 runChildLinear() {
   local tree=$1 dir="$SRC/$1/packages/envoy" status=0 binary="$WORK/$1-pmdoc.test"
   local benches='^BenchmarkUpdateReplacingEveryOtherBlock$'
@@ -479,7 +485,7 @@ runChildLinear() {
       go test "${tags[@]}" -c -o "$binary" ./internal/dispatch/pmdoc/ &&
       cd internal/dispatch/pmdoc || exit
     for _ in $(seq 1 "${LINEAR_SAMPLES:-20}"); do
-      "$binary" -test.run '^$' -test.bench "$benches" -test.benchmem -test.benchtime=50x -test.count=1 || exit
+      GOGC=off "$binary" -test.run '^$' -test.bench "$benches" -test.benchmem -test.benchtime=50x -test.count=1 || exit
     done
   ) > "$OUT/$tree-c-linear-walk.txt" 2>&1 || status=$?
   say "$tree c-linear-walk exit=$status"

@@ -17,8 +17,15 @@ import (
 // is linear when the time per run at 512 is at most 1.5 times the time at 64. One short run cannot
 // settle that, so each point is read as its median with the 95% confidence interval benchstat gives
 // the median, and a series passes only when the worst ratio its intervals allow is within the bound.
+//
+// The times are taken with the collector off (job.sh runs the benchmarks under GOGC=off): the
+// benchmark collects before each write, so under a GC target a short write fits inside its
+// headroom and pays no collection while a long one pays several, which reads as a walk that grows.
+// Collection cost follows allocation, so the allocation per replaced run guards what the collector
+// would add: at the head, each writer's bytes per run at 512 are at most 1.5 times those at 64.
 const (
 	linearMetric     = "ns/run"
+	linearBytes      = "B/op"
 	linearBound      = 1.5
 	linearMinSamples = 10
 	linearMinIters   = 30
@@ -53,11 +60,13 @@ var medianOrders = map[int][2]int{
 	55: {20, 35}, 56: {21, 36}, 57: {21, 36}, 58: {22, 37}, 59: {22, 38}, 60: {22, 38},
 }
 
-// linearPoint is one point of a series: its median and the interval around it.
+// linearPoint is one point of a series: its median time and the interval around it, and its
+// median allocation per replaced run.
 type linearPoint struct {
 	Runs           int
 	Samples        int
 	Median, Lo, Hi float64
+	BytesPerRun    float64
 }
 
 // linearOutcome is a series' reading.
@@ -74,9 +83,10 @@ type linearSeries struct {
 	Tree, Bench, Workload string
 	Points                []linearPoint
 	// MedianRatio is the median at 512 over the median at 64; Low and High are the least and
-	// the most that ratio can be inside both intervals.
-	MedianRatio, Low, High float64
-	Outcome                linearOutcome
+	// the most that ratio can be inside both intervals. AllocRatio is the bytes per run at 512 over
+	// those at 64.
+	MedianRatio, Low, High, AllocRatio float64
+	Outcome                            linearOutcome
 }
 
 // summarize reads one point's samples as benchstat does: the median, and the interval between
@@ -107,6 +117,7 @@ func readSeries(tree, bench, workload string, rows map[string][]benchSample) (li
 			return series, fmt.Errorf("%s: the %s tree ran no sample of it", row, tree)
 		}
 		values := make([]float64, 0, len(samples))
+		bytes := make([]float64, 0, len(samples))
 		for _, sample := range samples {
 			if sample.Iters < linearMinIters {
 				return series, fmt.Errorf("%s: a sample of %d iterations, fewer than the %d each sample is timed over", row, sample.Iters, linearMinIters)
@@ -115,18 +126,25 @@ func readSeries(tree, bench, workload string, rows map[string][]benchSample) (li
 			if !ok || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 				return series, fmt.Errorf("%s: a sample with no finite positive %s", row, linearMetric)
 			}
+			allocated, ok := sample.Metrics[linearBytes]
+			if !ok || math.IsNaN(allocated) || math.IsInf(allocated, 0) || allocated <= 0 {
+				return series, fmt.Errorf("%s: a sample with no finite positive %s, which the run reports under -benchmem", row, linearBytes)
+			}
 			values = append(values, value)
+			bytes = append(bytes, allocated)
 		}
 		point, err := summarize(runs, values)
 		if err != nil {
 			return series, fmt.Errorf("%s: %w", row, err)
 		}
+		point.BytesPerRun = median(bytes) / float64(runs)
 		series.Points = append(series.Points, point)
 	}
 	first, last := series.Points[0], series.Points[len(series.Points)-1]
 	series.MedianRatio = last.Median / first.Median
 	series.Low = last.Lo / first.Hi
 	series.High = last.Hi / first.Lo
+	series.AllocRatio = last.BytesPerRun / first.BytesPerRun
 	switch {
 	case series.High <= linearBound:
 		series.Outcome = linearPass
@@ -255,16 +273,24 @@ func linear(w io.Writer, rows map[string]map[string][]benchSample) error {
 		}
 		problems = append(problems, what)
 	}
+	for _, series := range read {
+		if series.Tree != "head" || series.Bench == writerWalkingControl || series.AllocRatio <= linearBound {
+			continue
+		}
+		first, last := series.Points[0], series.Points[len(series.Points)-1]
+		problems = append(problems, fmt.Sprintf("the head tree's %s on %s allocates %.0f bytes per run at 512, %.2f times its %.0f at 64, past %.1f: the collection it would pay grows faster than its runs", series.Bench, series.Workload, last.BytesPerRun, series.AllocRatio, first.BytesPerRun, linearBound))
+	}
 	if len(problems) > 0 {
 		return fmt.Errorf("%d linear-walk readings fell short:\n  %s", len(problems), strings.Join(problems, "\n  "))
 	}
 	return nil
 }
 
-// printLinear prints each series' points, each as its median and interval, and its reading.
+// printLinear prints each series' points, each as its median and interval, its reading, and its
+// bytes per replaced run at 64 and 512.
 func printLinear(w io.Writer, read []linearSeries) error {
 	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintf(table, "tree\tbenchmark\tworkload\t%s at 64\t128\t256\t512\t512/64 median\tinterval\treading\t\n", linearMetric); err != nil {
+	if _, err := fmt.Fprintf(table, "tree\tbenchmark\tworkload\t%s at 64\t128\t256\t512\t512/64 median\tinterval\treading\tB/run at 64\tat 512\t512/64\t\n", linearMetric); err != nil {
 		return err
 	}
 	for _, series := range read {
@@ -272,7 +298,9 @@ func printLinear(w io.Writer, read []linearSeries) error {
 		for _, point := range series.Points {
 			cells = append(cells, fmt.Sprintf("%.0f [%.0f, %.0f] n=%d", point.Median, point.Lo, point.Hi, point.Samples))
 		}
-		cells = append(cells, fmt.Sprintf("%.2f", series.MedianRatio), fmt.Sprintf("%.2f-%.2f", series.Low, series.High), string(series.Outcome))
+		first, last := series.Points[0], series.Points[len(series.Points)-1]
+		cells = append(cells, fmt.Sprintf("%.2f", series.MedianRatio), fmt.Sprintf("%.2f-%.2f", series.Low, series.High), string(series.Outcome),
+			fmt.Sprintf("%.0f", first.BytesPerRun), fmt.Sprintf("%.0f", last.BytesPerRun), fmt.Sprintf("%.2f", series.AllocRatio))
 		if _, err := fmt.Fprintln(table, strings.Join(cells, "\t")+"\t"); err != nil {
 			return err
 		}

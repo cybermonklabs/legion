@@ -16,8 +16,12 @@ func spread(first float64, n int) []float64 {
 	return values
 }
 
+// bytesPerRun is the allocation per replaced run seriesRows gives every point.
+const bytesPerRun = 3500
+
 // seriesRows is one benchmark's rows on one workload: the samples at 64 runs, the samples at 512,
-// and those at 128 and 256 copied from 64. Each sample ran 50 iterations.
+// and those at 128 and 256 copied from 64. Each sample ran 50 iterations and allocated bytesPerRun
+// bytes for each replaced run.
 func seriesRows(rows map[string][]benchSample, bench, workload string, at64, at512 []float64) {
 	for _, runs := range linearRuns {
 		values := at64
@@ -26,8 +30,15 @@ func seriesRows(rows map[string][]benchSample, bench, workload string, at64, at5
 		}
 		row := fmt.Sprintf("%s/%s/runs=%d", bench, workload, runs)
 		for _, value := range values {
-			rows[row] = append(rows[row], benchSample{Name: row, Iters: 50, Metrics: map[string]float64{linearMetric: value}})
+			rows[row] = append(rows[row], benchSample{Name: row, Iters: 50, Metrics: map[string]float64{linearMetric: value, linearBytes: float64(bytesPerRun * runs)}})
 		}
+	}
+}
+
+// allocateAt512 sets every 512-run sample of bench on workload to allocate perRun bytes a run.
+func allocateAt512(rows map[string][]benchSample, bench, workload string, perRun float64) {
+	for _, sample := range rows[fmt.Sprintf("%s/%s/runs=512", bench, workload)] {
+		sample.Metrics[linearBytes] = perRun * 512
 	}
 }
 
@@ -84,6 +95,11 @@ func TestTheLinearReadingHoldsEachSeriesToItsExpectation(t *testing.T) {
 		seriesRows(rows, writerUpdateDocument, "1MiB", flat, flat)
 		return rows
 	}
+	allocating := func(bench string, perRun float64) map[string][]benchSample {
+		rows := headRows(flat, growing)
+		allocateAt512(rows, bench, "alternating", perRun)
+		return rows
+	}
 	for name, tc := range map[string]struct {
 		rows map[string]map[string][]benchSample
 		want string
@@ -109,6 +125,16 @@ func TestTheLinearReadingHoldsEachSeriesToItsExpectation(t *testing.T) {
 		"a base that holds the bound": {
 			rows: map[string]map[string][]benchSample{"head": headRows(flat, growing), "base": baseRows(flat)},
 			want: "the check fails at the base",
+		},
+		"a writer allocating 1.5 times as much a run at 512": {
+			rows: map[string]map[string][]benchSample{"head": allocating(writerUpdateDocumentBlocks, 1.5*bytesPerRun)},
+		},
+		"a writer allocating more than 1.5 times as much a run at 512": {
+			rows: map[string]map[string][]benchSample{"head": allocating(writerUpdateDocumentBlocks, 1.51*bytesPerRun)},
+			want: "BenchmarkUpdateDocumentBlocksReplacingEveryOtherBlock on alternating allocates 5285 bytes per run at 512, 1.51 times its 3500 at 64",
+		},
+		"the control allocating more a run at 512": {
+			rows: map[string]map[string][]benchSample{"head": allocating(writerWalkingControl, 3*bytesPerRun)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -166,6 +192,12 @@ func TestTheLinearReadingRefusesTooLittleEvidence(t *testing.T) {
 				delete(rows[writerWalkingControl+"/alternating/runs=64"][0].Metrics, linearMetric)
 			},
 			want: "no finite positive ns/run",
+		},
+		"a sample with no allocation figure": {
+			edit: func(rows map[string][]benchSample) {
+				delete(rows[writerUpdateDocument+"/1MiB/runs=512"][4].Metrics, linearBytes)
+			},
+			want: "no finite positive B/op",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
