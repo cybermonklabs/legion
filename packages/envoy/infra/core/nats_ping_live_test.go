@@ -48,7 +48,7 @@ func startPingReplica(t *testing.T, rig *calloutRig, server *releaseServer) (*te
 	return proxy, opened.Cid
 }
 
-func stalledClientWire(t *testing.T, uri, seed string) *bufio.Reader {
+func stalledClientWire(t *testing.T, uri, seed string) (net.Conn, *bufio.Reader) {
 	t.Helper()
 	address, err := url.Parse(uri)
 	require.NoError(t, err)
@@ -84,17 +84,22 @@ func stalledClientWire(t *testing.T, uri, seed string) *bufio.Reader {
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(conn, "CONNECT %s\r\nPING\r\n", connect)
 	require.NoError(t, err)
+	awaitWirePong(t, conn, reader)
+	return conn, reader
+}
+
+func awaitWirePong(t *testing.T, conn net.Conn, reader *bufio.Reader) {
+	t.Helper()
 	for {
 		line, err := reader.ReadString('\n')
 		require.NoError(t, err)
 		if line == "PONG\r\n" {
-			break
+			return
 		}
-		require.Equal(t, "PING\r\n", line, "complete the initial handshake")
+		require.Equal(t, "PING\r\n", line, "while waiting for PONG")
 		_, err = io.WriteString(conn, "PONG\r\n")
 		require.NoError(t, err)
 	}
-	return reader
 }
 
 func readNATSMonitor(t *testing.T, ctx context.Context, monitor, path string, out any) {
@@ -235,12 +240,22 @@ func TestAClientStaysConnectedAfterOneUnansweredPing(t *testing.T) {
 	require.Greater(t, opts.PingInterval, 15*time.Second)
 	require.Equal(t, 2, opts.MaxPingsOut)
 	server := startRelease(t, shortPings(t, config), "")
-	wire := stalledClientWire(t, server.URL, rig.staticSeed)
+	conn, wire := stalledClientWire(t, server.URL, rig.staticSeed)
+	ctx := testwait.Context(t)
+	before, open := connection(t, ctx, server.MonitorURL, "open", stalledClient)
+	require.True(t, open, "the broker lists the stalled client before the missed ping")
+	require.NotZero(t, before.Cid)
 	for i := range 2 {
 		line, err := wire.ReadString('\n')
 		require.NoError(t, err, "read ping %d", i+1)
 		require.Equal(t, "PING\r\n", line)
 	}
+	_, err := io.WriteString(conn, "PONG\r\nPING\r\n")
+	require.NoError(t, err, "resume the client after it missed one ping")
+	awaitWirePong(t, conn, wire)
+	after, open := connection(t, ctx, server.MonitorURL, "open", stalledClient)
+	require.True(t, open, "the broker still lists the client after it resumes")
+	require.Equal(t, before.Cid, after.Cid, "the client kept its original connection")
 }
 
 func TestAClientWithTwoUnansweredPingsIsClosed(t *testing.T) {
@@ -249,7 +264,7 @@ func TestAClientWithTwoUnansweredPingsIsClosed(t *testing.T) {
 	config := rig.render(t, true)
 	require.Equal(t, 2, pingSettings(t, config).MaxPingsOut)
 	server := startRelease(t, shortPings(t, config), "")
-	wire := stalledClientWire(t, server.URL, rig.staticSeed)
+	_, wire := stalledClientWire(t, server.URL, rig.staticSeed)
 	for i := range 2 {
 		line, err := wire.ReadString('\n')
 		require.NoError(t, err, "read unanswered ping %d", i+1)
