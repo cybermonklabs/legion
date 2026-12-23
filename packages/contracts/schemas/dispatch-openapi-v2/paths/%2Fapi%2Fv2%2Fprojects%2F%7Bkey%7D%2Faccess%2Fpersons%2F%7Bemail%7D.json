@@ -75,6 +75,7 @@
     "x-refusal-codes": {
       "ACCESS_LIST_FULL": 409,
       "ACTOR_SESSION_MISMATCH": 403,
+      "ACT_SESSION_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -192,6 +193,7 @@
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,
+      "ACT_SESSION_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,

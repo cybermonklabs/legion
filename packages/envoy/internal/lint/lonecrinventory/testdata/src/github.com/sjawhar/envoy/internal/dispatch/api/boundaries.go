@@ -17,8 +17,13 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 	return authenticated, nil
 }
 
-// actingPerson reads ?session.
+// actingPerson reads ?session through actingPersonWithCredential.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	return s.actingPersonWithCredential(w, r)
+}
+
+// actingPersonWithCredential reads ?session; the refusal it makes is no site of a route's own.
+func (s *server) actingPersonWithCredential(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	session := r.URL.Query().Get("session")
 	if err := loneCRActSessionRefusal("?session", session, ""); err != nil {
 		return model.Actor{}, false

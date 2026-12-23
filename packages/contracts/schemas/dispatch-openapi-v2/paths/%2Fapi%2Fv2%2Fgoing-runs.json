@@ -63,6 +63,7 @@
     },
     "x-auth": "any",
     "x-refusal-codes": {
+      "ACT_SESSION_INPUT": 400,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,

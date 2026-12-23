@@ -117,6 +117,7 @@ type actRowReadFixtures struct {
 	DecisionDocID   string
 	DecisionSHA256  string
 	ThreadID        string
+	GoingRunID      string
 }
 
 var (

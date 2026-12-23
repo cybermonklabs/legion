@@ -72,6 +72,10 @@ func init() {
 			{http.MethodPost, p + "/artifacts/{id}/reviews", []string{"?session", "actor.id"}, false, true},
 			{http.MethodPut, p + "/issues/{key}/steps/{id}", []string{"?session", "actor.id"}, false, false},
 			{http.MethodPut, p + "/issues/{key}/steps/{id}/commit-set", []string{"?session", "actor.id"}, false, false},
+			{http.MethodPut, p + "/members/{email}", nil, false, true},
+			{http.MethodPut, p + "/projects/{key}/access", nil, false, true},
+			{http.MethodPut, p + "/projects/{key}/access/persons/{email}", nil, false, true},
+			{http.MethodDelete, p + "/projects/{key}/access/persons/{email}", nil, false, true},
 		} {
 			actRowRegisterMount(mount)
 		}
@@ -130,6 +134,8 @@ func init() {
 		{http.MethodDelete, "/api/v2/machine-logins/{id}", nil, false, true},
 		{http.MethodDelete, "/api/v2/me/signins/{id}", nil, false, true},
 		{http.MethodPut, "/api/v2/credential-requests/{id}/state", []string{"?session|state:approved", "?session|state:denied", "?session|state:dismissed"}, false, false},
+		{http.MethodPost, "/api/v2/going-runs", nil, false, false},
+		{http.MethodPut, "/api/v2/going-runs/{id}/state", nil, false, false},
 	} {
 		actRowRegisterMount(mount)
 	}
@@ -480,9 +486,30 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			body["assignee"] = idRefPersonEmail
 		case strings.HasPrefix(entry.Branch, "default_assignee/"):
 			body["default_assignee"] = idRefPersonEmail
+		case strings.HasSuffix(pattern, "/access"):
+			actRowOwnProject(t, env, project)
+			body["visibility"] = "public"
+		case strings.Contains(pattern, "/access/persons/"):
+			actRowOwnProject(t, env, project)
+			listed := fmt.Sprintf("actrow-listed-%d@example.com", env.Seq)
+			path = strings.ReplaceAll(path, "{email}", listed)
+			if entry.Method == http.MethodDelete {
+				seed := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPut, path, "")
+				if seed.status != http.StatusOK && !(strings.HasPrefix(env.Stack.Role, "W") && seed.status == http.StatusNotFound) {
+					t.Fatalf("%s seed the person the removal takes off %s: status=%d body=%s", env.Stack.Role, project, seed.status, string(seed.body))
+				}
+			}
 		case entry.Method == http.MethodPatch:
 			body["proven_sessions"] = false
 		}
+	case strings.Contains(pattern, "/members/{email}"):
+		path = strings.ReplaceAll(path, "{email}", idRefPersonEmail)
+		body["member_kind"] = "full"
+	case strings.HasSuffix(pattern, "/going-runs"):
+		body["words"] = fmt.Sprintf("Which way does act row run %d go?", env.Seq)
+	case strings.Contains(pattern, "/going-runs/{id}"):
+		path = strings.ReplaceAll(path, "{id}", actRowSeedGoingRun(t, env))
+		body["state"] = "stopped"
 	case strings.Contains(pattern, "/steps/{id}"):
 		// The issue's assignee, the seeded person, records its acceptance of a pull request
 		// (requireStepWriter): the step write makes the run, and the commits write names the head it
@@ -560,6 +587,10 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		t.Fatalf("no act-row request fixture for %s %s", entry.Method, entry.Pattern)
 	}
 	req := actRowSetInput(entry, path, body, session)
+	if strings.Contains(pattern, "/access/persons/") {
+		// The person's listing route declares no body; actRowSetInput gives every PUT a {} one.
+		req.Body = ""
+	}
 	if len(headers) > 0 {
 		req.Headers = headers
 	}
@@ -1158,4 +1189,36 @@ func TestActRowRewriteSideQuestionFailsByName(t *testing.T) {
 			t.Errorf("the failure must name %q, got %v", want, err)
 		}
 	}
+}
+
+// actRowOwnProject makes the person the owner of project, whose access its owner changes
+// (mayChangeAccess, api/project_access.go:171-187 at 298a7f84); the project's create, through a
+// personal token, names no owner of its own.
+func actRowOwnProject(t *testing.T, env *identifierCaseEnv, project string) {
+	t.Helper()
+	if _, err := env.Stack.Pool.Exec(context.Background(), `UPDATE projects SET owner = $2 WHERE key = $1`, project, idRefPersonEmail); err != nil {
+		t.Fatalf("%s make the person the owner of %s: %v", env.Stack.Role, project, err)
+	}
+}
+
+// actRowSeedGoingRun is a run the person queued with their own sign-in, which their tokens stop
+// (callGoingRun, api/going_run_stream.go:268-279 at 298a7f84). W serves no run and answers the
+// create 404, so a case of W names a run no build holds.
+func actRowSeedGoingRun(t *testing.T, env *identifierCaseEnv) string {
+	t.Helper()
+	ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v2/going-runs",
+		actRowJSON(map[string]any{"words": fmt.Sprintf("Which way does seeded run %d go?", env.Seq)}))
+	if strings.HasPrefix(env.Stack.Role, "W") && ans.status == http.StatusNotFound {
+		return actRowStepID("going-run", "", env.Seq)
+	}
+	if ans.status != http.StatusCreated {
+		t.Fatalf("%s seed the person's run: status=%d body=%s", env.Stack.Role, ans.status, string(ans.body))
+	}
+	var run struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(ans.body, &run); err != nil || run.ID == "" {
+		t.Fatalf("%s read the seeded run: %v (%s)", env.Stack.Role, err, string(ans.body))
+	}
+	return run.ID
 }

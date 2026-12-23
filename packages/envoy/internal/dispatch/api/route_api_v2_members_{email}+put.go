@@ -25,9 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeDeployment,
 		OAuthScopes: v2SettlesScope,
 		Resource:    "members", Kind: kindItem, Key: "{email}",
+		LoneCRs: loneCRActQueryRule,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, adminRequiredRefusal, memberInputRefusal, memberUnknownRefusal, memberOwnsRefusal,
-			restrictedMemberRefusal,
+			restrictedMemberRefusal, actSessionInputRefusal,
 		},
 	}
 })

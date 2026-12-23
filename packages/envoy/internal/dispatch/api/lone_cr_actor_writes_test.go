@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -1030,7 +1032,79 @@ func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 	}
 }
 
-var loneCRRow2Cases = loneCRActCases(loneCRRow2Routes)
+// loneCRReaderRoutes read ?session first through the shared reader, ahead of the check of who may
+// write, which refuses every token on the members route 403 ADMIN_REQUIRED. A broker token holds no
+// run grant (going_grant.go:89-94), so the run's create takes a personal token alone.
+var loneCRReaderRoutes = []loneCRActRoute{
+	{
+		name: "POST /api/v2/going-runs", via: []string{"actingPerson"}, keyed: true, personOnly: true, ordinaryStatus: http.StatusCreated,
+		personEntry: "r02-post-api-v2-going-runs-q-session-person-token", brokerEntry: "r02-post-api-v2-going-runs-q-session-broker-own-session",
+		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "Which way does run " + loneCRShortID() + " go?"}, loneCRChanged("going_runs")
+		},
+	},
+	{
+		name: "PUT /api/v2/going-runs/{id}/state", via: []string{"actingPersonWithCredential"}, keyed: true,
+		personEntry: "r02-put-api-v2-going-runs-id-state-q-session-person-token", brokerEntry: "r02-put-api-v2-going-runs-id-state-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPut, "/api/v2/going-runs/" + loneCRGoingRun(t, rig) + "/state", map[string]any{"state": "stopped"}, loneCRChanged("going_runs")
+		},
+	},
+	{
+		name: "PUT /api/v2/members/{email}", via: []string{"actingPerson"}, keyed: true, approve: true, ordinaryStatus: http.StatusForbidden,
+		personEntry: "r02-put-api-v2-members-email-q-session-person-token", brokerEntry: "r02-put-api-v2-members-email-q-session-broker-own-session",
+		prepare: func(*testing.T, *loneCRFieldRig, map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPut, "/api/v2/members/member-" + loneCRShortID() + "@example.com", map[string]any{"member_kind": "full"}, nil
+		},
+	},
+	{
+		name: "PUT /api/v2/projects/{key}/access", via: []string{"actingPerson"}, keyed: true, approve: true,
+		personEntry: "r02-put-api-v2-projects-key-access-q-session-person-token", brokerEntry: "r02-put-api-v2-projects-key-access-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPut, "/api/v2/projects/" + loneCROwnedProject(t, rig) + "/access", map[string]any{"visibility": model.ProjectPublic}, loneCRChanged("events")
+		},
+	},
+	{
+		name: "PUT /api/v2/projects/{key}/access/persons/{email}", via: []string{"actingPerson"}, keyed: true, approve: true,
+		personEntry: "r02-put-api-v2-projects-key-access-persons-email-q-session-person-token", brokerEntry: "r02-put-api-v2-projects-key-access-persons-email-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			return http.MethodPut, "/api/v2/projects/" + loneCROwnedProject(t, rig) + "/access/persons/listed-" + loneCRShortID() + "@example.com", nil, loneCRChanged("project_access")
+		},
+	},
+	{
+		name: "DELETE /api/v2/projects/{key}/access/persons/{email}", via: []string{"actingPerson"}, keyed: true, approve: true,
+		personEntry: "r02-delete-api-v2-projects-key-access-persons-email-q-session-person-token", brokerEntry: "r02-delete-api-v2-projects-key-access-persons-email-q-session-broker-own-session",
+		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
+			path := "/api/v2/projects/" + loneCROwnedProject(t, rig) + "/access/persons/listed-" + loneCRShortID() + "@example.com"
+			wantStatus(t, "list the person the removal takes off", dispatchRequest(t, rig.handler, http.MethodPut, path, nil, brokerTestPerson), http.StatusOK)
+			return http.MethodDelete, path, nil, loneCRChanged("project_access")
+		},
+	},
+}
+
+// loneCRGoingRun is a run the person queued with their own sign-in, which their tokens may stop.
+func loneCRGoingRun(t *testing.T, rig *loneCRFieldRig) string {
+	t.Helper()
+	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "Which way does run " + loneCRShortID() + " go?"}, brokerTestPerson)
+	wantStatus(t, "queue the person's run", created, http.StatusCreated)
+	var run struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &run); err != nil || run.ID == "" {
+		t.Fatalf("read the queued run: %v (%s)", err, created.Body.String())
+	}
+	return run.ID
+}
+
+// loneCROwnedProject is a fresh project the person owns, so their tokens may change its access.
+func loneCROwnedProject(t *testing.T, rig *loneCRFieldRig) string {
+	t.Helper()
+	key := rig.nextProject(t, "BPA")
+	seedExec(t, rig.database, "the project's owner", `update projects set owner = $2 where key = $1`, key, brokerTestPerson)
+	return key
+}
+
+var loneCRRow2Cases = loneCRActCases(slices.Concat(loneCRRow2Routes, loneCRReaderRoutes))
 
 var loneCRRow2SubscriberCases = loneCRActCases([]loneCRActRoute{
 	{

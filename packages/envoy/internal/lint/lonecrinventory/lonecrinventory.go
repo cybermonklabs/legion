@@ -19,7 +19,8 @@
 // What the walk finds on a route is held to the route's entries: a reach of bearerSessionActor
 // (body actor.id, row 1, unless notInventoried names the route, with no field or actor.id, and
 // every outer call of a body-actor entry point hands it nil or an actor the walk proves the server
-// built), of actingPerson (?session, row 2, with its HEAD entry beside a GET's), of
+// built), of actingPerson or of actingPersonWithCredential, which reads ?session for it and which a
+// route may call itself (?session, row 2, with its HEAD entry beside a GET's), of
 // actSessionFromBody (body act actor.id, row 2), a read of the label filter (row 6, with its HEAD
 // entry), each call of warnOfALoneCR or of a loneCR<Field>Refusal helper outside the boundaries
 // (unless notInventoried names the route and the field the helper's first argument names, and the
@@ -105,6 +106,7 @@ const (
 	identifierWarning = "api.warnOfALoneCR"
 	unboundBodyActor  = "api.bearerSessionActor"
 	actSessionQuery   = "api.server.actingPerson"
+	actSessionReader  = "api.server.actingPersonWithCredential"
 	actSessionBody    = "api.actSessionFromBody"
 	actSessionWarning = "api.warnLoneCRActSession"
 )
@@ -152,6 +154,7 @@ var bodyActorEntrySymbols = map[string]bool{
 var boundaryFunctions = map[string]bool{
 	unboundBodyActor:  true,
 	actSessionQuery:   true,
+	actSessionReader:  true,
 	actSessionBody:    true,
 	actSessionWarning: true,
 }
@@ -288,7 +291,7 @@ func prepare(pass *analysis.Pass, inventoryFile string) (c *check, ok bool) {
 	var sawBodyActor, sawActQuery, sawActBody, sawLabel, sawFieldSite bool
 	for _, reach := range c.reaches {
 		sawBodyActor = sawBodyActor || reach.functions[unboundBodyActor]
-		sawActQuery = sawActQuery || reach.functions[actSessionQuery]
+		sawActQuery = sawActQuery || reach.actSessionQueryReached() != ""
 		sawActBody = sawActBody || reach.functions[actSessionBody]
 		sawLabel = sawLabel || reach.readsLabel
 		sawFieldSite = sawFieldSite || len(reach.sites) > 0
@@ -590,17 +593,17 @@ func (c *check) missing() []finding {
 			}
 		}
 
-		if reach.functions[actSessionQuery] {
+		if reached := reach.actSessionQueryReached(); reached != "" {
 			if facts.route.Method == http.MethodGet {
 				if !hasRowField(routeEntries, 2, "?session") {
-					add("%s: reaches %s (?session) with no row-2 GET entry", name, actSessionQuery)
+					add("%s: reaches %s (?session) with no row-2 GET entry", name, reached)
 				}
 				headName := http.MethodHead + " " + facts.route.Pattern
 				if !hasRowField(byRoute[headName], 2, "?session") {
-					add("%s: GET mount reaches %s (?session) with no row-2 HEAD entry", headName, actSessionQuery)
+					add("%s: GET mount reaches %s (?session) with no row-2 HEAD entry", headName, reached)
 				}
 			} else if !hasRowField(routeEntries, 2, "?session") {
-				add("%s: reaches %s (?session) with no row-2 entry", name, actSessionQuery)
+				add("%s: reaches %s (?session) with no row-2 entry", name, reached)
 			}
 		}
 
@@ -731,7 +734,7 @@ func (c *check) unreached() []finding {
 		}
 		reach := c.reaches[mountName]
 		if reader.Kind == "boundary-removed" &&
-			(reach.functions[actSessionQuery] || reach.functions[actSessionBody] || reach.functions[unboundBodyActor]) {
+			(reach.actSessionQueryReached() != "" || reach.functions[actSessionBody] || reach.functions[unboundBodyActor]) {
 			issues = append(issues, finding{site: reader.site, message: fmt.Sprintf("unchangedReaders: %s %s is listed as boundary-removed but still reaches an actor/act-session boundary", reader.Method, reader.Pattern)})
 		}
 	}
@@ -817,7 +820,7 @@ func entryReachedInSource(entry entry, reach reach, helpers map[string][]int) bo
 		if strings.HasSuffix(entry.Field, "actor.id") {
 			return reach.functions[actSessionBody] || reach.functions[actSessionWarning]
 		}
-		return reach.functions[actSessionQuery]
+		return reach.actSessionQueryReached() != ""
 	case 6:
 		return reach.readsLabel
 	default:
@@ -1233,6 +1236,19 @@ type reach struct {
 // the walk proves the server built: an actor no request names.
 func (r reach) allOuterActorsBuilt() bool {
 	return r.outerActors > 0 && r.outerActors == r.outerNilActor+r.outerBuiltActor
+}
+
+// actSessionQueryReached names the ?session boundary the route reaches: actingPerson, or else
+// actingPersonWithCredential, which reads ?session for actingPerson and which a route may call
+// itself; "" for neither.
+func (r reach) actSessionQueryReached() string {
+	switch {
+	case r.functions[actSessionQuery]:
+		return actSessionQuery
+	case r.functions[actSessionReader]:
+		return actSessionReader
+	}
+	return ""
 }
 
 func (r reach) sortedSites() []site {

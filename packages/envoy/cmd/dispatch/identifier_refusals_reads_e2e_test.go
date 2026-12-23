@@ -44,6 +44,7 @@ var actRowReadMounts = []actRowReadMount{
 	{"/api/v1/me/replies", nil},
 	{"/api/v1/me/reviews", nil},
 	{"/api/v1/me/state", nil},
+	{"/api/v1/members", nil},
 	{"/api/v1/people/{login}/nodes", nil},
 	{"/api/v1/projects/{key}/asks/waiting-count", nil},
 	{"/api/v1/settings/project-default-assignees", nil},
@@ -58,6 +59,9 @@ var actRowReadMounts = []actRowReadMount{
 	{"/api/v2/credential-grants", nil},
 	{"/api/v2/credential-requests", nil},
 	{"/api/v2/definitions/{id}", nil},
+	{"/api/v2/going-runs/{id}", nil},
+	{"/api/v2/going-runs/{id}/events", nil},
+	{"/api/v2/going-runs/{id}/plan", nil},
 	{"/api/v2/issues", []string{"pinned=true"}},
 	{"/api/v2/issues/{key}/asks", []string{"include=mark"}},
 	{"/api/v2/machine-logins", nil},
@@ -66,14 +70,42 @@ var actRowReadMounts = []actRowReadMount{
 	{"/api/v2/me/asks/by-session", nil},
 	{"/api/v2/me/asks/waiting-count", nil},
 	{"/api/v2/me/definitions", nil},
+	{"/api/v2/me/inbox", nil},
 	{"/api/v2/me/marks", nil},
 	{"/api/v2/me/marks/{kind}/{id}", nil},
 	{"/api/v2/me/signins", nil},
 	{"/api/v2/me/threads", nil},
+	{"/api/v2/members", nil},
 	{"/api/v2/nodes", nil},
 	{"/api/v2/projects/{key}/asks/waiting-count", nil},
 	{"/api/v2/projects/{key}/issues", []string{"pinned=true"}},
 	{"/api/v2/settings/credential-broker", nil},
+}
+
+// actRowReadUnnamedAnswers is, by pattern, a read's answer to a token whose ?session names no other
+// session, where that answer is no 200: the members reads answer an administrator's own sign-in
+// alone (requireAdmin, api/members.go:30-45 at 298a7f84), and the seeded run proposed no plan
+// (getGoingPlan, api/going_plan_adapter.go:98-110).
+var actRowReadUnnamedAnswers = map[string]struct {
+	status int
+	code   string
+}{
+	"/api/v1/members":              {http.StatusForbidden, "ADMIN_REQUIRED"},
+	"/api/v2/members":              {http.StatusForbidden, "ADMIN_REQUIRED"},
+	"/api/v2/going-runs/{id}/plan": {http.StatusNotFound, "GOING_PLAN_NOT_FOUND"},
+}
+
+// actRowSeedStoppedGoingRun is a run of the person's that is stopped already, so a read of its
+// event stream ends with the run's last frame (streamGoingRunEvents, api/going_run_stream.go:316)
+// rather than at its five-minute idle bound.
+func actRowSeedStoppedGoingRun(t *testing.T, env *identifierCaseEnv) string {
+	t.Helper()
+	id := actRowSeedGoingRun(t, env)
+	stop := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPut, "/api/v2/going-runs/"+id+"/state", actRowMustJSON(t, map[string]any{"state": "stopped"}))
+	if stop.status != http.StatusOK {
+		t.Fatalf("%s stop the seeded run %s: status=%d body=%s", env.Stack.Role, id, stop.status, string(stop.body))
+	}
+	return id
 }
 
 func init() {
@@ -165,6 +197,11 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 				env.Stack.quiesce(t, "after seed reader broadcast")
 			}
 			path = strings.ReplaceAll(path, "{id}", f.BroadcastID)
+		case strings.Contains(entry.Pattern, "/going-runs/{id}"):
+			if f.GoingRunID == "" {
+				f.GoingRunID = actRowSeedStoppedGoingRun(t, env)
+			}
+			path = strings.ReplaceAll(path, "{id}", f.GoingRunID)
 		case strings.Contains(entry.Pattern, "/definitions/{id}"):
 			if f.DefinitionID == "" {
 				body := actRowMustJSON(t, map[string]any{"document": f.ProjectDocID, "words": []string{"transaction"}})
@@ -281,6 +318,9 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	}
 	if cred == actRowCredBrokerOther && form == "only" {
 		cleanValue, want, cleanForm = "", http.StatusOK, form
+		if unnamed, own := actRowReadUnnamedAnswers[entry.Pattern]; own {
+			want = unnamed.status
+		}
 	}
 	clean := actRowBuildRead(t, env, entry, cleanForm, cred, cleanValue, nil)
 	dirty := actRowBuildRead(t, env, entry, form, cred, dirtyValue, dirtyTokens)
@@ -324,10 +364,17 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	if cleanAnswer.status != want || dirtyAnswer.status != want {
 		t.Errorf("%s %s (%s): status clean=%d CR=%d want=%d", stack.Role, entry.ID, form, cleanAnswer.status, dirtyAnswer.status, want)
 	}
-	if want == http.StatusForbidden && entry.Method != http.MethodHead {
+	wantCode := ""
+	switch {
+	case cred == actRowCredBrokerOwn && form == "interior", cred == actRowCredBrokerOther && form != "only":
+		wantCode = "ACTOR_SESSION_MISMATCH"
+	default:
+		wantCode = actRowReadUnnamedAnswers[entry.Pattern].code
+	}
+	if wantCode != "" && entry.Method != http.MethodHead {
 		refusal, err := parseRefusalBody(dirtyAnswer.body)
-		if err != nil || refusal.Code != "ACTOR_SESSION_MISMATCH" {
-			t.Errorf("%s %s (%s): broker mismatch code=%q parse_err=%v", stack.Role, entry.ID, form, refusal.Code, err)
+		if err != nil || refusal.Code != wantCode {
+			t.Errorf("%s %s (%s): refusal code=%q want=%q parse_err=%v", stack.Role, entry.ID, form, refusal.Code, wantCode, err)
 		}
 	}
 	parsed, parseErr := parseDispatchLogOutput([]byte(strings.Join(logs, "\n")))

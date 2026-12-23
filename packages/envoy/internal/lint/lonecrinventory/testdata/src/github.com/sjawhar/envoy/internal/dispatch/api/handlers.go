@@ -81,9 +81,9 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	_ = filter.Labels
 }
 
-// postClaim reads ?session on a write.
+// postClaim reads ?session on a write, through the reader actingPerson calls.
 func (s *server) postClaim(w http.ResponseWriter, r *http.Request) {
-	s.actingPerson(w, r)
+	s.actingPersonWithCredential(w, r)
 }
 
 func (s *server) postAct(w http.ResponseWriter, r *http.Request) {

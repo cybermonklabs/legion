@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope:       scopeDeployment,
 		Shape:       routeShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
 		IDs:         &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
-		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal},
+		LoneCRs:     loneCRActQueryRule,
+		Refusals:    []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal, actSessionInputRefusal},
 	}
 })

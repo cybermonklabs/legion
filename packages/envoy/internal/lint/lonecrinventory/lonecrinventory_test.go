@@ -37,12 +37,13 @@ func expect(t *testing.T, dir string, inventory string, want ...string) {
 
 // The inventory that lists every read of the testdata's routes is not reported: each body-actor
 // entry point, a nil actor notInventoried names, ?session and the label filter at both versions
-// with their HEAD entries, a body act, the actor arms of a state and a kind union (one through a
-// pointer and an embedded struct), refusal helpers reached directly, through an interface method,
-// a package-level variable and a closure, warned fields named by a literal, a constant, a bound
-// parameter, a ranged-over literal and a run-time value, a test hook at both versions, keyed and
-// unkeyed mounts, a helper branch its caller's argument prunes, side list items of methods that are
-// no HTTP method, and an unread-at-base entry on a route that reads nothing.
+// with their HEAD entries, ?session on a write that calls actingPerson's reader itself, whose
+// refusal is no site of the route's own, a body act, the actor arms of a state and a kind union
+// (one through a pointer and an embedded struct), refusal helpers reached directly, through an
+// interface method, a package-level variable and a closure, warned fields named by a literal, a
+// constant, a bound parameter, a ranged-over literal and a run-time value, a test hook at both
+// versions, keyed and unkeyed mounts, a helper branch its caller's argument prunes, side list items
+// of methods that are no HTTP method, and an unread-at-base entry on a route that reads nothing.
 func TestACleanInventoryIsNotReported(t *testing.T) {
 	t.Parallel()
 	expect(t, analysistest.TestData(), InventoryFile)
@@ -50,10 +51,10 @@ func TestACleanInventoryIsNotReported(t *testing.T) {
 
 // Each read with no entry is reported at its route's declaration: each body-actor entry point and
 // bearerSessionActor itself, one of them under an unread-at-base entry, which lists no read, a nil
-// actor notInventoried no longer names, ?session on a GET, on its HEAD and on a write, a body act,
-// the label filter on a GET and on its HEAD, a refusal helper, a warned field, a warned run-time
-// field, and an actor arm of a state and of a kind union; and an entry whose GET or HEAD twin was
-// deleted with it, at the entry.
+// actor notInventoried no longer names, ?session on a GET, on its HEAD and on a write through
+// actingPerson's reader, a body act, the label filter on a GET and on its HEAD, a refusal helper, a
+// warned field, a warned run-time field, and an actor arm of a state and of a kind union; and an
+// entry whose GET or HEAD twin was deleted with it, at the entry.
 func TestAReadWithNoEntryIsReported(t *testing.T) {
 	t.Parallel()
 	const inventory = "missing.json"
@@ -75,7 +76,7 @@ func TestAReadWithNoEntryIsReported(t *testing.T) {
 		missing(inventory, 25, "HEAD /api/v1/people: GET mount reaches api.server.actingPerson (?session) with no row-2 HEAD entry"),
 		missing(inventory, 25, "HEAD /api/v2/people: GET mount reads label filter with no row-6 HEAD entry"),
 		missing(inventory, 29, "GET /api/v1/issues: reads label filter with no row-6 entry"),
-		missing(inventory, 31, "POST /api/v1/claims: reaches api.server.actingPerson (?session) with no row-2 entry"),
+		missing(inventory, 31, "POST /api/v1/claims: reaches api.server.actingPersonWithCredential (?session) with no row-2 entry"),
 		missing(inventory, 33, "POST /api/v1/acts: reaches api.actSessionFromBody (body act actor.id) with no row-2 body-actor entry"),
 		missing(inventory, 35, "PUT /api/v2/asks/{id}/state: union arm state:declined carries an actor with no row-1 or row-2 actor entry"),
 		bodyActor(45, "POST /api/v2/marks"),

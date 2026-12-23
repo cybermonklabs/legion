@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 		ProjectOf:   projectPathProject,
 		OAuthScopes: v2SettlesScope,
 		Resource:    "persons", Kind: kindItem, Key: "{email}",
-		Refusals: projectAccessWriteRefusals(approvalInFlightRefusal),
+		LoneCRs:  loneCRActQueryRule,
+		Refusals: projectAccessWriteRefusals(approvalInFlightRefusal, actSessionInputRefusal),
 	}
 })
