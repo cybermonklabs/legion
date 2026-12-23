@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
@@ -22,8 +23,8 @@ import (
 
 const receiptNeed = "11"
 
-// A raw copy can still arrive after its receipt. Only a proven lost prefix may
-// authorize the recovery step to read an uncovered receipt.
+// Save the receipt without deciding whether the raw copy is gone. The repair
+// pass must prove loss for the receipt's exact stream position.
 func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
 	r := msg.Receipt
 	// A workflow job ID already names one job within one attempt.
@@ -68,17 +69,18 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) error {
 }
 
 type receiptDebt struct {
-	object   lanerepair.Object
-	epoch    int64
-	rawSeq   int64
-	delivery string
+	object     lanerepair.Object
+	epoch      int64
+	rawSeq     int64
+	receiptSeq int64
+	delivery   string
 }
 
 // A gap for a receipt without a name cannot say which required check it may change.
 func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select distinct context from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 order by context`,
-		func(g *Gap) []any { return []any{&g.Name} }, repo, sha)
+	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
+		where repo = lower($1) and head_sha = $2 group by context order by context`,
+		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
 	if err != nil {
 		return err
 	}
@@ -129,14 +131,14 @@ func receiptAnswerMatches(kind string, id int64, attempt int, name, sha string, 
 		(attempt == 0 || answer.Attempt == attempt)
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt) error {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool) error {
 	o := d.object
 	var claimedTo int64
 	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
 		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
-		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary))
+		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
 		if claimed {
 			claimedTo = int64(boundary)
 		}
@@ -185,7 +187,7 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
+func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
 	o := d.object
 	// Serialize only recovery claims for this canonical object. The short
 	// transaction ends before HTTP; a later claimant observes the durable claim.
@@ -201,8 +203,9 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
-			and exists (select 1 from ci_loss_recovery l where l.stream_epoch = $7 and l.phase = 'ready'
-				and $8 between l.first_seq and l.last_seq)
+			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
+			and ($11 or exists (select 1 from ci_loss_recovery l where l.stream_epoch = $7 and l.phase = 'ready'
+				and $8 between l.first_seq and l.last_seq))
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
@@ -211,8 +214,9 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 			and exists (select 1 from ci_receipt_uncovered u where
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				($1, $2, $3, $4, $5, $6, $7)
-				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq)`,
-		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery)
+				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq
+				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
+		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior, d.receiptSeq, bus.DispatchCIDurable)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
