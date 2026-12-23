@@ -2582,10 +2582,12 @@ func (m *Machine) answeredBeforePrompt(send *sending) bool {
 // merge, which names no phase and opens with the same line, composed where the retro's task is
 // given (workflow's retroTask). A task of news alone (NewsOnly) holds none of the phase's text,
 // and no other task of no phase (an operator's own, a look's, a wake's) is composed with the line.
-// The daemon's answer (its workingCopy) reads no record: what can fail is its decoding of the news
-// the task holds, which fails the same way at every trigger while the task holds that news. An
-// answer that fails sends nothing: the task stays pending, unsent and charged nothing, so no send
-// carries a line its process does not work in and none goes without one.
+// The daemon's answer (its workingCopy) reads no record. What can fail is its decoding of the news
+// the task holds, which fails the same way at every trigger while the task holds that news, and,
+// for a pod of the Sandbox runtime, its read of whether that pod's workspace is a virtual one
+// (VirtualWorkspaceOf), which fails while the runtime's view holds no such pod. An answer that
+// fails sends nothing: the task stays pending, unsent and charged nothing, so no send carries a
+// line its process does not work in and none goes without one.
 //
 // A task the answer leaves as it is is sent as it is. One it rewrites is persisted before it is
 // sent, so a restart reads the task this send carries, under the id it keeps (Delivery). The line

@@ -1092,6 +1092,8 @@ var nestedKeys = []memberGroup{
 			Description: "The issue keys, each exact and named once, whose pods run in the sandbox `type` does not name: in a microVM on a gVisor project, in gVisor on a microVM project; the list never moves the controller's pod."},
 		{Name: "microvm", Default: "none: a block that an issue pod in a microVM needs and the file leaves out is refused", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
 			Description: "Where a microVM pod runs: its ComputeClass, its RuntimeClass and guest memory, a microVM issue pod's workspace volume's StorageClass and the pod-local metadata endpoint; a block while no issue pod runs in a microVM is read and does nothing."},
+		{Name: "virtual", Default: "no issue pod mounts a virtual workspace", RequiredBy: "no",
+			Description: "The issues and repositories whose microVM issue pods mount a virtual workspace at `/vws/workspaces/<owner>/<repo>/<issue>`, served by a privileged `vws` sidecar on a raw block device, in place of a checkout on the pod's volume; an issue named here whose pod runs in gVisor is refused, and a change applies to each issue's next pod."},
 	}},
 	{Path: kubernetesKey + ".sandbox.microvm", Members: []member{
 		{Name: "compute_class", Default: "none: refused while an issue pod runs in a microVM", RequiredBy: "when `type` is `microvm` or `canary_issues` names an issue",
@@ -1112,6 +1114,18 @@ var nestedKeys = []memberGroup{
 			Description: "The cluster's Workload Identity pool, `<PROJECT_ID>.svc.id.goog`: the projected token's audience, and the account and project the endpoint answers."},
 		{Name: "identity_provider", Default: "none: a block that names no provider is refused", RequiredBy: "yes",
 			Description: "The cluster's identity provider, `https://container.googleapis.com/v1/projects/<PROJECT_ID>/locations/<LOCATION>/clusters/<CLUSTER>`, which with the pool makes the token exchange's audience."},
+	}},
+	{Path: kubernetesKey + ".sandbox.virtual", Members: []member{
+		{Name: "issues", Default: "`[]`", RequiredBy: "no",
+			Description: "The issue keys, each exact and named once, whose pods mount a virtual workspace; each must run in a microVM, by `type: microvm` or, on a gVisor project, by `canary_issues`."},
+		{Name: "repositories", Default: "`[]`", RequiredBy: "no",
+			Description: "The repositories, each `owner/name` and named once in any case, every issue of which mounts a virtual workspace; refused unless `type` is `microvm`, and an issue `canary_issues` moves into gVisor keeps its checkout."},
+		{Name: "disk_size", Default: "`" + defaultVirtualDiskSize + "`", RequiredBy: "no",
+			Description: "The size of the raw block device each virtual workspace's pod claims, on the `microvm` block's StorageClass, which holds the workspace's record of changes and its object cache."},
+		{Name: "listing", Default: "`" + string(VirtualListingWhole) + "`", RequiredBy: "no",
+			Description: "How the workspace lists a commit's tree: `whole` lists every path when it mounts, `lazy` each directory when it is first looked up."},
+		{Name: "git_cache", Default: "`" + defaultVirtualGitCache + "`", RequiredBy: "no",
+			Description: "The git cache's base URL (INFRA-4651), which serves each repository at `/<owner>/<name>`: each virtual workspace's vws sidecar and workspace-init read the repository from it with stock git, sending the pod's GitHub lease, which the cache checks, and trusting the CA in ConfigMap `git-cache-client`."},
 	}},
 }
 

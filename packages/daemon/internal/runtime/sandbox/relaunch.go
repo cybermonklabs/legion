@@ -597,6 +597,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 		} else {
 			l.kept = &kept
+			if err := l.keepWorkspace(); err != nil {
+				return fail("locate the workspace its kept pod was built with", err)
+			}
 		}
 	}
 	// A review role the issue's plan defines starts only in a kept pod whose
@@ -1317,7 +1320,7 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
-		checker: checker, recorded: recorded}
+		checker: checker, recorded: recorded, virtual: s.Spec.PodTemplate.Metadata.Labels[labelWorkspace] == workspaceVirtual}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
 }

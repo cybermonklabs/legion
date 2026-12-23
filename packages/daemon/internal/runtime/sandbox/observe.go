@@ -544,11 +544,15 @@ func (o *observation) markOutOfMemory(pod *corev1.Pod, ranOut bool) {
 // fetchCacheState is what a failed workspace-init's detail says of the repository cache that fills
 // its clone: that cache's state, with the kubelet's reason while it is failing, or that the
 // repository has none. The repository is the one workspace-init names (fetchRepository); a pod
-// whose workspace-init names none says nothing.
+// whose workspace-init names none says nothing. A pod that mounts a virtual workspace reads the git
+// cache (gitCacheOf), of which the runtime keeps no state, and names that cache's address.
 func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	repo, ok := fetchRepository(pod)
 	if !ok {
 		return ""
+	}
+	if address := gitCacheOf(pod.Spec); address != "" {
+		return "; workspace-init reads the git cache " + address
 	}
 	status, found := r.RepositoryCache(repo)
 	if !found {
