@@ -47,17 +47,14 @@ func (s *server) postStatus(w http.ResponseWriter, r *http.Request) {
 	_ = s.pool.Exec(r.Context(), "insert into statuses (id) values ($1)")
 }
 
-// replayRecovered answers a repeat with replay.
-func replayRecovered(s *server, replay keyedReplay) keyedReplay {
-	return func(w http.ResponseWriter, r *http.Request, stored []byte) {
-		replay(w, r, stored)
-	}
+// createComment is the writer factory of a comment's Recovery binding: the literal it returns
+// serves the route, writing in a transaction.
+func (s *server) createComment(handle recoveryHandle[commentPoint]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.writeComment(r.Context()) }
 }
 
-func (s *server) putComment(w http.ResponseWriter, r *http.Request) { s.writeComment(r.Context()) }
-
-// replayComment is reached only as the Replay a call builds.
-func (s *server) replayComment(w http.ResponseWriter, r *http.Request, stored []byte) {
+// replayComment is reached only as the replay the comment's Recovery binding is handed.
+func (s *server) replayComment(w http.ResponseWriter, r *http.Request, point commentPoint, stored []byte) {
 	_ = s.pool.Exec(r.Context(), "update comments set replayed = true")
 	_ = s.claimQueuedMention(r.Context())
 }
@@ -67,10 +64,13 @@ func (s *server) claimQueuedMention(ctx context.Context) error {
 	return s.pool.Exec(ctx, "update mention_deliveries set claimed_at = now()")
 }
 
-func (s *server) putNote(w http.ResponseWriter, r *http.Request) { s.writeComment(r.Context()) }
+// createNote is the writer factory of a note's Recovery binding.
+func (s *server) createNote(handle recoveryHandle[notePoint]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.writeComment(r.Context()) }
+}
 
-// replayNote is the Replay a declaration names, writing in a transaction.
-func (s *server) replayNote(w http.ResponseWriter, r *http.Request, stored []byte) {
+// replayNote is the replay a note's binding is handed, writing in a transaction.
+func (s *server) replayNote(w http.ResponseWriter, r *http.Request, point notePoint, stored []byte) {
 	s.writeComment(r.Context())
 }
 
@@ -89,9 +89,10 @@ func (s *server) goingBodies(run string) func(ctx context.Context, id string) er
 	return func(ctx context.Context, id string) error { return s.recordGoingPosts(ctx, run) }
 }
 
-// recordGoingPosts writes in a transaction of its own on its context, the commit mark taken off.
+// recordGoingPosts writes in a transaction of its own on its context, aside from the request's
+// attempt.
 func (s *server) recordGoingPosts(ctx context.Context, run string) error {
-	tx, err := s.pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.pool.Begin(store.WithoutAttempt(ctx))
 	if err != nil {
 		return err
 	}

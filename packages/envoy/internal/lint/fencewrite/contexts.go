@@ -215,7 +215,7 @@ func (c *contexts) one(pkg *program.Package, o program.Origin, env map[param]*ro
 		return nil
 	case program.FromStep:
 		if c.origin(pkg, o.Of, env, depth+1) != nil {
-			return c.at(pkg, o, "store.WithFenceStep with a step that is not the request's")
+			return c.at(pkg, o, "legion.WithTransactionStep with a step that is not the request's")
 		}
 		return nil
 	}

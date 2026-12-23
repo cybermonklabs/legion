@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // postSession begins transactions of the shared pool on contexts of every origin.
@@ -14,9 +13,9 @@ func (s *server) postSession(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	commit(s.pool.Begin(context.Background()))
 	commit(s.pool.Begin(ctx))
-	commit(s.pool.Begin(store.WithFenceStep(ctx, nil)))
-	commit(s.pool.Begin(store.WithFenceStep(ctx, store.FenceStepOf(context.Background()))))
-	commit(s.pool.Begin(store.WithFenceStep(context.Background(), legion.TransactionStep("p"))))
+	commit(s.pool.Begin(legion.WithTransactionStep(ctx, nil)))
+	commit(s.pool.Begin(legion.WithTransactionStep(ctx, legion.TransactionStepOf(context.Background()))))
+	commit(s.pool.Begin(legion.WithTransactionStep(context.Background(), legion.TransactionStep("p"))))
 	commit(s.pool.Begin(s.docs.Derive(ctx)))
 	commit(s.pool.Begin(s.docs.Detach()))
 	_ = s.docs.Apply(context.Background())

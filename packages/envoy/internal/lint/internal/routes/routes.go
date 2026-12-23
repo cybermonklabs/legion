@@ -192,6 +192,10 @@ type Declaration struct {
 	// HandlerAt is the func keyword of the function literal that serves a route whose Recovery
 	// binding's writer factory returns one; the zero Site for every other route.
 	HandlerAt report.Site
+	// RecoverySite is the call of bindRecoveryRoute that a route's Recovery binding makes, which is
+	// handed the binding's writer factory, its replay and its refusal; the zero Site for a route
+	// declared with no Recovery and for one whose binding the reader cannot read.
+	RecoverySite report.Site
 	// Scopes are the OAuthScopes the declaration names, in its order.
 	Scopes []string
 	// TestHook is a routeDecl that the server mounts only with Deps.TestHooksEnabled.
@@ -721,8 +725,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 	handler, handled := fields[FieldHandler]
 	switch {
 	case recovered:
-		if read.Handler, read.Literal = r.recovery(recovery); read.Handler == nil && read.Literal == nil {
+		var binding *ast.CallExpr
+		if read.Handler, read.Literal, binding = r.recovery(recovery); read.Handler == nil && read.Literal == nil {
 			unread(FieldHandler, recovery, recoveryForm)
+		} else {
+			declaration.RecoverySite = r.site(binding.Pos())
 		}
 	case !handled:
 		unread(FieldHandler, nil, "a declaration that names neither a Handler nor a Recovery")
@@ -936,17 +943,17 @@ const recoveryForm = "a Recovery the reader cannot read: it knows a Recovery as 
 	"whose body is a single return of a function literal or of a method of package api"
 
 // recovery reads the function a Recovery binding serves its route with: what its writer factory,
-// bindRecoveryRoute's second argument, returns, a method of the package or a function literal.
-// Both are nil where the binding, its factory or what the factory returns is in a form the reader
-// does not know (recoveryForm).
-func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
+// bindRecoveryRoute's second argument, returns, a method of the package or a function literal, and
+// the call of bindRecoveryRoute. All are nil where the binding, its factory or what the factory
+// returns is in a form the reader does not know (recoveryForm).
+func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit, *ast.CallExpr) {
 	binding := ast.Unparen(expression)
 	if wrapper, ok := binding.(*ast.FuncLit); ok {
 		binding = returned(wrapper.Body)
 	}
 	call, ok := binding.(*ast.CallExpr)
 	if !ok {
-		return nil, nil
+		return nil, nil, nil
 	}
 	onlyWhen := r.method("recoveryRoute", "onlyWhen")
 	for {
@@ -955,15 +962,15 @@ func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
 			break
 		}
 		if onlyWhen == nil || r.function(selector) != onlyWhen {
-			return nil, nil
+			return nil, nil, nil
 		}
 		if call, ok = ast.Unparen(selector.X).(*ast.CallExpr); !ok {
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 	bind, _ := r.pass.Pkg.Scope().Lookup("bindRecoveryRoute").(*types.Func)
 	if bind == nil || r.function(call.Fun) != bind || len(call.Args) != 4 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var body *ast.BlockStmt
 	if factory, ok := ast.Unparen(call.Args[1]).(*ast.FuncLit); ok {
@@ -972,15 +979,18 @@ func (r *reader) recovery(expression ast.Expr) (*types.Func, *ast.FuncLit) {
 		body = r.bodies[factory]
 	}
 	if body == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 	switch served := returned(body).(type) {
 	case nil:
-		return nil, nil
+		return nil, nil, nil
 	case *ast.FuncLit:
-		return nil, served
+		return nil, served, call
 	default:
-		return r.handler(served), nil
+		if method := r.handler(served); method != nil {
+			return method, nil, call
+		}
+		return nil, nil, nil
 	}
 }
 

@@ -201,7 +201,7 @@ const (
 )
 
 // TransactionStep is the step of the Legion fence that each transaction of a daemon write of
-// project at epoch takes before its COMMIT (store.WithFenceStep): epoch is the write's
+// project at epoch takes before its COMMIT (WithTransactionStep): epoch is the write's
 // Legion-Epoch, 0 for a write that names none. A transaction that wrote nothing, a read-only
 // snapshot inside the write among them, commits as it would with no step, and is counted nowhere.
 // A transaction that wrote is judged on the fence read after the gate, held shared to its commit:
@@ -216,8 +216,10 @@ const (
 //     with the gate held and before the step returns: a test's barrier between the step and the
 //     COMMIT.
 //
-// A refusal rolls the transaction back before its COMMIT (store.RolledBackBeforeCommit). "Wrote"
-// is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
+// A refusal is the step's error, which the transaction's Commit returns as it is once it has rolled
+// the transaction back, before any COMMIT (store.BeforeCommit); the step hands each error it
+// returns to the call its context carries first (WithRefusal). "Wrote" is
+// txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
 // UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count, which may be nil,
 // is called once for each transaction that wrote and whose step read the fence, with its outcome
 // and, for OutcomeStaleEpoch alone, the refusal; a step that fails at the gate or the read (its
@@ -228,7 +230,7 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 			count(outcome, stale)
 		}
 	}
-	return func(ctx context.Context, tx pgx.Tx) error {
+	check := func(ctx context.Context, tx pgx.Tx) error {
 		batch := &pgx.Batch{}
 		batch.Queue(fenceStepGate, FenceGateNamespace, project)
 		batch.Queue(fenceStepRead, project)
@@ -266,6 +268,73 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 		}
 		return nil
 	}
+	return func(ctx context.Context, tx pgx.Tx) error {
+		err := check(ctx, tx)
+		if refused, _ := ctx.Value(refusalKey{}).(func(error)); refused != nil && err != nil {
+			refused(err)
+		}
+		return err
+	}
+}
+
+// transactionStepKey carries a daemon write's step of the fence (WithTransactionStep), and
+// refusalKey the call that step makes with its refusal (WithRefusal).
+type (
+	transactionStepKey struct{}
+	refusalKey         struct{}
+)
+
+// WithTransactionStep returns ctx carrying step, the fence's step of a daemon's write
+// (TransactionStep), which the fence's first check (api's fenceDaemonWrites) registers on the
+// write's request before the keyed layer registers its commit mark: an ordinary commit step
+// (store.WithBeforeCommit) of every transaction opened on ctx, or on a context derived from it,
+// which runs it, before the commit mark, once the transaction holds a write that survived. No
+// option that a bookkeeping transaction of a daemon write takes removes the fence's check; the
+// transactions of admitConditionalEdit and insertRelatedChecks each run it, and under a raise each
+// is refused with 409 STALE_EPOCH and stores nothing. insertRelatedChecks' transaction runs the
+// step at its commit, as every transaction of the request's that writes a row of its own does.
+// admitConditionalEdit's writes only rows the store classes as bookkeeping (store.Bookkeeping),
+// which run no commit step, so it runs the step itself before its commit (CheckFence). A transaction
+// that holds no surviving write commits no effect, and runs no step. ctx also keeps step for
+// TransactionStepOf, so a write of the request's that commits later on a context of its own takes
+// the step over (api's retryRecord). A nil step leaves ctx as it is.
+func WithTransactionStep(ctx context.Context, step store.BeforeCommit) context.Context {
+	if step == nil {
+		return ctx
+	}
+	return context.WithValue(store.WithBeforeCommit(ctx, step), transactionStepKey{}, step)
+}
+
+// TransactionStepOf is the fence's step ctx carries (WithTransactionStep), nil where it carries
+// none.
+func TransactionStepOf(ctx context.Context) store.BeforeCommit {
+	step, _ := ctx.Value(transactionStepKey{}).(store.BeforeCommit)
+	return step
+}
+
+// CheckFence runs the fence's step ctx carries (WithTransactionStep) in tx, with its gate and its
+// read, for a transaction of a daemon's write whose commit runs no step: one whose writes the store
+// classes as bookkeeping (docs' admitConditionalEdit). Called once tx has written and just before
+// its commit, it holds the gate shared to that commit, so a raise refuses the transaction as the
+// step refuses one at its COMMIT. A ctx that carries no step, a write of no daemon's, checks
+// nothing.
+func CheckFence(ctx context.Context, tx pgx.Tx) error {
+	if step := TransactionStepOf(ctx); step != nil {
+		return step(ctx, tx)
+	}
+	return nil
+}
+
+// WithRefusal returns ctx carrying refused, which the fence's step (TransactionStep), run by the
+// Commit of a transaction called with ctx or a context derived from it, calls with each error it
+// returns, before it returns it: so while the transaction still holds every lock it took, since its
+// Commit rolls it back only once the step has returned (store.BeforeCommit). A caller that moved
+// state of its own in memory on the commit's behalf before calling Commit sets it back there, where
+// no writer waiting on one of those locks can read it yet: the document ledger sets back the room
+// cursors it advanced for the commit (docs' roomCursorMarks). The step reads it from the context it
+// runs on, which is its Commit's own.
+func WithRefusal(ctx context.Context, refused func(error)) context.Context {
+	return context.WithValue(ctx, refusalKey{}, refused)
 }
 
 // RaiseResult is what a raise did: whether it moved the fence, and the fence as the raise leaves

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -1251,16 +1252,15 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // publishes the events they appended, so a caller's own events, published after Commit returns,
 // follow them. A statement of the write phase that fails, a callback that refuses its result,
 // or a step after the batch that fails, stops it: the transaction rolls back, nothing reaches a
-// room, and Commit returns the first such error unchanged. A step the transaction takes just
-// before its COMMIT that refuses it (store.RolledBackBeforeCommit, the Legion fence's among them)
-// stops it too, and Commit returns its error unchanged: the transaction was rolled back and sent no
-// COMMIT, so the outcome is known, the room cursors the commit had advanced are set back to where
-// they stood before the rollback lets go of the document's advisory lock (roomCursorMarks.setBack,
-// store.WithStepRefused), its live writes are dropped and their slots released, and the only rooms
-// failed are those whose load started its instance during the refused commit and so took in its
-// versions (roomCursorMarks.failStarted). When the commit itself returns any other error its
-// outcome is unknown, so the rooms the transaction wrote are failed and reload the durable
-// document.
+// room, and Commit returns the first such error unchanged. The Legion fence's step, which the
+// transaction takes just before its COMMIT, stops it too where it refuses it, and Commit returns
+// its error unchanged: the transaction's Commit rolled it back and sent no COMMIT, so the outcome
+// is known, the room cursors the commit had advanced are set back to where they stood before the
+// rollback lets go of the document's advisory lock (roomCursorMarks.setBack, legion.WithRefusal),
+// its live writes are dropped and their slots released, and the only rooms failed are those whose
+// load started its instance during the refused commit and so took in its versions
+// (roomCursorMarks.failStarted). When the commit itself returns any other error its outcome is
+// unknown, so the rooms the transaction wrote are failed and reload the durable document.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -1349,12 +1349,12 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// not yet made durable and write durable state from it: every durable writer of the document
 	// takes that lock first, and catch-up, which reads the cursor without it, only skips the rows
 	// such a cursor already names (catchUpRoom). A commit whose outcome is unknown fails these
-	// rooms (fail), so the instance holding such a cursor is dropped with them. One a step refused
-	// before its COMMIT is known to have rolled back: the step's refusal sets each cursor back to
-	// where it stood (roomCursorMarks.setBack) before the transaction rolls back
-	// (store.WithStepRefused), while it still holds the document's advisory lock, so the writer
-	// queued on that lock - a browser's append, which reads its room's cursor once it holds it -
-	// finds the cursor at the head the rollback leaves.
+	// rooms (fail), so the instance holding such a cursor is dropped with them. One the Legion
+	// fence's step refused before its COMMIT is known to have rolled back: the step's refusal sets
+	// each cursor back to where it stood (roomCursorMarks.setBack) before the transaction's Commit
+	// rolls it back (legion.WithRefusal), while it still holds the document's advisory lock, so the
+	// writer queued on that lock - a browser's append, which reads its room's cursor once it holds
+	// it - finds the cursor at the head the rollback leaves.
 	marks := l.takeRoomCursors()
 	err = l.service.commitConsuming(marks.commitContext(ctx), l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
@@ -1368,7 +1368,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.versions = nil
 	if err != nil {
-		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
+		if marks.refused {
 			if l.service.afterRefusedCommit != nil {
 				for _, artifactID := range l.order {
 					l.service.afterRefusedCommit(artifactID)
@@ -1489,14 +1489,17 @@ func (l *Ledger) takeRoomCursors() roomCursorMarks {
 // roomCursorMarks is what one commit moves of the room instances' records before it commits
 // (takeRoomCursors, commitSettlement), each part as it stood before the commit first moved it: the
 // cursors it advanced, and the record of each load under way whose instance had not started when
-// the commit took its versions in on that record (roomLoad.takeMarked). A commit that a step refused
-// before its COMMIT sets them back (setBack) before its transaction rolls back, and then fails the
-// room of each load that had started its instance by then (failStarted).
+// the commit took its versions in on that record (roomLoad.takeMarked). A commit that the Legion
+// fence's step refused before its COMMIT sets them back (setBack) before its transaction rolls
+// back, and then fails the room of each load that had started its instance by then (failStarted).
 type roomCursorMarks struct {
 	cursors []roomCursorMark
 	loads   []roomLoadMark
 	// started are the rooms whose marked load setBack found to have started its instance.
 	started []string
+	// refused is whether the fence's step refused the commit (commitContext): its transaction
+	// rolled back and sent no COMMIT, so the commit's outcome is known.
+	refused bool
 }
 
 // roomCursorMark is cursor as it stood when it was marked.
@@ -1532,27 +1535,23 @@ func (marks *roomCursorMarks) mark(cursor *roomCursor) {
 	marks.cursors = append(marks.cursors, roomCursorMark{cursor: cursor, through: through, above: above})
 }
 
-// moved reports whether the commit moved anything a refusal would set back.
-func (marks *roomCursorMarks) moved() bool {
-	return len(marks.cursors) > 0 || len(marks.loads) > 0
-}
-
-// commitContext is ctx for the commit that moved marks: where it moved anything, ctx carrying a
-// step refusal that sets them back (setBack) before the transaction rolls back
-// (store.WithStepRefused). The refusal sets back these marks, not a copy, so failStarted reads the
-// rooms setBack found started.
+// commitContext is ctx for the commit that moved marks, carrying the call the Legion fence's step
+// makes with its refusal before its transaction's Commit rolls back (legion.WithRefusal): it marks
+// the commit refused and sets the marks back (setBack). The call sets back these marks, not a
+// copy, so failStarted reads the rooms setBack found started. No other step of the store hands its
+// refusal on, so a commit another step refused stays of unknown outcome (Ledger.fail).
 func (marks *roomCursorMarks) commitContext(ctx context.Context) context.Context {
-	if !marks.moved() {
-		return ctx
-	}
-	return store.WithStepRefused(ctx, func(error) { marks.setBack() })
+	return legion.WithRefusal(ctx, func(error) {
+		marks.refused = true
+		marks.setBack()
+	})
 }
 
 // setBack sets each marked cursor back to where it stood when it was marked, and takes off each
 // marked load's record the versions recorded on it since: the commit that moved them is refused
-// before its COMMIT, so no instance holds what they say. Its transaction's Commit calls it while
-// the transaction still holds the document's advisory lock, before it rolls back
-// (store.WithStepRefused), and while the commit holds the states of its captures
+// before its COMMIT, so no instance holds what they say. The fence's step calls it while the
+// transaction still holds the document's advisory lock, before its Commit rolls it back
+// (legion.WithRefusal), and while the commit holds the states of its captures
 // (commitConsuming), so it takes only the cursors' and the loads' own locks. A load that started
 // its instance since folded those versions into that instance's cursor, which no mark knows the
 // earlier state of; its room is left to failStarted.
@@ -2064,7 +2063,7 @@ func (l *Ledger) publish() {
 }
 
 // fail fails the rooms a transaction wrote when its commit returned an error whose outcome is
-// unknown: any but a step's refusal before the COMMIT (store.RolledBackBeforeCommit), which is
+// unknown: any but the Legion fence's refusal before the COMMIT (roomCursorMarks.refused), which is
 // known to have rolled back and sets the cursors back instead (commitReading). The commit may have
 // gone through, so the rooms cannot tell whether they should hold the writes, or the room updates
 // the transaction flushed, whose versions their cursors already took in (takeRoomCursors); failed,

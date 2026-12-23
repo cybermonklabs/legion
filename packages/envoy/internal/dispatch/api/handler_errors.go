@@ -164,9 +164,10 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	// A daemon's write whose transaction the Legion fence's step refused before its COMMIT, the
-	// fence standing above the write's epoch (legion.TransactionStep): its transaction rolled back
-	// (store.RolledBackBeforeCommit, which errors.As sees through), so the write answers 409
-	// STALE_EPOCH as the fence's first check answers one of an older epoch. One that wrote at
+	// fence standing above the write's epoch (legion.TransactionStep): the transaction's Commit
+	// rolled it back and returned the step's error, which errors.As finds, so the write answers 409
+	// STALE_EPOCH as the fence's first check answers one of an older epoch, once: it is no conflict
+	// PostgreSQL returned, so the write attempts do not run the handler again. One that wrote at
 	// another isolation level than read committed, where the step cannot hold, is the server's own
 	// fault: 500. The step logs each refusal, the stale epoch through the count the API hands it
 	// (legion.TransactionStep, judgedTransaction), so nothing read out of err, whose text a

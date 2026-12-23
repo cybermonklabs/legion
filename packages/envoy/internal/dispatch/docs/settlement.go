@@ -544,8 +544,8 @@ func (st *settlement) roomRefusedUpdate() bool {
 	return instance != nil && (instance.issueCloseStarted.Load() || instance.cursor.droppedRefusal())
 }
 
-// commitFailed ends a settlement whose commit returned an error. Where a step refused the commit
-// before its COMMIT (store.RolledBackBeforeCommit), the transaction is known to have rolled back:
+// commitFailed ends a settlement whose commit returned an error. Where the Legion fence's step
+// refused the commit before its COMMIT, the transaction is known to have rolled back:
 // commitSettlement has set the room's cursor back and reports advanced false, so the settlement
 // ends as one that failed before its commit (abandon). Any other error leaves the outcome unknown,
 // and the room's cursor took in the versions it appended (commitSettlement), so a room it stored

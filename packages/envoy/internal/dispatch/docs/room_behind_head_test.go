@@ -2055,7 +2055,7 @@ func TestARoomWhoseLoadBeginsAsARefusedCommitRecordsItsVersionsStandsAtTheHead(t
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 		t.Fatalf("apply the write: %v", err)
 	}
-	if err := ledger.commit(ctx); !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+	if err := ledger.commit(ctx); !refusedByTheFence(err) {
 		t.Fatalf("the write's commit answered %v, want a refusal before its COMMIT", err)
 	}
 	if !began.Load() {

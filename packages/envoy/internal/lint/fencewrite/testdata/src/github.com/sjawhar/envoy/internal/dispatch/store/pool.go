@@ -41,22 +41,17 @@ func (p *Pool) begin(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 // BeforeCommit is a step a transaction takes before its COMMIT.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
-type fenceStepKey struct{}
-
-// WithFenceStep returns ctx carrying the Legion fence's step.
-func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
-	return context.WithValue(ctx, fenceStepKey{}, step)
-}
-
-// FenceStepOf is the step ctx carries.
-func FenceStepOf(ctx context.Context) BeforeCommit {
-	step, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
-	return step
-}
-
 type beforeCommitKey struct{}
 
-// WithoutBeforeCommit returns ctx with the commit mark's step taken off, its fence step kept.
-func WithoutBeforeCommit(ctx context.Context) context.Context {
-	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
+// WithBeforeCommit returns ctx carrying step, which each transaction opened on it runs before its
+// COMMIT.
+func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
+	return context.WithValue(ctx, beforeCommitKey{}, step)
+}
+
+type attemptKey struct{}
+
+// WithoutAttempt returns ctx carrying no write attempt, its steps kept.
+func WithoutAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, attemptKey{}, nil)
 }

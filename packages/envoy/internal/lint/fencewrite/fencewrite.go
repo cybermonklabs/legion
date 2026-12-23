@@ -1,8 +1,9 @@
-// Package fencewrite holds what the Legion fence's second check rests on: the fence's step runs in
-// each transaction the shared pool opens for a daemon's write (store.WithFenceStep,
-// legion.TransactionStep), a statement sent on the pool outside a transaction commits on its own
-// and runs no step, and neither does a transaction begun on a context that is not the request's,
-// so either could commit a deposed daemon's write after a raise returned.
+// Package fencewrite holds what the Legion fence's second check rests on: the fence's step is a
+// commit step of each transaction the shared pool opens on a daemon write's context
+// (legion.WithTransactionStep, legion.TransactionStep), which the transaction runs before its
+// COMMIT once it holds a surviving write; a statement sent on the pool outside a transaction
+// commits on its own and runs no step, and neither does a transaction begun on a context that is
+// not the request's, so either could commit a deposed daemon's write after a raise returned.
 //
 // The rule reads the server program as package program summarises it, in each root pass whose
 // closure holds package api, and api's route table (package routes). It walks, with keyedwrite's
@@ -10,11 +11,12 @@
 // wrapper on: every route that is not a GET, but the raise of the fence (routeRow.RaisesFence),
 // whose one write is the fence's own, and the routes an outer layer refuses a daemon's credential
 // first, those whose OAuth scopes name a scope other than legion-status and those whose write
-// belongs to the deployment. From each route's handler it follows what keyedwrite follows and the
-// work a handler hands the server's background tracker too, which runs on for the same write; from
-// the Replay a route's declaration names, a method or what a call that builds one runs, is handed
-// and returns (replayRecovered(s, s.replayComment)), which answers a repeat that passed the first
-// check; and from each layer routeLayers puts inside fenceDaemonWrites, as innerLayers reads them.
+// belongs to the deployment. From each route's handler, which for a route declared with a Recovery
+// binding is what the binding's writer factory returns (routes.Declared), it follows what
+// keyedwrite follows and the work a handler hands the server's background tracker too, which runs
+// on for the same write; from what that binding's call of bindRecoveryRoute runs and is handed, its
+// replay among them, which answers a repeat that passed the first check (recovered); and from each
+// layer routeLayers puts inside fenceDaemonWrites, as innerLayers reads them.
 // A variable or field holds the functions written into it, what a call stored in it returns, and,
 // for a field a declared function writes from its parameter, what each call of that function by
 // name hands the parameter, through the callers' own parameters they hand on (newMentionSender to
@@ -26,11 +28,12 @@
 // opens but a read-only one, and such a statement sent through an interface that may hold a pool on
 // a path that hands it one. And it reports each transaction of the shared pool, its Begin or
 // BeginTx or pgx's BeginFunc or BeginTxFunc handed it, begun on a context that is not the request's
-// (contexts): the request's own (http.Request.Context), a context store.WithFenceStep gives a call
-// of legion.TransactionStep written in place as its step, or the step store.FenceStepOf reads off a
-// request's context, or one derived from such a context, the context a function of another module
-// or of package context returns from its first context argument and one of the module from what its
-// returns give; a nil context is taken as the request's, since pgx begins no transaction on one.
+// (contexts): the request's own (http.Request.Context), a context legion.WithTransactionStep gives
+// a call of legion.TransactionStep written in place as its step, or the step
+// legion.TransactionStepOf reads off a request's context, or one derived from such a context, the
+// context a function of another module or of package context returns from its first context
+// argument and one of the module from what its returns give; a nil context is taken as the
+// request's, since pgx begins no transaction on one.
 // Any other context, context.Background or TODO, a struct field no reached function fills from a
 // request's, a package variable, holds none of the request's values, the fence's step among them. A
 // context parameter is the request's until a reached call hands it one that is not, through a
@@ -48,16 +51,15 @@
 // pass by seeing nothing: the functions of Reached are reached, a bare pool statement is seen, each
 // stop of Stops is met and each function of Allowed reached. An entry whose function is gone is
 // reported at its package's clause, and a route declaration whose method, pattern, handler, mounts,
-// scopes, write class, fence mark or Replay the route reader cannot read is reported at that
-// declaration or field.
+// scopes, write class or fence mark the route reader cannot read is reported at that declaration
+// or field.
 //
 // Its known limits, through none of which anyone has shown a write:
 //
-//   - A function a call returns that is handed straight to another call is no callee of that call:
-//     of a Replay built that way, such as replayKeptOrRecovered(s, s.replayUpload(...)), the walk
-//     reaches replayKeptOrRecovered but not what replayUpload returns. Such a function is followed
-//     only where the called function, or one it hands the parameter on to, stores it in a field,
-//     and in routeLayers, where a layer call's argument is such a call (innerLayers).
+//   - A function a call returns that is handed straight to another call is no callee of that call.
+//     Such a function is followed only where the called function, or one it hands the parameter
+//     on to, stores it in a field, and in routeLayers, where a layer call's argument is such a call
+//     (innerLayers).
 //   - A variable or a field holds a function written in place, a named one and one a call returns,
 //     and a field also one a declared function's parameter fills, but a function copied from
 //     another variable or field is lost: a call through, or a call handed, a variable that a field
@@ -70,10 +72,13 @@
 //     parameters, not an implementation's.
 //   - A function returned through a longer chain of returned calls than program.Program.Returned
 //     follows.
-//   - A Replay is followed from a route's declaration only where the declaration names one; any
-//     other, a Replay function keyedReplays hands replayRecovered for a /api/v1 route file among
-//     them, is followed only where the walk reaches it otherwise, as the issue PATCH's KeyedFor
-//     (patchIssueKeyedRoute) reaches replayStatusChange. No Reread is followed.
+//   - A function the replay of a Recovery binding runs through a value it is handed, such as the
+//     replay a call returns that is handed straight to bindRecoveryRoute, is followed only as the
+//     first limit says. No Reread is followed.
+//   - A transaction whose only writes the store classes as bookkeeping (store.Bookkeeping) runs no
+//     commit step, the fence's included; the rule does not tell it from one that runs the step, and
+//     the code that opens one checks the fence itself (legion.CheckFence, docs'
+//     admitConditionalEdit).
 //   - For a field, the context rule reads only the writers the walk reached, so an unreached
 //     function that fills it from another context goes unseen.
 //   - For a call whose callee has no body the summaries keep (another module's, package
@@ -91,8 +96,7 @@
 //     and BeginTxFunc.
 //   - pgx's BeginFunc or BeginTxFunc handed a pool other than store.Pool, which neither check
 //     refuses.
-//   - SQL that neither keyedwrite.WriteStatement nor a call of keyedwrite.WritingSQLFunctions reads
-//     as a write.
+//   - SQL that keyedwrite.Writes does not read as a write.
 //   - In the daemon's client, a send in a transport's body to another method or path than the
 //     transport's callers give, and a RoundTrip method that changes the request it hands on:
 //     ReadClient trusts both, as it reads no data flow.
@@ -127,7 +131,7 @@ type (
 	Exception = keyedwrite.Exception
 )
 
-// Stops are the functions the rule does not follow from a daemon route's handler, Replay or inner
+// Stops are the functions the rule does not follow from a daemon route's handler or inner
 // layer, each with the reason what it runs is no write of the daemon's that the fence must check;
 // beside them the rule stops at keyedwrite.PoolStops.
 var Stops = []Exception{
@@ -185,8 +189,8 @@ var Allowed = []Exception{
 	// daemon's write, so it adds no change of a daemon's write that its fence check did not pass.
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own; the rest are no daemon's"},
 	// The claim of a comment's queued mention delivery, which a keyed repeat of a comment POST makes
-	// in its Replay (replayComment): delivery bookkeeping that completes a write that was fenced and
-	// committed, by a repeat that passed the fence's first check itself.
+	// in its Recovery binding's replay (replayComment): delivery bookkeeping that completes a write
+	// that was fenced and committed, by a repeat that passed the fence's first check itself.
 	{Function: Function{File: "internal/dispatch/api/comment_mention_claims.go", Name: "server.claimQueuedMention"}, Reason: "delivery bookkeeping completing a comment a fenced write committed, on a repeat that passed the first check"},
 	// The mention sender, which delivers the mention attempts a fenced transaction committed (a
 	// comment's, or a retry's on POST /comments/{id}/deliveries): each lane's transactions run on
@@ -238,10 +242,11 @@ var (
 const deploymentScope = "deployment"
 
 // unreadFields are the fields of a route declaration the rule reads a daemon route's mounts,
-// handler, outer refusal, raise and Replay from.
+// handler and Recovery binding, outer refusal and raise from; an unread Recovery is an unread
+// Handler.
 var unreadFields = []string{
 	routes.FieldMethod, routes.FieldPattern, routes.FieldHandler, routes.FieldTestHook, routes.FieldVersions, routes.FieldOAuthScopes,
-	routes.FieldWriteClass, routes.FieldScope, routes.FieldRaisesFence, routes.FieldReplay,
+	routes.FieldWriteClass, routes.FieldScope, routes.FieldRaisesFence,
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -257,7 +262,7 @@ func run(pass *analysis.Pass) (any, error) {
 	program.ReportUnread(pass, result.Routes, "whether a Legion daemon's write reaches the route or what it runs", unreadFields...)
 	g := keyedwrite.NewGuard(p, slices.Concat(Stops, keyedwrite.PoolStops), Allowed, true)
 	walked := map[string]bool{}
-	replayed := map[*routes.Declaration]bool{}
+	bound := map[*routes.Declaration]bool{}
 	for _, route := range result.Routes.Routes() {
 		declaration := route.Declaration
 		if !daemonWrite(route) || declaration.Unknown(routes.FieldHandler) {
@@ -270,10 +275,10 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		walked[route.Name()] = true
 		g.Walk(handler)
-		if !replayed[declaration] {
-			replayed[declaration] = true
-			for _, replay := range replays(p, api, declaration) {
-				g.Walk(replay)
+		if !bound[declaration] {
+			bound[declaration] = true
+			for _, fn := range recovered(p, api, declaration) {
+				g.Walk(fn)
 			}
 		}
 	}
@@ -307,17 +312,11 @@ func outerRefusal(declaration *routes.Declaration) bool {
 		declaration.Scope == deploymentScope
 }
 
-// replays is each function the Replay declaration names runs: the method it names, or, for a call
-// that builds one, what the call runs, is passed and is handed, and what it returns; for a
-// function literal, the literal.
-func replays(p *program.Program, api *program.Package, declaration *routes.Declaration) []*program.Func {
-	if declaration.Replay != "" {
-		if fn := p.Method(declaration.Replay); fn != nil {
-			return []*program.Func{fn}
-		}
-		return nil
-	}
-	if declaration.ReplaySite.Line == 0 {
+// recovered is each function a route's Recovery binding is handed beside what serves the route,
+// its replay among them, which answers a repeat whose key holds a recovery point: what the call of
+// bindRecoveryRoute runs and is handed. None for a route declared with no Recovery.
+func recovered(p *program.Program, api *program.Package, declaration *routes.Declaration) []*program.Func {
+	if declaration.RecoverySite.Line == 0 {
 		return nil
 	}
 	var found []*program.Func
@@ -325,14 +324,10 @@ func replays(p *program.Program, api *program.Package, declaration *routes.Decla
 		if fn.Package != api {
 			continue
 		}
-		if fn.Function.Name == "" && api.Site(fn.Function.At) == declaration.ReplaySite {
-			found = append(found, fn)
-		}
 		for _, site := range fn.Calls {
-			if site.Site() == declaration.ReplaySite {
+			if site.Site() == declaration.RecoverySite {
 				found = append(found, slices.Collect(site.Targets())...)
 				found = append(found, site.Handed...)
-				found = append(found, p.Returned(site)...)
 			}
 		}
 	}

@@ -76,12 +76,14 @@ func gateHeld(t *testing.T, database *store.Store, project, mode string) bool {
 	return held
 }
 
-// A daemon write's transaction step (TransactionStep, which the pool takes before COMMIT under
-// store.WithFenceStep) judges a transaction that wrote alone: at read committed it takes the gate
-// shared and passes an epoch at or above the fence, which a project with no fence holds at 0; it
-// refuses one below the fence (StaleEpochError), and a transaction that wrote at another level
-// whatever its epoch (ErrFenceIsolation), each rolled back before its COMMIT and counted. A
-// transaction that wrote nothing commits as it would with no step, and is counted nowhere.
+// A daemon write's transaction step (TransactionStep, which WithTransactionStep registers as a
+// commit step) judges a transaction that wrote alone: at read committed it takes the gate shared
+// and passes an epoch at or above the fence, which a project with no fence holds at 0; it refuses
+// one below the fence (StaleEpochError), and a transaction that wrote at another level whatever
+// its epoch (ErrFenceIsolation), each rolled back before its COMMIT and counted, and hands its
+// refusal to the call its commit's context carries (WithRefusal) while the transaction still holds
+// the gate. A transaction that wrote nothing commits as it would with no step, and is counted
+// nowhere.
 func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 	t.Parallel()
 	database := fenceRig(t)
@@ -113,7 +115,7 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 				outcomes = append(outcomes, outcome)
 				handed = append(handed, stale)
 			}, func() { heldAfterGate = gateHeld(t, database, row.project, "ShareLock") })
-			ctx := store.WithFenceStep(context.Background(), step)
+			ctx := WithTransactionStep(context.Background(), step)
 			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: row.level})
 			if err != nil {
 				t.Fatalf("begin: %v", err)
@@ -126,7 +128,18 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 			if _, err := tx.Exec(ctx, statement, args...); err != nil {
 				t.Fatalf("the transaction's statement: %v", err)
 			}
-			err = tx.Commit(ctx)
+			var refusal error
+			heldAtRefusal := false
+			err = tx.Commit(WithRefusal(ctx, func(err error) {
+				refusal = err
+				heldAtRefusal = gateHeld(t, database, row.project, "ShareLock")
+			}))
+			if refusal != err {
+				t.Errorf("the step handed its refusal call %v, want the commit's error %v", refusal, err)
+			}
+			if heldAtRefusal != (row.refused == "stale") {
+				t.Errorf("the gate held shared when the step handed its refusal on: %v, want %v", heldAtRefusal, row.refused == "stale")
+			}
 
 			var want []string
 			if row.outcome != "" {
@@ -138,7 +151,6 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 			if heldAfterGate != (row.outcome == "passed") {
 				t.Errorf("the gate held shared after the step passed: %v, want %v", heldAfterGate, row.outcome == "passed")
 			}
-			var rolledBack *store.RolledBackBeforeCommit
 			var stale *StaleEpochError
 			var isolation *FenceIsolationError
 			switch row.refused {
@@ -147,9 +159,9 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 					t.Errorf("the commit answered %v, want nil", err)
 				}
 			case "stale":
-				if !errors.As(err, &rolledBack) || !errors.As(err, &stale) ||
+				if !errors.As(err, &stale) ||
 					*stale != (StaleEpochError{Project: row.project, Epoch: row.epoch, Fence: 2}) {
-					t.Errorf("the commit answered %v, want a StaleEpochError of %s at epoch %d below fence 2, rolled back before its COMMIT", err, row.project, row.epoch)
+					t.Errorf("the commit answered %v, want a StaleEpochError of %s at epoch %d below fence 2", err, row.project, row.epoch)
 				}
 				if len(handed) != 1 || handed[0] != stale {
 					t.Errorf("the step handed its count %v, want the refusal it answered, %v", handed, stale)
@@ -158,9 +170,9 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 					t.Errorf("the refusal reads %q, which names not the project and the fence", err)
 				}
 			case "isolation":
-				if !errors.As(err, &rolledBack) || !errors.Is(err, ErrFenceIsolation) || !errors.As(err, &isolation) ||
+				if !errors.Is(err, ErrFenceIsolation) || !errors.As(err, &isolation) ||
 					isolation.Level != pgxLevelName(row.level) {
-					t.Errorf("the commit answered %v, want ErrFenceIsolation naming %q, rolled back before its COMMIT", err, pgxLevelName(row.level))
+					t.Errorf("the commit answered %v, want ErrFenceIsolation naming %q", err, pgxLevelName(row.level))
 				}
 			}
 			if row.refused != "stale" && slices.ContainsFunc(handed, func(stale *StaleEpochError) bool { return stale != nil }) {
@@ -188,7 +200,7 @@ func TestAnIsolationRefusalIsLoggedWithTheEpochAndTheFence(t *testing.T) {
 	mustRaise(t, database, "FENCEA", 3)
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
-	ctx := store.WithFenceStep(context.Background(), TransactionStep("FENCEA", 2, nil, nil))
+	ctx := WithTransactionStep(context.Background(), TransactionStep("FENCEA", 2, nil, nil))
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin: %v", err)

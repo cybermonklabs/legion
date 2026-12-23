@@ -458,11 +458,11 @@ type Service struct {
 	// holder takes - the window the commit's cursors must already stand at the head for
 	// (Ledger.takeRoomCursors).
 	afterLiveCommit func(room string)
-	// afterRefusedCommit runs once a step refused a transaction's commit to a document before its
-	// COMMIT and the transaction has rolled back, the document's advisory lock gone with it, before
-	// the write's slot is released (Ledger.Discard). Nil outside tests; tests use it to append from
-	// the room in the window the lock's next holder takes - the window the commit's cursors must
-	// already be set back for (roomCursorMarks.setBack).
+	// afterRefusedCommit runs once the Legion fence's step refused a transaction's commit to a
+	// document before its COMMIT and the transaction has rolled back, the document's advisory lock
+	// gone with it, before the write's slot is released (Ledger.Discard). Nil outside tests; tests
+	// use it to append from the room in the window the lock's next holder takes - the window the
+	// commit's cursors must already be set back for (roomCursorMarks.setBack).
 	afterRefusedCommit func(room string)
 	// afterResidentLookup runs once a commit has looked up the room's load and its resident
 	// document and before it marks and records its versions on what it found
@@ -2371,11 +2371,11 @@ func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
 // live write's commit takes in its own (Ledger.takeRoomCursors): a writer queued on that lock
 // takes it the instant the commit drops it, and must find the cursor at the head. advanced
 // reports whether it took any in, for a caller whose commit fails to fail the room, which cannot
-// tell then whether it holds what its cursor says (Ledger.fail). A commit that a step refused
-// before its COMMIT (store.RolledBackBeforeCommit) is known to have rolled back: the step's
-// refusal sets the cursor back to where it stood (roomCursorMarks.setBack) before the transaction
-// rolls back and drops that lock (store.WithStepRefused), and advanced reports false, so the
-// caller ends the settlement as one that failed before its commit (settlement.commitFailed). Once
+// tell then whether it holds what its cursor says (Ledger.fail). A commit that the Legion fence's
+// step refused before its COMMIT is known to have rolled back: the step's refusal sets the cursor
+// back to where it stood (roomCursorMarks.setBack) before the transaction's Commit rolls it back
+// and drops that lock (legion.WithRefusal), and advanced reports false, so the caller ends the
+// settlement as one that failed before its commit (settlement.commitFailed). Once
 // the commit has released the room's state, the last version it appended is noted to the
 // compaction queue (noteStoredUpdates).
 func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledger, room string, committed authorCapture, ended func(error)) (advanced bool, err error) {
@@ -2393,7 +2393,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	if err := s.commitConsuming(marks.commitContext(ctx), tx, captures, ended); err != nil {
-		if errors.As(err, new(*store.RolledBackBeforeCommit)) {
+		if marks.refused {
 			return false, err
 		}
 		return advanced, err

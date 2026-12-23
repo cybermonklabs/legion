@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -197,18 +196,23 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 // STALE_EPOCH, above it 409 EPOCH_NOT_RAISED, and at it passes. A daemon write of P's fence
 // applies to every issue it writes, another project's included. Each refusal is logged with the
 // route, the project and the fence, and with the epoch where its header parsed (an EPOCH_INPUT
-// refusal logs how many field lines the header has instead), and each judgment counted. A write that passes
-// carries the fence's transaction step at its epoch, 0 for a write that names none
-// (legion.TransactionStep, store.WithFenceStep), so each transaction it opens on the pool that
-// wrote checks the fence again before its COMMIT, a bookkeeping transaction taken
-// store.WithoutBeforeCommit (docs.Service.admitConditionalEdit, insertRelatedChecks,
-// persistSuggestions), a record's retry, which takes the step over (retryRecord,
-// store.FenceStepOf), and the record of a GitHub rate limit that one of its calls met
-// (ratelimit.Store.Record) among them: a
-// raise that lands while it runs refuses its later transactions, an unfenced write's included, and
-// the step's count (judgedTransaction, made once for the route) logs that refusal as the first
-// check logs its own, with check="transaction". Its request also names the write's project and
-// epoch (withFencedWrite), which writeHandlerError reads.
+// refusal logs how many field lines the header has instead), and each judgment counted. A write
+// that passes carries the fence's transaction step at its epoch, 0 for a write that names none
+// (legion.TransactionStep), which legion.WithTransactionStep registers as an ordinary commit step
+// on the request, before the keyed layer inside registers its commit mark: each transaction the
+// write opens on the pool that holds a surviving write runs the step just before its COMMIT, the
+// commit mark after it, so a raise that lands while the write runs refuses its later transactions,
+// an unfenced write's included, a record's retry, which takes the step over (retryRecord,
+// legion.TransactionStepOf), and the record of a GitHub rate limit that one of its calls met
+// (ratelimit.Store.Record) among them. No option that a bookkeeping transaction of a daemon write
+// takes removes the fence's check; the transactions of admitConditionalEdit and
+// insertRelatedChecks each run it, and under a raise each is refused with 409 STALE_EPOCH and
+// stores nothing (legion.WithTransactionStep, legion.CheckFence). A refusal at a commit is the
+// handler's error and no conflict PostgreSQL returned, so the write attempts run the handler once
+// (writeAttempts) and the write answers 409 once. The step's count (judgedTransaction, made once
+// for the route) logs that refusal as the first check logs its own, with check="transaction". Its
+// request also names the write's project and epoch (withFencedWrite), which writeHandlerError
+// reads.
 // afterFenceCheck, a test's barrier, runs then, before the handler.
 //
 // The raise rows (routeRow.RaisesFence) are passed over, since a raise's epoch is the value the
@@ -260,7 +264,7 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
-		fenced := r.WithContext(withFencedWrite(store.WithFenceStep(r.Context(),
+		fenced := r.WithContext(withFencedWrite(legion.WithTransactionStep(r.Context(),
 			legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)), project, epoch))
 		if s.afterFenceCheck != nil {
 			s.afterFenceCheck()

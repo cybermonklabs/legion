@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 // The conditional-edit queue: how many conditional edits of one document may be admitted and not
@@ -142,6 +144,11 @@ func (s *Service) leaveConditionalGate(artifactID string, gate *conditionalEditG
 // at a time. Admissions of one document, on every process, then take its queue lock in turn, so
 // each reads the counts the earlier ones wrote; a release writes without it and only ever lowers
 // a count, so a sum read beside one can only overstate the queue.
+//
+// The transaction writes only rows the store classes as bookkeeping, which run no commit step, so
+// for a Legion daemon's write it runs the fence's check itself just before each commit
+// (legion.CheckFence): a raise refuses the admission with the fence's refusal (409 STALE_EPOCH),
+// before the request's own transaction, and the admission stores nothing.
 func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, gate *conditionalEditGate) error {
 	if gate.full() {
 		return ErrPreconditionBusy
@@ -185,6 +192,9 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	gate.mu.Unlock()
 	if others+queued >= maxQueuedConditionalEdits {
 		// The deletion of the rows no member owns stands all the same.
+		if err := legion.CheckFence(ctx, tx); err != nil {
+			return err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit the conditional edit queue's admission: %w", err)
 		}
@@ -192,6 +202,9 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 	}
 	if _, err := tx.Exec(ctx, conditionalEditQueueWrite, artifactID, s.processID, queued+1); err != nil {
 		return fmt.Errorf("write this process's conditional edits: %w", err)
+	}
+	if err := legion.CheckFence(ctx, tx); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the conditional edit queue's admission: %w", err)

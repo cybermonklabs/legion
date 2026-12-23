@@ -4,7 +4,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
 // postRecord records two writes, each retried in the background with its write held in a
@@ -44,7 +44,7 @@ func (s *server) recordNearCopy(ctx context.Context) {
 // retryRecordFenced runs write on the server's lifetime with the request's fence step put on it.
 func (s *server) retryRecordFenced(request context.Context, write func(context.Context) error) {
 	s.detached.Go(func() {
-		ctx := store.WithFenceStep(s.lifetime, store.FenceStepOf(request))
+		ctx := legion.WithTransactionStep(s.lifetime, legion.TransactionStepOf(request))
 		_ = write(ctx)
 	})
 }

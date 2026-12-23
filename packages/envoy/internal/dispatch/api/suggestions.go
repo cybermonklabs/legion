@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1261,9 +1262,9 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 // (recordRelatedChecks) or a near_copy_checks row written after its create's commit
 // (recordNearCopyCheck). The retry runs on the server's lifetime bounded by
 // relatedRecordRetryTimeout, and waitBackground waits it out. It takes the Legion fence's step over
-// from request, the context of the request whose record it is (store.FenceStepOf), so a daemon
-// write's record checks the fence before its retry commits, as its first attempt did, and a raise
-// that returned in between refuses it. At most relatedRecordRetryLimit retries of either record
+// from request, the context of the request whose record it is (legion.TransactionStepOf), so a
+// daemon write's record checks the fence before its retry commits, as its first attempt did, and a
+// raise that returned in between refuses it. At most relatedRecordRetryLimit retries of either record
 // run at once, each holding or waiting on a connection of the shared pool; past them the record is
 // dropped and logged under message with attrs, as it is when err is one a retry cannot cure or the
 // retry fails too, so a lock that holds up every record cannot take the pool from the requests.
@@ -1285,7 +1286,7 @@ func (s *server) retryRecord(request context.Context, err error, write func(cont
 	store.AttemptFrom(request).RecordLaunch("detached work")
 	s.detached.Go(func() {
 		defer s.relatedRecordRetrying.Add(-1)
-		ctx, cancel := s.clock().WithTimeout(store.WithFenceStep(s.lifetime, store.FenceStepOf(request)), relatedRecordRetryTimeout)
+		ctx, cancel := s.clock().WithTimeout(legion.WithTransactionStep(s.lifetime, legion.TransactionStepOf(request)), relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
 			s.log().Warn(message, logged(err)...)
@@ -1293,12 +1294,11 @@ func (s *server) retryRecord(request context.Context, err error, write func(cont
 	})
 }
 
-// execRecord runs statement, a record's write, in a transaction of its own taken
-// store.WithoutBeforeCommit: it runs after the request's own transactions marked its key, and it
-// keeps the request's Legion fence step, so the record of a daemon's write is refused when a raise
-// returned before it commits (going_request_posts, search_records).
+// execRecord runs statement, a record's write, in a transaction of its own on ctx, whose commit runs
+// the steps ctx carries, a Legion daemon write's fence step among them, so the record of a daemon's
+// write is refused when a raise returned before it commits (going_request_posts, search_records).
 func (s *server) execRecord(ctx context.Context, statement string, args ...any) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -1349,10 +1349,10 @@ func relatedRecordRetryable(err error) bool {
 // rows, one per item. The check's own project's items come first, up to three under the
 // role `related`, then the answered questions of the other projects, up to two under the role
 // `other_project` (Suggestions.OtherProjects), each ranked in the order it stands in. The rows go
-// in one transaction of their own, taken store.WithoutBeforeCommit as insertRelatedChecks takes
-// its: it commits after the write marked its key, and it keeps the request's fence step, so a
-// daemon write's suggestions are refused when a raise returned before they commit. Rows that
-// cannot be inserted are only logged.
+// in one transaction of their own on the request's context, as insertRelatedChecks writes its, so
+// its commit runs the request's steps, a Legion daemon write's fence step among them, and a daemon
+// write's suggestions are refused when a raise returned before they commit. Rows that cannot be
+// inserted are only logged.
 //
 // recordRelatedChecks calls this for an issue source and an ask source alone, so an ask create's
 // cross-project offers are recorded, on an issue and on a project document alike, and a new
@@ -1389,7 +1389,7 @@ func (s *server) persistSuggestions(ctx context.Context, source suggestionSource
 			source.actor.Kind, source.actor.ID, r.role, r.rank, r.item.Kind, r.item.ID, suggestedIssueKey(r.item),
 		)
 	}
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := s.deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		slog.Warn("dispatch: write suggestion not recorded", "error", err)
 		return

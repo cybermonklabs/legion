@@ -417,12 +417,13 @@ type ContextField struct {
 type OriginKind uint8
 
 const (
-	// FromRequest is a request's own context, http.Request.Context, a context store.WithFenceStep
-	// gives the step the fence's check makes for a daemon's write (legion.TransactionStep), or nil.
+	// FromRequest is a request's own context, http.Request.Context, a context
+	// legion.WithTransactionStep gives the step the fence's check makes for a daemon's write
+	// (legion.TransactionStep), or nil.
 	FromRequest OriginKind = iota + 1
 	// FromNothing is a context made from no request, What saying how: a call of a function of
 	// no body in the module that takes no context (context.Background), a package variable, a
-	// variable no assignment fills, store.WithFenceStep with a step that is no request's, or an
+	// variable no assignment fills, legion.WithTransactionStep with a step that is no request's, or an
 	// expression the summary does not follow.
 	FromNothing
 	// FromParam is a parameter of a function of the package, Param, named What.
@@ -432,7 +433,8 @@ const (
 	// FromCall is the context a call of a function of the module, Callee, returns, its context
 	// arguments Args.
 	FromCall
-	// FromStep is store.WithFenceStep with the step store.FenceStepOf reads off the context Of.
+	// FromStep is legion.WithTransactionStep with the step legion.TransactionStepOf reads off the
+	// context Of.
 	FromStep
 )
 

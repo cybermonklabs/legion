@@ -21,6 +21,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -814,19 +815,38 @@ func (tx refusedCommitTx) Commit(ctx context.Context) error {
 	return errors.New("injected commit refusal")
 }
 
-// beginRefusedAtItsStep begins a transaction on service's pool that a step refuses just before its
-// COMMIT (store.WithFenceStep), as the Legion fence's step refuses a deposed daemon's write: its
-// Commit rolls it back and answers a *store.RolledBackBeforeCommit. The test's end rolls back one
-// it did not commit.
+// refusedProject is the Legion project whose fence beginRefusedAtItsStep raises above the write's
+// epoch.
+const refusedProject = "DOCFENCE"
+
+// beginRefusedAtItsStep begins a transaction on service's pool that the Legion fence's step
+// refuses just before its COMMIT, as it refuses a deposed daemon's write: the project's fence
+// stands at 2 and the step is the one of a write at epoch 1 (legion.WithTransactionStep). Its
+// Commit rolls it back and answers the step's *legion.StaleEpochError. The test's end rolls back
+// one it did not commit.
 func beginRefusedAtItsStep(t *testing.T, service *Service) pgx.Tx {
 	t.Helper()
-	refuse := func(context.Context, pgx.Tx) error { return errors.New("a step refused the transaction") }
-	tx, err := service.store.Pool.Begin(store.WithFenceStep(context.Background(), refuse))
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict (key) do nothing
+	`, refusedProject); err != nil {
+		t.Fatalf("create the fence's project: %v", err)
+	}
+	if _, err := legion.RaiseFence(context.Background(), service.store.Pool, refusedProject, 2, "legion-daemon:"+refusedProject, legion.RaiseHooks{}); err != nil {
+		t.Fatalf("raise the fence: %v", err)
+	}
+	ctx := legion.WithTransactionStep(context.Background(), legion.TransactionStep(refusedProject, 1, nil, nil))
+	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	return tx
+}
+
+// refusedByTheFence reports whether err is the fence's refusal of a commit beginRefusedAtItsStep
+// began.
+func refusedByTheFence(err error) bool {
+	return errors.As(err, new(*legion.StaleEpochError))
 }
 
 // An upload whose commit fails leaves its room's record of the updates it holds exactly as it was,
@@ -912,8 +932,8 @@ func TestAFailedUploadLeavesItsRoomsHeldUpdatesAsTheyWere(t *testing.T) {
 	}
 }
 
-// A commit that a step refused before its COMMIT (a *store.RolledBackBeforeCommit, as the Legion
-// fence's step refuses one) is known to have rolled back, which a commit that failed otherwise is
+// A commit that the Legion fence's step refused before its COMMIT is known to have rolled back,
+// which a commit that failed otherwise is
 // not: the room the write was made on, whose cursor the commit advanced through the write's version
 // before it committed (takeRoomCursors), stands where it stood and holds its text, no room fails,
 // and the write's slot is released. A commit that failed otherwise still fails the room, which
@@ -969,12 +989,12 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 				t.Fatalf("read the room's counters: %v", countErr)
 			}
 			if row.fails {
-				if err == nil || errors.As(err, new(*store.RolledBackBeforeCommit)) || counters.RoomFailures != 1 {
+				if err == nil || refusedByTheFence(err) || counters.RoomFailures != 1 {
 					t.Fatalf("the commit answered %v and failed %d rooms, want its failure and the room failed", err, counters.RoomFailures)
 				}
 				return
 			}
-			if !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+			if !refusedByTheFence(err) {
 				t.Fatalf("the commit answered %v, want the step's refusal", err)
 			}
 			if counters.RoomFailures != 0 {
@@ -998,14 +1018,14 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 }
 
 // A browser's append waits on the document's advisory lock while a transaction of this process
-// writes the same document, and takes that lock the instant the transaction drops it. A step that
-// refuses the transaction before its COMMIT rolls it back, which drops the lock with nothing
-// written, and the cursor its commit advanced (takeRoomCursors) is set back before that rollback
-// (store.WithStepRefused), while the lock is still held. So a browser's append made in the moment
-// after the rollback (afterRefusedCommit), before the refused write has even released its slot,
-// finds its room's cursor at the head the rollback left, is stored, and fails no room. Set back
-// after the rollback instead, the append read a cursor past the head, was refused as a replaced
-// history and failed the room.
+// writes the same document, and takes that lock the instant the transaction drops it. The Legion
+// fence's step that refuses the transaction before its COMMIT has its Commit roll it back, which
+// drops the lock with nothing written, and the cursor its commit advanced (takeRoomCursors) is set
+// back before that rollback (legion.WithRefusal), while the lock is still held. So a browser's
+// append made in the moment after the rollback (afterRefusedCommit), before the refused write has
+// even released its slot, finds its room's cursor at the head the rollback left, is stored, and
+// fails no room. Set back after the rollback instead, the append read a cursor past the head, was
+// refused as a replaced history and failed the room.
 func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1034,7 +1054,7 @@ func TestABrowserAppendRightAfterARefusedWriteIsStored(t *testing.T) {
 	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
 		t.Fatalf("an agent's edit into the resident room: %v", err)
 	}
-	if err := ledger.Commit(ctx); !errors.As(err, new(*store.RolledBackBeforeCommit)) {
+	if err := ledger.Commit(ctx); !refusedByTheFence(err) {
 		t.Fatalf("the agent's commit answered %v, want the step's refusal", err)
 	}
 	if !appended {

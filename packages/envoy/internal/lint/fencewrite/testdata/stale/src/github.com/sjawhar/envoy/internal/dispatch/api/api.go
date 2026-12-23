@@ -11,14 +11,11 @@ import (
 
 type writeScope string
 
-type keyedReplay func(w http.ResponseWriter, r *http.Request, stored []byte)
-
 type routeRow struct {
 	Method      string
 	Pattern     string
 	Handler     http.HandlerFunc
 	Scope       writeScope
-	Replay      keyedReplay
 	RaisesFence bool
 }
 
@@ -28,13 +25,12 @@ func declareRow(row func(*server) routeRow) bool { return true }
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/comments", Handler: s.postComment,
-		Scope: classVar, RaisesFence: raiseVar, Replay: replayVar}
+		Scope: classVar, RaisesFence: raiseVar}
 })
 
 var (
-	classVar  writeScope = "project"
-	raiseVar             = false
-	replayVar keyedReplay
+	classVar writeScope = "project"
+	raiseVar            = false
 )
 
 type server struct{ pool *store.Pool }

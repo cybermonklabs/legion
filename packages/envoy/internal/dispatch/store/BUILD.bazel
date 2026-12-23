@@ -50,7 +50,6 @@ go_library(
         "ownerlock.go",
         "pool.go",
         "pool_cut.go",
-        "pool_fence.go",
         "priority_members_fill.go",
         "queryer.go",
         "quote.go",

@@ -1930,31 +1930,35 @@ func TestARaiseBetweenTwoTransactionsKeepsTheFirst(t *testing.T) {
 	rig.requireChecksCounted(t, "the close", checks, map[string]int64{"request/passed": 1, "transaction/passed": 1, "transaction/stale_epoch": 1})
 }
 
-// TestTheFenceStepOutlivesWithoutBeforeCommit: the transactions that a write opens with the
-// commit mark taken off (store.WithoutBeforeCommit) still run the fence's step.
+// TestEveryBookkeepingTransactionOfADaemonWriteIsFenced: no option that a bookkeeping transaction
+// of a daemon write takes removes the fence's check; the transactions of admitConditionalEdit and
+// insertRelatedChecks each run it, and under a raise each is refused with 409 STALE_EPOCH and
+// stores nothing.
 //
 //   - admitConditionalEdit's (docs' AcquireConditionalEdit), the first transaction of a document
-//     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon: held
-//     after the first check, the fence raised from 2 to 3, the admission's transaction is refused
-//     at its step, so the edit answers 409 STALE_EPOCH, the document is as it was and the queue
-//     holds no row of it.
-//   - writeNearCopyCheckApart's, insertRelatedChecks' and persistSuggestions', the records of the
-//     near-copy gate, of the related-item check and of the issues the check offered, that an issue
-//     create writes once its own transaction has committed, POST /api/v1/issues by FENCEA's daemon:
-//     the create's transaction held at afterFenceGate makes a raise from 3 to 4 wait on the gate,
+//     edit that names a precondition, POST /api/v1/artifacts/{id}/edits by FENCEA's daemon, writes
+//     only rows the store classes as bookkeeping, so its commit runs no step and it runs the
+//     fence's check itself (legion.CheckFence): held after the first check, the fence raised from
+//     2 to 3, the admission's transaction is refused, so the edit answers 409 STALE_EPOCH, the
+//     document is as it was and the queue holds no row of it.
+//   - insertRelatedChecks', persistSuggestions' and writeNearCopyCheckApart's, the records of the
+//     related-item check, of the issues the check offered and of the near-copy gate, which an
+//     issue create writes once its own transaction has committed, the last aside from the
+//     request's attempt (store.WithoutAttempt), POST /api/v1/issues by FENCEA's daemon: the
+//     create's transaction held at afterFenceGate makes a raise from 3 to 4 wait on the gate,
 //     which it takes the moment the create commits, so each record's transaction, which asks for
-//     the gate after, reads 4 and is refused at its step: the issue is created with the related
-//     issues it offered, and no near_copy_checks, related_checks or write_suggestions row records
-//     its checks.
+//     the gate after, reads 4 and is refused with the fence's STALE_EPOCH at its commit step,
+//     counted as such: the issue is created with the related issues it offered, its answer
+//     standing, and no related_checks, write_suggestions or near_copy_checks row records its checks.
 //     Then a create whose records' first attempts wait at the gate behind a raise from 4 to 5 held
 //     once it holds the gate (afterRaiseGate), past their bound, so each is retried in the
 //     background (retryRecord); released, the raise commits 5, and each retry, which takes the
-//     create's fence step over, reads 5 and is refused: no row of either commits after the raise
-//     returned.
+//     create's fence step over (legion.TransactionStepOf), reads 5 and is refused: no row of either
+//     commits after the raise returned.
 //
 // A control of each at the fence's own epoch, with no raise, stores the edit and the records, so
 // each refusal is the fence's.
-func TestTheFenceStepOutlivesWithoutBeforeCommit(t *testing.T) {
+func TestEveryBookkeepingTransactionOfADaemonWriteIsFenced(t *testing.T) {
 	t.Parallel()
 	// An hour, so the notes document settles only when a write of this test settles it.
 	rig := newFenceRigOn(t, testServerOptions{settle: time.Hour})
@@ -2114,6 +2118,46 @@ func TestAKeyedDaemonWriteKeepsItsCommitMark(t *testing.T) {
 		t.Errorf("the repeat under %s answered %s (replayed %v), want the first answer replayed, %s", key, repeat.Body.String(), replayed(repeat), first.Body.String())
 	}
 	rig.requireChecksCounted(t, "the keyed write and its repeat", checks, map[string]int64{"request/passed": 2, "transaction/passed": 1})
+}
+
+// TestAStaleEpochAtCommitIsAnsweredOnce: a keyed daemon write whose commit the fence refuses
+// answers 409 STALE_EPOCH once and runs its handler once. FENCEA's daemon publishes its role
+// holders at FENCEA/2 under an Idempotency-Key (PUT /api/v2/issues/{key}/role-holder-set, whose
+// handler writes in one transaction); held after the first check, before the keyed layer claims
+// the key, the fence is raised from 2 to 3, so the write's transaction is refused at its commit.
+// The refusal is the handler's error and no conflict PostgreSQL returned (40001, 40P01), so the
+// write attempts do not run the handler again (writeAttempts), however soon another attempt could
+// start: the write answers 409 STALE_EPOCH, the key keeps that answer and no commit mark, nothing
+// of the write is stored, and the fence counts one transaction refused, one for each run of the
+// handler, each of which commits once.
+func TestAStaleEpochAtCommitIsAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	rig := newFenceRig(t)
+	rig.served.writeAttemptDelay = func() time.Duration { return 0 }
+	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	const key, session = "a-keyed-daemon-write-refused-at-its-commit", "ses-refused-at-its-commit"
+	checks := rig.checkCounts(t)
+	reached, release := rig.check.arm(t)
+	written := rig.sent(rig.publishRequest(t, fenceTestProject, 2, session, key))
+	testwait.Receive(t, "the keyed write to pass the first check", reached)
+	requireFenceAnswer(t, "the raise to 3 while the keyed write is held", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	release()
+	requireFenceRefusal(t, "the keyed write once the fence stands at 3", testwait.Receive(t, "the keyed write", written),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	if got := rig.tester(t, fenceTestProject); got != "" {
+		t.Errorf("the refused keyed write stored the tester %q, want none", got)
+	}
+	var status *int
+	var committed bool
+	if err := rig.database.Pool.QueryRow(context.Background(),
+		`select status, committed_at is not null from request_keys where idempotency_key = $1`, key).Scan(&status, &committed); err != nil {
+		t.Fatalf("read the key's row: %v", err)
+	}
+	if committed || status == nil || *status != http.StatusConflict {
+		t.Errorf("the key's row reads committed %v and status %v, want no commit mark and its 409 kept", committed, status)
+	}
+	rig.requireChecksCounted(t, "the keyed write refused at its commit", checks,
+		map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
 }
 
 // TestTheFenceStepRefusesAnotherIsolationLevel: on a server pool each of whose connections starts

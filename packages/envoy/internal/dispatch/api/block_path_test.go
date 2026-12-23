@@ -290,8 +290,8 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&store.RolledBackBeforeCommit{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
-		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(&store.RolledBackBeforeCommit{Err: fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchema.V1Name()},
 		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
 	} {
@@ -353,7 +353,7 @@ func TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal(t *testing
 // too: that request answers 409 STALE_EPOCH, as its own refused commit does.
 func TestARoomTheFenceFailedIsItsFailureButAtTheRequestsOwnEpoch(t *testing.T) {
 	t.Parallel()
-	refused := &store.RolledBackBeforeCommit{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}
+	refused := &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}
 	failedRoom := fmt.Errorf("%w: %w", docs.ErrServiceUnavailable, refused)
 	stale, unavailable := apicode.StaleEpoch.V1Name(), apicode.DocServiceUnavailable.V1Name()
 	for _, test := range []struct {

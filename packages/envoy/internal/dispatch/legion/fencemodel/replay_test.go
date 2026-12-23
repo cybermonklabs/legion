@@ -40,8 +40,8 @@ const (
 
 // TestTheFenceCodeAgreesWithItsModel generates traces of fence.qnt with the pinned Quint and
 // replays each against the fence's code on PostgreSQL: a write's transaction that takes
-// legion.TransactionStep before its COMMIT through the store pool's fence slot
-// (store.WithFenceStep), and legion.RaiseFence, its answer at once and its gate, as the raise route
+// legion.TransactionStep before its COMMIT as an ordinary commit step
+// (legion.WithTransactionStep), and legion.RaiseFence, its answer at once and its gate, as the raise route
 // calls it. After each step it compares the model's state with what the database and the code answer.
 // A trace holds only the steps the model took, so wherever the model refuses a raise the gate, it
 // probes that the code also waits for it, and before each raise commits, it queues probes behind
@@ -341,7 +341,7 @@ func (r *replay) open(epoch int64, w *write) error {
 			close(reached)
 			<-release
 		})
-	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := r.database.Pool.BeginTx(legion.WithTransactionStep(r.ctx, step), pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin the write at epoch %d: %w", epoch, err)
 	}
@@ -727,7 +727,7 @@ func (r *replay) queueBehind(epoch int64, moves bool) error {
 // queueWrite begins a daemon write's transaction at epoch under the fence's step, writes a row of
 // the probes' table, which no other transaction's key can hold, and starts its commit.
 func (r *replay) queueWrite(epoch int64) error {
-	tx, err := r.database.Pool.BeginTx(store.WithFenceStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, nil)),
+	tx, err := r.database.Pool.BeginTx(legion.WithTransactionStep(r.ctx, legion.TransactionStep(r.project, epoch, nil, nil)),
 		pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin the probe's write at epoch %d: %w", epoch, err)

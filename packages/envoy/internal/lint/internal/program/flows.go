@@ -15,7 +15,7 @@ import (
 // (Origin).
 
 // SharedPool is the shared pool's type: its transactions take the steps a request's context
-// carries (the Legion fence's, store.WithFenceStep, and the keyed layer's commit mark,
+// carries (the Legion fence's, legion.WithTransactionStep, and the keyed layer's commit mark,
 // store.WithBeforeCommit), and its bare statements take none.
 const SharedPool = storePackage + ".Pool"
 
@@ -446,9 +446,9 @@ func (b *builder) embeddedOrigins(n *node, literal *ast.CompositeLit, visiting m
 }
 
 // callOrigins is where the context call returns comes from: the request's own for
-// http.Request.Context; for store.WithFenceStep, the request's where its step is the one the
-// fence's check makes (legion.TransactionStep), the step store.FenceStepOf reads off a context
-// (FromStep), and no request's for any other; the context a function of the module returns
+// http.Request.Context; for legion.WithTransactionStep, the request's where its step is the one the
+// fence's check makes (legion.TransactionStep), the step legion.TransactionStepOf reads off a
+// context (FromStep), and no request's for any other; the context a function of the module returns
 // (FromCall); and, for a call of a function of no body in the module, its first context argument's,
 // or none where it takes none.
 func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) []*origin {
@@ -462,7 +462,7 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 	switch {
 	case called != nil && called.FullName() == requestContext:
 		return []*origin{at(FromRequest, "")}
-	case called != nil && called.FullName() == storePackage+".WithFenceStep":
+	case called != nil && called.FullName() == legionPackage+".WithTransactionStep":
 		return []*origin{b.stepOrigin(n, c, visiting)}
 	}
 	var contexts []contextArg
@@ -486,10 +486,10 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 	return []*origin{at(FromNothing, name+", which takes no context")}
 }
 
-// stepOrigin is where the context store.WithFenceStep returns at c comes from, by the step it
-// puts on it.
+// stepOrigin is where the context legion.WithTransactionStep returns at c comes from, by the step
+// it puts on it.
 func (b *builder) stepOrigin(n *node, c *ast.CallExpr, visiting map[*types.Var]bool) *origin {
-	foreign := &origin{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "store.WithFenceStep with a step that is not the request's"}
+	foreign := &origin{kind: FromNothing, at: c.Pos(), in: n.declared(), what: "legion.WithTransactionStep with a step that is not the request's"}
 	if len(c.Args) != 2 {
 		return foreign
 	}
@@ -503,7 +503,7 @@ func (b *builder) stepOrigin(n *node, c *ast.CallExpr, visiting map[*types.Var]b
 		return foreign
 	case called.FullName() == legionPackage+".TransactionStep":
 		return &origin{kind: FromRequest, at: c.Pos()}
-	case called.FullName() == storePackage+".FenceStepOf" && len(step.Args) == 1:
+	case called.FullName() == legionPackage+".TransactionStepOf" && len(step.Args) == 1:
 		return &origin{kind: FromStep, at: c.Pos(), in: n.declared(), of: b.contextOrigins(n, step.Args[0], visiting)}
 	}
 	return foreign

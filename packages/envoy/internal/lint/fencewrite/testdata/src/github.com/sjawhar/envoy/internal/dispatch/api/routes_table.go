@@ -21,7 +21,7 @@ const (
 	scopeDeployment writeScope = "deployment"
 )
 
-type keyedReplay func(w http.ResponseWriter, r *http.Request, stored []byte)
+type recoveryFactory = func(*server) recoveryRoute
 
 type routeDecl struct {
 	Method      string
@@ -29,6 +29,7 @@ type routeDecl struct {
 	Handler     func(*server, http.ResponseWriter, *http.Request)
 	TestHook    bool
 	OAuthScopes routeScopeSet
+	Recovery    recoveryFactory
 	WriteClass  writeScope
 }
 
@@ -39,7 +40,7 @@ type routeRow struct {
 	Versions    routeVersions
 	OAuthScopes routeScopeSet
 	Scope       writeScope
-	Replay      keyedReplay
+	Recovery    recoveryRoute
 	RaisesFence bool
 }
 
@@ -74,12 +75,12 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/tokens
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/statuses", Handler: (*server).postStatus, OAuthScopes: routeScopeSet{"legion-status"}, WriteClass: scopeProject})
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPut, Pattern: "/comments/{id}", Handler: s.putComment, Scope: scopeProject,
-		Replay: replayRecovered(s, s.replayComment)}
+	return routeRow{Method: http.MethodPut, Pattern: "/comments/{id}", Scope: scopeProject,
+		Recovery: bindRecoveryRoute(recoveryHandle[commentPoint]{}, s.createComment, s.replayComment, nil)}
 })
 
 var _ = declareRow(func(s *server) routeRow {
-	return routeRow{Method: http.MethodPut, Pattern: "/notes/{id}", Handler: s.putNote, Scope: scopeProject, Replay: s.replayNote}
+	return routeRow{Method: http.MethodPut, Pattern: "/notes/{id}", Scope: scopeProject, Recovery: bindRecoveryRoute(recoveryHandle[notePoint]{}, s.createNote, s.replayNote, nil)}
 })
 
 var _ = declareRow(func(s *server) routeRow {

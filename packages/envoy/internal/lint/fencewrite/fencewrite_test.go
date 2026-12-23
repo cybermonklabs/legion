@@ -57,7 +57,7 @@ func at(file string, line int, function, what string) string {
 // From the write routes a Legion daemon's credential reaches the fence's wrapper on (a POST of a
 // route file, one that needs the legion-status scope the daemon holds, and the rows of /api/v1 and
 // /api/v2), each bare write is reported where it is made: in a handler; in the work a handler hands
-// the server's background tracker; in the Replay a call in a row's declaration builds; in a layer
+// the server's background tracker; in the replay a row's Recovery binding is handed; in a layer
 // routeLayers puts inside fenceDaemonWrites, in one whose call's result is only handed to such a
 // layer (reportsContextEnd), and in one handed in turn to that one (routeOwnHandler's
 // timesHandler); in a function a call returns that a struct field of another package holds
@@ -66,7 +66,7 @@ func at(file string, line int, function, what string) string {
 // newMentionSenderOn). What the rule leaves is not: a read; a GET; the raise; a route whose OAuth
 // scopes the daemon lacks or that belongs to the deployment; a layer outside the fence's check; the
 // stops; the allowed functions; the shared pool's transactions on the request's context; and the
-// Replay a declaration names that writes in a transaction.
+// writer factory's literal and the replay of a Recovery binding that write in a transaction.
 func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), func(line string) bool { return !census(line) && !client(line) && !contextual(line) })
@@ -74,7 +74,7 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 		at("api/handlers.go", 17, "api.server.postComment", "a bare write: insert into comments (id) values ($1)"),
 		at("api/handlers.go", 20, "the function literal at internal/dispatch/api/handlers.go:20 in api.server.postComment", "a bare write: update issues set seen = true"),
 		at("api/handlers.go", 47, "api.server.postStatus", "a bare write: insert into statuses (id) values ($1)"),
-		at("api/handlers.go", 61, "api.server.replayComment", "a bare write: update comments set replayed = true"),
+		at("api/handlers.go", 58, "api.server.replayComment", "a bare write: update comments set replayed = true"),
 		at("api/handlers.go", 84, "the function literal at internal/dispatch/api/handlers.go:83 in api.server.goingSearch", "a bare write: insert into search_records (q) values ($1)"),
 		at("api/mentions.go", 47, "api.server.sendCommentMention", "a bare write: update mention_attempts set sent = true"),
 		at("api/server.go", 46, "the function literal at internal/dispatch/api/server.go:44 in api.server.nameWriteRecipients", "a bare write: insert into write_recipients (id) values ($1)"),
@@ -86,20 +86,20 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 }
 
 // Each transaction of the shared pool a daemon route's walk reaches is reported where its context
-// is not the request's: one begun on context.Background(); on store.WithFenceStep with a nil step
-// and with the step of a context made from nothing; on a context a function of another package
-// returns made from nothing (docs.Service.Detach); pgx's BeginFunc handed the pool and
+// is not the request's: one begun on context.Background(); on legion.WithTransactionStep with a
+// nil step and with the step of a context made from nothing; on a context a function of another
+// package returns made from nothing (docs.Service.Detach); pgx's BeginFunc handed the pool and
 // context.Background(); a transaction of another package whose context parameter a daemon route
 // hands context.Background() (docs.Service.Apply); a retry whose write, held in a variable, runs
 // on the server's lifetime, a field no reached function fills (retryRecord); a struct literal whose
 // embedded context is made from nothing; and a function handed a context made in a function
 // fencewrite.Allowed names and one made in another, which is judged by the other (refreshStats).
 // Not reported: the request's context, one derived from it in another package
-// (docs.Service.Derive), through store.WithoutBeforeCommit or by a struct literal that embeds it,
-// store.WithFenceStep with legion.TransactionStep's step or with the step store.FenceStepOf reads
-// off the request's context (retryRecordFenced), the mention sender's lane, whose context is made
-// where Allowed names it (mentionSender.serve), and a function only an allowed function hands its
-// context (refreshTerms).
+// (docs.Service.Derive), through store.WithoutAttempt or by a struct literal that embeds it,
+// legion.WithTransactionStep with legion.TransactionStep's step or with the step
+// legion.TransactionStepOf reads off the request's context (retryRecordFenced), the mention
+// sender's lane, whose context is made where Allowed names it (mentionSender.serve), and a
+// function only an allowed function hands its context (refreshTerms).
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), contextual)
@@ -114,13 +114,13 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("api/records.go", 31, "api.server.insertRelated", "the parameter ctx, which the function literal at internal/dispatch/api/records.go:19 in api.server.recordRelated's call at internal/dispatch/api/records.go:19, "+
 			"which hands it the parameter ctx, which the function literal at internal/dispatch/api/records.go:25 in api.server.retryRecord's call at internal/dispatch/api/records.go:26, "+
 			"which hands it the field lifetime, which no reached function fills at internal/dispatch/api/records.go:26"),
-		tx("api/sessions.go", 15, "api.server.postSession", background("api/sessions.go", 15)),
-		tx("api/sessions.go", 17, "api.server.postSession", "store.WithFenceStep with a step that is not the request's at internal/dispatch/api/sessions.go:17"),
-		tx("api/sessions.go", 18, "api.server.postSession", "store.WithFenceStep with a step that is not the request's at internal/dispatch/api/sessions.go:18"),
-		tx("api/sessions.go", 21, "api.server.postSession", background("docs/docs.go", 39)),
-		tx("api/sessions.go", 24, "api.server.postSession", background("api/sessions.go", 24)),
-		tx("api/sessions.go", 45, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:27, which hands it "+background("api/sessions.go", 27)),
-		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
+		tx("api/sessions.go", 14, "api.server.postSession", background("api/sessions.go", 14)),
+		tx("api/sessions.go", 16, "api.server.postSession", "legion.WithTransactionStep with a step that is not the request's at internal/dispatch/api/sessions.go:16"),
+		tx("api/sessions.go", 17, "api.server.postSession", "legion.WithTransactionStep with a step that is not the request's at internal/dispatch/api/sessions.go:17"),
+		tx("api/sessions.go", 20, "api.server.postSession", background("docs/docs.go", 39)),
+		tx("api/sessions.go", 23, "api.server.postSession", background("api/sessions.go", 23)),
+		tx("api/sessions.go", 44, "api.server.refreshStats", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:26, which hands it "+background("api/sessions.go", 26)),
+		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:21, which hands it "+background("api/sessions.go", 21)),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
@@ -137,16 +137,16 @@ func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), clientRoute)
 	want := []string{
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:31), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:53), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:74), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:85), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:64: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/replies.go:24), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:36), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:57), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:79), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
-		"cmd/tool: internal/dispatch/api/routes_table.go:72: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:16), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:31), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:53), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:74), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/client.go:85), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:65: fencewrite: the Legion daemon's client writes through PUT /api/v2/projects/{key}/legion/fence (packages/daemon/internal/dispatch/replies.go:24), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:36), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:57), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/client.go:79), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:10), which the rule does not walk",
+		"cmd/tool: internal/dispatch/api/routes_table.go:73: fencewrite: the Legion daemon's client writes through POST /api/v1/tokens (packages/daemon/internal/dispatch/replies.go:16), which the rule does not walk",
 	}
 	linttest.Expect(t, got, want...)
 }
@@ -194,8 +194,8 @@ func TestAWriteOfTheClientTheRuleCannotReadIsReported(t *testing.T) {
 // gone is reported at its package's clause, once for each census that names it; a stop no walk
 // meets, an allowed function no walk reaches, and a function of fencewrite.Reached no walk reaches
 // at its declaration; a walk that sees no bare pool statement, a program with no routeLayers, and a
-// daemon's client the rule cannot read at api's clause; and a route whose write class, Replay or
-// fence mark the route reader cannot read at that field.
+// daemon's client the rule cannot read at api's clause; and a route whose write class or fence
+// mark the route reader cannot read at that field.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	got := linttest.Reported(t, filepath.Join(analysistest.TestData(), "stale"), fencewrite.Analyzer, linttest.Elsewhere, "github.com/sjawhar/envoy/cmd/tool")
@@ -223,12 +223,11 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		gone("api.server.versionAtTheCut"),
 		api(3, "the rule reads no layer inside the fence's check off api.server.routeLayers"),
 		api(3, "the rule sees no bare pool statement behind the daemon's routes"),
-		api(31, "the route reader cannot read the Scope of a route of package api"),
-		api(31, "the route reader cannot read the RaisesFence of a route of package api"),
-		api(31, "the route reader cannot read the Replay of a route of package api"),
-		api(52, "fencewrite.Stops names api.server.optionalActor, which no daemon route's walk meets"),
-		api(57, "the rule does not follow a daemon route's handler to api.server.claimWrite (fencewrite.Reached)"),
-		api(60, "fencewrite.Allowed names api.server.ensureSearchTermStats, which no daemon route's walk reaches"),
+		api(28, "the route reader cannot read the Scope of a route of package api"),
+		api(28, "the route reader cannot read the RaisesFence of a route of package api"),
+		api(48, "fencewrite.Stops names api.server.optionalActor, which no daemon route's walk meets"),
+		api(53, "the rule does not follow a daemon route's handler to api.server.claimWrite (fencewrite.Reached)"),
+		api(56, "fencewrite.Allowed names api.server.ensureSearchTermStats, which no daemon route's walk reaches"),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)
