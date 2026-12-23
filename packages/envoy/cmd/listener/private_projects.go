@@ -98,12 +98,12 @@ func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold
 		}
 	}
 	if len(refused) > 0 {
-		removed, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
+		removal, err := d.registry.Remove(ctx, sessionID, refused, store.RoleReleaseAuthority{}, sentSeries(d.checkCounters.RecordWrites, "term", "registration_refused"))
 		if err != nil {
 			return unavailable("remove the stored topics of a private project", err)
 		}
 		logger.Warn("listener removed the stored topics of a private project the session's token does not name from a session whose registration it refused",
-			slog.String("session_id", sessionID), slog.Any("topics", removed))
+			slog.String("session_id", sessionID), slog.Any("topics", removal.Removed))
 	}
 	if err := d.consumers.refollowStrict(ctx, d, sessionID); err != nil {
 		return unavailable("set the consumer filter", err)
@@ -181,7 +181,8 @@ type privateProjectsView struct {
 // privateProjects reads the private-project list on each tick. Before its first synced listing,
 // a missing or unsynced bucket is absent and no project is private. A refused read is unknown
 // even before that first listing. After a synced listing, a missing, unsynced or refused bucket
-// is unknown until another synced listing. Other failed reads keep the last list until stale.
+// is unknown until another synced listing. Other failed reads keep the last list until stale, but
+// not an absent reading (failed): a failed read after one leaves no list.
 // While it holds no list it may act on, it logs privateProjectsUnknownLine at WARN every
 // privateProjectsUnknownLogEvery (reportUnknown), and envoy_private_projects_unknown reads 1
 // (unknown). A listener that connects as a static user (static) asks nothing and reads no project

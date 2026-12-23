@@ -89,7 +89,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 				t.Cleanup(release)
 				var faults takeoverFaultSet
 				if row.name == reserved {
-					if _, err := rig.harness.registry.SetRole("ses_probe_next", rig.harness.config.machineID, role, false); err != nil {
+					if _, _, err := rig.harness.registry.SetRole("ses_probe_next", rig.harness.config.machineID, role, false); err != nil {
 						t.Fatal(err)
 					}
 					faults.relayCopy = func(string, uint64) error {
@@ -182,7 +182,7 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	})
 	release := sync.OnceFunc(func() { close(resume) })
 	t.Cleanup(release)
-	if _, err := rig.harness.registry.SetRole("ses_probe_forgotten_next", rig.harness.config.machineID, role, false); err != nil {
+	if _, _, err := rig.harness.registry.SetRole("ses_probe_forgotten_next", rig.harness.config.machineID, role, false); err != nil {
 		t.Fatal(err)
 	}
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{relayCopy: func(string, uint64) error {
