@@ -92,10 +92,13 @@ bun_build(
 bun_script_test(
     name = "check_go",
     size = "small",
-    data = glob(
-        ["**"],
-        exclude = _GENERATED,
-    ) + _GO_READS,
+    data = glob(["scripts/gen-go*.ts"]) + [
+        ":srcs",
+        "schemas/block-schema.schema.json",
+        "schemas/envelope.schema.json",
+        "scripts/dispatch-frame-corpus.ts",
+        "scripts/gen-envelope.ts",
+    ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
 )
