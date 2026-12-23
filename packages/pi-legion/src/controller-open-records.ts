@@ -13,88 +13,29 @@ import { withinBudget } from "@legion/pi-shared/daemon-client";
 import { grownWalk } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 
-/**
- * The controller's re-read: after each compaction and each restart, the first model request of
- * the controller's main loop carries its job and its open records, read from Dispatch again.
- *
- * Each request of a person becomes an open Dispatch record before the controller starts work on
- * it, on one issue of the controller's project: an issue filed for new work, or the existing issue
- * the request is about (the controller's role text, "Workflow" step 2). The controller puts the
- * label `REQUEST_LABEL` on that issue, and closes the record by closing an issue filed for it or
- * by taking the label off an existing issue. Those records are the list that outlives each
- * session: this module keeps no list of its own, writes nothing to Dispatch, and reads the records
- * afresh at each re-read.
- *
- * How it finds them, and why. Dispatch's issue list filters by project and label on the server
- * (`GET /api/v1/issues?project=&label=&open=true`, and `&closed_since=` for the issues closed since
- * the last read). A label is part of the record, whichever session wrote it, so a new session of
- * the controller, which `fresh_session` starts under a new id, finds every record that its earlier
- * sessions made. A read scoped to a session (`GET /api/v1/asks/open?author_session=`) would find
- * the current session's alone, and a filter on an issue's author would have to list every open
- * issue of the project, thousands for some, since the issue list takes no author. Each labelled
- * issue's own asks (`GET /api/v1/issues/{key}/asks`) give its open asks and the asks answered or
- * resolved since the last read, and a closed issue's messages (`GET /api/v1/issues/{key}/messages`)
- * give its outcome: `dispatch issue-update --status done --reason` posts the reason as the issue's
- * last message before it closes. The same list read at the last read's time (`&as_of=`) gives the
- * issues that held the label then. Each one's events after its `last_seq` at that time (`GET
- * /api/v1/issues/{key}/events?after=`) give each time the label came off since, whether the issue
- * holds it again now or not: an issue event whose labels lack `REQUEST_LABEL` while the issue held
- * it. Each such record's outcome is the last comment or message written while the label was on and
- * after the last read, as it stood when the label came off; what was written before the last read
- * is not read, so a first record with nothing written since says that its outcome was not read. A
- * label put on after the last read and taken off before this one is in no list, so no re-read
- * names that record. A task in a labelled issue's plan is the controller's to read in that plan.
- * Each of these reads exists, so the re-read needs no change to Dispatch.
- *
- * The message is placed the way pi-envoy places people's answers (`withSessionAnswers`): it goes
- * after the request's last message and is recorded in the session (`REREAD_ENTRY`) with that
- * message's key, so every later request rebuilds it at the same place with the same bytes. A
- * compaction summarizes the message its record names, so the first request after it holds none
- * and reads the records again: the re-read is read from the history the request carries, never
- * from a compaction callback, which the host can run after that request. A process that starts,
- * whether it resumes the session or starts a new one, reads them again at its first request.
- */
-
-/** The label the controller puts on each issue that holds a person's request. */
 export const REQUEST_LABEL = "person-request";
 
-/** The custom entry recording one re-read message a request carried: `{ after, text, readAt }`,
- *  `readAt` the time of the last read that answered, where one did. */
 export const REREAD_ENTRY = "legion-controller-records-reread";
 
-/** How the re-read message begins, which is what tells it apart in a request. */
 export const REREAD_MARKER = "Legion runtime: your job and your open records";
 
-/** How long one re-read's reads of Dispatch may take in all. */
 export const REREAD_DEADLINE_MS = 8_000;
 
-/** How far back a re-read looks for closed records when its session records no earlier read: a
- *  new session of the controller holds none of its predecessor's, and the daily view covers a day. */
 export const FIRST_READ_LOOKBACK_MS = 24 * 60 * 60 * 1_000;
 
-/** The most characters of one outcome or one question that a re-read carries; its link holds the
- *  rest. */
 export const SUMMARY_LIMIT = 500;
 
-/** How many of an issue's events one read of them asks for: the most Dispatch answers in one page
- *  of an issue's events. */
 export const EVENT_PAGE = 200;
 
-/** What the re-read needs of a Dispatch client: one read of a route, which the host's
- *  `DispatchClient` serves and a test drives with a plain object. */
 export interface RecordsClient {
   readRoute(path: string): Promise<RouteAnswer>;
 }
 
-/** An open ask on a labelled issue. */
 export interface OpenAsk {
   readonly id: string;
   readonly question: string;
 }
 
-/** An open issue with the label, its open asks or why they could not be read, and, where it held
- *  the label at the last read, why its events since then could not be read, where they could not:
- *  a record it closed in between is then unread. */
 export interface OpenRecord {
   readonly key: string;
   readonly title: string;
@@ -103,31 +44,20 @@ export interface OpenRecord {
   readonly history?: { readonly failed: string };
 }
 
-/** A record closed since the last read: a labelled issue closed, an issue taken off the label, or
- *  an ask on an open labelled issue. */
 export type ClosedRecord =
   | {
       readonly kind: "issue";
       readonly key: string;
       readonly title: string;
       readonly closedAt: string;
-      /** The issue's last message before its close, none, or why it could not be read. */
       readonly outcome: string | undefined | { readonly failed: string };
-      /** Where it held the label at the last read, why its events since then could not be read,
-       *  where they could not: a record it closed before its close is then unread. */
       readonly history?: { readonly failed: string };
     }
   | {
       readonly kind: "label";
       readonly key: string;
       readonly title: string;
-      /** When the label came off, as the issue event that took it off gives it; undefined for an
-       *  issue that no longer holds the label where no event read took it off. */
       readonly at: string | undefined;
-      /** The last comment or message written while the issue held the label and after the last
-       *  read, as it stood when the label came off (`labelRemovals`); `OUTCOME_UNREAD` where none
-       *  was and the label went on before the last read; none; or why the issue's events could not
-       *  be read. */
       readonly outcome: string | undefined | typeof OUTCOME_UNREAD | { readonly failed: string };
     }
   | {
@@ -135,17 +65,14 @@ export type ClosedRecord =
       readonly issue: string;
       readonly id: string;
       readonly question: string;
-      /** `answered`, or how it was resolved (`resolved`, `declined`). */
       readonly state: string;
       readonly at: string;
       readonly outcome: string;
     };
 
-/** What one re-read of the records came to. A failed read is never a read of no records. */
 export type RecordsRead =
   | {
       readonly kind: "read";
-      /** When the read started: the next read looks for records closed since then. */
       readonly at: string;
       readonly since: string;
       readonly open: readonly OpenRecord[];
@@ -165,20 +92,17 @@ function row(value: unknown): Row | undefined {
     : undefined;
 }
 
-/** `words` on one line, cut at `SUMMARY_LIMIT` characters with a mark that says so. */
 function summary(words: string): string {
   const line = words.trim().replace(/\s+/g, " ");
   return line.length <= SUMMARY_LIMIT ? line : `${line.slice(0, SUMMARY_LIMIT)}… [cut]`;
 }
 
-/** Dispatch's JSON answer to `GET path`; any other answer is a failed read. */
 async function readJSON(client: RecordsClient, path: string): Promise<unknown> {
   const answer = await client.readRoute(path);
   if ("payload" in answer) return answer.payload;
   throw new Error(`Dispatch answered GET ${path} with ${answer.type ?? "bytes"}, not JSON`);
 }
 
-/** The rows of a list Dispatch answered for `path`; an answer that is no list fails the read. */
 function rowsOf(answer: unknown, path: string): Row[] {
   if (!Array.isArray(answer)) throw new Error(`Dispatch answered GET ${path} with no list`);
   return answer.map((value) => {
@@ -189,8 +113,6 @@ function rowsOf(answer: unknown, path: string): Row[] {
   });
 }
 
-/** An issue with the label, as Dispatch lists it: `closedAt` is "" while it is open, and `lastSeq`
- *  the sequence of its newest event as the list read it, undefined where the row names none. */
 interface LabelledIssue {
   readonly key: string;
   readonly title: string;
@@ -199,7 +121,6 @@ interface LabelledIssue {
   readonly lastSeq: number | undefined;
 }
 
-/** The labelled issues of `project` that `filter` keeps, as Dispatch lists them. */
 async function labelledIssues(
   client: RecordsClient,
   project: string,
@@ -220,7 +141,6 @@ async function labelledIssues(
   });
 }
 
-/** What a closed ask came to: the options chosen and the words of its answer, or its resolution. */
 function askOutcome(ask: Row): string {
   const answer = row(ask.answer);
   if (answer !== undefined) {
@@ -232,7 +152,6 @@ function askOutcome(ask: Row): string {
   return summary(text(row(ask.resolution)?.reason));
 }
 
-/** The asks on labelled issue `key`: the open ones, and the ones closed at or after `since`. */
 async function issueAsks(
   client: RecordsClient,
   key: string,
@@ -249,7 +168,6 @@ async function issueAsks(
       open.push({ id, question });
       continue;
     }
-    // When it closed: its answer's time, else its resolution's.
     const at = text(row(ask.answer)?.at) || text(row(ask.resolution)?.at);
     if (at === "" || Date.parse(at) < since) continue;
     closed.push({
@@ -265,8 +183,6 @@ async function issueAsks(
   return { open, closed };
 }
 
-/** The last message closed issue `key` holds from before its close, `closedAt`: the reason that a
- *  close with `--reason` posts. Undefined when it holds none. */
 async function closingMessage(
   client: RecordsClient,
   key: string,
@@ -285,31 +201,19 @@ async function closingMessage(
   return last === undefined ? undefined : summary(last.body);
 }
 
-/** A comment or a message an issue's events name: its id and its words as its newest event gives
- *  them. */
 interface Written {
   readonly id: string;
   body: string;
 }
 
-/** Whether `event` is an issue event whose labels lack `REQUEST_LABEL`: undefined for an event
- *  that carries no labels. */
 function lacksLabel(event: Row): boolean | undefined {
   const labels = row(event.payload)?.labels;
   if (!text(event.type).startsWith("issue.") || !Array.isArray(labels)) return undefined;
   return !labels.includes(REQUEST_LABEL);
 }
 
-/** A label record whose outcome no read event holds: nothing was posted on the issue between the
- *  last read and the label's removal, and what was posted before the last read is not read. */
 export const OUTCOME_UNREAD = { unread: true } as const;
 
-/** Each time the label came off issue `key` after event `after`, when the issue held the label at
- *  `after`: its events after `after` read page by page, an issue event whose labels lack
- *  `REQUEST_LABEL` while the issue held it one removal, and one whose labels hold it again the
- *  start of the next record. A record's outcome is the last comment or message written while the
- *  label was on and after `after`, as it stood at the removal; where none was, `OUTCOME_UNREAD` for
- *  the first record, whose label went on before `after`, and none for a later one. */
 async function labelRemovals(
   client: RecordsClient,
   key: string,
@@ -352,7 +256,6 @@ async function labelRemovals(
                 : undefined,
         });
       }
-      // A removal fixes the record's outcome, and a later edit of what it held changes nothing.
       if (held === lacks) written = [];
       held = !lacks;
     }
@@ -362,7 +265,6 @@ async function labelRemovals(
   }
 }
 
-/** `work`'s value, or why it failed. */
 async function settled<T>(work: Promise<T>): Promise<T | { readonly failed: string }> {
   try {
     return await work;
@@ -375,10 +277,6 @@ function failedRead(value: unknown): value is { readonly failed: string } {
   return typeof value === "object" && value !== null && "failed" in value;
 }
 
-/** The open and the closed records, read in two rounds: the three lists of labelled issues (open
- *  now, closed since `since`, and open at `since`), then each issue's asks, outcome or label
- *  history since `since`. A list that cannot be read fails the read; one issue's read that fails
- *  is named as such on that issue. */
 async function readRecords(
   client: RecordsClient,
   project: string,
@@ -410,8 +308,6 @@ async function readRecords(
         })
       )
     ),
-    // Every issue that held the label at the last read: each time the label came off since is a
-    // record closed, whether the issue holds the label again now or not.
     Promise.all(
       openThen.map(async ({ key, title, lastSeq }) => ({
         key,
@@ -460,11 +356,6 @@ async function readRecords(
   return { open, closed };
 }
 
-/**
- * Reads the open records of `project` and the records closed at or after `since` (RFC 3339), in
- * `deadlineMs` at most. It never throws: a read that fails or outlasts the deadline is a failed
- * read with its reason, never a read of no records.
- */
 export async function readOpenRecords(
   client: RecordsClient,
   project: string,
@@ -548,10 +439,6 @@ function closedLine(record: ClosedRecord): string {
   return `${head} Outcome: ${record.outcome}${history}`;
 }
 
-/**
- * The re-read message's text for what a read of the records came to. A failed read names no time,
- * so a read that fails again in the same way gives the same text and adds no second message.
- */
 export function rereadText(project: string, read: RecordsRead): string {
   const job = [
     "Your job is the controller part of your system prompt. Start each turn from the ranked work and these open records.",
@@ -579,7 +466,6 @@ export function rereadText(project: string, read: RecordsRead): string {
   ].join("\n");
 }
 
-/** One re-read message a request carried, as the session records it. */
 interface Reread {
   readonly after: string;
   readonly text: string;
@@ -599,15 +485,11 @@ function isReread(data: unknown): data is Reread {
   );
 }
 
-/** A re-read entry's record, read once per process (`readOnce`): Oh My Pi keeps an older custom
- *  entry's data behind an accessor that parses its stored record on each read. */
 const rereadOnce = readOnce((entry) => {
   const data: unknown = Reflect.get(entry, "data");
   return isReread(data) ? data : undefined;
 });
 
-/** The re-read messages a session's branch records, in branch order, walked once as it grows: its
- *  entries' `type` and `customType` are read from memory, and only a re-read entry's record. */
 const rereadsOf = grownWalk((entry) =>
   typeof entry === "object" &&
   entry !== null &&
@@ -619,51 +501,27 @@ const rereadsOf = grownWalk((entry) =>
     : undefined
 );
 
-/** What one re-read needs from its host. */
 export interface RereadRequest {
-  /** The messages the request is about to carry. */
   readonly messages: readonly unknown[];
-  /** The session's branch (`sessionManager.getBranch`). */
   readonly branch: readonly unknown[];
-  /** Whether the host is compacting the session now: its conversions carry nothing of this. */
   readonly compacting: boolean;
-  /** The read of the records closed since `since` and the open ones (`readOpenRecords` with its
-   *  client and project bound), run only when the request reads them again. */
   readonly read: (since: string) => Promise<RecordsRead>;
-  /** Records a custom entry in the session (`pi.appendEntry`). */
   readonly record: (customType: string, data: unknown) => void;
-  /** The project's Dispatch key. */
   readonly project: string;
-  /** The time now, in ms since the epoch. */
   readonly now: () => number;
 }
 
-/** What the re-read keeps of one session between its requests. */
 export interface RereadMemory {
-  /** The text the last read gave, which a request that reads nothing compares with. */
   text: string | undefined;
-  /** Whether the next request reads the records whatever the session holds: set at each process
-   *  start and session change, and kept set by a read that failed. */
   due: boolean;
-  /** When the last read that answered started, which the next read takes closed records since. */
   readAt: string | undefined;
-  /** Whether the session's last main-loop request was made while the host compacted, and so
-   *  carried no re-read: a side turn or the handoff after it carries none either. */
   mainCompacting?: boolean;
 }
 
-/** The last message of `messages` the session's branch holds, which a new re-read message is
- *  anchored to: a message another handler added for this request alone is rebuilt by that handler
- *  at a place of its own, so it anchors nothing. */
 function anchorOf(messages: readonly unknown[]): unknown {
   return messages.findLast((message) => !isPerRequestMessage(message)) ?? messages.at(-1);
 }
 
-/**
- * `messages` with every re-read message the branch records whose anchor they hold rebuilt where it
- * went (after its anchor and the messages other handlers added right after it), with those records
- * in branch order (`present`) and every record the branch holds (`recorded`).
- */
 function withRereadsSent(
   messages: readonly unknown[],
   branch: readonly unknown[]
@@ -690,25 +548,6 @@ function withRereadsSent(
   return { rebuilt, present, recorded };
 }
 
-/**
- * The messages one main-loop provider request of the controller carries: every re-read message the
- * branch records whose anchor the request holds, rebuilt where it went (`withRereadsSent`), and a
- * new one after the last message when the request holds none (the first request ever, or the first
- * after a compaction) or `memory.due` says so (the first request of a process or a session, or the
- * one after a read that failed). The read takes the records closed since the last read that
- * answered: this process's, else the one the branch records, else `FIRST_READ_LOOKBACK_MS` back.
- *
- * A side turn or the handoff goes out over the conversation the main loop sent: it carries the
- * re-read messages that conversation holds, where they went, before its own messages (a side turn's
- * notice, history and prompt, or the handoff prompt), and reads and records nothing. Without them
- * it would change bytes from the first of them on, and the provider would write the whole
- * conversation after it to its cache again. It repeats the main loop's last request,
- * so it carries none after a main-loop request made while the host compacted, and carries them
- * while a compaction that started after that request runs, as during Oh My Pi's handoff.
- *
- * Undefined when the request carries no re-read message, and for a conversion up to a compaction's
- * cut and any main-loop request while the host compacts.
- */
 export async function rereadRecords(
   request: RereadRequest,
   memory: RereadMemory
@@ -724,8 +563,6 @@ export async function rereadRecords(
   if (branchPosition(messages, branch).at === "before") return undefined;
   memory.mainCompacting = request.compacting;
   if (request.compacting) return undefined;
-  // A copy of the message the request already carries, as another handler left it, is not added
-  // twice.
   if (leadingText(messages.at(-1), "user")?.startsWith(REREAD_MARKER) === true) return undefined;
   const { rebuilt, present, recorded } = withRereadsSent(messages, branch);
   let text = memory.text;
