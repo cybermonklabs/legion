@@ -3,6 +3,8 @@
 This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
 The default selects the available `readers` case.
 
+`bazel test //scripts:composed_workflows_test` runs the `readers` case. The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies. The test uses no Git history or network download. `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
+
 Run this proof in CI or a build Job, not in an issue pod:
 
 ```sh
@@ -76,7 +78,7 @@ The pinned capture overlays one `_test.go` harness on the producer's archive.
 It changes no production source or generated code.
 It accepts only the two forms that producer can write, never owner/part or multi-task states.
 The reader case adds only `packages/daemon/internal/dispatch/composed_previous_reader_test.go` to the previous archive, after building its Dispatch.
-This overlay compiles that release's `PlanDocument` as a test binary.
+The `.go.in` source compiles only there: that release's `PlanDocument` client predates the checkout's `dispatchtest.Contract` constructor.
 The removal controls apply one patch to a disposable copy of the committed head.
 They require the named value or creatability assertion to fail.
 A build failure is not a successful control.
