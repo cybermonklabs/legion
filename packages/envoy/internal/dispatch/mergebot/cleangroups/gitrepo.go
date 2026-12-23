@@ -148,29 +148,41 @@ func (r *Repository) Resolve(ctx context.Context, rev string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// Missing answers each of ids that the clone does not hold as a commit, in their order.
+// Missing answers each of ids that the clone does not hold as a commit, in their order. Only whole
+// object ids reach git's newline-separated batch, so no id can split a line of it; anything else
+// is missing.
 func (r *Repository) Missing(ctx context.Context, ids []string) ([]string, error) {
-	if len(ids) == 0 {
-		return nil, nil
+	var asked []string
+	for _, id := range ids {
+		if objectID(id) {
+			asked = append(asked, id)
+		}
 	}
-	out, err := runGit(ctx, r.dir, gitEnvironment, []byte(strings.Join(ids, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(lines) != len(ids) {
-		return nil, fmt.Errorf("git cat-file answered %d lines for %d objects", len(lines), len(ids))
+	kinds := map[string]string{}
+	if len(asked) > 0 {
+		out, err := runGit(ctx, r.dir, gitEnvironment, []byte(strings.Join(asked, "\n")+"\n"), "cat-file", "--batch-check=%(objectname) %(objecttype)")
+		if err != nil {
+			return nil, err
+		}
+		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		if len(lines) != len(asked) {
+			return nil, fmt.Errorf("git cat-file answered %d lines for %d objects", len(lines), len(asked))
+		}
+		for k, line := range lines {
+			_, kinds[asked[k]], _ = strings.Cut(line, " ")
+		}
 	}
 	var missing []string
-	for k, line := range lines {
-		if _, kind, _ := strings.Cut(line, " "); kind != "commit" {
-			missing = append(missing, ids[k])
+	for _, id := range ids {
+		if kinds[id] != "commit" {
+			missing = append(missing, id)
 		}
 	}
 	return missing, nil
 }
 
-// Merge merges head onto onto over mergeBase with git merge-tree.
+// Merge merges head onto onto over mergeBase with git merge-tree, over the merge bases git finds
+// where mergeBase is empty.
 func (r *Repository) Merge(ctx context.Context, onto, head, mergeBase string) (Merge, error) {
 	return r.mergeTree(ctx, mergeBase, onto, head)
 }
@@ -182,7 +194,11 @@ func (r *Repository) MergeTrees(ctx context.Context, base, ours, theirs string) 
 }
 
 func (r *Repository) mergeTree(ctx context.Context, base, ours, theirs string) (Merge, error) {
-	out, err := r.run(ctx, nil, "merge-tree", "--write-tree", "-z", "--name-only", "--merge-base="+base, "--", ours, theirs)
+	args := []string{"merge-tree", "--write-tree", "-z", "--name-only"}
+	if base != "" {
+		args = append(args, "--merge-base="+base)
+	}
+	out, err := r.run(ctx, nil, append(args, "--", ours, theirs)...)
 	conflicted := exitOne(err)
 	if err != nil && !conflicted {
 		return Merge{}, err
@@ -224,7 +240,7 @@ func parseMergeTree(out []byte, conflicted bool) (Merge, error) {
 	if len(files) == 0 {
 		return Merge{}, fmt.Errorf("git merge-tree reported a conflict in no file: %q", out)
 	}
-	return Merge{Conflicts: slices.Sorted(maps.Keys(files))}, nil
+	return Merge{Conflicts: slices.Sorted(maps.Keys(files)), Marked: fields[0]}, nil
 }
 
 // Changes lists the paths that differ between from and to, with no rename detection, so a rename
@@ -287,6 +303,63 @@ func (r *Repository) Contains(ctx context.Context, commit, ancestor string) (boo
 	return false, err
 }
 
+// Edited lists, with git rev-list --full-history, every commit head reaches and none of bases
+// reaches that differs from one of its parents in path, so the history behind a merge counts
+// whichever parent's version the merge kept. It answers true for any of them but a merge whose
+// entry for path, its mode and object both, is one of its parents'.
+func (r *Repository) Edited(ctx context.Context, head string, bases []string, path string) (bool, error) {
+	args := []string{"rev-list", "--full-history", "--end-of-options", head}
+	for _, base := range bases {
+		args = append(args, "^"+base)
+	}
+	out, err := r.run(ctx, nil, append(args, "--", ":(literal)"+path)...)
+	if err != nil {
+		return false, err
+	}
+	commits := strings.Fields(string(out))
+	if len(commits) == 0 {
+		return false, nil
+	}
+	// Without a path, rev-list prints each commit's own parents, not those of the path's history.
+	// The lines hold object ids alone, so a path's bytes cannot split them.
+	out, err = r.run(ctx, []byte(strings.Join(commits, "\n")+"\n"), "rev-list", "--stdin", "--no-walk=unsorted", "--parents")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.Lines(string(out)) {
+		ids := strings.Fields(line)
+		if len(ids) < 3 {
+			return true, nil
+		}
+		kept := false
+		for _, parent := range ids[1:] {
+			if kept, err = r.sameEntry(ctx, parent, ids[0], path); err != nil || kept {
+				break
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		if !kept {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// sameEntry reports whether the commits a and b hold the same entry for path, mode and object, or
+// neither holds one: git diff-tree compares whole entries, and takes path as an argument.
+func (r *Repository) sameEntry(ctx context.Context, a, b, path string) (bool, error) {
+	_, err := r.run(ctx, nil, "diff-tree", "--quiet", "-r", "--end-of-options", a, b, "--", ":(literal)"+path)
+	if err == nil {
+		return true, nil
+	}
+	if exitOne(err) {
+		return false, nil
+	}
+	return false, err
+}
+
 // splitNull splits git's -z output into its fields.
 func splitNull(out []byte) []string {
 	var fields []string
@@ -302,6 +375,40 @@ func splitNull(out []byte) []string {
 func (r *Repository) Commit(ctx context.Context, parent, tree string, number int, head string) (string, error) {
 	message := fmt.Sprintf("merge group: #%d at %s\n", number, head)
 	out, err := r.run(ctx, []byte(message), "commit-tree", "-p", parent, "--", tree)
+	if err != nil {
+		return "", err
+	}
+	commit := strings.TrimSpace(string(out))
+	if !objectID(commit) {
+		return "", fmt.Errorf("git commit-tree printed no commit: %q", out)
+	}
+	return commit, nil
+}
+
+// SameTree lists the commits base reaches and main does not with their trees, and answers the
+// first whose tree is main's.
+func (r *Repository) SameTree(ctx context.Context, base, main string) (string, error) {
+	tree, err := r.run(ctx, nil, "rev-parse", "--verify", "--end-of-options", main+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	out, err := r.run(ctx, nil, "rev-list", "--no-commit-header", "--format=%H %T", "--end-of-options", base, "^"+main, "--")
+	if err != nil {
+		return "", err
+	}
+	want := strings.TrimSpace(string(tree))
+	for line := range strings.Lines(string(out)) {
+		if commit, commitTree, ok := strings.Cut(strings.TrimSpace(line), " "); ok && commitTree == want {
+			return commit, nil
+		}
+	}
+	return "", nil
+}
+
+// Bridge writes base's tree as a commit on the parents base and main.
+func (r *Repository) Bridge(ctx context.Context, base, main string) (string, error) {
+	message := fmt.Sprintf("merge group: bridge the default branch's tip %s into %s, which holds its tree (no change)\n", main, base)
+	out, err := r.run(ctx, []byte(message), "commit-tree", "-p", base, "-p", main, "--", base+"^{tree}")
 	if err != nil {
 		return "", err
 	}
