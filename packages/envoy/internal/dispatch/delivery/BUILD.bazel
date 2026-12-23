@@ -164,6 +164,7 @@ go_test(
         "commit_pull_holds_test.go",
         "commit_pull_reads_test.go",
         "conclusion_readers_test.go",
+        "conditional_jobs_read_test.go",
         "consumer_replicas_test.go",
         "containment_test.go",
         "day_reads_test.go",
