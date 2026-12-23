@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b.RetryHistory
+import Engine.Proofs.R12b.ReportFork
 
 namespace Engine.V7.Proofs.R12b.ReportTrace
 
@@ -180,5 +181,141 @@ theorem authorizedWorkerFromCommittedWork (merge : OpaqueMerge.State) :
     (sendsWorker merge)) (.ingress _ _ rfl)) (acceptsWorker merge), rfl, rfl⟩
 
 #print axioms authorizedWorkerFromCommittedWork
+
+def reportProbe : ReportProbe := ⟨6, 7, ⟨key, 9, 8, .workReady, 0, request, 9⟩⟩
+
+private def reportLabel : TimedFleet.Event := .base (.engine (.engine (.reportAuthored 7)))
+private def enqueueLabel : TimedFleet.Event := .base (.work (.enqueue 6 (.deliver 7)))
+private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
+
+private def reportCapture (s : RuleRunner.State) (e : TimedFleet.Event) (t : TimedFleet.State) :
+    RuleRunner.State := { s with fleet := t, native := s.native.captureFleet s.fleet e t }
+
+private def authored (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := runningWorker merge
+  let w := { (world s) with agents := { (world s).agents with
+    reports := put (world s).agents.reports 7 (some reportProbe.report) } }
+  reportCapture s reportLabel { s.fleet with fleet := { (fleet s) with engine := {
+    (fleet s).engine with world := w } } }
+
+private def queued (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := authored merge
+  reportCapture s enqueueLabel { s.fleet with fleet := { (fleet s) with
+    workRequests := put (fleet s).workRequests 6 (some (.deliver 7)) } }
+
+def afterReboot (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := queued merge
+  reportCapture s rebootLabel s.fleet
+
+private def rules (faulty : Bool) : Rules := if faulty then orphanReportRules else Original
+
+private theorem authoredDrain (merge : OpaqueMerge.State) :
+    Original.permitsDrainFleet (runningWorker merge) reportLabel (authored merge).fleet := by
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect wrote
+    cases kind <;> try cases wrote
+    change (if decide (7 = id ∧ (none : Option AuthoredReport) = none) &&
+      ((put (fun _ : Nat => (none : Option AuthoredReport)) 7 (some reportProbe.report) id).any
+        (fun r => decide (r.key.issue = i))) then _ else none) = some effect at wrote
+    by_cases exactId : id = 7
+    · subst id
+      by_cases exactIssue : i = 0
+      · subst i
+        have same : (⟨7, .reportAcceptance, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj wrote
+        subst effect
+        exact ⟨rfl, rfl, issue, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+      · simp [put, reportProbe, key, Ne.symm exactIssue] at wrote
+    · simp [Ne.symm exactId] at wrote
+  · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+
+private theorem writesReport (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (runningWorker merge) .agent (.fleet reportLabel) (authored merge) := by
+  have actual : TimedFleet.Step (runningWorker merge).fleet .agent reportLabel (authored merge).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
+      (.authorReport _ 7 reportProbe.report ⟨⟨key, .worker, .running⟩, rfl, rfl, rfl⟩ issue rfl rfl rfl rfl rfl)
+      rfl) trivial trivial) trivial trivial
+  cases faulty <;> exact .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ (authoredDrain merge)
+
+private theorem readyReport (merge : OpaqueMerge.State) :
+    (world (authored merge)).reportMayCommit 7 reportProbe.report issue :=
+  ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
+
+private theorem queuesReport (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (authored merge) .daemon (.fleet enqueueLabel) (queued merge) := by
+  have ready : (DispatchDuty.deliver 7).effect.ready (world (authored merge)) :=
+    ⟨reportProbe.report, issue, rfl, rfl, rfl, rfl, rfl, readyReport merge⟩
+  have actual : TimedFleet.Step (authored merge).fleet .daemon enqueueLabel (queued merge).fleet :=
+    .base _ _ _ _ (.work _ _ _ _ (.enqueue _ 6 (.deliver 7) ready rfl rfl trivial) trivial) trivial trivial
+  have drain : Original.permitsDrainFleet (authored merge) enqueueLabel (queued merge).fleet := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  cases faulty <;> exact .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ drain
+
+private theorem rebootsWithReport (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Step (rules faulty) (queued merge) .daemon (.fleet rebootLabel) (afterReboot merge) := by
+  have actual : TimedFleet.Step (queued merge).fleet .daemon rebootLabel (queued merge).fleet :=
+    .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.reboot _) rfl) trivial trivial) trivial trivial
+  have drain : Original.permitsDrainFleet (queued merge) rebootLabel (queued merge).fleet := by
+    refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+    · rintro _ ⟨kind, _⟩ wrote; cases kind <;> cases wrote
+  cases faulty <;> exact .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ drain
+
+/-- The real worker report remains in the durable outbox across the same
+reboot under either rule. -/
+theorem configuredReportSurvivesReboot (merge : OpaqueMerge.State) (faulty : Bool) :
+    RuleRunner.Path (rules faulty) (runningWorker merge) (queued merge) ∧
+    RuleRunner.Step (rules faulty) (queued merge) .daemon (.fleet rebootLabel) (afterReboot merge) ∧
+    (fleet (afterReboot merge)).workRequests reportProbe.request = some (.deliver reportProbe.id) ∧
+    (fleet (afterReboot merge)).workReplies reportProbe.request = none ∧
+    (world (afterReboot merge)).agents.reports reportProbe.id = some reportProbe.report ∧
+    (world (afterReboot merge)).dispatch.recordedReports reportProbe.id = none := by
+  exact ⟨.next (.next .initial (writesReport merge faulty)) (queuesReport merge faulty),
+    rebootsWithReport merge faulty, rfl, rfl, rfl, rfl⟩
+
+#print axioms configuredReportSurvivesReboot
+
+private theorem commitCaptured (merge : OpaqueMerge.State) :
+    Original.permitsDrainFleet (afterReboot merge) (.base (.work (.answer 6)))
+      (reportAnswerFleet (afterReboot merge) reportProbe 1) := by
+  let s := afterReboot merge
+  refine ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro _ ⟨kind, _⟩ _ wrote; cases kind <;> cases wrote
+  · rintro i ⟨kind, id⟩ wrote
+    cases kind <;> try cases wrote
+    by_cases atId : id = 7
+    · subst id
+      have atIssue : i = 0 := by
+        change decide (0 = i) = true at wrote
+        exact (of_decide_eq_true wrote).symm
+      subst i
+      refine ⟨?_, fun h => by cases h⟩
+      intro effect found
+      have same : (⟨7, .reportAcceptance, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj found
+      subst effect
+      exact ⟨issue, rfl, Or.inl ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+    · have queuedRequest : (fleet s).workRequests 6 = some (.deliver 7) := rfl
+      simp [NativeDrain.captureCommit, queuedRequest, Ne.symm atId] at wrote
+
+theorem configuredReportObligationFork (merge : OpaqueMerge.State) :
+    ∃ good bad,
+      RuleRunner.Step Original (afterReboot merge) .dispatch (.fleet (.base (.work (.answer 6)))) good ∧
+      RuleRunner.Step orphanReportRules (afterReboot merge) .dispatch (.fleet (.base (.work (.answer 6)))) bad ∧
+      (world good).dispatch.recordedReports 7 = some reportProbe.report ∧
+      (∃ owed, (world good).dispatch.obligations 8 = some owed ∧ owed.key = key) ∧
+      (world (afterReboot merge)).dispatch.recordedReports 7 = none ∧
+      (world bad).dispatch.recordedReports 7 = some reportProbe.report ∧
+      (world bad).dispatch.obligations 8 = none ∧ (afterReboot merge).native.limits.isSome = true := by
+  let s := afterReboot merge
+  obtain ⟨actual, _, wrote, duty⟩ :=
+    reportAnswerRecordsExactObligation s reportProbe 1 issue rfl rfl rfl rfl rfl (readyReport merge) rfl rfl
+  exact nativeReportObligationFork reportProbe rfl rfl rfl rfl rfl rfl rfl wrote ⟨_, duty, rfl⟩ actual
+    (commitCaptured merge)
+
+#print axioms configuredReportObligationFork
 
 end Engine.V7.Proofs.R12b.ReportTrace
