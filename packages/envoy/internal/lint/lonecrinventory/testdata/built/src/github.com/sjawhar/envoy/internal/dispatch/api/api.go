@@ -207,3 +207,40 @@ var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/record
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/system", Handler: (*server).postSystem})
 
 var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/quiet", Handler: (*server).postQuiet})
+
+// issueWriter is the request's caller as the server resolves it once.
+type issueWriter struct{ project string }
+
+func (s *server) writerOf(r *http.Request) issueWriter {
+	return issueWriter{project: r.Header.Get("Project")}
+}
+
+// provesProjectDaemon answers whether the writer's credential names project key.
+func (writer issueWriter) provesProjectDaemon(key string) bool {
+	return key != "" && key == writer.project
+}
+
+// postWriterOutage writes, for the daemon of the path's project alone, as its writer proves it,
+// the record of that daemon.
+func (s *server) postWriterOutage(w http.ResponseWriter, r *http.Request) {
+	writer := s.writerOf(r)
+	if !writer.provesProjectDaemon(r.PathValue("key")) {
+		return
+	}
+	s.joinOutage(w, r, r.PathValue("key"))
+}
+
+// postIgnoredWriterOutage asks whether its writer is the project's daemon and writes whatever the
+// answer.
+func (s *server) postIgnoredWriterOutage(w http.ResponseWriter, r *http.Request) {
+	_ = s.writerOf(r).provesProjectDaemon(r.PathValue("key"))
+	s.joinOutage(w, r, r.PathValue("key"))
+}
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/writer-outages", Handler: s.postWriterOutage, Versions: onlyV2, Scope: scopeProject, ProjectOf: projectPathProject}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/projects/{key}/ignored-writer-outages", Handler: s.postIgnoredWriterOutage, Versions: onlyV2, Scope: scopeProject, ProjectOf: projectPathProject}
+})

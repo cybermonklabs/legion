@@ -429,13 +429,44 @@ func loneCRV2AskPatchRule(_ *server, r *http.Request, caller model.Actor, human 
 func loneCRV2AskStateRule(s *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 	switch arm := v2BodyArm(r).(type) {
 	case resolveAskStateInput:
-		return loneCRCheckBodyActor(caller, human, arm.Actor)
+		if err := loneCRCheckBodyActor(caller, human, arm.Actor); err != nil {
+			return err
+		}
+		return loneCRCheckAskCloser(s, r, caller, human, arm.Actor)
 	case answerAskStateInput:
 		return loneCRCheckAskStateNoOp(s, r, caller, arm.Actor, false)
 	case declineAskStateInput:
 		return loneCRCheckAskStateNoOp(s, r, caller, arm.Actor, true)
 	}
 	return nil
+}
+
+// loneCRCheckAskCloser holds a resolve or a retract that askCloser records as the person (a
+// session's close of another session's ask, on a credential whose act on it is the person's) to
+// the act's checks, which personWithAgent makes there. The ask's author decides it, as there. The
+// closing session is the one bearerSessionActor resolves, read here without its access-log note,
+// since a refused request names no caller; a body actor it answers 403 ACTOR_SESSION_MISMATCH
+// before askCloser runs is left to it.
+func loneCRCheckAskCloser(s *server, r *http.Request, caller model.Actor, human bool, supplied *model.Actor) error {
+	if human || s == nil || s.deps.Store == nil || s.deps.Store.Pool == nil || !actsAsPerson(r, caller.Credential.Holds(model.ScopePerson)) {
+		return nil
+	}
+	closer := model.Actor{Kind: "session", ID: caller.ID}
+	if credentialProvesSession(caller) {
+		if actorNamesWriter(supplied) && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != caller.ID) {
+			return nil
+		}
+	} else {
+		if supplied == nil || supplied.Kind != "session" || strings.TrimSpace(supplied.ID) == "" {
+			return nil
+		}
+		closer.ID = supplied.ID
+	}
+	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	if err != nil || ask.Author.SameAs(closer) {
+		return nil
+	}
+	return loneCRCheckActBody(r, caller, supplied)
 }
 
 func loneCRCheckAskStateNoOp(s *server, r *http.Request, caller model.Actor, supplied *model.Actor, decline bool) error {
@@ -645,7 +676,7 @@ func loneCRV2ProjectControllerRule(s *server, r *http.Request, caller model.Acto
 			return nil
 		}
 	}
-	if session == nil || (statusSession != nil && *session != *statusSession) {
+	if (session == nil && statusSession == nil) || (session != nil && statusSession != nil && *session != *statusSession) {
 		return nil
 	}
 	callerProject, _ := s.callerProject(r)
@@ -653,7 +684,10 @@ func loneCRV2ProjectControllerRule(s *server, r *http.Request, caller model.Acto
 	if !writer.provesProjectDaemon(r.PathValue("key")) {
 		return nil
 	}
-	return loneCRProjectControllerSessionRefusal(session)
+	if err := loneCRProjectControllerSessionRefusal("session", session); err != nil || len(body.StatusSession) == 0 {
+		return err
+	}
+	return loneCRProjectControllerSessionRefusal("status_session", statusSession)
 }
 
 func loneCRV2SessionGroupCreateRule(_ *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
@@ -706,6 +740,17 @@ func loneCRV1BodyActorRule(_ *server, r *http.Request, caller model.Actor, human
 		return nil
 	}
 	return loneCRActorIDRefusal(input.Actor)
+}
+
+func loneCRV1ResolveRule(s *server, r *http.Request, caller model.Actor, human bool, body *keyedBody) error {
+	supplied, ok := decodeKeyedV1Actor(r, body)
+	if !ok {
+		return nil
+	}
+	if err := loneCRCheckBodyActor(caller, human, supplied); err != nil {
+		return err
+	}
+	return loneCRCheckAskCloser(s, r, caller, human, supplied)
 }
 
 func loneCRV1ActBodyRule(_ *server, r *http.Request, caller model.Actor, _ bool, body *keyedBody) error {
@@ -907,7 +952,7 @@ var keyedLoneCRRules = map[string]loneCRRule{
 	http.MethodPost + " /api/v1/artifacts/{id}/versions/{number}/reviews":        loneCRV1ActBodyRule,
 	http.MethodPost + " /api/v1/asks/{id}/answer":                                loneCRV1ActBodyRule,
 	http.MethodPost + " /api/v1/asks/{id}/decline":                               loneCRV1ActBodyRule,
-	http.MethodPost + " /api/v1/asks/{id}/resolve":                               loneCRV1BodyActorRule,
+	http.MethodPost + " /api/v1/asks/{id}/resolve":                               loneCRV1ResolveRule,
 	http.MethodPost + " /api/v1/broadcasts":                                      loneCRV1BroadcastRule,
 	http.MethodPost + " /api/v1/comments/{id}/accept":                            loneCRV1CorrectionRule,
 	http.MethodPost + " /api/v1/comments/{id}/deliveries":                        loneCRV1BodyActorRule,

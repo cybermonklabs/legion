@@ -193,13 +193,14 @@ func TestTheInnerOfTwoLiteralsOnOneLineIsWalked(t *testing.T) {
 
 // A notInventoried item holds only where the walk proves its value: an actor the server builds
 // from a constant and the path value its project check resolves, through a parameter and a
-// literal, past a guard that refuses a caller whose credential names no project, and labels that
-// literal leaves out, pass, and so does a nil actor. Each other item is reported at its line, and
-// its route's read at the route's declaration: an actor built from a path parameter the project
-// check reads no project from, from one other than the parameter it reads, on a read the check
-// does not wrap, with no guard, and past a guard whose answer is ignored; a decoded body's actor
-// and labels; a literal with fields copied from the decoded body; and an item whose route no
-// longer reaches the entry points or the labels' refusal.
+// literal, past a guard that refuses a caller whose credential names no project (the server's
+// callerIsProjectDaemon or the writer's provesProjectDaemon), and labels that literal leaves out,
+// pass, and so does a nil actor. Each other item is reported at its line, and its route's read at
+// the route's declaration: an actor built from a path parameter the project check reads no project
+// from, from one other than the parameter it reads, on a read the check does not wrap, with no
+// guard, and past a guard whose answer is ignored, of either guard; a decoded body's actor and
+// labels; a literal with fields copied from the decoded body; and an item whose route no longer
+// reaches the entry points or the labels' refusal.
 func TestANotInventoriedValueHoldsOnlyWhereTheWalkProvesIt(t *testing.T) {
 	t.Parallel()
 	const inventory = "identifier-inventory.json"
@@ -221,6 +222,7 @@ func TestANotInventoriedValueHoldsOnlyWhereTheWalkProvesIt(t *testing.T) {
 		actor("GET /api/v2/projects/{key}/outage", 191, 16),
 		actor("POST /api/v2/projects/{key}/unguarded-outages", 195, 18),
 		actor("POST /api/v2/projects/{key}/ignored-outages", 199, 20),
+		actor("POST /api/v2/projects/{key}/ignored-writer-outages", 244, 31),
 		actor("POST /api/v1/records/decoded", 203, 22),
 		labels("POST /api/v1/records/decoded", 203, 23),
 		actor("POST /api/v1/records/copied", 205, 24),

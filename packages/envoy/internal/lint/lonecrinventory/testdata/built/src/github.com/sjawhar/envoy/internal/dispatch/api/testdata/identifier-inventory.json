@@ -25,6 +25,10 @@
     {"method": "POST", "pattern": "/api/v1/records/copied", "version": 1, "field": "labels", "reason": "listed as naming no label it copies from its body"},
     {"method": "POST", "pattern": "/api/v1/system", "version": 1, "reason": "postSystem hands requestWriter a nil actor"},
     {"method": "POST", "pattern": "/api/v1/quiet", "version": 1, "field": "actor.id", "reason": "a route that no longer reaches the body-actor entry points"},
-    {"method": "POST", "pattern": "/api/v1/quiet", "version": 1, "field": "labels", "reason": "a route that no longer reaches the labels' refusal"}
+    {"method": "POST", "pattern": "/api/v1/quiet", "version": 1, "field": "labels", "reason": "a route that no longer reaches the labels' refusal"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/writer-outages", "version": 2, "field": "actor.id", "reason": "the project's daemon alone writes, as its writer proves, under an actor the server builds from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/writer-outages", "version": 2, "field": "labels", "reason": "the record the server builds names no label"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/ignored-writer-outages", "version": 2, "field": "actor.id", "reason": "listed as building its actor from the project the project check resolves"},
+    {"method": "POST", "pattern": "/api/v2/projects/{key}/ignored-writer-outages", "version": 2, "field": "labels", "reason": "the record the server builds names no label"}
   ]
 }

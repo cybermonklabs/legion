@@ -214,9 +214,15 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 				model.ScopePerson+" scope, can clear its controller")
 		return
 	}
-	if err := loneCRProjectControllerSessionRefusal(session); err != nil {
+	if err := loneCRProjectControllerSessionRefusal("session", session); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if len(input.StatusSession) != 0 {
+		if err := loneCRProjectControllerSessionRefusal("status_session", statusSession); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// Only the project's daemon can advance the revision. A manual clear ignores it.
 	var revision *int64

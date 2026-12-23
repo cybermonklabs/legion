@@ -2727,9 +2727,10 @@ func literalElement(stack []ast.Node, address *ast.UnaryExpr) bool {
 }
 
 // guardFunctions are the calls whose false answer refuses a caller whose credential names no
-// project, or names another, which a guard returns on (guarded): callerIsProjectDaemon proves the
-// credential names the path's project (legion_outage.go).
-var guardFunctions = map[string]bool{"api.server.callerIsProjectDaemon": true}
+// project, or names another, which a guard returns on (guarded): callerIsProjectDaemon and
+// issueWriter.provesProjectDaemon each prove the credential names the path's project
+// (legion_outage.go, project_controller.go).
+var guardFunctions = map[string]bool{"api.server.callerIsProjectDaemon": true, "api.issueWriter.provesProjectDaemon": true}
 
 // guardedCall is whether every way the route runs call, in at's body, passes a guard first: one
 // earlier in at's body, or one before every call on the route that runs at.

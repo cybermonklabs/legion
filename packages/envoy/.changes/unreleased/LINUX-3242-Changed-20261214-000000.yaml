@@ -5,7 +5,7 @@ body: |-
   `actor.id`, an acting `session`, a follower or subscriber session, an artifact name, labels,
   external link URLs, session group names and members, broadcast `session_ids`, delivery
   settings, deploy URLs and fingerprints, result screenshots, a step's `fix_check`, an interrupt's
-  `turn_id`, a design gate's `artifact_id`, a project controller session, and an inbox state's
+  `turn_id`, a design gate's `artifact_id`, a project controller session and status session, and an inbox state's
   `dismissed` and `pinned_items`. Each refusal keeps the field's existing code (a new
   `400 ACT_SESSION_INPUT` for an acting session), names the field and never echoes the value. A
   keyed write is refused before its `Idempotency-Key` is claimed, so the refusal stores nothing

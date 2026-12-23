@@ -604,9 +604,14 @@ func controllerBase(t *testing.T, rig *keyedRefusalRig, entry identifierEntry) t
 		return request
 	}
 	n := rig.sequence.Add(1)
+	body := map[string]any{"session": fmt.Sprintf("session-keyed-controller-%d", n), "revision": n}
+	if entry.Field == "status_session" {
+		// A null session leaves status_session alone to name the controller.
+		body["session"], body["status_session"] = nil, fmt.Sprintf("session-keyed-status-controller-%d", n)
+	}
 	return tourRequest{
 		Path: map[string]string{"key": brokerTestProject},
-		Body: map[string]any{"session": fmt.Sprintf("session-keyed-controller-%d", n), "revision": n},
+		Body: body,
 		As:   tourCaller{Token: keyedRefusalDaemonToken, Broker: rig.daemon},
 	}
 }
@@ -675,7 +680,7 @@ func heldValueOf(field string, request tourRequest) string {
 		return text(actor["id"])
 	case "path:session_id":
 		return request.Path["session_id"]
-	case "name", "fix_check", "turn_id", "session":
+	case "name", "fix_check", "turn_id", "session", "status_session":
 		return text(body[field])
 	case "design_gates[].artifact_id":
 		gates, _ := body["design_gates"].([]any)
@@ -775,10 +780,18 @@ func placeField(t *testing.T, entry identifierEntry, request tourRequest, value 
 	case "?session":
 		// The act names its session in the query. A route that also reads a body session takes
 		// the one the query names once a CR before or after it is trimmed (actSessionFromBody);
-		// every other route's body names none.
+		// every other route's body names none. A personal token's close of another session's
+		// ask reaches the act only as a body session (askCloser), so it names the trimmed value,
+		// or a session of its own where the trim leaves none.
 		request.Query.Set("session", value)
 		if actor, named := body["actor"].(map[string]any); named {
 			actor["id"] = strings.Trim(value, "\r")
+		} else if strings.Contains(entry.Branch, "other-session-ask/") && strings.HasSuffix(entry.Branch, "person-token") {
+			closer := strings.Trim(value, "\r")
+			if closer == "" {
+				closer = "keyed-closing-session"
+			}
+			body["actor"] = sessionActorOf(closer)
 		}
 	case "items[].actor.id":
 		firstItem(t, body)["actor"] = sessionActorOf(value)
@@ -801,7 +814,7 @@ func placeField(t *testing.T, entry identifierEntry, request tourRequest, value 
 		body["external_links"] = []map[string]string{{"url": value}}
 	case "design_gates[].artifact_id":
 		body["design_gates"] = []map[string]string{{"step": "spec", "artifact_id": value}}
-	case "name", "fix_check", "turn_id", "url", "config_fingerprint", "session":
+	case "name", "fix_check", "turn_id", "url", "config_fingerprint", "session", "status_session":
 		body[entry.Field] = value
 	default:
 		t.Fatalf("%s names a field this test does not place", entry.named())

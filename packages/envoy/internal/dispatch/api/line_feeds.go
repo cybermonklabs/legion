@@ -270,14 +270,14 @@ func loneCRDesignGateArtifactRefusal(published []issueDesignGateInput) error {
 	return newLoneCRFieldError(apicode.InvalidIssue, "artifact_id")
 }
 
-func loneCRProjectControllerSessionRefusal(session *string) error {
+func loneCRProjectControllerSessionRefusal(field string, session *string) error {
 	if session == nil || strings.TrimSpace(*session) == "" || strings.TrimSpace(*session) != *session {
 		return nil
 	}
 	if !lonecr.HoldsALoneCR(*session) {
 		return nil
 	}
-	return newLoneCRFieldError(apicode.InvalidProject, "session")
+	return newLoneCRFieldError(apicode.InvalidProject, field)
 }
 
 func loneCRResultScreenshotsRefusal(screenshots []string, dryRun bool) error {
