@@ -291,6 +291,7 @@ func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist stri
 		"DATABASE_URL=" + dsn, "DISPATCH_WEB_DIST=" + webDist,
 		"DISPATCH_AGENT_TOKEN=" + dispatchTestAgentToken, "DISPATCH_IDENTITY=header:X-Dispatch-User",
 		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
+		"GOMAXPROCS=2",
 	}
 	cmd.Env = append(cmd.Env, fixtureEnv...)
 	step := &laneMigrate{binary: binary}

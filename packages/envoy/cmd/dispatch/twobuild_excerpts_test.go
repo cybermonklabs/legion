@@ -1442,46 +1442,51 @@ func compareBothBuildsOnShared(
 ) {
 	t.Helper()
 	withHiddenDocuments(t, citingRefKey, func() {
-		for _, target := range targets {
-			query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
-			for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
-				prevAns := readBothReferencesRoutes(t, stage+" / "+prevName+" / "+target, prev, login, query)
-				currAns := readBothReferencesRoutes(t, stage+" / "+currName+" / "+target, curr, login, query)
-				if prevAns.Status != currAns.Status || prevAns.Status != http.StatusOK {
-					t.Fatalf("%s (%s %s): status prev=%d curr=%d, want 200",
-						stage, target, login, prevAns.Status, currAns.Status)
-				}
-				if len(prevAns.Edges) != len(currAns.Edges) {
-					t.Fatalf("%s (%s %s): edge count prev=%d curr=%d\nprev=%#v\ncurr=%#v",
-						stage, target, login, len(prevAns.Edges), len(currAns.Edges), prevAns.Edges, currAns.Edges)
-				}
-				if login == excerptHiddenReader {
-					if len(prevAns.Edges) != 0 {
-						t.Fatalf("%s (%s %s): hidden reader saw %#v, want none", stage, target, login, prevAns.Edges)
-					}
-					continue
-				}
-				if len(prevAns.Edges) != 1 {
-					t.Fatalf("%s (%s %s): edges = %#v, want 1", stage, target, login, prevAns.Edges)
-				}
-				pe, ce := prevAns.Edges[0], currAns.Edges[0]
-				if pe.Kind != ce.Kind || pe.Direction != ce.Direction ||
-					pe.Node.Kind != ce.Node.Kind || pe.Node.ID != ce.Node.ID ||
-					pe.Node.BlockID != ce.Node.BlockID || pe.Node.Ref != ce.Node.Ref ||
-					pe.Node.Document != ce.Node.Document || !pe.CreatedAt.Equal(ce.CreatedAt) ||
-					!sameGraphExcerpt(pe.Excerpt, ce.Excerpt) {
-					t.Fatalf("%s (%s %s): builds differ on shared database:\nprev=%#v\ncurr=%#v",
-						stage, target, login, pe, ce)
-				}
-				if wantCuts != nil {
-					if wantText, ok := wantCuts[target]; ok {
-						if pe.Excerpt == nil || pe.Excerpt.Text != wantText {
-							t.Fatalf("%s (%s): served excerpt = %#v, want %q", stage, target, pe.Excerpt, wantText)
+		t.Run(stage, func(group *testing.T) {
+			for _, target := range targets {
+				query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
+				for _, login := range []string{dispatchTestLogin, excerptHiddenReader} {
+					group.Run(target+"/"+login, func(t *testing.T) {
+						t.Parallel()
+						prevAns := readBothReferencesRoutes(t, stage+" / "+prevName+" / "+target, prev, login, query)
+						currAns := readBothReferencesRoutes(t, stage+" / "+currName+" / "+target, curr, login, query)
+						if prevAns.Status != currAns.Status || prevAns.Status != http.StatusOK {
+							t.Fatalf("%s (%s %s): status prev=%d curr=%d, want 200",
+								stage, target, login, prevAns.Status, currAns.Status)
 						}
-					}
+						if len(prevAns.Edges) != len(currAns.Edges) {
+							t.Fatalf("%s (%s %s): edge count prev=%d curr=%d\nprev=%#v\ncurr=%#v",
+								stage, target, login, len(prevAns.Edges), len(currAns.Edges), prevAns.Edges, currAns.Edges)
+						}
+						if login == excerptHiddenReader {
+							if len(prevAns.Edges) != 0 {
+								t.Fatalf("%s (%s %s): hidden reader saw %#v, want none", stage, target, login, prevAns.Edges)
+							}
+							return
+						}
+						if len(prevAns.Edges) != 1 {
+							t.Fatalf("%s (%s %s): edges = %#v, want 1", stage, target, login, prevAns.Edges)
+						}
+						pe, ce := prevAns.Edges[0], currAns.Edges[0]
+						if pe.Kind != ce.Kind || pe.Direction != ce.Direction ||
+							pe.Node.Kind != ce.Node.Kind || pe.Node.ID != ce.Node.ID ||
+							pe.Node.BlockID != ce.Node.BlockID || pe.Node.Ref != ce.Node.Ref ||
+							pe.Node.Document != ce.Node.Document || !pe.CreatedAt.Equal(ce.CreatedAt) ||
+							!sameGraphExcerpt(pe.Excerpt, ce.Excerpt) {
+							t.Fatalf("%s (%s %s): builds differ on shared database:\nprev=%#v\ncurr=%#v",
+								stage, target, login, pe, ce)
+						}
+						if wantCuts != nil {
+							if wantText, ok := wantCuts[target]; ok {
+								if pe.Excerpt == nil || pe.Excerpt.Text != wantText {
+									t.Fatalf("%s (%s): served excerpt = %#v, want %q", stage, target, pe.Excerpt, wantText)
+								}
+							}
+						}
+					})
 				}
 			}
-		}
+		})
 	}, database)
 
 	if wantCuts == nil {

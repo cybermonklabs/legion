@@ -1068,7 +1068,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 14,
+    shard_count = 20,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -1136,7 +1136,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 14,
+    shard_count = 20,
     tag = "twobuild",
     tags = [
         "cpu:2",

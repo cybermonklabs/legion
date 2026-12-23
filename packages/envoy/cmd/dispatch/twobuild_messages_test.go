@@ -136,6 +136,9 @@ const pullsBeforeStop = 10
 
 func (f *pullRequestFake) holdCommits(t *testing.T, build string, numbers []int) (<-chan struct{}, func()) {
 	t.Helper()
+	if len(numbers) <= pullsBeforeStop {
+		t.Fatalf("the holder stops at request %d, but the fixture contains only %d requests", pullsBeforeStop, len(numbers))
+	}
 	gate := &pullRequestGate{
 		build: build, first: numbers[0], last: numbers[len(numbers)-1],
 		ready: make(chan struct{}), released: make(chan struct{}),
@@ -697,7 +700,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	if window <= 0 {
 		t.Fatalf("the delivery durable's in-flight window is %d, want a positive capacity", window)
 	}
-	half := 2*window + 1
+	half := max(2*window+1, pullsBeforeStop+window+1)
 	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
