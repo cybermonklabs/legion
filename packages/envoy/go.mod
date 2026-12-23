@@ -243,12 +243,9 @@ replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.26
 // builds. The hold ends when a ygo fork release fixes the closing handshake for the later version.
 replace github.com/gorilla/websocket => github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 
-// The nats-server built at this module's pin, here, with `GOWORK=off go build
-// github.com/nats-io/nats-server/v2`: by scripts/e2e/lib/nats-server.sh's build_nats_server (the e2e
-// scripts and the load test's stack), the natslive tests of infra/gcp and the command
-// packages/claude-envoy/scripts/smoke-session-title.sh prints. The build reads the version the
-// require above names and the checksums of go.sum, and no list of versions from the module proxy
-// (`go install <package>@<version>` loads the newest release's go.mod, and fails while a release is
-// on the proxy and not yet in the checksum database). This directive keeps go mod tidy from
-// dropping a checksum the command's own imports need beyond the server package's.
+// The end-to-end scripts, load-test stack, Claude session-title smoke test, live GCP tests
+// and ClickHouse identity rig build nats-server with `GOWORK=off go build
+// github.com/nats-io/nats-server/v2`. The build uses this module's pin and go.sum rather
+// than a version lookup in the proxy. The tool directive keeps the command's checksums
+// when go mod tidy runs.
 tool github.com/nats-io/nats-server/v2

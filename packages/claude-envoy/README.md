@@ -1241,13 +1241,16 @@ first case again against `BASE_REV` whole (default `0306bcbe16df-`, the last rev
 chosen name): that revision's committed `dist/envoy-channel.js` against a listener built from that
 revision, on a nats-server of its own, which registers the folder name instead. A listener built
 from this tree refuses a registration from a bundle that old outright. `BASE_REV` must be a
-revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go`, `git` and `jj`.
-It builds nats-server from `packages/envoy/go.mod` and `go.sum`; no host nats-server is needed.
-It needs no Claude authentication: the two hook payloads are written by the script, and that the field arrives
-at all rests on Claude Code's documentation. A host without `/proc/net/tcp` also needs `lsof`,
-which reads the port the base listener bound. Claude Code is not installed in an issue pod's
-image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
-`scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
+revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go`, `git` and `jj`:
+it builds the nats-server `packages/envoy` links into its temp directory, from that module's go.mod
+and go.sum (`scripts/e2e/lib/nats-server.sh`'s `build_nats_server`), runs both NATS servers from
+that build, and stops where the listener would refuse that server (below v2.11.12, v2.12.4 or
+v2.14.0). It needs no Claude authentication: the two hook payloads are written by the script, and
+that the field arrives at all rests on Claude Code's documentation. A host without `/proc/net/tcp`
+also needs `lsof`, which reads the port the base listener bound. Claude Code is not installed in an
+issue pod's image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version>
+claude`, as `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI
+step:
 
 ```bash
 bash packages/claude-envoy/scripts/smoke-session-title.sh
