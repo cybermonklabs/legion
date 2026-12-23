@@ -282,14 +282,18 @@ jobs:
                       ' > "$RUNNER_TEMP/train-landing-members.json"
                     # The merge bot's cleangroups writer records its single-parent squashes
                     # as "merge group: #<number> at <head>", in the order it plans to land.
-                    git log --first-parent --format='%P%x09%s' "$train_head" "^$train_base" |
-                      jq -nRc '
-                        [inputs | split("\t") | if (.[0] | test("^[0-9a-f]{40}$")) then
-                          (.[1] | capture("^merge group: #(?<number>[1-9][0-9]*) at (?<head>[0-9a-f]{40})$")) // null
-                        else null end] | reverse
-                      ' \
-                      > "$RUNNER_TEMP/bot-staged-members.json"
-                    if jq -e 'length > 0 and all(.[]; . != null)' "$RUNNER_TEMP/bot-staged-members.json" >/dev/null; then
+                    if [[ $(jq -r .event <<<"$train_run") == push ]] &&
+                      jq -e --arg base "$train_base" '
+                        (map(.sha) | index($base)) as $k |
+                        $k > 0 and all(.[0:$k][]; (.parents | length) == 1)
+                      ' <<<"$train_history" >/dev/null; then
+                      git log --first-parent --format='%P%x09%s' "$train_head" "^$train_base" |
+                        jq -nRc '[inputs | split("\t") | .[1] |
+                          capture("^merge group: #(?<number>[1-9][0-9]*) at (?<head>[0-9a-f]{40})$") // null] | reverse' \
+                        > "$RUNNER_TEMP/bot-staged-members.json"
+                      if ! jq -e 'length > 0 and all(.[]; . != null)' "$RUNNER_TEMP/bot-staged-members.json" >/dev/null; then
+                        break
+                      fi
                       member_evidence=$(jq -nc --arg base "$train_base" --arg run "$train_run_id" \
                         --arg member "$train_member_head" \
                         --slurpfile landing "$RUNNER_TEMP/train-landing-members.json" \
@@ -300,6 +304,11 @@ jobs:
                             ($landed | all(.[]; .run == $run)) and
                             (($landed | map(del(.run))) == $staging[0][0:($landed | length)])}
                         ')
+                      break
+                    fi
+                    if ! jq -e --arg base "$train_base" '
+                      (map(.sha) | index($base)) as $k | any(.[0:$k][]; (.parents | length) > 1)
+                    ' <<<"$train_history" >/dev/null; then
                       break
                     fi
                     git rev-list "$train_head" | jq -nRc '[inputs]' > "$RUNNER_TEMP/train-ancestors.json"

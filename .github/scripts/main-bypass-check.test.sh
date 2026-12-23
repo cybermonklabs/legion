@@ -1931,6 +1931,14 @@ printf '50600000001\t#11151 %s\n50600000001\t#11150 %s\n' "$(w b0b0 151)" "$(w b
 step_run "$step_dir/final-pulls.json"
 check "consecutive bot members start no main CI" "$(is "$dispatched" "")"
 
+echo "case: a single-parent bot stage with malformed evidence does not fall back to merge ancestry"
+cp "$step_dir/bot-staged-members" "$step_dir/valid-bot-staged-members"
+printf '%s\tunknown staged commit format\n' "$bridge_group" > "$step_dir/bot-staged-members"
+step_run "$step_dir/final-pulls.json"
+check "a bot run with malformed staging evidence dispatches" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$step_before")"
+mv "$step_dir/valid-bot-staged-members" "$step_dir/bot-staged-members"
+
 echo "case: a bot squash after an unrelated push no longer matches staging"
 step_before=$unrelated_head
 printf '%s %s\n' "$step_sha" "$(w 7ee5 151)" "$unrelated_head" "$untested_tree" \

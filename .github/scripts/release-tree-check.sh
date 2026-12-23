@@ -109,15 +109,15 @@ for source in "${sources[@]}"; do
       [[ $(<"$fields_dir/named-run.err") == *"(HTTP 404)"* ]] || exit "$lookup_status"
       continue
     fi
-    event=$(jq -r --arg id "$claim" '
+    event=$(jq -r --arg id "$claim" --arg tree "$COMMIT_TREE" '
       select((.id | tostring) == $id and .path == ".github/workflows/ci.yaml" and
         .status == "completed" and .conclusion == "success" and
-        ((.head_commit.tree_id // "") | test("^([0-9a-f]{40}|[0-9a-f]{64})$")) and
+        .head_commit.tree_id == $tree and
         ((.event == "push" and ((.head_branch // "") | startswith("automation/merge-bot/"))) or
          (.event == "workflow_dispatch" and ((.head_branch // "") | startswith("force-march/"))))) |
       .event' <<<"$named_run")
     if [[ -z "$event" ]]; then
-      printf 'named CI run %s is not a successful group run with a recorded tree\n' "$claim" >&2
+      printf 'named CI run %s is not a successful group run on this tree\n' "$claim" >&2
       continue
     fi
     listed=$(jq -c "$run_fields" <<<"$named_run")
@@ -221,10 +221,6 @@ for source in "${sources[@]}"; do
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=${ci_ok_name// /%20}&filter=all&per_page=100" \
       --jq ".check_runs[] | select(.check_suite.id == $suite and .name == \"$ci_ok_name\" and .conclusion == \"success\") | true")
     if [[ -n "$ci_ok" ]]; then
-      if [[ "$source" == named && $(jq -r .head_commit.tree_id <<<"$named_run") != "$COMMIT_TREE" ]]; then
-        printf 'named train CI run %s tested a different tree\n' "$id" >&2
-        continue
-      fi
       tested=true
       printf 'tested by %s CI run %s on %s\n' "$event" "$id" "$branch" >&2
       break 2
