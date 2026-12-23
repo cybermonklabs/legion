@@ -578,25 +578,36 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 // session, which the call reads with no transaction open: the first build finds the holder
 // unjudged and rolls back, the call asks the listener once, and the second build decides. A live
 // holder keeps the issue, so the plan is refused and nothing is stored; a holder the listener
-// knows nothing of holds nothing, so the plan is stored.
+// knows nothing of holds nothing, so the plan is stored. A holder that lets the issue go while the
+// listener is asked is no longer the holder that answer speaks for: the second build judges the
+// issue as it stands, unclaimed, and stores the plan.
 func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, holder string
 		refused      bool
+		letGo        bool
 	}{
-		{"a live holder keeps the issue", "s-live", true},
-		{"a gone holder holds nothing", "s-gone", false},
+		{"a live holder keeps the issue", "s-live", true, false},
+		{"a gone holder holds nothing", "s-gone", false, false},
+		{"a holder that lets the issue go while the listener is asked holds nothing", "s-live", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var asked atomic.Int32
+			var letGo atomic.Pointer[func(context.Context) error]
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+tc.holder {
 					http.NotFound(w, r)
 					return
 				}
 				asked.Add(1)
+				if release := letGo.Load(); release != nil {
+					if err := (*release)(r.Context()); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+				}
 				writeSessionRecord(t, w, `[{"session_id":"s-live","title":"working"}]`, tc.holder)
 			}))
 			testcleanup.Add(t, listener.Close)
@@ -605,6 +616,13 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 			seedMember(t, db, deps, "bob", "full", "")
 			seedExec(t, db, "give the issue's claim to a session", `update issues
 				set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, tc.holder)
+			if tc.letGo {
+				release := func(ctx context.Context) error {
+					_, err := db.Pool.Exec(ctx, `update issues set claimed_by = null, claimed_at = null where key = $1`, issue)
+					return err
+				}
+				letGo.Store(&release)
+			}
 			id := e4StartRun(t, mux, db, "bob")
 			client, req := e4Lease(t, served, id)
 			args, err := json.Marshal(map[string]string{"issue": issue})
@@ -624,7 +642,7 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 				return
 			}
 			if err != nil || reply.Status != http.StatusOK {
-				t.Fatalf("a claim over a gone holder: status=%d body=%s err=%v, want the stored plan", reply.Status, reply.Body, err)
+				t.Fatalf("%s: status=%d body=%s err=%v, want the stored plan", tc.name, reply.Status, reply.Body, err)
 			}
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
 		})

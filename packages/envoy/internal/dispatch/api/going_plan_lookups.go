@@ -183,17 +183,18 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 }
 
 // claimPermitted judges a claim change of the plan against issue's claim as this transaction read
-// it, with what the call read about that claim's holder before the transaction (holders). A holder
-// no entry speaks for is not judged here, since the listener is asked only with nothing held: the
-// claim goes into unjudged, and the call reads its holder and builds the plan again.
+// it, with what the call read about that claim's holder before the transaction (holders), while
+// that read is still of the holder the row names. A holder no entry speaks for is not judged here,
+// since the listener is asked only with nothing held: the claim goes into unjudged, and the call
+// reads its holder and builds the plan again. A claim let go since the read is judged as it stands.
 func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
 	}
 	rule := personRule{forcible: !release, override: release && b.writer.credential.Holds(model.ScopePerson)}
 	judge := judgement{holder: issue.Claim}
-	if held, read := b.holders[issue.Key]; read {
-		if held.err != nil && sameHolder(held.judged.holder, issue.Claim) {
+	if held, read := b.holders[issue.Key]; read && sameHolder(held.judged.holder, issue.Claim) {
+		if held.err != nil {
 			return held.err
 		}
 		judge = held.judged
