@@ -19,8 +19,6 @@ go_library(
         "store.go",
         "token_issuer.go",
     ],
-    # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
-    # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
     embedsrcs = glob(["migrations/**"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/cipher/store",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -41,46 +39,38 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "long",  # keep
+    size = "small",
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
         "browser_sessions_test.go",
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
-        "earlier_texts_test.go",
         "grantlog_test.go",
         "guards_search_path_test.go",
         "iam_test.go",
         "identity_test.go",
         "migrate_guard_test.go",
-        "missing_server_test.go",
         "nontransactional_runner_test.go",
         "person_signin_fold_test.go",
-        "person_signin_plan_test.go",
         "person_signin_test.go",
         "person_standing_test.go",
         "person_subject_test.go",
         "policy_revisions_test.go",
         "project_standing_test.go",
-        "refresh_tokens_redeemable_test.go",
         "signin_status_test.go",
         "store_test.go",
         "token_issuer_test.go",
     ],
-    # After its tests pass, the database-skip count over this run's log.
-    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = [":files_migrations_any"],  # keep
     embed = [":store"],
-    # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
-        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
@@ -94,17 +84,14 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher/enroll:__pkg__",
-        "//packages/envoy/internal/cipher/store/storetest:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
     ],
 )

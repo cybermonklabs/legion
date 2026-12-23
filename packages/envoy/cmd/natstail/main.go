@@ -2,6 +2,8 @@
 // NATS servers from envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json and connects
 // as the nkey user NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It runs no `!` command, so it
 // never reads envoy.natsSeed: a run against a NATS that requires a user needs NATS_NKEY_SEED_FILE.
+//
+// It is an operator tool: no image or release ships it.
 package main
 
 import (
@@ -24,10 +26,10 @@ func main() {
 	flags := flag.NewFlagSet("natstail", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(flags.Output(), "usage: natstail -subject <pattern> [-count <n>] [-timeout <duration>]")
-		fmt.Fprintln(flags.Output(), "Reads the NATS servers from envoy.natsUrls in envoy.json and connects as the nkey user")
-		fmt.Fprintln(flags.Output(), "NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; it never runs envoy.natsSeed, so a run")
-		fmt.Fprintln(flags.Output(), "against a NATS that requires a user needs NATS_NKEY_SEED_FILE.")
+		_, _ = fmt.Fprintln(flags.Output(), "usage: natstail -subject <pattern> [-count <n>] [-timeout <duration>]")
+		_, _ = fmt.Fprintln(flags.Output(), "Reads the NATS servers from envoy.natsUrls in envoy.json and connects as the nkey user")
+		_, _ = fmt.Fprintln(flags.Output(), "NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names; it never runs envoy.natsSeed, so a run")
+		_, _ = fmt.Fprintln(flags.Output(), "against a NATS that requires a user needs NATS_NKEY_SEED_FILE.")
 		flags.PrintDefaults()
 	}
 	subject := flags.String("subject", "", "NATS subject pattern to subscribe to")
@@ -65,10 +67,6 @@ func main() {
 	}
 }
 
-// tail writes count envelopes received on subject as one JSON line each. The listener's connection
-// probe (bus.ConnectionProbeHeader), a header-only request on a session's relay subject that a
-// pattern such as notifications.> also matches, carries no envelope: tail passes it over without
-// answering, since a tail is no session and must not answer for one, and does not count it.
 func tail(ctx context.Context, urls []string, subject string, count int, out io.Writer) error {
 	if count <= 0 {
 		return fmt.Errorf("count must be positive")
@@ -81,7 +79,7 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 
 	messages := make(chan []byte)
 	done := make(chan struct{})
-	subscription, err := client.SubscribeCore(subject, func(message *natsgo.Msg) {
+	_, err = client.SubscribeCore(subject, func(message *natsgo.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			return
 		}
@@ -93,7 +91,6 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	if err != nil {
 		return fmt.Errorf("subscribe %q: %w", subject, err)
 	}
-	defer subscription.Unsubscribe()
 	defer close(done)
 	if err := client.Conn.Flush(); err != nil {
 		return fmt.Errorf("flush subscription: %w", err)

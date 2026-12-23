@@ -67,18 +67,13 @@ func (p *ExprParser) peek() *Token {
 }
 
 func (p *ExprParser) parseIdent() ExprNode {
-	ident := p.next() // eat ident
+	ident := p.next()
 	switch p.peek().Kind {
 	case TokenKindLeftParen:
-		// Parse function call as primary expression though generally function call is parsed as
-		// postfix expression. The reason is that only built-in function call is allowed in workflow
-		// expression syntax, meant that callee is always built-in function name, not a general
-		// expression.
-		p.next() // eat '('
+		p.next()
 		args := []ExprNode{}
 		if p.peek().Kind == TokenKindRightParen {
-			// no arguments
-			p.next() // eat ')'
+			p.next()
 		} else {
 		LoopArgs:
 			for {
@@ -91,10 +86,9 @@ func (p *ExprParser) parseIdent() ExprNode {
 
 				switch p.peek().Kind {
 				case TokenKindComma:
-					p.next() // eat ','
-					// continue to next argument
+					p.next()
 				case TokenKindRightParen:
-					p.next() // eat ')'
+					p.next()
 					break LoopArgs
 				default:
 					p.unexpected("arguments of function call", []TokenKind{TokenKindComma, TokenKindRightParen})
@@ -104,7 +98,6 @@ func (p *ExprParser) parseIdent() ExprNode {
 		}
 		return &FuncCallNode{ident.Value, args, ident}
 	default:
-		// Handle keywords. Note that keywords are case sensitive. TRUE, FALSE, NULL are invalid named value.
 		switch ident.Value {
 		case "null":
 			return &NullNode{ident}
@@ -113,14 +106,13 @@ func (p *ExprParser) parseIdent() ExprNode {
 		case "false":
 			return &BoolNode{false, ident}
 		default:
-			// Variable name access is case insensitive. github.event and GITHUB.event are the same.
 			return &VariableNode{strings.ToLower(ident.Value), ident}
 		}
 	}
 }
 
 func (p *ExprParser) parseNestedExpr() ExprNode {
-	p.next() // eat '('
+	p.next()
 
 	nested := p.parseLogicalOr()
 	if nested == nil {
@@ -128,7 +120,7 @@ func (p *ExprParser) parseNestedExpr() ExprNode {
 	}
 
 	if p.peek().Kind == TokenKindRightParen {
-		p.next() // eat ')'
+		p.next()
 	} else {
 		p.unexpected("closing ')' of nested expression (...)", []TokenKind{TokenKindRightParen})
 		return nil
@@ -145,7 +137,7 @@ func (p *ExprParser) parseInt() ExprNode {
 		return nil
 	}
 
-	p.next() // eat int
+	p.next()
 
 	return &IntNode{int(i), t}
 }
@@ -158,16 +150,16 @@ func (p *ExprParser) parseFloat() ExprNode {
 		return nil
 	}
 
-	p.next() // eat float
+	p.next()
 
 	return &FloatNode{f, t}
 }
 
 func (p *ExprParser) parseString() ExprNode {
-	t := p.next() // eat string
+	t := p.next()
 	s := t.Value
-	s = s[1 : len(s)-1]                  // strip first and last single quotes
-	s = strings.ReplaceAll(s, "''", "'") // unescape ''
+	s = s[1 : len(s)-1]
+	s = strings.ReplaceAll(s, "''", "'")
 	return &StringNode{s, t}
 }
 
@@ -207,14 +199,13 @@ func (p *ExprParser) parsePostfixOp() ExprNode {
 	for {
 		switch p.peek().Kind {
 		case TokenKindDot:
-			p.next() // eat '.'
+			p.next()
 			switch p.peek().Kind {
 			case TokenKindStar:
-				p.next() // eat '*'
+				p.next()
 				ret = &ArrayDerefNode{ret}
 			case TokenKindIdent:
-				t := p.next() // eat 'b' of 'a.b'
-				// Property name is case insensitive. github.event and github.EVENT are the same
+				t := p.next()
 				ret = &ObjectDerefNode{ret, strings.ToLower(t.Value)}
 			default:
 				p.unexpected(
@@ -224,7 +215,7 @@ func (p *ExprParser) parsePostfixOp() ExprNode {
 				return nil
 			}
 		case TokenKindLeftBracket:
-			p.next() // eat '['
+			p.next()
 			idx := p.parseLogicalOr()
 			if idx == nil {
 				return nil
@@ -234,7 +225,7 @@ func (p *ExprParser) parsePostfixOp() ExprNode {
 				p.unexpected("closing bracket ']' for index access", []TokenKind{TokenKindRightBracket})
 				return nil
 			}
-			p.next() // eat ']'
+			p.next()
 		default:
 			return ret
 		}
@@ -246,7 +237,7 @@ func (p *ExprParser) parsePrefixOp() ExprNode {
 	if t.Kind != TokenKindNot {
 		return p.parsePostfixOp()
 	}
-	p.next() // eat '!' token
+	p.next()
 
 	o := p.parsePrefixOp()
 	if o == nil {
@@ -279,7 +270,7 @@ func (p *ExprParser) parseCompareBinOp() ExprNode {
 	default:
 		return l
 	}
-	p.next() // eat the operator token
+	p.next()
 
 	r := p.parseCompareBinOp()
 	if r == nil {
@@ -297,7 +288,7 @@ func (p *ExprParser) parseLogicalAnd() ExprNode {
 	if p.peek().Kind != TokenKindAnd {
 		return l
 	}
-	p.next() // eat &&
+	p.next()
 	r := p.parseLogicalAnd()
 	if r == nil {
 		return nil
@@ -313,7 +304,7 @@ func (p *ExprParser) parseLogicalOr() ExprNode {
 	if p.peek().Kind != TokenKindOr {
 		return l
 	}
-	p.next() // eat ||
+	p.next()
 	r := p.parseLogicalOr()
 	if r == nil {
 		return nil
@@ -331,7 +322,6 @@ func (p *ExprParser) Err() *ExprError {
 
 // Parse parses token sequence lexed by a given lexer into syntax tree.
 func (p *ExprParser) Parse(l *ExprLexer) (ExprNode, *ExprError) {
-	// Init
 	p.err = nil
 	p.lexer = l
 	p.cur = l.Next()
@@ -342,7 +332,6 @@ func (p *ExprParser) Parse(l *ExprLexer) (ExprNode, *ExprError) {
 	}
 
 	if t := p.peek(); t.Kind != TokenKindEnd {
-		// It did not reach the end of sequence
 		qb := quotesBuilder{}
 		qb.append(t.Kind.String())
 		c := 1

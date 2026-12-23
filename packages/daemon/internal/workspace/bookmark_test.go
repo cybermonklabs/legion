@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// A row the template prints for a commit jj cannot load carries an error value where the commit id
-// goes, and a `jj workspace add` given it as a revision registers the workspace before it fails.
-// createWorkspace refuses such a row by its shape before anything is added. Provision's fetch fails
-// on the same clone first, so createWorkspace is called directly.
 func TestCreateWorkspaceRefusesARowItCannotRead(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -45,12 +41,6 @@ func TestCreateWorkspaceRefusesARowItCannotRead(t *testing.T) {
 	nothingProvisioned(t, run, before, first, "the refusal", "jj", "bookmark", "track")
 }
 
-// Two fetches that race on an untracked origin row, one seeing the branch move and one seeing it
-// deleted, leave the row conflicted with one side a deletion, which `untracked_remote_bookmarks()`
-// resolves to the moved commit alone. createWorkspace refuses it before tracking or adding anything,
-// and the way out it names holds: the next provisioning's fetch sets the row to origin's branch as
-// it is then, here none, so that provisioning starts at main. Provision's own fetch settles the row
-// first, so createWorkspace is called directly.
 func TestCreateWorkspaceRefusesAnOriginRowConcurrentFetchesConflicted(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -91,13 +81,6 @@ func TestCreateWorkspaceRefusesAnOriginRowConcurrentFetchesConflicted(t *testing
 	}
 }
 
-// Two fetches that race on an untracked main@origin (main forgotten in the shared clone, so no
-// local main follows it), one seeing main move and one seeing it move elsewhere, leave the row
-// conflicted. A workspace with no issue branch starts at main, so it is refused by name before
-// anything is added, and the way out holds: the next provisioning's fetch sets the row to origin's
-// main as it is then, and that provisioning refuses the untracked row with its own way out, which,
-// run as printed, lets the next one start at origin's main. Provision's own fetch settles the row
-// first, so createWorkspace is called directly.
 func TestCreateWorkspaceRefusesAMainAtOriginConcurrentFetchesConflicted(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -151,10 +134,6 @@ func TestCreateWorkspaceRefusesAMainAtOriginConcurrentFetchesConflicted(t *testi
 	}
 }
 
-// A refusal's way out is run from an operator's shell exactly as printed, and state_dir and --root
-// both accept a path holding a space. The forgotten main's way out, run through sh as printed from
-// a state directory whose path holds one, must name the shared clone as one word: it tracks
-// main@origin, and the next provisioning starts there.
 func TestAForgottenMainsWayOutRunsAsPrintedFromAStateDirectoryHoldingASpace(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -184,7 +163,6 @@ func TestAForgottenMainsWayOutRunsAsPrintedFromAStateDirectoryHoldingASpace(t *t
 	}
 }
 
-// trackRace runs a function once, just before the first `jj bookmark track` it is asked to run.
 type trackRace struct {
 	*recordingRunner
 	before func()
@@ -198,10 +176,6 @@ func (r *trackRace) Run(ctx context.Context, command Command) (Result, error) {
 	return r.recordingRunner.Run(ctx, command)
 }
 
-// A fetch between the read of an untracked origin row and its track moves the row, so the track
-// leaves the local bookmark on the newer commit. A workspace at the listed commit could never move
-// that bookmark: jj refuses the implementer's `jj bookmark set` as sideways. That provisioning is
-// refused before anything is added, and the next one starts at the bookmark.
 func TestProvisionRefusesABranchThatMovedWhileItWasTracked(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -237,10 +211,6 @@ func TestProvisionRefusesABranchThatMovedWhileItWasTracked(t *testing.T) {
 	}
 }
 
-// A local bookmark tracked on origin before its first push (`jj bookmark track legion/<KEY>@origin`,
-// which jj's hint names when a push refuses a new remote bookmark, or auto-tracking) sits beside an
-// origin row that is tracked and has no target. It is a healthy bookmark: the workspace starts at
-// its commit.
 func TestProvisionStartsAtALocalBookmarkTrackedBeforeItsFirstPush(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -341,12 +311,6 @@ func TestProvisionUsesBookmarkCommitAndRefusesConflictBeforeWorkspaceAdd(t *test
 	})
 }
 
-// The workspace add names the bookmark's commit by its id, not by a ref named with it: jj reads a
-// bare word as a tag or a bookmark before it reads it as a commit id. Here a bookmark or a tag
-// named with the issue bookmark's commit is on main, and the workspace is added again: once with
-// its registration forgotten, and once with jj still registering it, where the first add fails on
-// the name and its retry adds the workspace. Either way the workspace starts on the bookmark's
-// commit.
 func TestProvisionAddsTheWorkspaceAtTheBookmarksCommitNotARefNamedWithIt(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"bookmark", "tag"} {
@@ -390,23 +354,21 @@ func TestProvisionAddsTheWorkspaceAtTheBookmarksCommitNotARefNamedWithIt(t *test
 	}
 }
 
-// commitOf is the commit id rev names in dir's repository, read without a snapshot.
 func commitOf(t *testing.T, dir, rev string) string {
 	t.Helper()
 	return strings.TrimSpace(runSetup(t, dir, "jj", "log", "-r", rev, "--no-graph", "-T", "commit_id", "--ignore-working-copy"))
 }
 
-// pushRemoteBranch pushes one commit adding file to branch on the bare remote, from a clone of its
-// own: on top of the branch when the remote has it, on the remote's default branch otherwise. It
-// returns the commit's id.
 func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
+	t.Helper()
+	return pushRemoteCommit(t, remote, branch, file, "pushed from another clone to "+branch)
+}
+
+func pushRemoteCommit(t *testing.T, remote, branch, file, message string, env ...string) string {
 	t.Helper()
 	scratch := t.TempDir()
 	runSetup(t, scratch, "git", "clone", "--quiet", remote, "other")
 	other := filepath.Join(scratch, "other")
-	// The probe is a git child like any other here, so it names the clone it reads as its own
-	// working directory as well as with -C, and takes the package's fixture environment, the
-	// home every other fixture and the code under test read.
 	probe := exec.Command("git", "-C", other, "rev-parse", "--verify", "--quiet", "origin/"+branch)
 	probe.Dir = other
 	probe.Env = setupEnvironment()
@@ -419,21 +381,16 @@ func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 		t.Fatal(err)
 	}
 	runSetup(t, other, "git", "add", file)
-	runSetup(t, other, "git", "commit", "--quiet", "-m", "pushed from another clone to "+branch)
+	runSetupWith(t, other, env, "git", "commit", "--quiet", "-m", message)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }
 
-// pushOrphanBranch pushes branch to the bare remote on a root commit of its own, holding file
-// alone: the branch shares no history with the remote's default branch, as an integration branch
-// a repository carries beside main does. It returns the commit's id.
 func pushOrphanBranch(t *testing.T, remote, branch, file string) string {
 	t.Helper()
 	scratch := t.TempDir()
 	runSetup(t, scratch, "git", "clone", "--quiet", remote, "other")
 	other := filepath.Join(scratch, "other")
-	// --orphan on `git switch` leaves the index and the working copy empty, where `git checkout
-	// --orphan` would stage the default branch's whole tree for the orphan commit to carry.
 	runSetup(t, other, "git", "switch", "--quiet", "--orphan", branch)
 	if err := os.WriteFile(filepath.Join(other, file), []byte("pushed on a history of its own\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -444,8 +401,6 @@ func pushOrphanBranch(t *testing.T, remote, branch, file string) string {
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }
 
-// lostWorkspace is an issue whose workspace pushed its work from the shared clone and was then lost,
-// as a tree whose volume went loses it: forgotten, its directory gone, the clone kept.
 type lostWorkspace struct {
 	run    *recordingRunner
 	req    Request
@@ -454,8 +409,6 @@ type lostWorkspace struct {
 	pushed string
 }
 
-// pushedThenLost provisions legion/WIDGETS-42 on the host's path, commits file there, pushes the
-// bookmark from the shared clone, and loses the workspace.
 func pushedThenLost(t *testing.T, file string) lostWorkspace {
 	t.Helper()
 	run := newLocalRunner(t)
@@ -479,8 +432,6 @@ func pushedThenLost(t *testing.T, file string) lostWorkspace {
 	return lostWorkspace{run: run, req: req, first: first, clone: clone, pushed: pushed}
 }
 
-// refusedBeforeAnything provisions the lost workspace's issue and returns the refusal, failing the
-// test when provisioning succeeds or when it added, tracked, created or registered anything first.
 func (l lostWorkspace) refusedBeforeAnything(t *testing.T, attempt int) string {
 	t.Helper()
 	before := len(l.run.Calls())
@@ -492,8 +443,6 @@ func (l lostWorkspace) refusedBeforeAnything(t *testing.T, attempt int) string {
 	return err.Error()
 }
 
-// nothingProvisioned fails the test when a call after the first before ran `jj workspace add` or
-// starts with also, or when workspace's directory or registration exists; what names the attempt.
 func nothingProvisioned(t *testing.T, run *recordingRunner, before int, workspace Workspace, what string, also ...string) {
 	t.Helper()
 	for _, call := range run.Calls()[before:] {
@@ -509,11 +458,6 @@ func nothingProvisioned(t *testing.T, run *recordingRunner, before int, workspac
 	}
 }
 
-// An issue branch another clone pushed before this workspace existed — a repository's fixture, or
-// the branch an earlier pod of the issue pushed before its disk went with it — is where the
-// workspace starts: provisioning tracks legion/<KEY>@origin and adds the workspace at it, on the
-// host's path. The branch's commits are in the workspace, the local bookmark is the remote's, and
-// the issue's next push moves that branch.
 func TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
@@ -545,19 +489,9 @@ func TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas(t *testing.T) {
 	}
 }
 
-// An issue branch GitHub holds on a commit that shares no history with the repository's default
-// branch — an integration branch, whose root commit is its own, which is what one consumer of
-// Legion has — is where the workspace starts, as any other branch only the remote has:
-// provisioning tracks legion/<KEY>@origin and adds the workspace at that commit, on the host's
-// path, so the workspace holds the branch's files and none of main's.
-// TestProvisionAdoptsAnIssueBranchOnlyTheRemoteHas says nothing about this shape: its branch is
-// pushed from the remote's default branch, so its commit is a descendant of main, and a provisioning
-// that walked main's history instead would still reach it.
 func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T) {
 	t.Parallel()
 	run := newLocalRunner(t)
-	// seedRemote's main is one empty commit, so main carries a file of its own here: a
-	// workspace started from main would hold it, and this one must not.
 	onMain := pushRemoteBranch(t, run.remote, "main", "main.txt")
 	orphan := pushOrphanBranch(t, run.remote, "legion/WIDGETS-42", "integration.txt")
 	req := provisionRequest(t)
@@ -577,9 +511,6 @@ func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T)
 	if local := commitOf(t, working.Dir, `bookmarks(exact:"legion/WIDGETS-42")`); local != orphan {
 		t.Errorf("the local legion/WIDGETS-42 is %q, want the remote's %s", local, orphan)
 	}
-	// What the neighbouring test's fixture cannot be: on the remote, main's tip is no
-	// ancestor of the issue branch. That the two share no commit at all is
-	// pushOrphanBranch's root commit.
 	ancestry := exec.Command("git", "--git-dir="+run.remote, "merge-base", "--is-ancestor", onMain, orphan)
 	ancestry.Dir = req.StateDir
 	ancestry.Env = setupEnvironment()
@@ -590,9 +521,6 @@ func TestProvisionStartsAtAnIssueBranchOffTheDefaultBranchsHistory(t *testing.T)
 	}
 }
 
-// A merged pull request's branch, deleted on GitHub, leaves no remote row: an issue workspace
-// provisioned after that — its directory gone, as on a later pod's fresh disk — starts from main
-// as a brand-new issue's does, and the merged branch is not brought back.
 func TestProvisionAfterTheMergedBranchIsDeletedStartsFromMain(t *testing.T) {
 	t.Parallel()
 	l := pushedThenLost(t, "merged.txt")
@@ -613,8 +541,6 @@ func TestProvisionAfterTheMergedBranchIsDeletedStartsFromMain(t *testing.T) {
 	}
 }
 
-// codeSpan is the refusal's backticked command that starts with prefix, failing the test when the
-// refusal names none.
 func codeSpan(t *testing.T, refusal, prefix string) string {
 	t.Helper()
 	spans := strings.Split(refusal, "`")
@@ -627,13 +553,8 @@ func codeSpan(t *testing.T, refusal, prefix string) string {
 	return ""
 }
 
-// githubDelete is how a refusal names deleting an acme/widgets branch on GitHub.
 const githubDelete = "gh api -X DELETE repos/acme/widgets/git/refs/heads/"
 
-// runWayOut runs the refusal's backticked command that starts with prefix through sh, exactly as
-// an operator's shell reads it, but for a `<commit>` placeholder, which becomes commit, and returns
-// it: a path a shell would split fails here as it would there. A GitHub deletion is GitHub's side
-// of it: the ref the command names leaves the remote.
 func (l lostWorkspace) runWayOut(t *testing.T, refusal, prefix, commit string) string {
 	t.Helper()
 	command := strings.ReplaceAll(codeSpan(t, refusal, prefix), "<commit>", commit)
@@ -641,9 +562,6 @@ func (l lostWorkspace) runWayOut(t *testing.T, refusal, prefix, commit string) s
 		runSetup(t, l.req.StateDir, "git", "--git-dir="+l.run.remote, "update-ref", "-d", "refs/heads/"+ref)
 		return command
 	}
-	// A pending change in the shared clone's own working copy, which a snapshot would record: the
-	// way out, run from an operator's shell, must take none (and so runs no filter the tree
-	// planted there).
 	planted := filepath.Join(l.clone, "way-out-pending.txt")
 	if err := os.WriteFile(planted, []byte("pending\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -659,20 +577,12 @@ func (l lostWorkspace) runWayOut(t *testing.T, refusal, prefix, commit string) s
 	return command
 }
 
-// cloneSnapshots is how many operations in the shared clone's log snapshotted its working copy.
 func cloneSnapshots(t *testing.T, clone string) int {
 	t.Helper()
 	log := runSetup(t, clone, "jj", "op", "log", "--no-graph", "-T", `description ++ "\n"`, "--ignore-working-copy", "--color=never", "-R", clone)
 	return strings.Count(log, "snapshot working copy\n")
 }
 
-// A local legion/<KEY> deleted in the shared clone (`jj bookmark delete`) and never pushed leaves
-// origin's row tracked with no local bookmark. Tracking it changes nothing, and starting at main
-// would put a second branch beside the remote's, which the next push would drop. Provisioning
-// refuses that state by name, every time, before anything is registered, and each of the three
-// ways out, run exactly as the refusal writes it, provisions as it says: restoring the bookmark and
-// cancelling the deletion start at origin's branch, and deleting the branch on GitHub starts at
-// main.
 func TestProvisionRefusesALocalDeletionNeverPushed(t *testing.T) {
 	t.Parallel()
 	for _, way := range []struct {
@@ -717,14 +627,6 @@ func TestProvisionRefusesALocalDeletionNeverPushed(t *testing.T) {
 	}
 }
 
-// A bookmark whose sides diverged is conflicted after the next fetch: a local deletion never pushed
-// and then origin's branch moving (a human's push, GitHub's Update branch), a local move never
-// pushed and then the branch deleted on GitHub (a merge), or a local move never pushed while origin
-// moved. With a deleted side, `bookmarks(exact:)` resolves it to the other side's commit alone.
-// Provisioning refuses the conflict by name, with its sides, every time, before anything is
-// registered, and each of its two ways out, every command of it run in order exactly as the refusal
-// writes it, provisions as it says: keeping an added commit starts there, and starting from main
-// (deleting the branch on GitHub while origin has it, then the local bookmark) starts at main.
 func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 	t.Parallel()
 	moveLocally := func(t *testing.T, l lostWorkspace) string {
@@ -733,10 +635,8 @@ func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 		return commitOf(t, l.clone, l.first.Bookmark)
 	}
 	for _, diverge := range []struct {
-		name string
-		// diverges the sides of l's bookmark, returning the commit to keep and the refusal's sides
-		sides func(t *testing.T, l lostWorkspace) (string, string)
-		// fromMain is the refusal's commands, in order, that start from main in this state
+		name     string
+		sides    func(t *testing.T, l lostWorkspace) (string, string)
 		fromMain []string
 	}{
 		{"deleted locally, then origin moved", func(t *testing.T, l lostWorkspace) (string, string) {
@@ -794,15 +694,6 @@ func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 	}
 }
 
-// A workspace with no issue branch starts at the repository's default branch, resolved to one
-// commit before the add: a `jj workspace add --revision <branch>` jj cannot resolve registers the
-// workspace on the root commit and creates its directory before it fails, and the next
-// provisioning would adopt that empty workspace. A clone without the default branch (GitHub names
-// one the clone does not have), one deleted in the shared clone while origin's is tracked, one
-// forgotten there (`jj bookmark forget`, which leaves <branch>@origin untracked), and a conflicted
-// one are refused, naming the branch as GitHub names it and the commits that state involves, every
-// time, with nothing added; the last three print a way out, which, run as printed, lets the next
-// provisioning start at origin's branch, even if a tag of the same name points elsewhere.
 func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolve(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
@@ -816,12 +707,9 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 		branch := scenario.branch
 		localBranch := `bookmarks(exact:"` + branch + `")`
 		for _, tc := range []struct {
-			name string
-			// unresolve leaves the default branch unresolvable in clone and returns the commits the
-			// refusal names.
+			name      string
 			unresolve func(t *testing.T, run *recordingRunner, clone string) []string
-			// wayOut begins the refusal's way out; "" for a refusal that prints none.
-			wayOut string
+			wayOut    string
 		}{
 			{"absent", func(t *testing.T, run *recordingRunner, clone string) []string {
 				runSetup(t, clone, "git", "--git-dir="+run.remote, "update-ref", "-d", "refs/heads/"+branch)
@@ -924,32 +812,19 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 	}
 }
 
-// A local bookmark moved after its last push onto commits nobody described, whose branch GitHub
-// then deleted (the pull request merged), is the unmoved merged bookmark in intent: jj pushes no
-// undescribed commit. Provisioning sets those commits aside (they stay visible in the shared clone,
-// which never abandons unreachable commits) and starts the workspace at main, logging the ids once,
-// and provisioning again changes nothing. A described commit anywhere in the move keeps the
-// refusal. This is the shape a daemon that re-pointed the bookmark at a pane's working copy left in
-// the shared clone: an undescribed child of the pushed commit that adds only an empty file.
 func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		described []bool
-		setAside  bool
-		// mainDeleted deletes main in the shared clone as well, so main does not resolve: the
-		// provisioning is refused before anything is set aside or logged, and, once main is
-		// restored as the refusal prints, the next one sets the move aside.
+		name        string
+		described   []bool
+		setAside    bool
 		mainDeleted bool
 	}{
 		{"an undescribed child adding only an empty file", []bool{false}, true, false},
 		{"a described child", []bool{true}, false, false},
 		{"an undescribed child on a described one", []bool{true, false}, false, false},
 		{"an undescribed child, with main deleted in the shared clone", []bool{false}, true, true},
-		// Logged in the order the move made them, oldest first.
 		{"two undescribed children", []bool{false, false}, true, false},
-		// A move backwards off the last push adds nothing: an empty move is not set aside, and
-		// the ordinary conflict refusal holds.
 		{"a move backwards, adding no commit", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -973,7 +848,6 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 				if described {
 					runSetup(t, l.clone, "jj", "describe", "-m", "implement: record handoff", "-R", l.clone)
 				}
-				// Read with a snapshot, which records the file: commitOf reads without one.
 				moved = append(moved, strings.TrimSpace(runSetup(t, l.clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id", "--color=never", "-R", l.clone)))
 			}
 			target := "@"
@@ -1041,12 +915,6 @@ func TestProvisionStartsAtMainWhenAMergedBranchWasMovedOntoNothingDescribed(t *t
 	}
 }
 
-// The range of an undescribed move is read from the move's commit ids, not from a ref named with
-// one: jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here a
-// bookmark or a tag named with the pushed commit's id is on main, below the pushed commit. Read
-// through that ref the range would take in the pushed commit, which is described, and provisioning
-// would refuse the conflict; read from the ids it holds the undescribed child alone, which
-// provisioning sets aside, and the workspace starts at main.
 func TestProvisionReadsAnUndescribedMoveByItsIDsNotARefNamedWithOne(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"bookmark", "tag"} {
@@ -1059,7 +927,6 @@ func TestProvisionReadsAnUndescribedMoveByItsIDsNotARefNamedWithOne(t *testing.T
 			if err := os.WriteFile(filepath.Join(l.clone, "undescribed.txt"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
-			// Read with a snapshot, which records the file: commitOf reads without one.
 			moved := strings.TrimSpace(runSetup(t, l.clone, "jj", "log", "-r", "@", "--no-graph", "-T", "commit_id", "--color=never", "-R", l.clone))
 			runSetup(t, l.clone, "jj", "bookmark", "set", l.first.Bookmark, "-r", "@", "-R", l.clone)
 			runSetup(t, l.clone, "jj", "new", "main", "-R", l.clone)

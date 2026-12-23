@@ -249,8 +249,6 @@ var removalRows = []traceCase{
 	}},
 }
 
-// reasonRow is the row of a destroyed event of reason: judged by the keep rules, it cancels the
-// group's unfinished run whose head the base does not contain and no snapshot names.
 func reasonRow(reason string) func(t *testing.T, r *rig) {
 	return func(t *testing.T, r *rig) {
 		a := r.removal(1701)
@@ -269,10 +267,6 @@ func reasonRow(reason string) func(t *testing.T, r *rig) {
 	}
 }
 
-// removedHead adds the runs of the removed-head rows and records the destroyed event of pull
-// request 7's group, answering its id: the group's unfinished run 1101 and its replacement 1102,
-// a completed run 1103 of the same branch and head, and an unfinished run 1104 of the same head on
-// pull request 9's branch.
 func removedHead(r *rig) int64 {
 	a := r.removal(1101)
 	done := &fakeRun{ID: 1103, HeadBranch: a.HeadBranch, HeadSHA: a.HeadSHA, Status: "completed", CreatedAt: ago(9)}
@@ -281,9 +275,6 @@ func removedHead(r *rig) int64 {
 	return r.record(destroyedOf("guid-a", a, "dequeued"))
 }
 
-// requireRemovedHeadCancelled fails the row unless the destroyed head was compared once with the
-// base, runs 1101 and 1102 were force-cancelled, and event id is decided cancelled, its outcome
-// line naming both snapshots with the branch gone and the base read.
 func (r *rig) requireRemovedHeadCancelled(id int64) {
 	r.t.Helper()
 	if compares := r.gh.of("compare"); len(compares) != 1 || compares[0].Path != repoAPI+"/compare/"+sha(1101)+"..."+baseSHA {

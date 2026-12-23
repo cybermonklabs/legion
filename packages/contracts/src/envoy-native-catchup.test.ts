@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { utf8Bytes } from "./dispatch-text-rules";
 import {
   acceptFrameMailbox,
   buildInheritedReadAnswer,
@@ -24,27 +25,40 @@ import {
   progressReportWithin,
   type RoleCatchupRequest,
 } from "./envoy-native-catchup";
-import { gapRangeDigest } from "./envoy-native-digest";
+import { gapRangeDigest, SEQUENCE_MAX } from "./envoy-native-digest";
 import {
+  buildRoleCopyHeader,
   buildServiceFrame,
   decodeFrame,
   decodeRestoredThrough,
+  encodeHeaderBlock,
   encodeRestoredThrough,
   type FrameRefusal,
+  headerBlockBytes,
+  JSON_SEQUENCE_MAX,
   type NativeHeaders,
+  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
+  PROJECT_KEY_MAX_BYTES,
+  ROLE_COPY_HEADER_MAX_BYTES,
+  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
+  ROLE_SERVICE_FRAME_MAX_BYTES,
+  SESSION_CONTEXTS_HEADER,
+  SESSION_CONTEXTS_MAX_IDS,
+  STORED_READ_PAGE_MAX_ITEMS,
+  STREAM_ID_MAX_BYTES,
+  serviceFrameMaxBytes,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
 import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_ROLE_MAILBOX_PREFIX,
   roleCatchupSubject,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
+import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
-// Both languages read these committed inputs, bytes, decoded values and refusals. Each decoder
-// reads a form's bytes as it reads its text, and refuses each refusal for its reason where it names
-// one, a form that is not UTF-8 among them.
 function read<T>(name: string): T {
   return JSON.parse(
     readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
@@ -92,6 +106,8 @@ interface RoleRequestVector {
   project: string;
   role: string;
   position: string;
+  max_frames: number;
+  max_bytes: number;
 }
 
 const inherited = read<{
@@ -154,6 +170,11 @@ const role = read<{
   frames: FrameVector[];
   answers: { name: string; encoded: string; answer: unknown }[];
   answer_refusals: RefusalVector[];
+  page_bounds: {
+    requests: { name: string; request: RoleRequestVector; encoded: string }[];
+    request_refusals: RefusalVector[];
+    answers: { name: string; request: RoleRequestVector; encoded: string; answer: unknown }[];
+  };
 }>("role-catchup");
 const restored = read<{
   restored_through: {
@@ -199,7 +220,7 @@ function checkFrame(vector: FrameVector) {
     lastSequence: BigInt(input.last_sequence),
   });
   expect(built).toEqual({ ok: true, value: vector.headers });
-  const decoded = decodeFrame(vector.headers);
+  const decoded = decodeFrame(vector.headers, new Uint8Array(0));
   if (!decoded.ok) throw new Error(JSON.stringify(decoded.refusal));
   expect(asVector(decoded.value)).toEqual(vector.frame);
   return decoded.value;
@@ -298,7 +319,6 @@ describe("TestInheritedReadVectors", () => {
         expect(decodeInheritedReadAnswer(read.answer_encoded)).toEqual(built);
         expect(Buffer.byteLength(read.answer_encoded)).toBeLessThanOrEqual(budget);
         if (built.next !== null) {
-          // The first answer reaches the budget exactly; adding the next entry must overflow it.
           expect(Buffer.byteLength(read.answer_encoded)).toBe(budget);
           const tooMany = {
             request: req.request,
@@ -345,13 +365,42 @@ describe("TestInheritedReadVectors", () => {
     expect(built.covered).toEqual(chain.slice(0, -1));
     expect(built.next).toBe(last.session);
   });
+  test("a page whose covered entries fit the budget only without its next leaves its last covered entry to the next page", () => {
+    const sourceLimit = 87197;
+    const requestId = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+    const budget = storedReadPageBudgetBytes(sourceLimit);
+    const size = (covered: PredecessorSeq[], next: string | null) =>
+      Buffer.byteLength(encodeInheritedReadAnswer({ request: requestId, covered, next }));
+    const entry = (i: number, length: number): PredecessorSeq => {
+      const prefix = `ses_${i}_`;
+      return { session: prefix + "x".repeat(length - prefix.length), last_seq: 1n };
+    };
+    const covered: PredecessorSeq[] = [];
+    while (
+      size([...covered, entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES)], null) <= budget
+    ) {
+      covered.push(entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES));
+    }
+    const last = entry(
+      covered.length,
+      16 + budget - size([...covered, entry(covered.length, 16)], null)
+    );
+    covered.push(last);
+    const next = entry(covered.length, ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+    expect(size(covered, null)).toBe(budget);
+    expect(size(covered, next.session)).toBeGreaterThan(budget);
+    const built = buildInheritedReadAnswer(requestId, [...covered, next], sourceLimit);
+    expect(Buffer.byteLength(encodeInheritedReadAnswer(built))).toBeLessThanOrEqual(budget);
+    expect(built.covered).toEqual(covered.slice(0, -1));
+    expect(built.next).toBe(last.session);
+  });
 });
 
 describe("TestInheritedReadFrameAcceptanceVectors", () => {
   test("each accepted or refused mailbox matches its committed outcome", () => {
     expect(inherited.acceptance.length).toBeGreaterThanOrEqual(13);
     for (const vector of inherited.acceptance) {
-      const decoded = decodeFrame(vector.headers);
+      const decoded = decodeFrame(vector.headers, new Uint8Array(0));
       if (vector.refused !== undefined) {
         expect(decoded, vector.name).toEqual({ ok: false, refusal: vector.refused });
         continue;
@@ -372,7 +421,6 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
         expect(acceptFrameMailbox({ ...decoded.value, kind: "role" }, context)).toBe(false);
       }
     }
-    // Mailbox coverage is the only changed header in this refusal, independently of request id.
     const accepted = inherited.acceptance[0];
     const uncovered = inherited.acceptance[1];
     if (accepted === undefined || uncovered === undefined) throw new Error("no coverage pair");
@@ -456,6 +504,117 @@ describe("TestRoleCatchupVectors", () => {
       );
     });
   }
+});
+
+describe("TestRoleCatchupPageBoundVectors", () => {
+  const bounds = role.page_bounds;
+  test("the requests hold each end of both bounds' ranges", () => {
+    expect({
+      frames: bounds.requests.map((vector) => vector.request.max_frames).sort((a, b) => a - b),
+      bytes: bounds.requests.map((vector) => vector.request.max_bytes).sort((a, b) => a - b),
+      refusals: bounds.request_refusals.length,
+      answers: bounds.answers.length,
+    }).toEqual({
+      frames: [1, STORED_READ_PAGE_MAX_ITEMS],
+      bytes: [ROLE_SERVICE_FRAME_MAX_BYTES, JSON_SEQUENCE_MAX],
+      refusals: 6,
+      answers: 1,
+    });
+  });
+  for (const vector of bounds.requests) {
+    test(vector.name, () => {
+      expect(encodeRoleCatchupRequest(roleRequest(vector.request))).toBe(vector.encoded);
+      expect(asVector(decodeRoleCatchupRequest(vector.encoded))).toEqual(vector.request);
+      expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
+    });
+  }
+  for (const vector of bounds.request_refusals) {
+    test(`refuses ${vector.name}`, () => {
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(refusalOf(() => decodeRoleCatchupRequest(body))).toEndWith(vector.reason ?? "");
+      const fields = JSON.parse(vector.encoded);
+      if ("max_frames" in fields && "max_bytes" in fields) {
+        expect(() =>
+          encodeRoleCatchupRequest({ ...fields, position: BigInt(fields.position) })
+        ).toThrow();
+      }
+    });
+  }
+  for (const vector of bounds.answers) {
+    test(vector.name, () => {
+      const req = roleRequest(vector.request);
+      const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
+      expect(asVector(decoded)).toEqual(vector.answer);
+      expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
+      const page = role.frames.slice(0, req.max_frames);
+      const tail = role.frames[role.frames.length - 1];
+      if (tail === undefined) throw new Error("no role frame");
+      expect({
+        framesOfTheRequest: page.every((frame) => frame.input.request_id === req.request),
+        lastFrame: page[page.length - 1]?.input.stored.sequence,
+        belowTheTail: decoded.last_seq < BigInt(tail.input.stored.sequence),
+        gapsAboveIt: decoded.gaps
+          .map((gap) => gap.through ?? gap.covered_seq)
+          .filter((seq) => seq === undefined || seq > decoded.last_seq),
+      }).toEqual({
+        framesOfTheRequest: true,
+        lastFrame: decoded.last_seq.toString(),
+        belowTheTail: true,
+        gapsAboveIt: [],
+      });
+    });
+  }
+});
+
+describe("TestTheLargestRoleServiceFrame", () => {
+  test("the exported largest role service frame is the largest role frame with its wire overhead", () => {
+    const mailboxSubject = roleMailboxSubject(
+      "INFRA",
+      "r".repeat(SUBJECT_MAX_BYTES - `${ENVOY_ROLE_MAILBOX_PREFIX}INFRA.`.length)
+    );
+    const origin = "notifications.agent.INFRA.";
+    const stored = buildRoleCopyHeader({
+      originSubject: origin + "a".repeat(SUBJECT_MAX_BYTES - origin.length),
+      sender: "ses_b",
+      publicationId: { kind: "msg_id", text: "pub-78" },
+      originProject: `A${"B".repeat(PROJECT_KEY_MAX_BYTES - 1)}`,
+      mailboxSubject,
+      mailboxStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
+      predecessor: SEQUENCE_MAX - 1n,
+    });
+    const frame = buildServiceFrame({
+      kind: "role",
+      stored: {
+        subject: mailboxSubject,
+        sequence: SEQUENCE_MAX,
+        storedAtNs: 2n ** 63n - 1n,
+        headers: stored,
+      },
+      readStreamId: "s".repeat(STREAM_ID_MAX_BYTES),
+      holder: "h".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
+      holderGeneration: SEQUENCE_MAX,
+      holderEpoch: SEQUENCE_MAX,
+    });
+    if (!frame.ok) throw new Error(`refused: ${JSON.stringify(frame.refusal)}`);
+    const body = new Uint8Array(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES);
+    const frameBytes = utf8Bytes(encodeHeaderBlock(frame.value)) + body.byteLength;
+    const wireOverhead = NATS_MAX_CONTROL_LINE_BYTES + "\r\n".length;
+    expect({
+      copyHeaderBytes: headerBlockBytes(stored),
+      frameHeaderBytes: headerBlockBytes(frame.value),
+      carriesContexts: frame.value.some(([name]) => name === SESSION_CONTEXTS_HEADER),
+      withinTheLargestCap:
+        frameBytes <=
+        serviceFrameMaxBytes(NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES, SESSION_CONTEXTS_MAX_IDS),
+      withItsWireOverhead: frameBytes + wireOverhead,
+    }).toEqual({
+      copyHeaderBytes: ROLE_COPY_HEADER_MAX_BYTES,
+      frameHeaderBytes: ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
+      carriesContexts: false,
+      withinTheLargestCap: true,
+      withItsWireOverhead: ROLE_SERVICE_FRAME_MAX_BYTES,
+    });
+  });
 });
 
 describe("TestCatchupAnswerRestoredThroughVectors", () => {

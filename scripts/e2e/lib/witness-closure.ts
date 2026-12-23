@@ -1,16 +1,8 @@
-// The witness driver's overlay-closure step, run before install. The overlay, harness and entry
-// patterns come from its source reconstruction.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
-/** The files the walk scans for imports and URLs. */
 const SCANNED = /\.(?:tsx?|m?js)$/;
 
-/** Walk the overlay's witness entry points and testdata, comparing every reached file with the
- * harness bytes. The reader returns undefined when the harness cannot supply a listed file.
- * `run` is the directory, relative to `src`, that the harness runs in: Node resolves a relative
- * file read against that working directory, so the walk does too.
- * A missing source file still exposes its harness dependencies, so one run reports them too. */
 export function witnessClosure(
   src: string,
   harnessFileList: readonly string[],
@@ -30,7 +22,6 @@ export function witnessClosure(
     ts: new Bun.Transpiler({ loader: "ts" }),
     tsx: new Bun.Transpiler({ loader: "tsx" }),
   };
-  /** `specifier` resolved against `directory`, both relative to `src`. */
   const resolvePath = (directory: string, specifier: string) =>
     relative(src, resolve(src, directory, specifier));
   const isSourceFile = (path: string) => {
@@ -78,11 +69,6 @@ export function witnessClosure(
     for (const { path } of scanner.scanImports(code)) {
       if (path.startsWith(".")) follow(file, path, resolvePath(dirname(file), path));
     }
-    // A literal relative URL is a dependency when it names a code file the harness runs, one the
-    // walk scans or a shell or Python script, or a testdata file it reads. A URL that names a
-    // testdata directory or a directory inside one fails, since the check cannot compare the
-    // files the harness reads there. A directory outside testdata, other data and a template
-    // literal's path are not followed.
     for (const match of code.matchAll(
       /new\s+URL\(\s*(["'])([^"']+)\1\s*,\s*import\.meta\.url\s*\)/g
     )) {
@@ -98,7 +84,6 @@ export function witnessClosure(
         follow(file, specifier, path);
       }
     }
-    // A literal relative testdata read resolves against the directory the harness runs in.
     for (const match of code.matchAll(/readFileSync\(\s*(["'])(\.[^"']+)\1/g)) {
       if (match[2].includes("/testdata/")) follow(file, match[2], resolvePath(run, match[2]));
     }

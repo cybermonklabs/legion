@@ -12,18 +12,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// attestationRecordWayBackSQL is the procedure's executable artifact, shared with operators.
 const attestationRecordWayBackSQL = "attestation_record_way_back.sql"
 
-// planRecordBeforeTheAttesters is record.PlanRecord as the release before this one declares it:
-// every field of this release's shape but each task's Attesters. It is a copy because that
-// release's type is not in the tree. That release decodes a plan_record row strictly
-// (record.DecodeOutboxPayload, DisallowUnknownFields), so a row this shape refuses is a row it
-// fails at every attempt. It holds the attestation_record kind in no lane and leaves such a row
-// alone, but it writes task_attestations and queues no record of them, so a row left in place
-// would send Dispatch a stale fact at the roll forward: the way back deletes those rows.
 type planRecordBeforeTheAttesters struct {
 	ID         string `json:"id"`
 	Generation uint64 `json:"generation"`
@@ -38,7 +31,6 @@ type planRecordTaskBeforeTheAttesters struct {
 	Needs *[]string `json:"needs,omitempty"`
 }
 
-// decodedBeforeTheAttesters is the release before's strict decode of a plan_record payload.
 func decodedBeforeTheAttesters(payload []byte) (planRecordBeforeTheAttesters, error) {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
@@ -47,15 +39,6 @@ func decodedBeforeTheAttesters(payload []byte) (planRecordBeforeTheAttesters, er
 	return plan, err
 }
 
-// The way back of the release that publishes attestations deletes each queued attestation_record
-// row of the project that rolls back and takes `attesters` off each task of each of its queued
-// plan_record rows, so the release before decodes each plan row it finds and sends its plan as this
-// release queued it, and finds no row of a kind it does not know. The rows here are this release's
-// (record.NewOutboxRow): an owner's plan of two tasks, one attested by the other's step, and an
-// attestation, of LEGION; and the same of OTHER, whose daemon stays on this release. Before the
-// statements LEGION's plan row fails the release before's decode, which is the fault the way back
-// answers. After them, LEGION's plan row decodes to the plan queued and LEGION holds no attestation
-// row, while OTHER's rows stand as queued. A second run changes nothing.
 func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -129,15 +112,14 @@ func TestTheAttestationWayBackLetsTheReleaseBeforeDecodeItsProjectsRows(t *testi
 		}
 	}
 
-	// psql sends each completed statement on one connection and closes it on error. Sending the
-	// whole file in one simple-protocol request would give it an implicit transaction.
 	sql := procedureSQL(t, attestationRecordWayBackSQL, "LEGION")
 	runWayBack := func() error {
-		conn, release, err := store.PG().Acquire(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { closeHijacked(ctx, conn); release() }()
+		conn := otherSession(t, store, "attestation way back")
+		defer func() {
+			closeCtx, cancel := testwait.TeardownContext(t)
+			defer cancel()
+			_ = conn.Close(closeCtx)
+		}()
 		for statement := range strings.SplitAfterSeq(sql, ";\n") {
 			if strings.TrimSpace(statement) == "" {
 				continue
