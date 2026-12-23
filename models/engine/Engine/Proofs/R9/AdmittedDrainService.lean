@@ -1,8 +1,12 @@
-import Engine.Proofs.R9.AdmittedTerminalOrigin
 import Engine.Proofs.R9.WorkingLegacy
-import Engine.Proofs.R9.TerminalMarkerAge
-import Engine.Proofs.R9BSilent.DrainSlot
-import Engine.Proofs.R9BSilent.ConclusionSlot
+import Engine.Proofs.R9.WorkingAdmission
+import Engine.Proofs.R9A.ReceiptProgress
+import Engine.Proofs.R9ARecovery.ExecutionGrantOrigin
+import Engine.Proofs.R9ARecovery.FrozenWorkerCoverage
+import Engine.Proofs.R9ARecovery.LegacyCoverage
+import Engine.Proofs.R9BSilent.AdmittedParentReady
+import Engine.Proofs.R9BSilent.DrainFenceOrigin
+import Engine.Proofs.R9BSilent.OrdinaryCoverage
 import Engine.Proofs.Outbox.SentDrainCompletion
 import Engine.Proofs.Outbox.DrainBirth
 import Engine.Proofs.Outbox.GrantStamp
@@ -12,9 +16,6 @@ namespace Engine.V7.Contracts.Proofs.R9
 
 open Engine.V6 TimedFleet
 open OpaqueModeDrain (Mode)
-
-private def DrainOrRunExit (r : Runner Original) (m : Nat) (key : EscalationKey) : Prop :=
-  Outbox.DrainExitLabel (r.state m) (r.event m) key.issue ∨ IssueReplaced r (m + 1) key
 
 private theorem firstWithin (P : Nat → Prop) (n bound : Nat) (witness : ∃ m, n ≤ m ∧ m ≤ bound ∧ P m) :
     ∃ m, n ≤ m ∧ m ≤ bound ∧ P m ∧ ∀ j, n ≤ j → j < m → ¬ P j := by
@@ -28,58 +29,6 @@ private theorem firstWithin (P : Nat → Prop) (n bound : Nat) (witness : ∃ m,
       exact ⟨m, lo, Nat.le_trans hi (Nat.le_succ _), found, first⟩
     · obtain ⟨m, lo, hi, found⟩ := witness
       exact ⟨m, lo, hi, found, fun j lo hi seen => old ⟨j, lo, by omega, seen⟩⟩
-
-/-- Once this exact drain or run has an actual exit, choose its first
-edge. The slot and generation do not change before that edge. A selected
-finish or abort installs the same reservation on the same run. For a
-terminal edge, use its exact release and disposition service. -/
-theorem admittedDrainOfActualExit (r : Runner Original) (boot : Boots r) {limits : Limits}
-    (config : (r.state 0).native.limits = some limits) (n : Nat) (key : EscalationKey)
-    (old target : Mode) (current : (timed (r.state n)).current key)
-    (admitted : (fleet (r.state n)).hasAdmittedSlot key)
-    (phase : IssueDrainPhase (r.state n) key.issue old target)
-    (exit : ∃ m ≥ n, Outbox.DrainExitLabel (r.state m) (r.event m) key.issue ∨ IssueReplaced r (m + 1) key)
-    (terminal : ∀ m ≥ n, ∀ res epoch,
-      (∀ j, n ≤ j → j ≤ m → CutoverRunAt (r.state j) key epoch res ∧ IssueDrainPhase (r.state j) key.issue old target ∧
-        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch) →
-      IssueReplaced r (m + 1) key → CutoverTerminalExit r m key epoch res) :
-    CutoverOwed r n key := by
-  obtain ⟨bound, after, found⟩ := exit
-  obtain ⟨m, later, _, chosen, first⟩ := firstWithin (fun j => DrainOrRunExit r j key) n bound
-    ⟨bound, after, Nat.le_refl _, found⟩
-  let epoch := ((r.state n).native.drain.ledger (timed (r.state n)) key.issue).epoch
-  have keepsKey (j : Nat) (lo : n ≤ j) (hi : j ≤ m) : ¬ IssueReplaced r j key := by
-    by_cases same : j = n
-    · subst j
-      exact currentRunIsNotReplaced r boot n key current
-    · intro replaced
-      have pred : j = (j - 1) + 1 := by omega
-      exact first (j - 1) (by omega) (by omega) (Or.inr (pred ▸ replaced))
-  have noEarlier (j : Nat) (lo : n ≤ j) (hi : j < m) : ¬ Outbox.DrainExitLabel (r.state j) (r.event j) key.issue :=
-    fun selected => first j lo hi (Or.inl selected)
-  obtain ⟨res, held, belongs, paid⟩ := admitted
-  have interval (j : Nat) (lo : n ≤ j) (hi : j ≤ m) :=
-    R9BSilent.admittedSlotStaysThroughDrain r boot n m key epoch old target res limits config current held belongs paid
-      phase rfl keepsKey noEarlier j lo hi
-  have through (j : Nat) (lo : n ≤ j) (hi : j ≤ m) :
-      CutoverRunAt (r.state j) key epoch res ∧ IssueDrainPhase (r.state j) key.issue old target ∧
-        ((r.state j).native.drain.ledger (timed (r.state j)) key.issue).epoch = epoch :=
-    ⟨(interval j lo hi).1, (interval j lo hi).2.1, (interval j lo hi).2.2.1⟩
-  obtain ⟨row, stored, matchesKey, stamp⟩ := (interval n (Nat.le_refl _) later).1.1
-  refine ⟨row, old, target, res, stored, matchesKey, held, belongs, phase, stamp.symm, m, later, ?_, ?_⟩
-  · simpa only [stamp] using through
-  · rcases chosen with concluded | replaced
-    · obtain ⟨generation, label⟩ := exitConcludes concluded
-      obtain ⟨oldEpoch, owner, next, abort, edge, _⟩ := actualConclusion r boot config m key.issue generation label
-      obtain ⟨sameOld, sameTarget⟩ := OpaqueModeDrain.Phase.draining.inj
-        (edge.2.2.1.symm.trans (interval m later (Nat.le_refl _)).2.1)
-      subst owner next
-      have oldEq : oldEpoch = epoch := edge.2.2.2.1.symm.trans (interval m later (Nat.le_refl _)).2.2.1
-      subst oldEpoch
-      have kept := R9BSilent.cutoverKeepsRunAndReservation r m epoch key res old target abort
-        (interval m later (Nat.le_refl _)).1 edge
-      exact Or.inl ⟨abort, by simpa only [stamp] using edge, by simpa only [stamp] using kept⟩
-    · exact Or.inr (by simpa only [stamp] using terminal m later res epoch through replaced)
 
 private theorem capturedStartEventuallyCompletable (r : Runner Original) (input : InputTrace)
     (boot : Boots r) (causal : CausalInputs r input) (service : Temporal r) {limits : Limits}
@@ -108,44 +57,6 @@ private theorem capturedStartEventuallyCompletable (r : Runner Original) (input 
     rw [otherEpoch, ← stampEpoch]
     exact settled k past
   · exact ⟨start, Nat.le_refl _, fun m later stamp receipt => (made ⟨m, later, stamp, receipt⟩).elim⟩
-
-private theorem survivingDrainHasExactFence (r : Runner Original) (boot : Boots r) {limits : Limits}
-    (config : (r.state 0).native.limits = some limits) (n : Nat) (res : Admission.Reservation)
-    (held : res ∈ (fleet (r.state n)).occupied) (old target : Mode)
-    (phase : IssueDrainPhase (r.state n) res.key.issue old target)
-    (noExit : ∀ j ≥ n, ¬ Outbox.DrainExitLabel (r.state j) (r.event j) res.key.issue) :
-    ∃ fence < n, ∃ row,
-      (world (r.state fence)).dispatch.issues res.key.issue = some row ∧
-      (fleet (r.state fence)).grants res.id = some res ∧
-      ((r.state fence).native.drain.ledger (timed (r.state fence)) res.key.issue).phase = .active old ∧
-      Outbox.FenceLabel (r.state fence) (r.event fence) res.key.issue target ∧
-      (∀ j ≥ fence+1, ¬ Outbox.DrainExitLabel (r.state j) (r.event j) res.key.issue) ∧
-      ∀ j ≥ fence+1,
-        IssueDrainPhase (r.state j) res.key.issue old target ∧
-        ((r.state j).native.drain.ledger (timed (r.state j)) res.key.issue).epoch = row.modeEpoch+1 ∧
-        ∃ visible, (world (r.state j)).dispatch.issues res.key.issue = some visible ∧
-          visible.modeEpoch = row.modeEpoch+1 := by
-  obtain ⟨source, before, initial, reserve, blank, stored, found⟩ :=
-    Ownership.reservationOrigin r boot n res.id res (Outbox.heldReservationHasCanonicalGrant r boot n res held)
-  obtain ⟨_, _, active⟩ := Outbox.reserveOpensGrantWindow r boot limits config source res.key.issue
-    res.id initial res reserve found blank stored rfl
-  have seen (j : Nat) (later : source+1 ≤ j) : ∃ row, (world (r.state j)).dispatch.issues res.key.issue = some row := by
-    obtain ⟨row, stored, _⟩ := issueModeEpochNeverBackwards r limits config source res.key.issue
-      initial found j (by omega)
-    exact ⟨row, stored⟩
-  obtain ⟨fence, lower, upper, sourceMode, dest, epoch, label, forever, window⟩ :=
-    Outbox.lastFenceBeforePermanentDrain r limits config (source+1) n res.key.issue before
-      (fun j later _ => seen j later) ⟨_, active.active⟩ ⟨old, target, phase⟩ noExit
-  obtain ⟨sameOld, sameTarget⟩ := OpaqueModeDrain.Phase.draining.inj ((window n (by omega)).1.symm.trans phase)
-  subst sourceMode
-  subst dest
-  obtain ⟨row, atFence⟩ := seen fence lower
-  have atNext := window (fence+1) (Nat.le_refl _)
-  have cfg := (r.configurationIsImmutable fence).trans config
-  have epochEq := atNext.2.1.symm.trans (Outbox.fenceAdvancesExactEpoch r fence res.key.issue target cfg label row atFence)
-  refine ⟨fence, upper, row, atFence, (canonicalRequestsPersist r (source+1)).1 res.id res stored fence lower,
-    Outbox.fenceUsesExactOldMode r fence res.key.issue old target cfg label atNext.1, label, forever, ?_⟩
-  simpa only [epochEq] using window
 
 private theorem recordedSlotHeldBefore (r : Runner Original) (source last : Nat)
     (res : Admission.Reservation) (recorded : (fleet (r.state source)).grants res.id = some res)
@@ -178,7 +89,7 @@ private theorem recordedSlotHeldBefore (r : Runner Original) (source last : Nat)
 private theorem grantAnswerCaptures {label : RuleRunner.Event} {id : Nat}
     (seen : timedEvent label = some (.base (.admission (.reply id)))) :
     label.capturedFleet = some (.base (.admission (.reply id))) := by
-  cases label <;> first | exact seen | contradiction
+  cases label <;> try solve | exact seen | contradiction
   case dutyInput duty attempt => cases duty <;> cases seen
   case duties event =>
     cases event <;> try cases seen
@@ -224,7 +135,8 @@ private theorem admittedSlotStaysBackThroughDrain (r : Runner Original) {limits 
     (paid : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state n)).grantReplies res.id = some (.committed grant))
     (old target : Mode) (phase : ∀ m, start ≤ m → m ≤ n → IssueDrainPhase (r.state m) res.key.issue old target)
     (rows : ∀ m, start ≤ m → m ≤ n → ∃ row, (world (r.state m)).dispatch.issues res.key.issue = some row) :
-    ∀ m, start ≤ m → m ≤ n → (fleet (r.state m)).hasAdmittedSlot res.key := by
+    ∀ m, start ≤ m → m ≤ n → res ∈ (fleet (r.state m)).occupied ∧
+      (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state m)).grantReplies res.id = some (.committed grant)) := by
   have heldAt := recordedSlotHeldBefore r start n res recorded after held
   have paidAt : res.route = .alreadyWorking ∨
       ∃ grant, (fleet (r.state start)).grantReplies res.id = some (.committed grant) := by
@@ -253,11 +165,153 @@ private theorem admittedSlotStaysBackThroughDrain (r : Runner Original) {limits 
         exact (committedGrantCannotFirstAppearInDrain r config j res grant old target (phase j before within)
           savedAt blank (by rwa [next]) row found).elim
   intro m later within
-  refine ⟨res, heldAt m later within, rfl, ?_⟩
+  refine ⟨heldAt m later within, ?_⟩
   rcases paidAt with route | ⟨grant, written⟩
   · exact Or.inl route
   · exact Or.inr ⟨grant, Outbox.grantReplyPersists r start res.id (.committed grant) written m later⟩
 
-#print axioms admittedDrainOfActualExit
+
+private theorem currentBetween (r : Runner Original) (key : EscalationKey) (start finish : Nat)
+    (first : (timed (r.state start)).current key) (last : (timed (r.state finish)).current key) :
+    ∀ j, start ≤ j → j ≤ finish → (timed (r.state j)).current key := by
+  intro j later through
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
+  induction d with
+  | zero => exact first
+  | succ d prior =>
+    rcases currentOrLaterRunEpoch r (start+d) key (prior (by omega)) with live | ⟨row, known, newer⟩
+    · exact live
+    · obtain ⟨next, found, grew⟩ :=
+        Outbox.issueRunEpochAdvances r (start+d+1) key.issue row known finish (by omega)
+      obtain ⟨actual, stored, same, _⟩ := last
+      have eq := Option.some.inj (found.symm.trans stored)
+      subst actual
+      have stamp := congrArg EscalationKey.epoch same
+      change key.epoch = next.row.basis.epoch at stamp
+      change key.epoch < row.row.basis.epoch at newer
+      omega
+
+private theorem fenceExcludesGrantAnswer {r : Runner Original} {fence issue id : Nat} {target : Mode}
+    (fenced : Outbox.FenceLabel (r.state fence) (r.event fence) issue target)
+    (answer : Seen r fence (.base (.admission (.reply id)))) : False := by
+  have captured := grantAnswerCaptures answer
+  rcases fenced with native | ⟨_, attached⟩
+  · rw [native] at captured
+    cases captured
+  · rw [attached] at captured
+    cases captured
+
+private theorem survivingAdmittedDrainCovered (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (service : Temporal r)
+    (limits : Limits) (config : ∀ j, (r.state j).native.limits = some limits)
+    (n fence epoch : Nat) (res : Admission.Reservation) (old target : Mode)
+    (before : fence < n) (fenced : IssueFenceAt r res.key.issue epoch fence old target)
+    (past : ∀ j, fence < j → j ≤ n → IssueDrainPhase (r.state j) res.key.issue old target ∧
+      ((r.state j).native.drain.ledger (timed (r.state j)) res.key.issue).epoch = epoch+1)
+    (held : res ∈ (fleet (r.state n)).occupied)
+    (paid : res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state n)).grantReplies res.id = some (.committed grant))
+    (still : ∀ j ≥ n, (timed (r.state j)).current res.key)
+    (pastExit : ∀ j, fence < j → j < n → ¬ Outbox.DrainExitLabel (r.state j) (r.event j) res.key.issue)
+    (futureExit : ∀ j ≥ n, ¬ Outbox.DrainExitLabel (r.state j) (r.event j) res.key.issue) :
+    ∃ k ≥ n, ∀ j ≥ k,
+      (r.state j).native.drain.coveredAtSwitch (timed (r.state j)) res.key.issue (epoch+1+1) ∧
+      (r.state j).native.dutyDrain.covered (timed (r.state j)) res.key.issue old epoch := by
+  obtain ⟨source, allocatedBefore, initial, reserve, blank, stored, found⟩ :=
+    Ownership.reservationOrigin r boot n res.id res (Outbox.heldReservationHasCanonicalGrant r boot n res held)
+  obtain ⟨_, _, opened⟩ := Outbox.reserveOpensGrantWindow r boot limits (config 0) source res.key.issue
+    res.id initial res reserve found blank stored rfl
+  have sourceBefore : source+1 ≤ fence := by
+    apply Classical.byContradiction
+    intro late
+    exact OpaqueModeDrain.Phase.noConfusion (opened.active.symm.trans (past (source+1) (by omega) (by omega)).1)
+  have known (j : Nat) (later : fence ≤ j) : ∃ row, (world (r.state j)).dispatch.issues res.key.issue = some row := by
+    obtain ⟨row, seen, _⟩ := issueModeEpochNeverBackwards r limits (config 0) source res.key.issue initial found j (by omega)
+    exact ⟨row, seen⟩
+  have mode (j : Nat) (later : fence ≤ j) : (r.state j).keepsMode (timed (r.state j)) := by
+    obtain ⟨row, seen⟩ := known j later
+    exact R9A.existingIssueKeepsMode r boot j res.key.issue row seen
+  have slot := admittedSlotStaysBackThroughDrain r (config 0) (fence+1) n res (by omega)
+    ((canonicalRequestsPersist r (source+1)).1 res.id res stored (fence+1) (by omega)) held paid old target
+    (fun j later within => (past j (by omega) within).1) (fun j later _ => known j (by omega))
+  obtain ⟨atFence, paidAtFence⟩ := slot (fence+1) (Nat.le_refl _) (by omega)
+  have activeBefore : ∃ j ≤ fence, (timed (r.state j)).current res.key := by
+    rcases admittedReservationActiveOrigin r boot (fence+1) res atFence paidAtFence with
+      ⟨_, j, earlier, row, _, seen, eq, _, active⟩ | ⟨j, earlier, _, label, _, _, _, active⟩
+    · exact ⟨j, by omega, row, seen, eq, active⟩
+    · have strict : j < fence := by
+        apply Classical.byContradiction
+        intro late
+        have eq : j = fence := by omega
+        subst j
+        exact fenceExcludesGrantAnswer fenced.2.2 label
+      exact ⟨j+1, by omega, active⟩
+  have live (j : Nat) (later : fence ≤ j) : (timed (r.state j)).current res.key := by
+    by_cases h : n ≤ j
+    · exact still j h
+    · obtain ⟨i, earlier, active⟩ := activeBefore
+      exact currentBetween r res.key i n active (still n (Nat.le_refl _)) j (by omega) (by omega)
+  obtain ⟨row, seen, rowKey, _⟩ := live fence (Nat.le_refl _)
+  have heldFence := recordedSlotHeldBefore r (source+1) n res stored (by omega) held fence sourceBefore (by omega)
+  obtain ⟨rowMode, rowEpoch⟩ := heldReservationActiveModeAligned r boot (config 0) fence res heldFence row old seen fenced.1
+  have exactEpoch : row.modeEpoch = epoch := rowEpoch.symm.trans fenced.2.1
+  have active : R9ARecovery.ActiveStampWindow (r.state fence) res.key.issue epoch old :=
+    ⟨fenced.1, fenced.2.1, row, seen, exactEpoch, rowMode⟩
+  have notExit (j : Nat) (later : fence+1 ≤ j) : ¬ Outbox.DrainExitLabel (r.state j) (r.event j) res.key.issue := by
+    by_cases h : n ≤ j
+    · exact futureExit j h
+    · exact pastExit j (by omega) (by omega)
+  have initially := past (fence+1) (by omega) (by omega)
+  have phase := Outbox.keepsDrainingUntilConclusion r limits (config 0) (fence+1) res.key.issue (epoch+1) old target
+    initially.1 initially.2 notExit
+  obtain ⟨nextRow, nextFound, nextEpoch⟩ := Outbox.drainingUsesDispatchEpoch r boot limits (config 0)
+    (fence+1) res.key.issue (epoch+1) ⟨⟨old, target, initially.1⟩, initially.2⟩
+  have started : R9ARecovery.StartsExactFence r fence res.key.issue epoch old target :=
+    ⟨fenced.2.2, initially.1, initially.2, nextRow, nextFound, nextEpoch⟩
+  have slots (j : Nat) (later : fence+1 ≤ j) : (fleet (r.state j)).hasAdmittedSlot res.key := by
+    by_cases beforeSample : j ≤ n
+    · obtain ⟨occ, payment⟩ := slot j later beforeSample
+      exact ⟨res, occ, rfl, payment⟩
+    · obtain ⟨d, eq⟩ := Nat.exists_eq_add_of_le (show n ≤ j by omega)
+      subst j
+      clear beforeSample later
+      have stays (d : Nat) : res ∈ (fleet (r.state (n+d))).occupied ∧
+          (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state (n+d))).grantReplies res.id = some (.committed grant)) := by
+        induction d with
+        | zero => exact ⟨held, paid⟩
+        | succ d prior =>
+          exact currentAdmittedReservationStays r boot (n+d) res.key res (still _ (by omega)) rfl prior.1 prior.2
+      exact ⟨res, (stays d).1, rfl, (stays d).2⟩
+  have workers := R9ARecovery.admittedFenceFrozenWorkersAreCovered r input boot
+    service.2.1 limits (config 0) fence epoch res.key old target active started live phase (fun j later => mode j (by omega)) notExit
+  obtain ⟨ordinary, _, ordinaryProof⟩ := R9BSilent.admittedDrainGetsOrdinaryCoverage r boot service.2.1 service.1
+    limits config fence (epoch+1) res.key old target fenced.2.2
+    (fun other otherSeen => by rw [← Option.some.inj (seen.symm.trans otherSeen), exactEpoch])
+    phase slots notExit (fun j later => mode j (by omega))
+    (fun id effect queued => by
+      obtain ⟨k, later, complete⟩ := capturedStartEventuallyCompletable r input boot causal service (config 0) fence res.key.issue id effect queued
+      exact ⟨max k (fence+1), Nat.le_max_right .., fun j later => complete j (Nat.le_trans (Nat.le_max_left ..) later)⟩)
+    (fun id effect queued => R9ARecovery.executionGrantEventuallyClearsPending r input boot causal service limits (config 0)
+      fence res.key.issue id (by rw [queued]; intro bad; cases bad)) workers
+  have typed : ∃ k ≥ fence+1, ∀ j ≥ k,
+      (r.state j).native.dutyDrain.covered (timed (r.state j)) res.key.issue old epoch := by
+    cases old with
+    | a1 =>
+      exact ⟨fence+1, Nat.le_refl _, fun j later => R9ARecovery.survivingLegacyFenceHasTypedCoverage
+        r boot limits (config 0) fence j epoch res.key target later active started live (fun k after _ => notExit k after)⟩
+    | a2 =>
+      obtain ⟨selectedOld, was, different⟩ :=
+        R9ARecovery.selectedFenceRequiresDifferentActive r fence res.key.issue target (config fence) fenced.2.2
+      have eq := OpaqueModeDrain.Phase.active.inj (was.symm.trans fenced.1)
+      subst selectedOld
+      cases target with
+      | a2 => exact (different rfl).elim
+      | a1 =>
+        exact R9BSilent.survivingA2DrainEventuallyCoversTyped r boot service.2.1 limits config fence res.key.issue epoch row
+          seen exactEpoch fenced.1 fenced.2.1 fenced.2.2 phase
+          (fun j later => rowKey ▸ live j (by omega)) (fun j later => mode j (by omega))
+  obtain ⟨k, _, typedProof⟩ := typed
+  exact ⟨max n (max ordinary k), Nat.le_max_left .., fun j later =>
+    ⟨ordinaryProof j (by omega), typedProof j (by omega)⟩⟩
 
 end Engine.V7.Contracts.Proofs.R9
