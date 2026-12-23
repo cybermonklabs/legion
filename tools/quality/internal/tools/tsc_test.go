@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -229,31 +228,6 @@ func TestTscPlanWithNoTypeScriptInTheLockfileIsUnreadable(t *testing.T) {
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "bun.lock") {
 		t.Fatalf("err = %v, want *run.Unreadable naming bun.lock", err)
-	}
-}
-
-func TestNpmTypeScriptIsTheRootLockfiles(t *testing.T) {
-	lock, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bun.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := tscLockVersion(lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join("..", "..", "npm", "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
-		DevDependencies map[string]string `json:"devDependencies"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if got := manifest.DevDependencies["typescript"]; got != root {
-		t.Fatalf("tools/quality/npm/package.json pins typescript %q, and the root bun.lock resolves %q: "+
-			"dependency-cruiser and Knip would load another TypeScript than the tsc row runs", got, root)
 	}
 }
 

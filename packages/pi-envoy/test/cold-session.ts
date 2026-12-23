@@ -1,0 +1,238 @@
+import { sessionAnswersFailureLine } from "@legion/envoy-client/session-answers";
+import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { ANSWERS_SENT_ENTRY } from "../src/session-answers-context";
+import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
+
+// The pinned Oh My Pi keeps an older entry's fields behind accessors that read its stored record
+// back and parse it on each access (`convertToColdEntry`, `session/cold-entries.ts` at the release
+// `.omp-pin` names): a message keeps its role and the small fields below as data, an entry its tree
+// fields and each small value, and a core custom entry (`tool_execution_start`) only its tree
+// fields and type.
+const MESSAGE_KEPT = new Set([
+  "role",
+  "timestamp",
+  "stopReason",
+  "toolCallId",
+  "toolName",
+  "isError",
+  "provider",
+  "model",
+  "api",
+  "usage",
+  "responseId",
+  "customType",
+  "display",
+  "attribution",
+  "errorMessage",
+  "prunedAt",
+  "useless",
+]);
+const MESSAGE_IDENTITY = new Set([
+  "toolCallId",
+  "responseId",
+  "provider",
+  "model",
+  "api",
+  "toolName",
+  "customType",
+]);
+const ENTRY_KEPT = new Set(["type", "id", "parentId", "timestamp", "activeLeafId"]);
+const CORE_CUSTOM = new Set(["tool_execution_start"]);
+
+/** A field of an entry, or of its message, that names it rather than holding a body. */
+export const IDENTITY_FIELDS = new Set(["tag", "details", "data"]);
+
+/** Each accessor read of an entry's stored record, by `<entry id> <field>`. */
+export type Reads = Map<string, number>;
+
+function small(value: unknown): boolean {
+  if (typeof value === "string") return value.length <= 64;
+  if (typeof value !== "object" || value === null) return true;
+  return JSON.stringify(value).length <= 320;
+}
+
+function behindAccessor(holder: Record<string, unknown>, field: string, id: string, reads: Reads) {
+  const stored = JSON.stringify(holder[field]);
+  Object.defineProperty(holder, field, {
+    configurable: true,
+    enumerable: true,
+    get: () => {
+      reads.set(`${id} ${field}`, (reads.get(`${id} ${field}`) ?? 0) + 1);
+      return JSON.parse(stored);
+    },
+  });
+}
+
+/** `entry` as the pinned Oh My Pi holds an older entry it made cold. */
+function cold(entry: Record<string, unknown>, reads: Reads): Record<string, unknown> {
+  const id = String(entry.id);
+  const core = entry.type === "custom" && CORE_CUSTOM.has(String(entry.customType));
+  for (const field of Object.keys(entry)) {
+    if (ENTRY_KEPT.has(field) || field === "message" || (core && field === "customType")) continue;
+    if (core || !small(entry[field])) behindAccessor(entry, field, id, reads);
+  }
+  const message = entry.message;
+  if (typeof message === "object" && message !== null) {
+    const holder = message as Record<string, unknown>;
+    for (const field of Object.keys(holder)) {
+      const value = holder[field];
+      if (MESSAGE_IDENTITY.has(field) && typeof value === "string") continue;
+      if (!MESSAGE_KEPT.has(field) || !small(value)) behindAccessor(holder, field, id, reads);
+    }
+  }
+  return entry;
+}
+
+const words = (count: number, seed: number) => `${"word ".repeat(count)}${seed}`;
+
+/** A stored session of `steps` tool steps in the owner proxy's shape: a reply and a result each,
+ *  Envoy cards with take records, the plugin's own notices, background-job cards, answers
+ *  messages, typed turns, compactions and a Stop's withdrawal. */
+export function storedSession(
+  steps: number,
+  reads: Reads,
+  prefix: string,
+  session: string
+): Record<string, unknown>[] {
+  const entries: Record<string, unknown>[] = [];
+  let parentId: string | null = null;
+  let time = 1_700_000_000_000;
+  const put = (entry: Record<string, unknown>) => {
+    const id = `${prefix}${entries.length}`;
+    entries.push(cold({ ...entry, id, parentId, timestamp: new Date(time).toISOString() }, reads));
+    parentId = id;
+    time += 400;
+  };
+  const user = (step: number, tag?: string) =>
+    put({
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: words(60, step) }],
+        attribution: "user",
+        timestamp: time,
+        ...(tag === undefined ? {} : { tag }),
+      },
+    });
+  const card = (customType: string, content: string, details: unknown) =>
+    put({
+      type: "custom_message",
+      customType,
+      content,
+      details,
+      display: true,
+      attribution: "agent",
+    });
+  user(0);
+  for (let step = 1; step <= steps; step++) {
+    const call = `call_${prefix}${step}`;
+    put({
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: words(60, step) },
+          { type: "toolCall", id: call, name: "bash", arguments: { command: words(20, step) } },
+        ],
+        api: "anthropic-messages",
+        provider: "standin",
+        model: "standin-model",
+        stopReason: "toolUse",
+        timestamp: time,
+      },
+    });
+    put({
+      type: "custom",
+      customType: "tool_execution_start",
+      data: { toolCallId: call, toolName: "bash", startedAt: time },
+    });
+    put({
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolCallId: call,
+        toolName: "bash",
+        isError: false,
+        timestamp: time,
+        content: [{ type: "text", text: words(60, step) }],
+      },
+    });
+    if (step % 3 === 0) {
+      card("envoy-message", words(120, step), {
+        dispatchMessageId: `msg-${step}`,
+        event_id: `evt-${step}`,
+        sender: "person@example.com",
+        kind: "send",
+        text: words(120, step),
+      });
+      if (step % 2 === 0) {
+        put({
+          type: "custom",
+          customType: MESSAGE_TAKEN_ENTRY,
+          data: { session_id: session, message_id: `msg-${step}` },
+        });
+      }
+    }
+    // The plugin's own notice names no event or message: a digest of its words keys it.
+    if (step % 25 === 0)
+      card("envoy-message", words(80, step), { ...LOCAL_ENVOY_NOTICE, from: words(80, step) });
+    if (step % 4 === 0) {
+      card("async-result", words(200, step), {
+        jobs: [{ id: `bg_${step}`, type: "bash", status: "completed" }],
+        output: words(400, step),
+      });
+    }
+    if (step % 48 === 0) {
+      put({
+        type: "custom",
+        customType: ANSWERS_SENT_ENTRY,
+        data: {
+          after: `toolResult@${time}#${call}`,
+          blocks: [sessionAnswersFailureLine("Dispatch did not answer"), words(300, step)],
+        },
+      });
+    }
+    if (step % 10 === 0) user(step, `typed-${prefix}${step}`);
+    // A person's typed `/skill:` invocation, which the host stores as a custom message.
+    if (step % 20 === 5) {
+      put({
+        type: "custom_message",
+        customType: "skill-prompt",
+        attribution: "user",
+        content: words(200, step),
+        details: {
+          name: "review",
+          args: words(40, step),
+          prompt: `/skill:review ${words(40, step)}`,
+        },
+        display: true,
+        tag: `skill-${prefix}${step}`,
+      });
+    }
+    if (step % 50 === 0) {
+      put({
+        type: "compaction",
+        summary: words(200, step),
+        firstKeptEntryId: entries[Math.max(0, entries.length - 30)]?.id,
+        tokensBefore: 180_000,
+      });
+    }
+  }
+  put({
+    type: "custom",
+    customType: STOP_WITHDRAWN_ENTRY,
+    data: { turnId: "turn-1", messageIds: [`typed-${prefix}${steps}`, "msg-x"] },
+  });
+  return entries;
+}
+
+/** The reads since `before`, by field, for the entries `after` grew past it. */
+export function readsSince(before: Reads, after: Reads): Map<string, number> {
+  const added = new Map<string, number>();
+  for (const [key, count] of after) {
+    const more = count - (before.get(key) ?? 0);
+    if (more > 0) added.set(key, more);
+  }
+  return added;
+}
