@@ -229,7 +229,6 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 	if err := json.Unmarshal(data, &file); err != nil {
 		return daemon.CensusProgress{}, fmt.Errorf("decode the census's progress file %s: %w", path, err)
 	}
-	// Check the header before using or upgrading any saved answers.
 	if names := want.diff(file.Header); names != "" {
 		return daemon.CensusProgress{}, fmt.Errorf("the census's progress file %s belongs to another run: %s; resume it with the run it names, or start a new file", path, names)
 	}
@@ -251,8 +250,6 @@ func loadCensusProgress(path string, want censusHeader) (daemon.CensusProgress, 
 			}
 		}
 	default:
-		// The reader cannot interpret saved answers of an unknown version.
-		// Read the selected issues again rather than using that progress.
 		return daemon.CensusProgress{}, nil
 	}
 	return file.Progress, nil
