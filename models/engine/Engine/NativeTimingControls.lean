@@ -1,6 +1,9 @@
 import Engine.RuleRunner
 import Engine.SilentDeliveryControl
 import Engine.ReadyRecoveryControl
+import Engine.RetentionNudgeControl
+import Engine.WorkerAuthoringControl
+import Engine.WorkerRedeliveryControl
 
 namespace Engine.V7.RuleRunner.TimingControls
 
@@ -76,7 +79,7 @@ private theorem quietFleetStep {rules : Rules} {s : State} {p : Part} {e : Timed
     (choiceStable : NativeChoice.observesFleet e = false := by rfl) :
     Step rules s p (.fleet e) { s with fleet := t, native := s.native.afterFleet s.fleet t } := by
   have actual : Step rules s p (.fleet e) { s with fleet := t, native := s.native.captureFleet s.fleet e t } :=
-    .fleet _ move (by simp [State.keepsMode, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
+    .fleet _ move (by simp [State.keepsModeAt, mode]) gap permits parent schedule (permitOnBlank blank quiet modes)
   simpa only [captureOnBlank blank quiet dutiesStable choiceStable] using actual
 
 private theorem tickStep {rules : Rules} (s : State) (gap : s.gap = none) (unattached : s.modeIssue = none)
@@ -316,16 +319,18 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
   obtain ⟨before, after, receipt, attempt, commit, _, present, issue, older, _, modes⟩ :=
     TimedFleet.GapControls.committedStopFixture
   let begin := wrap merge before
-  let stopped := { begin with fleet := after, native := begin.native.afterFleet before after }
+  let event : TimedFleet.Event := .base (.terminal (.answer 2))
+  let stopped := { begin with fleet := after, native := begin.native.captureFleet before event after }
   let once := ticked stopped
   let twice := ticked once
   let thrice := ticked twice
-  have one : Step {} stopped .daemon (.fleet .tick) once := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
-  have two : Step {} once .daemon (.fleet .tick) twice := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
-  have three : Step {} twice .daemon (.fleet .tick) thrice := tickStep _ rfl rfl ⟨trivial, trivial⟩ rfl
+  have blank : stopped.native.drain = {} := NativeDrain.captureBlank (.terminalAnswer 2)
+  have one : Step {} stopped .daemon (.fleet .tick) once := tickStep _ rfl rfl ⟨trivial, trivial⟩ blank
+  have two : Step {} once .daemon (.fleet .tick) twice := tickStep _ rfl rfl ⟨trivial, trivial⟩ blank
+  have three : Step {} twice .daemon (.fleet .tick) thrice := tickStep _ rfl rfl ⟨trivial, trivial⟩ blank
   refine ⟨begin, stopped, receipt,
-    quietFleetStep (.native commit) rfl rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
-      rfl (.terminalAnswer _) modes,
+    .fleet begin (.native commit) (by intro _ unattached; cases unattached) rfl trivial
+      (Or.inl rfl) ⟨trivial, trivial⟩ (permitOnBlank rfl (.terminalAnswer _) modes),
     fun extra => ?_⟩
   have finish (arrival : State)
       (unbuffered : arrival.native.pendingInput = none)
@@ -354,12 +359,12 @@ theorem stopFeedTimingControl (merge : OpaqueMerge.State) :
 
 private theorem startAfterReadingEpoch (merge : OpaqueMerge.State) {rules : Rules} {f t : TimedFleet.State}
     {key : EscalationKey} {id : SessionId} (launch : TimedFleet.Step f .daemon (.start key id) t)
-    (fence : rules.permitsEpoch f key) :
+    (fence : rules.permitsEpoch f key) (decider : nativeDeciderOwns {} f key) :
     Step rules (wrap merge f) .daemon (.fleet (.start key id))
       { wrap merge f with fleet := t, native := (wrap merge f).native.captureFleet f (.start key id) t } :=
-  .fleet _ (.native launch) (by simp [wrap, State.keepsMode]) rfl trivial
+  .fleet _ (.native launch) (by simp [wrap, State.keepsModeAt]) rfl trivial
     (Or.inr (by simp [TimedFleet.ParentCapacityControls.removedRule]))
-    ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence⟩
+    ⟨trivial, by simp [Rules.permitsCompetingStart, wrap], fence, Or.inl decider⟩
     (NativeDrain.permitsBlankIntent (daemonKeepsModes launch))
 
 private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : EscalationKey} {id : SessionId}
@@ -367,8 +372,9 @@ private theorem startUsesEpochGuard {s t : State} {rules : Rules} {key : Escalat
     (step : Step rules s .daemon (.fleet (.start key id)) t) : rules.permitsEpoch s.fleet key := by
   cases step <;>
     (obtain ⟨next, allowed⟩ : ∃ next, rules.permitsNativeFleet s (.start key id) next := ⟨_, by assumption⟩
-     exact (show rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key from
-       by simpa only [Rules.permitsNativeFleet, configured] using allowed).2.2)
+     exact (show rules.allowsNormal s.native ∧ rules.permitsCompetingStart s ∧ rules.permitsEpoch s.fleet key ∧
+        (nativeDeciderOwns s.native.drain s.fleet key ∨ rules.authorsForeignStart = true) from
+       by simpa only [Rules.permitsNativeFleet, configured] using allowed).2.2.1)
 
 /-- The native fork has no replay cursor or stop-feed input. Original
 execution ends the old attempt before starting; the selected fault starts
@@ -384,7 +390,7 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
       Step {} retired .daemon (.fleet (.start ⟨0, 1⟩ 8)) good ∧
       Step { gap := .countsActBeforeRetirement } fork .daemon (.fleet (.start ⟨0, 1⟩ 8)) bad ∧
       bad.fleet.fleet.engine.world.daemon.attempts 5 = some ⟨⟨0, 0⟩, .architect, .running⟩ := by
-  obtain ⟨seed, fleet, premature, advanced, trace, older, onlyOld, ⟨row, rowAt, epoch⟩, early, later⟩ :=
+  obtain ⟨seed, fleet, premature, advanced, trace, older, onlyOld, ⟨row, rowAt, epoch, stepless⟩, early, later⟩ :=
     TimedFleet.GapControls.nativeReadmissionWithoutFeed
   let attempt : Attempt := ⟨⟨0, 0⟩, .architect, .running⟩
   let retired := NativeTiming.retireOlder fleet 5 attempt
@@ -402,8 +408,15 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
       change (NativeTiming.retireOlder fleet 5 attempt).fleet.engine.world.daemon.attempts id = some a at known
       rw [frame] at known
       exact (exactId (onlyOld id a known).1).elim
-  have normal := startAfterReadingEpoch merge later clear
+  have decider (s : TimedFleet.State) (found : (NativeDrain.world s).dispatch.issues 0 = some row) :
+      nativeDeciderOwns {} s ⟨0, 1⟩ := by
+    refine ⟨row, found, ?_, stepless, ?_, ?_⟩
+    · simp [Issue.key, epoch]
+    · simp [NativeDrain.State.ledger, found, NativeDrain.issueMode, stepless]
+    · simp [NativeDrain.State.ledger, found]
+  have normal := startAfterReadingEpoch merge later clear (decider retired rowAt)
   have fault := startAfterReadingEpoch (rules := { gap := .countsActBeforeRetirement }) merge early (Or.inr rfl)
+    (decider fleet rowAt)
   have sameOld : premature.fleet.engine.world.daemon.attempts 5 = some attempt := by
     cases early
     cases ‹Fleet.Step _ _ _ _›
@@ -418,5 +431,38 @@ theorem configuredReadmissionRejectsLiveOldAttempt (merge : OpaqueMerge.State) :
   · cases mutant
 
 #print axioms configuredReadmissionRejectsLiveOldAttempt
+
+private def workerAtBudget (merge : OpaqueMerge.State) : State := {
+  merge
+  mode := OpaqueModeDrain.initial .a2
+  native := { limits := some {}, spent := fun _ => 1 }
+  fleet := { fleet := { engine := { world := {
+    dispatch := { issues := put (fun _ => none) 0 (some { row := ⟨.in_progress, true, ⟨0, 0⟩⟩ }) }
+    daemon := { attempts := put (fun _ => none) 7 (some ⟨⟨0, 0⟩, .worker, .running⟩) } } } } } }
+
+/-- The fault deletes exhaustion, not the clock or budget meter. -/
+theorem spentWorkerBudgetExhaustionRemoved (merge : OpaqueMerge.State) :
+    ∃ ended advanced,
+      Step {} (workerAtBudget merge) .daemon (.workerClock (.exhaust 7)) ended ∧
+      (NativeDuties.world ended.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .ended⟩ ∧
+      (∀ p next, ¬ Step { fleet := .ignoresSpentWorkerBudget } (workerAtBudget merge) p
+        (.workerClock (.exhaust 7)) next) ∧
+      Step { fleet := .ignoresSpentWorkerBudget } (workerAtBudget merge) .daemon (.fleet .tick) advanced ∧
+      advanced.fleet.now = 1 ∧ advanced.native.spent 7 = 2 ∧
+      (NativeDuties.world advanced.fleet).daemon.attempts 7 = some ⟨⟨0, 0⟩, .worker, .running⟩ := by
+  let s := workerAtBudget merge
+  let next := { s.fleet with now := s.fleet.now + 1 }
+  have original : Step {} s .daemon (.workerClock (.exhaust 7)) _ :=
+    .workerClock _ {} rfl (.exhaust _ _ 7 ⟨0, 0⟩ rfl (Nat.le_refl 1)) (by intro issue h; cases h)
+  have clock : Step { fleet := .ignoresSpentWorkerBudget } s .daemon (.fleet .tick)
+      { s with fleet := next, native := s.native.captureFleet s.fleet .tick next } :=
+    .fleet _ (.native (.tick _)) (by intro issue h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩
+      (NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩))
+  refine ⟨_, _, original, rfl, ?_, clock, rfl, rfl, rfl⟩
+  intro p next move
+  cases move
+  exact (by assumption : False)
+
+#print axioms spentWorkerBudgetExhaustionRemoved
 
 end Engine.V7.RuleRunner.TimingControls

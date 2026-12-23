@@ -319,7 +319,8 @@ theorem grantLaunchStep (merge : OpaqueMerge.State) (n : Nat) (within : n < 6) :
   have p3 := liftCapture (s := eligible) reserve rfl rfl trivial ⟨trivial, trivial⟩ reserveCapture
   have p4 := liftCapture (s := reserved) grant rfl rfl trivial ⟨trivial, trivial⟩ replyCapture
   have p5 := liftCapture (s := granted) sameIdStart rfl rfl trivial
-    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl⟩ intentCapture
+    ⟨trivial, trivial, Rules.permitsEpochZero {} _ _ rfl,
+      Or.inl ⟨grantIssue, rfl, rfl, rfl, rfl, rfl⟩⟩ intentCapture
   have sending : Rules.permitsNativeFleet {} pending (.send 3) grantSent := by
     refine ⟨trivial, trivial, ?_⟩
     intro a known
@@ -614,6 +615,97 @@ theorem grantHandoverKeepsCapacity (merge : OpaqueMerge.State) :
         simp [put, same]
     exact ⟨_, .reserve gap 1 4 handoverIssue .needsGrant candidate (by change 0 < 1; decide) rfl first, rfl⟩
 
+private def a1Working : Issue := {
+  row := ⟨.in_progress, true, ⟨2, 0⟩⟩
+  stepless := false
+  modeEpoch := 1 }
+
+private noncomputable def a1StartWritten (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let s := (handoverReplied merge).fleet
+  let w := s.fleet.engine.world
+  { s with
+    fleet := { s.fleet with engine := { s.fleet.engine with world := { w with daemon := { w.daemon with
+      attempts := put w.daemon.attempts 3 (some grantAttempt) } } } }
+    starts := put s.starts 3 (some grantTicket) }
+
+private theorem a1TimedAuthoring (merge : OpaqueMerge.State) :
+    TimedFleet.Step (handoverReplied merge).fleet .daemon (.start grantKey 3) (a1StartWritten merge) := by
+  let s := (handoverReplied merge).fleet
+  have admitted : s.fleet.hasAdmittedSlot grantKey :=
+    ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
+  have noLive : ¬ LiveOrReplacing s.fleet.engine.world grantKey := by
+    rintro ⟨_, _, found, _⟩
+    cases found
+  have noWait : ¬ s.fleet.engine.world.openPersonWait grantKey := by
+    rintro ⟨_, _, found, _⟩
+    cases found
+  exact .start _ _ _ _ (.engine _ _ _ _ (.retryArchitect _ grantKey 3 a1Working 0 rfl rfl
+    (Or.inl rfl) (List.mem_cons_self ..) rfl noWait (Nat.le_refl 0)) trivial ⟨⟨0, rfl⟩, admitted⟩)
+    (Nat.le_refl 0) noLive rfl rfl
+
+private theorem a1AuthoringCapture (merge : OpaqueMerge.State) :
+    ({} : Rules).permitsDrainFleet (handoverReplied merge) (.start grantKey 3) (a1StartWritten merge) := by
+  let s := handoverReplied merge
+  let t := a1StartWritten merge
+  refine ⟨fun i x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if decide (3 = id ∧ grantKey.issue = i ∧ s.fleet.starts id = none) &&
+        (t.starts id).any (fun ticket => decide (ticket.key = grantKey)) then
+      (NativeDrain.world s.fleet |>.dispatch.issues i).map
+        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = some effect at queued
+    by_cases atId : id = 3
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exact := Option.some.inj queued
+        subst effect
+        refine ⟨rfl, ?_, a1Working, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
+        let fenced := handoverFenced merge
+        let passed := fenced.native.drain.handoverGrants fenced.fleet 0 .a1 1
+        change (passed.rows 0).effects (.start, 3) = none
+        simp [passed, NativeDrain.State.handoverGrants, NativeDrain.State.setRows] <;> rfl
+      · simp [grantKey, Ne.symm atIssue] at queued
+    · simp [Ne.symm atId] at queued
+  · rintro i ⟨kind, id⟩ received
+    cases kind <;> cases received
+
+/-- Finishing the real switch leaves an active issue and a valid grant, but
+the native decider no longer owns its start. -/
+theorem nativeAuthoringRejectsA1 (merge : OpaqueMerge.State) (t : State) :
+    ¬ Step {} (handoverReplied merge) .daemon (.fleet (.start grantKey 3)) t := by
+  intro impossible
+  have wrongMode : ¬ nativeDeciderOwns (handoverReplied merge).native.drain (handoverReplied merge).fleet grantKey := by
+    rintro ⟨row, found, _, stepless, _⟩
+    have exactRow : a1Working = row := Option.some.inj found
+    subst row
+    cases stepless
+  cases impossible <;>
+    (obtain ⟨next, guard⟩ : ∃ next, ({} : Rules).permitsNativeFleet (handoverReplied merge)
+        (.start grantKey 3) next := ⟨_, by assumption⟩
+     rcases guard.2.2.2 with owner | fault
+     · exact wrongMode owner
+     · cases fault)
+
+/-- The old authoring rule creates an actual pending ticket after A2 hands the
+same held reservation to A1; the send guard is too late to prevent this write. -/
+theorem oldAuthoringWritesA1Ticket (merge : OpaqueMerge.State) :
+    let s := handoverReplied merge
+    ∃ t, Step {} (handoverBefore merge) .dispatch (.drain (.fence 0 .a1)) (handoverFenced merge) ∧
+      Step {} (handoverFenced merge) .dispatch (.drain (.finishSwitch 0 1 .a1)) (handoverSwitched merge) ∧
+      Step {} (handoverSwitched merge) .dispatch (.fleet grantEdge) s ∧
+      Step { authorsForeignStart := true } s .daemon (.fleet (.start grantKey 3)) t ∧
+      s.fleet.fleet.hasAdmittedSlot grantKey ∧
+      (NativeDrain.world s.fleet).dispatch.issues 0 = some a1Working ∧
+      t.fleet.pending 3 grantTicket := by
+  exact ⟨_, handoverFences merge, handoverSwitches merge, handoverReplies merge,
+    .fleet (handoverReplied merge) (.native (a1TimedAuthoring merge)) (by intro i impossible; cases impossible)
+      rfl trivial (Or.inl rfl) ⟨trivial, trivial, Rules.permitsEpochZero _ _ _ rfl, Or.inr rfl⟩
+      (a1AuthoringCapture merge),
+    ⟨handoverReservation, List.mem_cons_self .., rfl, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩, rfl, rfl, rfl, rfl⟩
+
+#print axioms nativeAuthoringRejectsA1
+#print axioms oldAuthoringWritesA1Ticket
 #print axioms grantHandoverKeepsCapacity
 
 end GrantAddress
@@ -713,5 +805,110 @@ theorem attachedCutoverHasOnePhaseWriter (merge : OpaqueMerge.State) :
 #print axioms attachedCutoverHasOnePhaseWriter
 
 end AttachedControl
+
+namespace AttachedClockControl
+
+private def boot (merge : OpaqueMerge.State) : State :=
+  { fleet := { fleet := Fleet.AdmissionFixture.empty }
+    merge, mode := OpaqueModeDrain.initial .a2, modeIssue := some 0, native := { limits := some {} } }
+
+private def ticked (s : State) : State :=
+  let fleet := { s.fleet with now := s.fleet.now + 1 }
+  { s with fleet, native := s.native.captureFleet s.fleet .tick fleet }
+
+private theorem missingClockGuard (merge : OpaqueMerge.State) (event : Event) (clock : event.isFleetTick = true) :
+    (boot merge).keepsModeAt event (ticked (boot merge)).fleet := by
+  intro i attached
+  simp only [clock, ite_true]
+  exact Or.inr ⟨rfl, rfl⟩
+
+private theorem clockDrain (merge : OpaqueMerge.State) :
+    Rules.permitsDrainFleet {} (boot merge) .tick (ticked (boot merge)).fleet :=
+  NativeDrain.permitsBlank .tick (fun _ x found => ⟨x, found, rfl, rfl⟩)
+
+private theorem ticksBeforeCreation (merge : OpaqueMerge.State) :
+    Step {} (boot merge) .daemon (.fleet .tick) (ticked (boot merge)) :=
+  .fleet _ (.native (.tick _)) (missingClockGuard merge _ rfl) rfl trivial (Or.inl rfl)
+    ⟨trivial, trivial⟩ (clockDrain merge)
+
+private def tracked (merge : OpaqueMerge.State) : State :=
+  { boot merge with gap := some (TimedFleet.GapControls.initial (boot merge).fleet).cursor }
+
+private theorem trackedTicksBeforeCreation (merge : OpaqueMerge.State) :
+    Step {} (tracked merge) .daemon (.gap (.fleet .tick)) (ticked (tracked merge)) :=
+  .gap (tracked merge) (cursor := (TimedFleet.GapControls.initial (boot merge).fleet).cursor)
+    rfl (.native _ (.tick _) (Or.inr rfl) (Or.inl trivial))
+    (missingClockGuard merge _ rfl) (Or.inl rfl) ⟨trivial, trivial⟩ (clockDrain merge)
+
+private def createEdge : TimedFleet.Event := .base (.engine (.engine (.create 0)))
+
+private def created (merge : OpaqueMerge.State) : State :=
+  let s := ticked (boot merge)
+  let fleet := { s.fleet with fleet := Fleet.AdmissionFixture.created }
+  { s with fleet, native := s.native.captureFleet s.fleet createEdge fleet }
+
+private theorem createsWithMode (merge : OpaqueMerge.State) :
+    Step {} (ticked (boot merge)) .dispatch (.fleet createEdge) (created merge) := by
+  let s := ticked (boot merge)
+  have actual : TimedFleet.Step s.fleet .dispatch createEdge (created merge).fleet :=
+    .base _ _ _ _ Fleet.AdmissionFixture.createStep trivial trivial
+  refine .fleet _ (.native actual) ?_ rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ ⟨?_, ?_, ?_⟩
+  · intro i attached
+    have same : (0 : IssueId) = i := Option.some.inj attached
+    subst i
+    exact ⟨_, rfl, rfl, rfl⟩
+  · intro _ _ missing
+    cases missing
+  · rintro _ ⟨kind, _⟩ _ impossible
+    cases kind <;> cases impossible
+  · rintro _ ⟨kind, _⟩ impossible
+    cases kind <;> cases impossible
+
+private noncomputable def fenced (merge : OpaqueMerge.State) : State :=
+  let s := created merge
+  let mode := s.mode.fence .a2 .a1
+  { s with
+    fleet := reflectMode s.fleet 0 mode
+    mode
+    native := s.native.afterAttachedMode s.fleet 0 mode (.fence .a1) }
+
+private theorem fencesAfterCreation (merge : OpaqueMerge.State) :
+    Step {} (created merge) .dispatch (.mode (.fence .a1)) (fenced merge) :=
+  .mode (created merge) (.fence _ .a2 .a1 (by intro missing; cases missing) rfl (by decide))
+    rfl ⟨_, rfl, rfl, rfl⟩ ⟨⟨.a2, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+/-- With the old strict guard the very same clock result was refused. The
+clock now advances on both routes before a real creation and attached fence. -/
+theorem absentAttachmentClockControl (merge : OpaqueMerge.State) :
+    let s := boot merge
+    let t := ticked s
+    let g := tracked merge
+    let u := ticked g
+    ¬ s.keepsMode t.fleet ∧ ¬ g.keepsMode u.fleet ∧
+    Step {} s .daemon (.fleet .tick) t ∧ Step {} g .daemon (.gap (.fleet .tick)) u ∧
+    t.fleet.now = s.fleet.now + 1 ∧ u.fleet.now = g.fleet.now + 1 ∧ u.gap = g.gap ∧
+    t.modeIssue = s.modeIssue ∧ t.mode = s.mode ∧ t.native.drain = s.native.drain ∧
+    t.fleet.fleet.engine.world.dispatch.issues 0 = none ∧
+    Step {} t .dispatch (.fleet createEdge) (created merge) ∧
+    observeMode (created merge).fleet 0 (created merge).mode ∧
+    Step {} (created merge) .dispatch (.mode (.fence .a1)) (fenced merge) ∧
+    (fenced merge).native.drain.control 0 = some ⟨.draining .a2 .a1, 1, .running⟩ := by
+  dsimp only
+  have old : ¬ (boot merge).keepsMode (ticked (boot merge)).fleet := by
+    intro strict
+    obtain ⟨_, missing, _, _⟩ := strict 0 rfl
+    cases missing
+  have oldTracked : ¬ (tracked merge).keepsMode (ticked (tracked merge)).fleet := by
+    intro strict
+    obtain ⟨_, missing, _, _⟩ := strict 0 rfl
+    cases missing
+  refine ⟨old, oldTracked, ticksBeforeCreation merge, trackedTicksBeforeCreation merge, rfl, rfl, rfl,
+    rfl, rfl, ?_, rfl, createsWithMode merge, ⟨_, rfl, rfl, rfl⟩, fencesAfterCreation merge, rfl⟩
+  change ({} : NativeDrain.State).afterFleet _ .tick _ = {}
+  exact NativeDrain.captureBlank .tick
+
+#print axioms absentAttachmentClockControl
+
+end AttachedClockControl
 
 end Engine.V7.RuleRunner
