@@ -47,7 +47,7 @@ theorem originalWorkerRequestedWitness (merge : OpaqueMerge.State) :
 #print axioms originalWorkerRequestedWitness
 
 theorem originalReplayFramesWitness (merge : OpaqueMerge.State) :
-    ∃ (r : Runner Original) input, Boots r ∧ CausalInputs r input ∧ Temporal r ∧
+    ∃ (r : Runner Original) (input : InputTrace), Boots r ∧ CausalInputs r input ∧ Temporal r ∧
       ReplaySnapshot r ∧ EpochSafe r ∧ Retirement r (project r input) := by
   obtain ⟨r, _, boot, _, causal, _, _, _, _, _, _, temporal, _⟩ :=
     ReplayTrace.stopResumeMatchedRuns merge

@@ -70,7 +70,7 @@ private theorem typedAuthor (merge : OpaqueMerge.State) (v : RequestTransport.Va
       · subst i; subst id
         have eq : stamp = effect := Option.some.inj captured
         subst effect
-        exact ⟨rfl, rfl, issue, rfl, by decide, rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, issue, rfl, by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
       all_goals
         change (if (decide (4 = id ∧ (none : Option AuthoredDecision) = none) &&
           ((put (fun _ => none) 4 (some decision) id).any (fun d => decide (d.key.issue = i))))
@@ -124,7 +124,7 @@ private theorem typedAnswer (merge : OpaqueMerge.State) (v : RequestTransport.Va
         intro effect found
         have same : stamp = effect := Option.some.inj found
         subst effect
-        exact ⟨issue, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+        exact ⟨issue, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
       · change (match put (fun _ => none) 4 (some decision) id with
           | none => false
           | some d => _) = true at fired

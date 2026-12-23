@@ -204,4 +204,44 @@ theorem fittedLossWithoutReplayRefutesRequests
 
 #print axioms fittedLossWithoutReplayRefutesRequests
 
+/-- Once the original sender has accepted its reply, no tracked operation
+on that cursor is eligible. This also excludes a late retained replay. -/
+theorem originalReceiptClosesTransport {s t : RuleRunner.State} {p event}
+    {c : RequestTransport.Cursor} {reply : WorkReply} (cursor : s.request = some c)
+    (received : c.receipt = some reply) :
+    ¬ RuleRunner.Step Original s p (.request event) t := by
+  intro edge
+  cases edge
+  expose_names
+  have exactCursor := Option.some.inj (cursor.symm.trans tracked)
+  cases exactCursor
+  have unanswered : c.receipt = none := by
+    cases move <;> try assumption
+    case retry =>
+      expose_names
+      exact (allowed.resolve_right (by intro fault; cases fault.1)).1.1
+  cases received.symm.trans unanswered
+
+/-- The weakened retry permits the exact already-answered request to be
+resubmitted after its durable refusal has been consumed. -/
+theorem retainedRefusalCanBeRetried {s : RuleRunner.State} {c : RequestTransport.Cursor}
+    {duty : DispatchDuty} (cursor : s.request = some c)
+    (pending : (fleet s).workRequests c.id = some duty) (refused : c.receipt = some .preconditionFailed) :
+    RuleRunner.Step { request := .removesRetryContract } s .daemon (.request (.retry c.id))
+      { s with request := some { c with timedOut := false } } :=
+  .request _ cursor (.retry _ c.id duty pending (Or.inr ⟨rfl, Or.inl ⟨refused, rfl⟩⟩))
+
+theorem invalidRetryRefutesRequests {rules : Rules} (r : Runner rules) (b : Boundary)
+    (n id : Nat) {c : RequestTransport.Cursor} (cursor : (r.state n).request = some c)
+    (retry : r.event n = .request (.retry id)) (invalid : ¬ c.retryValid id) : ¬ Requests r b := by
+  intro property
+  obtain ⟨other, found, eq, unseen, timed⟩ := property.2.2.1 n id retry
+  have exactCursor := Option.some.inj (cursor.symm.trans found)
+  subst other
+  exact invalid ⟨unseen, timed, eq.symm⟩
+
+#print axioms originalReceiptClosesTransport
+#print axioms retainedRefusalCanBeRetried
+#print axioms invalidRetryRefutesRequests
+
 end Engine.V7.Proofs.R12b

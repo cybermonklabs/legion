@@ -67,8 +67,11 @@ private theorem liftFleet (faulty : Bool) {s : RuleRunner.State} {p e t}
     (drain : s.native.drain.permitsFleet s.fleet e t .original) :
     RuleRunner.Step (rules faulty) s p (.fleet e) (capture s e t) := by
   have configured : (rules faulty).permitsDrainFleet s e t := by
-    cases limits : s.native.limits <;> cases faulty <;>
-      first | exact trivial | exact drain
+    cases limits : s.native.limits with
+    | none => simp only [RuleRunner.Rules.permitsDrainFleet, limits]; trivial
+    | some bound =>
+      simp only [RuleRunner.Rules.permitsDrainFleet, limits]
+      cases faulty <;> exact drain
   cases faulty <;> exact .fleet s (.native move)
     (RuleRunner.State.keepsModeAtOfKeepsMode (modeUnattached mode)) gap ordinary parent native configured
 
@@ -84,7 +87,8 @@ private theorem author (merge : OpaqueMerge.State) (faulty : Bool) :
   let t := (authored merge).fleet
   have move : TimedFleet.Step s.fleet .agent authorEvent t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.authorAsk _ 2 0 3 ask issue rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide)) rfl) trivial trivial) trivial trivial
+      (.authorAsk _ 2 0 3 ask issue rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)) rfl)
+        trivial trivial) trivial trivial
   apply liftFleet faulty move rfl rfl trivial (Or.inl rfl)
   · cases faulty <;> exact ⟨trivial, ask, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
       originalSlot merge, ⟨rfl, rfl⟩⟩
@@ -95,7 +99,7 @@ private theorem author (merge : OpaqueMerge.State) (faulty : Bool) :
       · subst i; subst id
         have exact : stamp = effect := Option.some.inj captured
         subst effect
-        exact ⟨rfl, rfl, issue, rfl, by decide, rfl, rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, issue, rfl, by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩
       all_goals
         change (if (decide (2 = id ∧ (none : Option PersonAsk) = none) &&
           ((put (fun _ => none) 2 (some ask) id).any (fun a => decide (a.key.issue = i))))
@@ -124,7 +128,7 @@ private theorem commit (merge : OpaqueMerge.State) (faulty : Bool) :
         intro effect present
         have exact : stamp = effect := Option.some.inj present
         subst effect
-        exact ⟨issue, rfl, Or.inl ⟨by decide, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
+        exact ⟨issue, rfl, Or.inl ⟨by intro impossible; cases impossible, rfl, rfl, rfl, rfl⟩, rfl, rfl, trivial⟩
       all_goals
         change (decide (2 = id ∧ (none : Option PersonAsk) = none) &&
           ((put (fun _ => none) 2 (some ask) id).any (fun a => decide (a.key.issue = i)))) = true at captured
@@ -136,7 +140,8 @@ private theorem declare (merge : OpaqueMerge.State) (faulty : Bool) :
   let t := (declared merge).fleet
   have move : TimedFleet.Step s.fleet .agent declareEvent t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.declarePersonWait _ 2 0 3 ask issue rfl rfl rfl rfl ⟨rfl, rfl⟩ (by decide)) rfl) trivial trivial) trivial trivial
+      (.declarePersonWait _ 2 0 3 ask issue rfl rfl rfl rfl ⟨rfl, rfl⟩ (List.mem_cons_self ..)) rfl)
+        trivial trivial) trivial trivial
   apply liftFleet faulty move rfl rfl trivial (Or.inl rfl)
   · cases faulty <;> exact ⟨trivial, ask, rfl, rfl, ⟨issue, rfl, rfl, Or.inl rfl⟩,
       originalSlot merge, ⟨rfl, rfl⟩⟩
@@ -218,6 +223,18 @@ theorem authoredAnswerBeforeRegistration (merge : OpaqueMerge.State) (faulty : B
     rfl, rfl, rfl, register merge faulty, ⟨ask, rfl, rfl, rfl, rfl, rfl, issue, rfl, rfl, Or.inl rfl⟩,
     rfl, originalSlot merge⟩
 
+theorem authoredEarlyAnswerWakeFork (merge : OpaqueMerge.State) :
+    ∃ good bad,
+      RuleRunner.Step Original (registered merge) .daemon
+        (.fleet (.base (.engine (.engine (.wakePersonWait 0))))) good ∧
+      RuleRunner.Step dropsWakeRules (registered merge) .daemon
+        (.fleet (.base (.engine (.engine (.wakePersonWait 0))))) bad ∧
+      (world good).daemon.personWaits 0 = none ∧ (fleet good).hasAdmittedSlot key ∧
+      (world bad).daemon.personWaits 0 = some 2 ∧ (fleet bad).hasAdmittedSlot key := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, wait, answered, held⟩ := authoredAnswerBeforeRegistration merge false
+  exact answeredWaitWakeFork (registered merge) key 2 wait answered held rfl rfl rfl
+
 #print axioms authoredAnswerBeforeRegistration
+#print axioms authoredEarlyAnswerWakeFork
 
 end Engine.V7.Proofs.R12b.EarlyAnswerTrace

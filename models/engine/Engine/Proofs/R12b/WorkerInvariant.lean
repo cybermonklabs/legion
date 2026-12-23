@@ -64,9 +64,13 @@ private theorem originalWorldKeepsWorkers {s t : World} {p e} (step : Move s p e
 private theorem originalEngineKeepsWorkers {s t : V7.State} {p e} (edge : V7.Step s p e t)
     (prior : AuthorizedAttempts s.world) : WorkersAcross s.world t.world := by
   cases edge <;> try exact unchangedWork prior rfl
-  case engine move current =>
-    exact originalWorldKeepsWorkers move (fun _ _ impossible => by rw [impossible] at current; cases current) prior
-  case failedAttempt => exact unchangedWork (changePhase prior (by assumption) .ended) rfl
+  case engine =>
+    have raw := ‹Move _ _ _ _›
+    exact originalWorldKeepsWorkers raw (fun _ _ impossible => by
+      have gate := ‹Event.currentV7 _ = true›
+      rw [impossible] at gate
+      cases gate) prior
+  case failAttempt => exact unchangedWork (changePhase prior (by assumption) .ended) rfl
   case retryArchitect => exact unchangedWork (writeAttempt prior (by intro wrong; cases wrong)) rfl
   case workerIntent =>
     exact unchangedWork (writeAttempt prior (fun _ => ⟨_, _, by assumption, by assumption, by assumption⟩)) rfl
@@ -91,13 +95,14 @@ private theorem originalFleetKeepsWorkers {s t : Fleet.State} {p e} (edge : Flee
       | exact unchangedWork prior rfl
       | contradiction
       | exact withStableAttempts rfl keep prior
-      | exact originalWorldKeepsWorkers ‹Move _ _ _ _› (fun _ _ impossible => by cases impossible) prior
+      | exact withStableAttempts
+          (Move.everyWriteUsesFactOwner ‹Move _ .dispatch _ _› .attempt (by decide)) keep prior
   case terminal =>
     cases ‹TerminalStep _ _ _ _› <;> first
       | exact unchangedWork prior rfl
       | contradiction
-      | exact originalWorldKeepsWorkers (‹TerminalCommit _ _ _›).worldMove
-          (fun _ _ impossible => by cases impossible) prior
+      | exact withStableAttempts
+          (Move.everyWriteUsesFactOwner (‹TerminalCommit _ _ _›).worldMove .attempt (by decide)) keep prior
 
 private theorem originalTimedKeepsWorkers {s t : TimedFleet.State} {p e} (edge : TimedFleet.Step s p e t)
     (prior : AuthorizedAttempts s.fleet.engine.world) : WorkersAcross s.fleet.engine.world t.fleet.engine.world :=
@@ -172,9 +177,10 @@ private theorem originalStepKeepsWorkers {s t : RuleRunner.State} {p e}
   case applyStop => exact stopKeepsWorkers _ _ prior
   case expireQueue => exact unchangedWork (changePhase prior (‹TimedFleet.State.pending _ _ _›).2.2 .ended) rfl
   case workerClock =>
-    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> first
-      | exact unchangedWork prior rfl
-      | exact unchangedWork (changePhase prior (by assumption) .ended) rfl
+    cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> try exact unchangedWork prior rfl
+    expose_names
+    have kept := changePhase prior running .ended
+    exact unchangedWork kept rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchangedWork prior rfl
   case replaceSilent => exact unchangedWork (changePhase prior (‹World.currentArchitect _ _ _›).2 .ended) rfl
   case drain =>
