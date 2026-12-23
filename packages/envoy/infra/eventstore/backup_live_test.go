@@ -77,7 +77,9 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	require.NotEmpty(t, applied)
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
+	snapshots := source.snapshots(t)
 	want := source.counts(t)
+	maps.Copy(want, source.snapshotRows(t, snapshots))
 	require.Positive(t, want["events.bus"], "the store holds the bus's rows")
 	require.Positive(t, want["events.github_rate"], "the store holds a typed table's rows")
 
@@ -147,6 +149,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			r.exec(t, "default", "", "SYSTEM SYNC REPLICA events.`"+table+"`")
 		}
 		counts := r.counts(t)
+		maps.Copy(counts, r.snapshotRows(t, snapshots))
 		delete(counts, "events.legion_schema_versions")
 		require.Equal(t, held, counts, "replica %s holds every row the store held and every row stored since", r.name)
 		roles := strings.Fields(r.query(t, "default", "", "SELECT name FROM system.roles ORDER BY name"))
@@ -389,5 +392,28 @@ func (s *server) counts(t *testing.T) map[string]int {
 		counts["events."+table] = n
 	}
 	require.NotEmpty(t, counts)
+	return counts
+}
+
+func (s *server) snapshots(t *testing.T) map[string]string {
+	t.Helper()
+	ids := map[string]string{}
+	for _, table := range strings.Fields(s.query(t, "default", "", "SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_id' "+
+		"AND table IN (SELECT name FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree') ORDER BY table")) {
+		ids["events."+table] = s.query(t, "default", "", "SELECT groupArray(toString(snapshot_id)) FROM (SELECT snapshot_id FROM events.`"+table+"` GROUP BY snapshot_id HAVING count() = max(snapshot_rows))")
+		require.NotEqual(t, "[]", ids["events."+table], "the migration stores a first snapshot in events.%s", table)
+	}
+	return ids
+}
+
+func (s *server) snapshotRows(t *testing.T, ids map[string]string) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	for table, in := range ids {
+		var n int
+		_, err := fmt.Sscan(s.query(t, "default", "", "SELECT count() FROM "+table+" WHERE has("+in+", toString(snapshot_id))"), &n)
+		require.NoError(t, err)
+		counts[table] = n
+	}
 	return counts
 }
