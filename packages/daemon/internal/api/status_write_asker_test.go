@@ -55,6 +55,7 @@ func standingAsker(t *testing.T, h *harness, asker record.OwnWriteAsker) {
 }
 
 func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	var during []string
@@ -94,6 +95,7 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 const writeBackIssue = "LEGION-208"
 
 func TestOnlyARefusalThatSettlesTheWriteBackDropsItsRow(t *testing.T) {
+	t.Parallel()
 	const priorKey = "legion:write_back:LEGION-208:earlier"
 	for _, tc := range []struct {
 		name                  string
@@ -162,6 +164,7 @@ func TestOnlyARefusalThatSettlesTheWriteBackDropsItsRow(t *testing.T) {
 }
 
 func TestALandedWriteBackReportsItsRecordPreparationFailure(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error

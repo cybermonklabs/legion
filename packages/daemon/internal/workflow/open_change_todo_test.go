@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// runningChange is a rig whose child closed with its merge known (closedChild), and whose next
-// change the controller's todo opened at changeGeneration with the controller's one request. The
-// child then stands at at with status, in the record and in Dispatch, as a run with no plan rows
-// stands once the status of its phase has reached Dispatch, held with hold where hold is not nil.
-// It answers the rig, that request, and the child's gates as they stand.
 func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hold) (*waitRig, requestSeen, map[record.DesignStep]record.DesignGate) {
 	t.Helper()
 	rig := newWaitRig(t, "")
@@ -34,7 +29,6 @@ func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hol
 	return rig, requests[0], gatesOf(t, rig.pool, waitChild)
 }
 
-// reassertions is how many of issue's status rows set status back (record.ReassertStatusRow).
 func (r *waitRig) reassertions(issue, status string) int {
 	r.t.Helper()
 	var count int
@@ -45,7 +39,6 @@ func (r *waitRig) reassertions(issue, status string) int {
 	return count
 }
 
-// The todo is not a request for a second generation while the first change runs.
 func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -100,10 +93,6 @@ func TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange(t *testing.T) {
 	}
 }
 
-// The controls of the test above: a todo on a child with no next change that runs still takes the
-// door it took. A held child whose change was open comes back through its re-entry as a new run,
-// which carries the open request; a child in implementing with no change of its own reruns as
-// today; and a child whose work merged and waits in verifying starts its next change.
 func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	t.Parallel()
 	t.Run("a held child of an open change re-enters as a new run", func(t *testing.T) {
@@ -146,12 +135,6 @@ func TestATodoOnAChildWithNoRunningChangeTakesItsOwnDoor(t *testing.T) {
 	})
 }
 
-// A todo on a child whose next change runs while the child's tree is not live leaves the record to
-// admission, as before: under a root a close or a park lingers, and under a root the record does
-// not hold, the child is an orphan that admission's orphan door takes (admit's orphan). The
-// workflow writes nothing for it: no observation, whose sequence would stop admission at its fence,
-// no re-assertion and no re-entry, so its generation, its change and its request stand as they
-// were. The live tree's keep is TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange.
 func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

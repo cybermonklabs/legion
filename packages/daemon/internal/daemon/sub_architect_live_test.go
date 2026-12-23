@@ -1,39 +1,5 @@
 //go:build e2e
 
-// A child's first phase starts its architect alongside its planner, whether it starts from a
-// Dispatch todo or from the close of a blocker. The parent architect hears about a grandchild
-// before any ancestor does. The proof also covers an architect's accepted backlog of its child,
-// launch failure and recovery, and resuming a suspended child on its existing session.
-// scripts/e2e/sub-architect.sh builds this driver with `-tags e2e` and owns the nats-server and
-// the PostgreSQL it runs against, through the run lib/live-daemon-proof.sh makes around every
-// whole-daemon live proof.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration load,
-// the real store and its migrations, the real HTTP API, the real claim supervision, the real
-// openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
-// transports production has: the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream, the
-// daemon's own HTTP routes, its worker stream, and the runtime's own report of a process. A step
-// reads GET /legion/v1/state for each issue's phase, generation, slot and architect, the
-// operator's claim listing for a claim's state, session and budgets, what the notice listener
-// stand-in took on each architect's topic, what the daemon wrote to the Dispatch stand-in, the
-// launches the fake runtime was asked for, the daemon's own log records, and, for an issue's
-// recorded parent, which no route shows, the daemon's own record of it in its PostgreSQL.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Dispatch is liveDispatch, the board the
-// package's whole-daemon live proofs share (dispatch_board_test.go), fronted by linkedDispatch,
-// which adds to each read of an issue the blocked_by links the driver gave it, and Envoy's
-// listener is the package's noticeListener. GitHub is child_adoption_live_test.go's
-// childAdoptionGitHub, which knows each repository's default branch and takes each issue branch
-// the workflow creates. No agent runs: every claim is launched by the package's fake runtime
-// (subArchitectRuntime, which refuses the relaunches the failure step names), and the driver plays
-// each claim a step needs over the daemon's own worker stream and HTTP routes
-// (subArchitectSession), as a pane's shim and its agent do. The daemon's clock is hourClock and no
-// timer fires on its own, so a claim the driver does not play stays launching rather than failing
-// on its boot deadline. The tree's root, its design gate, its slot and its architect's unfinished
-// launch are seeded through the store, as every daemon test seeds its fixture. Every child is
-// recorded by the daemon from its own envelopes.
 package daemon
 
 import (
@@ -68,50 +34,27 @@ import (
 )
 
 const (
-	// subArchitectCap is the admission cap: one slot for the tree's root and one for each of the
-	// five children the proof starts, so no child waits in the line for a slot. A child takes a
-	// slot of its own (INFRA-980), and its architect starts only with its first phase, which is
-	// what this proof reads.
-	subArchitectCap = 6
-	// subArchitectClockLag is both the daemon clock's initial lag and the failure step's advance.
-	// The workflow shares this clock, but the outbox checks due rows against wall time.
-	// The advance must return to wall time so the next phase's rows are not dated in the future.
-	subArchitectClockLag = time.Hour
-	// subArchitectGate is the root's approved design document, which lets its children start.
-	subArchitectGate = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	// subArchitectOwnership is the sentence every child-status notice of a child's start ends
-	// with (workflow.ChildStartedNotice): the child's own architect owns it while that architect
-	// holds its role, so the architect told hears only what goes above that architect.
+	subArchitectCap       = 6
+	subArchitectClockLag  = time.Hour
+	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
 	subArchitectOwnership = "Its own architect starts with it and owns it while that architect holds its role: its " +
 		"decomposition, its children and its acceptance. You hear its child-status and child-closed notices, a worker-died or " +
 		"worker-stalled of its architect, and its other notices while its architect does not hold its role, which the daemon's " +
 		"holdsRole decides"
 )
 
-// subArchitectLive is one run of the proof: the booted daemon, the one live tree it runs, the
-// claims the driver plays, and the stand-ins the steps read the daemon's writes back from.
 type subArchitectLive struct {
 	liveProof
-	rt     *subArchitectRuntime
-	clock  *hourClock
-	built  *built
-	logged *recordingLog
-	links  *linkedDispatch
-	// tree is the root, T, in planning with its slot and its approved design gate. child is C,
-	// which T's architect releases and whose own architect the later steps play; sibling is S,
-	// released beside it; grandchild is G, which C's architect files and releases; todoChild is D,
-	// which a person sets todo; heldChild is E, which a blocked_by link to blocker, B, holds; B
-	// is an issue outside the tree, which Legion does not work.
+	rt                                                              *subArchitectRuntime
+	clock                                                           *hourClock
+	built                                                           *built
+	logged                                                          *recordingLog
+	links                                                           *linkedDispatch
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
-	// root, childArchitect and todoArchitect are the architect sessions of T, C and D.
-	root, childArchitect, todoArchitect *subArchitectSession
-	// seq is the Dispatch sequence the next envelope the driver publishes carries.
-	seq int64
+	root, childArchitect, todoArchitect                             *subArchitectSession
+	seq                                                             int64
 }
 
-// TestEveryChildThatStartsRunsUnderItsOwnArchitectLive drives the seven steps of the proof
-// against one booted daemon.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
 	fixtureenv.Live(t)
@@ -125,8 +68,6 @@ func TestEveryChildThatStartsRunsUnderItsOwnArchitectLive(t *testing.T) {
 	r.step("rerun", r.rerunStep)
 }
 
-// newSubArchitectLive boots the daemon over the script's broker with the live tree recorded, and
-// registers and readies the tree's architect.
 func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/sub-architect.sh")
@@ -155,9 +96,6 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	return r
 }
 
-// seed records T as the daemon would hold it mid-run: in planning with its slot, its approved
-// design gate, its lifecycle open under the workflow and its architect claim as a launch a
-// previous daemon began and never recorded, which the boot relaunches.
 func (r *subArchitectLive) seed() {
 	t := r.t
 	t.Helper()
@@ -195,9 +133,6 @@ func (r *subArchitectLive) seed() {
 		r.tree, subArchitectCap)
 }
 
-// ---- the steps -----------------------------------------------------------------------------------
-
-// Both children start on their own slots and their parent hears about the start.
 func (r *subArchitectLive) releaseStep() {
 	t := r.t
 	c, s := r.child, r.sibling
@@ -227,7 +162,6 @@ func (r *subArchitectLive) releaseStep() {
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
 }
 
-// Only the child's architect hears that its grandchild started.
 func (r *subArchitectLive) grandchildStep() {
 	t := r.t
 	c, g := r.child, r.grandchild
@@ -251,7 +185,6 @@ func (r *subArchitectLive) grandchildStep() {
 	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
 }
 
-// Backlog accepted in Dispatch ends the grandchild's run and frees its slot.
 func (r *subArchitectLive) ownershipStep() {
 	t := r.t
 	g := r.grandchild
@@ -269,8 +202,6 @@ func (r *subArchitectLive) ownershipStep() {
 	r.note("read back: after that write's event %s is %s, status %s, with no slot", g, got.Phase, got.Status)
 }
 
-// todo: a person moves D, under T, to todo from the Dispatch dashboard. D starts planning with an
-// architect of its own, which, once ready, is told D alone.
 func (r *subArchitectLive) todoStep() {
 	d := r.todoChild
 	r.publishIssue(d, "todo", r.tree, nil)
@@ -281,10 +212,6 @@ func (r *subArchitectLive) todoStep() {
 	r.catchUpNames(d, r.waitCatchUp(d, r.todoArchitect.launch), d)
 }
 
-// blockerStep holds E, a person's todo under T, on its blocked_by link to B, which Legion does
-// not work and which stands in progress. E waits admitted with no architect and names B as the
-// reason. Once a person closes B, E starts planning with its own architect and T's architect
-// receives a notice that E started and no longer waits on B.
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
@@ -319,13 +246,6 @@ func (r *subArchitectLive) blockerStep() {
 	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
 }
 
-// failure: C's architect's process is reported gone and the runtime refuses every relaunch of it,
-// which spends its launch budget and fails the claim. T's architect is told in a worker-died, and
-// C's next notice, its planner's lost session, goes to T's architect too. Nothing relaunches C's
-// architect meanwhile. Before the planner completes, the driver advances the daemon's clock by
-// one hour. The completion moves C to implementing, a phase start, which retries C's architect
-// claim with fresh budgets in the same session. Its relaunch's ready is told C and G in a catch-up
-// on C's own topic alone.
 func (r *subArchitectLive) failureStep() {
 	t := r.t
 	c := r.child
@@ -391,8 +311,6 @@ func (r *subArchitectLive) failureStep() {
 	planner = r.register(c, claim.RolePlanner, "ses_c_planner_fresh", mark)
 	task = planner.awaitPrompt(1)
 	r.note("registered and readied the fresh planner as session %s; it took its task: %q", planner.session, firstLine(task.Message))
-	// A pass straddling the synthetic hour would count it as work and defer the next owed
-	// admission pass for two hours. The daemon's fact gate, held exclusive, covers its pass-report hook.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 	defer cancel()
 	r.built.mu.Lock()
@@ -428,7 +346,6 @@ func (r *subArchitectLive) failureStep() {
 	r.catchUpOnItsOwnTopicAlone(c)
 }
 
-// A child that starts again must resume the session that its backlog kept.
 func (r *subArchitectLive) rerunStep() {
 	t := r.t
 	d := r.todoChild
@@ -444,7 +361,6 @@ func (r *subArchitectLive) rerunStep() {
 	r.waitClaim(architect, "suspended by the daemon", func(held api.OperatorClaim) bool {
 		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})
-	// The suspension stopped the agent's process, and its shim's connection went with it.
 	r.todoArchitect.end()
 	suspended := r.d.claim(architect)
 	if suspended.Session != before.Session || suspended.SessionFile != before.SessionFile {
@@ -481,9 +397,6 @@ func (r *subArchitectLive) rerunStep() {
 	r.catchUpNames(d, r.waitCatchUp(d, r.todoArchitect.launch), d)
 }
 
-// ---- what a step reads ---------------------------------------------------------------------------
-
-// token is the claim token of role on issue, as the daemon spells it.
 func (r *subArchitectLive) token(issue string, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -493,13 +406,10 @@ func (r *subArchitectLive) token(issue string, role claim.Role) claim.Token {
 	return token
 }
 
-// launched says whether the fake runtime was asked to launch token's claim.
 func (r *subArchitectLive) launched(token claim.Token) bool {
 	return len(launchesSince(r.rt.Runtime, token, 0)) > 0
 }
 
-// launchSince waits for a launch of token among the fake runtime's calls after its first since,
-// and answers the spec of the latest: the boot token its pane carries and its generation.
 func (r *subArchitectLive) launchSince(token claim.Token, since int) runtime.SpawnSpec {
 	r.t.Helper()
 	var spec runtime.SpawnSpec
@@ -514,13 +424,11 @@ func (r *subArchitectLive) launchSince(token claim.Token, since int) runtime.Spa
 	return spec
 }
 
-// waitClaim waits for the operator's listing of token to read as want says.
 func (r *subArchitectLive) waitClaim(token claim.Token, what string, want func(api.OperatorClaim) bool) {
 	r.t.Helper()
 	testwait.Eventually(r.t, string(token)+" "+what, func() bool { return want(r.d.claim(token)) })
 }
 
-// recorded is the daemon's own record of key in its PostgreSQL, nil when it records none.
 func (r *subArchitectLive) recorded(key string) *record.Issue {
 	r.t.Helper()
 	var issue *record.Issue
@@ -534,8 +442,6 @@ func (r *subArchitectLive) recorded(key string) *record.Issue {
 	return issue
 }
 
-// waitFor polls GET /legion/v1/state until want is true of key; when the wait times out, it logs
-// what the state last showed of key.
 func (r *subArchitectLive) waitFor(what, key string, want func(api.Issue) bool) api.Issue {
 	r.t.Helper()
 	var last api.State
@@ -555,9 +461,6 @@ func (r *subArchitectLive) waitFor(what, key string, want func(api.Issue) bool) 
 	return last.Issues[key]
 }
 
-// startsWithItsArchitect requires key, as GET /legion/v1/state shows it, to plan in T on a slot of
-// its own with its planner's claim and an architect entry, the fake runtime asked to launch that
-// architect: its first phase start started its own architect beside its planner.
 func (r *subArchitectLive) startsWithItsArchitect(key string) api.Issue {
 	r.t.Helper()
 	got := r.waitFor(key+" planning on a slot of its own with its own architect's claim", key, func(got api.Issue) bool {
@@ -573,8 +476,6 @@ func (r *subArchitectLive) startsWithItsArchitect(key string) api.Issue {
 	return got
 }
 
-// told is every notice the daemon published to the role topic of key's architect, oldest first,
-// as it wrote each one.
 func (r *subArchitectLive) told(key string) []record.Notice {
 	r.t.Helper()
 	var notices []record.Notice
@@ -588,7 +489,6 @@ func (r *subArchitectLive) told(key string) []record.Notice {
 	return notices
 }
 
-// waitTold waits for the daemon to tell key's architect a notice want holds of, and answers it.
 func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) bool) record.Notice {
 	r.t.Helper()
 	var found record.Notice
@@ -603,7 +503,6 @@ func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) b
 	return found
 }
 
-// waitCatchUp waits for the catch-up of launch on key's architect topic.
 func (r *subArchitectLive) waitCatchUp(key string, launch uint64) record.Notice {
 	r.t.Helper()
 	return r.waitTold(key, fmt.Sprintf("the catch-up of launch %d", launch), func(n record.Notice) bool {
@@ -611,8 +510,6 @@ func (r *subArchitectLive) waitCatchUp(key string, launch uint64) record.Notice 
 	})
 }
 
-// catchUpNames requires told, a catch-up of key's architect, to list exactly want at key's
-// generation as the state shows it, with no gate, and prints it.
 func (r *subArchitectLive) catchUpNames(key string, told record.Notice, want ...string) record.Notice {
 	r.t.Helper()
 	keys := make([]string, 0, len(told.CatchUp.Issues))
@@ -630,11 +527,6 @@ func (r *subArchitectLive) catchUpNames(key string, told record.Notice, want ...
 	return told
 }
 
-// catchUpOnItsOwnTopicAlone requires every catch-up the listener took that lists key first to be
-// on key's architect topic: a child's catch-up goes to the architect of its own issue and to no
-// other. The release and failure steps read it while C's architect holds its role, when the
-// owner walk from C ends at that same architect, so they cannot tell that rule (D6) from the walk:
-// TestASubArchitectsCatchUpGoesToItAlone holds the rule for a catch-up whose architect has stopped.
 func (r *subArchitectLive) catchUpOnItsOwnTopicAlone(key string) {
 	r.t.Helper()
 	own := notify.RoleTopicPrefix + string(r.token(key, claim.RoleArchitect))
@@ -654,8 +546,6 @@ func (r *subArchitectLive) catchUpOnItsOwnTopicAlone(key string) {
 	r.note("read back: no topic but %s holds a catch-up of %s", own, key)
 }
 
-// loggedPublish requires the daemon's own `outbox notice published` line for the notice of kind
-// on issue that reached architect, prints its fields, and answers it.
 func (r *subArchitectLive) loggedPublish(kind, issue string, architect claim.Token) loggedRecord {
 	r.t.Helper()
 	var line *loggedRecord
@@ -680,9 +570,6 @@ func (r *subArchitectLive) loggedPublish(kind, issue string, architect claim.Tok
 	return *line
 }
 
-// waitProcessedEvent waits for the daemon's processed_events row of the envelope eventID, which
-// the intake writes in the transaction that applies the event, so the next envelope a step
-// publishes follows that event's fact. No route shows the row.
 func (r *subArchitectLive) waitProcessedEvent(eventID string) {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the daemon's processed_events row for "+eventID, func() bool {
@@ -695,9 +582,6 @@ func (r *subArchitectLive) waitProcessedEvent(eventID string) {
 	})
 }
 
-// ---- what a step drives --------------------------------------------------------------------------
-
-// answer is a route's status and, for any answer but 200, the refusal its body names.
 func (r *subArchitectLive) answer(status int, body []byte) (int, api.Failure) {
 	r.t.Helper()
 	var failure api.Failure
@@ -709,10 +593,6 @@ func (r *subArchitectLive) answer(status int, body []byte) (int, api.Failure) {
 	return status, failure
 }
 
-// sessionWrite publishes the event of by's own write of status on key in Dispatch, as Dispatch
-// delivers it: the issue as the board holds it, with status, its links and by's session as its
-// actor, on the next sequence, and answers its event id. An architect writes a status in Dispatch
-// itself with `dispatch issue-update`, and the daemon reads that write only from this event.
 func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status string) string {
 	r.t.Helper()
 	r.board.mu.Lock()
@@ -726,11 +606,6 @@ func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []s
 	return r.publishIssueBy(map[string]string{"kind": "user", "id": "operator"}, key, status, parent, blockers)
 }
 
-// publishIssueBy is publishIssue with the event's actor given: a session's own write carries
-// {"kind": "session", "id": <its session>}. No issue it publishes carries the Legion label: a child
-// needs none, and the blocker is one Legion does not work. The event stands for a write already on
-// Dispatch's board, so the board shows it first and stores the event (publishDispatch), and
-// Dispatch's reads of key answer its links (linkedDispatch).
 func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
@@ -754,11 +629,6 @@ func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, 
 	})
 }
 
-// register brings the launched claim of role on issue to ready, as its pane's shim and its agent
-// do: it waits for a launch of it after the fake runtime's first since calls, dials the worker
-// stream with that launch's boot token, registers session with its session file and reports it
-// ready. The connection is then answered as Oh My Pi answers it (serve). A relaunch registers
-// the session the claim recorded, as an agent resuming it does.
 func (r *subArchitectLive) register(issue string, role claim.Role, session string, since int) *subArchitectSession {
 	t := r.t
 	t.Helper()
@@ -790,10 +660,6 @@ func (r *subArchitectLive) register(issue string, role claim.Role, session strin
 	return c
 }
 
-// subArchitectSession is one claim's agent as the driver plays it: the session its registration
-// named on the launch it registered from, the capability secret that registration returned, which
-// buys its grants, and the worker stream connection its shim holds, with every prompt the daemon
-// sent over it.
 type subArchitectSession struct {
 	r       *subArchitectLive
 	token   claim.Token
@@ -802,20 +668,13 @@ type subArchitectSession struct {
 	launch  uint64
 	secret  string
 	sh      *shim
-	// writing serialises the frames serve and a step write; mu guards what serve records.
 	writing sync.Mutex
 	mu      sync.Mutex
 	turn    bool
 	prompts []shimwire.Prompt
 }
 
-// serve reads every frame the daemon sends the shim until the connection closes or the test ends
-// it (shim.serve): it answers the protocol negotiation and the state probe (idle, or streaming
-// while a turn runs), and takes each prompt — answering it and starting the turn, as Oh My Pi
-// does — for a step to read. A write that fails ends it too: the connection closed under the
-// process the runtime reported gone.
 func (c *subArchitectSession) serve() {
-	// The reader dialShim read the hello_ack through, which may already hold the frames after it.
 	reader := c.sh.lines
 	for {
 		line, err := reader.ReadBytes('\n')
@@ -854,20 +713,16 @@ func (c *subArchitectSession) serve() {
 	}
 }
 
-// end is the agent's process ending: its shim's connection closes with it, which frees the claim's
-// worker stream for the hello of the process that replaces it.
 func (c *subArchitectSession) end() {
 	_ = c.sh.conn.Close()
 }
 
-// send writes one frame to the daemon, and says whether the connection took it.
 func (c *subArchitectSession) send(frame shimwire.Frame) bool {
 	c.writing.Lock()
 	defer c.writing.Unlock()
 	return c.sh.writer.WriteFrame(frame) == nil
 }
 
-// awaitPrompt waits for the daemon's n-th prompt over this connection, and answers it.
 func (c *subArchitectSession) awaitPrompt(n int) shimwire.Prompt {
 	c.r.t.Helper()
 	var prompt shimwire.Prompt
@@ -883,8 +738,6 @@ func (c *subArchitectSession) awaitPrompt(n int) shimwire.Prompt {
 	return prompt
 }
 
-// grant is a capability grant minted for this session now, as its `legion` tool mints one per
-// operation: in T's tree, for the session's own issue.
 func (c *subArchitectSession) grant() string {
 	t := c.r.t
 	t.Helper()
@@ -900,29 +753,18 @@ func (c *subArchitectSession) grant() string {
 	return granted.GrantID
 }
 
-// complete reports this role's completion of the phase it works, from the turn it is in, carrying
-// report, the phase's handoff report, as the `legion` tool's handoff_complete does: the status and,
-// for any answer but 200, the refusal.
 func (c *subArchitectSession) complete(summary, report string) (int, api.Failure) {
 	c.r.t.Helper()
 	return c.r.answer(c.r.d.request(http.MethodPost, "/legion/v1/handoff/complete",
 		api.HandoffCompleteRequest{GrantID: c.grant(), Summary: summary, Report: report}, false))
 }
 
-// linkedDispatch is the run's Dispatch as the daemon reads it: the package's board (liveDispatch),
-// with the blocked_by links of each issue an event of the driver's gave it added to every read of
-// that issue the board answers, the daemon's read of the issue's row (dispatch.Client.IssueRow)
-// and the /api/v1 detail, as Dispatch's own reads of an issue carry them. The board keeps no
-// links, and the daemon prepares a todo event of an unrecorded issue from Dispatch's view of it
-// rather than from the event (repositories.go's prepareIssue), so without them the link the event
-// carried would never reach the daemon's mirror. Every other request is the board's own.
 type linkedDispatch struct {
 	board *liveDispatch
 	mu    sync.Mutex
 	links map[string][]string
 }
 
-// link records the issues key is blocked by now; none takes its links away.
 func (d *linkedDispatch) link(key string, blockers []string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -933,7 +775,6 @@ func (d *linkedDispatch) link(key string, blockers []string) {
 	d.links[key] = slices.Clone(blockers)
 }
 
-// of is the issues key is blocked by now.
 func (d *linkedDispatch) of(key string) []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -963,18 +804,12 @@ func (d *linkedDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 }
 
-// subArchitectRuntime is the fake runtime with each resume of a claim the failure step names
-// refused with the error it names — a pod the cluster would not open, a session file no store
-// holds — until the step allows that claim's resumes again. A refused resume never reaches the
-// fake, so the fake records only the launches that started a process.
 type subArchitectRuntime struct {
 	*fake.Runtime
 	mu       sync.Mutex
 	refusals map[claim.Token]*resumeRefusal
 }
 
-// resumeRefusal is the error a claim's resumes are refused with while it is armed, and how many
-// resumes it has refused.
 type resumeRefusal struct {
 	err     error
 	armed   bool
@@ -995,14 +830,12 @@ func (r *subArchitectRuntime) Resume(ctx context.Context, prev *runtime.Locator,
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-// refuseResumes refuses every resume of token with err until allowResumes.
 func (r *subArchitectRuntime) refuseResumes(token claim.Token, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refusals[token] = &resumeRefusal{err: err, armed: true}
 }
 
-// allowResumes lets every later resume of token through to the fake.
 func (r *subArchitectRuntime) allowResumes(token claim.Token) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1011,7 +844,6 @@ func (r *subArchitectRuntime) allowResumes(token claim.Token) {
 	}
 }
 
-// refused is how many resumes of token were refused.
 func (r *subArchitectRuntime) refused(token claim.Token) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

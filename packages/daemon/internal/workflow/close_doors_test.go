@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A restart between the merge and the first read loses nothing: the boot keeps the read the merge
-// queued and queues no second one, the issue stays in verifying, and the read closes it when it
-// comes.
 func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -33,8 +30,6 @@ func TestARestartBetweenTheMergeAndTheFirstReadLosesNothing(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A merge in a tree a person parked stands its member in verifying: the member has not closed, so
-// nobody is told child-closed, and its checks are read as in a running tree.
 func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -54,9 +49,6 @@ func TestAMergeInAParkedTreeWaitsForItsChecks(t *testing.T) {
 	}
 }
 
-// A person's done closes an issue that waits in verifying, as a person's close does. The close's
-// one message names what waited, each open defect is marked closed by the person, and an open
-// production check goes on as for any closed issue.
 func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -67,7 +59,6 @@ func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	defect := rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 
 	rig.fact(intake.DispatchIssue{Key: waitRoot, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
-	// The record's status is admission's to write (its recordObservation), which this rig stubs.
 	if got := issueAt(t, rig.pool, waitRoot); got != phase.Done {
 		t.Fatalf("%s stands at %s after a person's done, want done", waitRoot, got)
 	}
@@ -87,10 +78,6 @@ func TestAPersonsDoneClosesAndSaysWhatWaited(t *testing.T) {
 	}
 }
 
-// A person's done on a merged child that waits in verifying suspends the child's pod once. Where
-// its production check closed there, that close deleted nothing of the pod, and no check runs on
-// after the leave, so the leave queues the one IssueSuspend. Where the check is still open, the
-// leave queues none, and the check's close after it queues the one.
 func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	t.Parallel()
 	personsDone := func(rig *waitRig) {
@@ -133,8 +120,6 @@ func TestAPersonsDoneOnAMergedChildSuspendsItsPodOnce(t *testing.T) {
 	})
 }
 
-// The owning architect's done on a child with no merged pull request takes the child out of the
-// workflow, as before.
 func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -148,7 +133,6 @@ func TestAnArchitectsDoneOnAnUnmergedChildDropsIt(t *testing.T) {
 	}
 }
 
-// A prior merge snapshot can survive a rerun after the merged pull request row is cleared.
 func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -170,12 +154,6 @@ func TestAnArchitectsDoneOnAChildRunAgainAfterAMergeDropsIt(t *testing.T) {
 	}
 }
 
-// The merge GitHub reports for an issue's current pull request is the issue's newest merge: every
-// clear deletes the rows of the generation it leaves, so only the current generation's pull request
-// has a row to merge. Its snapshot replaces one of an earlier merge even where the report names no
-// merged_at. Refused there by the rule that an unknown time never replaces a known one, and the
-// refusal ignored, the issue kept the earlier merge's snapshot and its close judged the checks at
-// the earlier merge commit.
 func TestTheCurrentPullRequestsMergeReplacesAnEarlierSnapshotWithNoMergedAt(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -193,11 +171,6 @@ func TestTheCurrentPullRequestsMergeReplacesAnEarlierSnapshotWithNoMergedAt(t *t
 	rig.stands(waitRoot, phase.Verifying, "testing")
 }
 
-// close_root refuses a root whose pull request merged, CLOSE_AFTER_MERGE: such a root closes by
-// its checks or a person. Here its next change waits at admitted: the change is of the root's own
-// generation (record.OnNextChange), which is what makes its merge this generation's. A root re-run
-// after an earlier merge holds the same snapshot and no such change, and closes
-// (TestCloseRootReadsThisGenerationsMergeAndAChildInVerifying).
 func TestCloseRootRefusesARootWhosePullRequestMerged(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
@@ -217,8 +190,6 @@ func TestCloseRootRefusesARootWhosePullRequestMerged(t *testing.T) {
 	rig.stands(waitRoot, phase.Admitted, "todo")
 }
 
-// The status repair writes testing for an issue in verifying whose status write was lost, and
-// never done.
 func TestTheStatusRepairWritesTestingForVerifying(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

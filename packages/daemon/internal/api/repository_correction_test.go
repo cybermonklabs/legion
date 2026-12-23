@@ -8,17 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 )
 
-// Only the todo event carries the corrected repository, so the restart must use that event's
-// repository rather than starting on the one in the old record.
 func TestRepositoryCorrectionFollowsTheChildsDispatchTodo(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
 	dispatchStatusMove(t, h, handlers, statuses, statusChild, "backlog")
 	if out := recordedChild(t, h, statusChild); out.Repo != "acme/widgets" {
 		t.Fatalf("the child out of the workflow = %#v, want it on acme/widgets, the repository Dispatch resolved it to then", out)
 	}
 
-	// Dispatch moves the child to another repository the project serves while it is out of the
-	// workflow.
 	moved := statuses.issues[statusChild]
 	moved.ResolvedRepo = "sjawhar/legion"
 	statuses.issues[statusChild] = moved

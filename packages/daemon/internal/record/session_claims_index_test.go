@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// planIndexes is every index any statement meter measured reads, in either plan form, and fails t
-// for a sequential scan of claims or of claim_sessions in any of them.
 func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	t.Helper()
 	var indexes []string
@@ -36,9 +34,8 @@ func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	return indexes
 }
 
-// The ask mirror calls SessionClaimsTree under the fact lock. Both query forms must use
-// the claims_session index rather than scan the claims table.
 func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -65,17 +62,8 @@ func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
 	}
 }
 
-// SessionOfTree and SessionClaim are read for each claim release the outbox runs (its
-// releaseClaim), and SessionOfTree on every admission pass for each root waiting on a person whose
-// Dispatch claim a session holds (workflow.Unresumable), under the one fact lock, as
-// SessionClaimsTree is. claim_sessions holds every name each claim of the project recorded, so
-// neither read may scan either table whole: SessionOfTree finds a claim recording the session now
-// by claims_session, and a name one claim of the tree left behind by claims_tree and
-// claim_sessions' primary key, in one statement; SessionClaim finds the name by that key and its
-// claim by claims' own. Over 10,000 claims in 100 trees, each holding its current session, a
-// session it left behind and its file's name, each plan form of every statement each read sends,
-// with the arguments it sends, reads those indexes and scans no table whole.
 func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -112,7 +100,6 @@ func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T)
 			t.Errorf("the plans of SessionOfTree's statement read %v, want %s among them", indexes, want)
 		}
 	}
-	// The left arm reaches the tree's claim by claims_tree or by the token claim_sessions names.
 	if !slices.Contains(indexes, "claims_tree") && !slices.Contains(indexes, "claims_pkey") {
 		t.Errorf("the plans of SessionOfTree's statement read %v, want the left arm's claim by claims_tree or claims_pkey", indexes)
 	}

@@ -7,7 +7,6 @@ import (
 	"testing"
 )
 
-// wantLineNames holds line to each attribute of want.
 func wantLineNames(t *testing.T, line, want map[string]string) {
 	t.Helper()
 	for key, value := range want {
@@ -17,8 +16,6 @@ func wantLineNames(t *testing.T, line, want map[string]string) {
 	}
 }
 
-// oneStatusLine is the one line of the server's log whose message is msg; a log with no such line,
-// or more than one, fails the test.
 func oneStatusLine(t *testing.T, h *harness, msg string) map[string]string {
 	t.Helper()
 	lines := statusLines(t, h, msg)
@@ -28,8 +25,6 @@ func oneStatusLine(t *testing.T, h *harness, msg string) map[string]string {
 	return lines[0]
 }
 
-// statusLines is every line of the server's log whose message is msg, each as its attributes by
-// key (textLogAttributes).
 func statusLines(t *testing.T, h *harness, msg string) []map[string]string {
 	t.Helper()
 	var found []map[string]string
@@ -45,9 +40,6 @@ func statusLines(t *testing.T, h *harness, msg string) []map[string]string {
 	return found
 }
 
-// textLogAttributes reads one line of slog's text format (slog.TextHandler, the harness's log) as
-// its attributes by key: `key=value` pairs parted by a space, a value quoted as Go quotes a string
-// where it holds a space, a quote, an equals sign or a character that does not print.
 func textLogAttributes(line string) (map[string]string, error) {
 	attributes := map[string]string{}
 	for line != "" {

@@ -14,50 +14,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// DefectKind is what a reason of a next change is: a check of the issue's Verification document
-// that Dispatch computes as a fail, a production check's fail, a defect of the change a role
-// reported, a request for new work on an issue whose work merged, or a task's passed head that no
-// merged head holds.
 type DefectKind string
 
 const (
-	// DefectKindCheck records a failing check. A counted pass or an approved removal answers it.
-	DefectKindCheck DefectKind = "check"
-	// DefectKindProduction is a production check's fail. The production check of the newest merge
-	// answers it.
-	DefectKindProduction DefectKind = "production"
-	// DefectKindDefect is a defect of the change a role reported (report_defect). It holds the
-	// close until a merged change carries it or a withdrawal ends it.
-	DefectKindDefect DefectKind = "defect"
-	// DefectKindRequest is a request for new work on an issue whose work merged. Its Role says who
-	// asked (RequesterPerson, claim.RoleController or claim.RoleArchitect). It holds the close until
-	// a merged change carries it, or until the asker's word ends it.
-	DefectKindRequest DefectKind = "request"
-	// DefectKindUnmergedHead records a task's passed head that no merged head contains.
-	// A carrying merge must still prove it contains Head.
+	DefectKindCheck        DefectKind = "check"
+	DefectKindProduction   DefectKind = "production"
+	DefectKindDefect       DefectKind = "defect"
+	DefectKindRequest      DefectKind = "request"
 	DefectKindUnmergedHead DefectKind = "unmerged_head"
 )
 
-// RequesterPerson identifies requests made by a Dispatch user or attributed to a person
-// by default. A default attribution still carries no Dispatch user ID.
 const RequesterPerson claim.Role = "person"
 
-// DefectClosedByPerson is the withdrawal reason of each defect a person's done ended when it
-// closed its issue (CloseDefectsByPerson): the person's word ended it, and no change carried it.
 const DefectClosedByPerson = "closed_by_person"
 
-// Defect is one reason of a next change of an issue, a row of defects. Generation is the
-// generation of the issue it was recorded in. Role is the role that reported a defect, and empty
-// for a reason the daemon read. Head is the head of the pull request the role saw the defect at,
-// for a reported defect. Check is the block id of the check it is about: always for a check's
-// reason, and where the role named one for a reported defect. Result is the id of the deciding
-// result of a check's reason. Person is the person who asked for a request of a person
-// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose own event asked, and
-// empty where the door named no person, the operator's grant among them, and on every other row.
-// CarriedBy is the generation of the change that carries it, 0 for none yet. CarriedTask is the plan
-// task whose return carries it (workflow's carryReturn), "" for every other carry and for none: only
-// a reported defect (DefectKindDefect) a change carries names one. MergedAt is when the carrying
-// change merged, WithdrawnAt when a withdrawal ended it, with its reason.
 type Defect struct {
 	ID             int64
 	Issue          string
@@ -78,15 +48,8 @@ type Defect struct {
 	WithdrawReason string
 }
 
-// Open says whether the defect still holds: no withdrawal ended it and no merged change carried
-// it.
 func (d Defect) Open() bool { return d.WithdrawnAt == nil && d.MergedAt == nil }
 
-// CheckRead is one read of Dispatch's states of an issue's checks, as the close read stores it:
-// the issue generation captured before its first Dispatch call, the moment that call began
-// (ReadAt), and what Dispatch answered, kept as the read's fact carried it (Answer: the results,
-// the issue's children and the Verification document's approval). A read that failed has no
-// answer and says why (Failure). RecordedAt is when the read was stored.
 type CheckRead struct {
 	Issue      string
 	Generation uint64
@@ -99,14 +62,10 @@ type CheckRead struct {
 const defectColumns = `id, issue, generation, kind, text, role, head, check_block, result_id, person, reported_at, coalesce(carried_by, 0),
 	carried_task, merged_at, withdrawn_at, withdraw_reason, unmerged_task`
 
-// openDefect selects a defect that still holds: no withdrawal ended it and no merged change
-// carried it.
 const openDefect = `withdrawn_at is null and merged_at is null`
 
-// liveUnmergedHead selects a head that still needs proof, whether or not its change has merged.
 const liveUnmergedHead = `kind = 'unmerged_head' and withdrawn_at is null and unmerged_head_proved_at is null`
 
-// pendingUnmergedHeadProof selects a carried head whose merge receipt is not yet proof of containment.
 const pendingUnmergedHeadProof = liveUnmergedHead + ` and merged_at is not null`
 
 func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int64, error) {
@@ -138,8 +97,6 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 	return id, nil
 }
 
-// queryDefects is every defect query answers, in its order, an empty read as []Defect{}; describe
-// names the read in an error.
 func queryDefects(ctx context.Context, tx pgx.Tx, describe, query string, args ...any) ([]Defect, error) {
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
@@ -160,10 +117,6 @@ func (s *Postgres) OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]
 		"select "+defectColumns+" from defects where issue = $1 and "+openDefect+" order by id", issue)
 }
 
-// CarriedUnmergedHeads lists distinct commits whose reasons a change carried by generation or
-// earlier and marked merged, but that no counted read has proved and no person has closed over.
-// A later generation's merges need not descend from a proved commit: its branch starts at the
-// base, and a squash merge leaves no commit of the branch on the base.
 func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error) {
 	if generation > maxInt64 {
 		return nil, fmt.Errorf("read carried task heads of %s: generation %d does not fit a bigint", issue, generation)
@@ -185,8 +138,6 @@ func (s *Postgres) CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue st
 	return heads, nil
 }
 
-// ProveCarriedUnmergedHeads retires only the pending heads that a counted read of generation
-// found in a merge. The caller supplies the positive answers, not the absence of a negative one.
 func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error {
 	if len(heads) == 0 {
 		return nil
@@ -219,10 +170,6 @@ func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []str
 	return open, nil
 }
 
-// Defects is every reason of a next change the issue holds, of any kind and whatever its state,
-// oldest first: the one read of a check's whole history, which the judge of the close asks before
-// it records a check's fail as a reason, so a fail whose deciding result an earlier change already
-// carried is recorded no second time.
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 order by id", issue)
@@ -309,8 +256,6 @@ func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-// CarryNextChangeDefects returns the reasons the next generation takes: the selected open
-// defects and every unproved head, even if its previous carrying change has already merged.
 func (s *Postgres) CarryNextChangeDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, ids []int64) ([]Defect, error) {
 	if generation == 0 || generation > maxInt64 {
 		return nil, fmt.Errorf("carry the next change's defects of %s: generation %d does not fit a bigint", issue, generation)

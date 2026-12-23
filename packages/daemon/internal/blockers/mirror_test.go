@@ -21,9 +21,6 @@ import (
 
 const testProject = "LEGION"
 
-// The mirror writes the row of a Dispatch issue event and nothing else: the status, the keys the
-// event says the issue waits on, its labels, its rank and the sequence it was observed at, under
-// the daemon's project.
 func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -50,14 +47,6 @@ func TestMirrorWritesTheRowOfADispatchIssueFact(t *testing.T) {
 	}
 }
 
-// Only a reading of Dispatch writes the copy. An issue event, the turn's observations (its
-// re-read of each issue it waits on, and its listing) and the release's read of the children it
-// adopts each write the row of the issue they read; a turn that observed nothing writes nothing;
-// a claim event writes the claim and no row. Every other fact writes neither, whatever issue it
-// names: a fact the daemon makes says what the daemon intends, never what Dispatch said, and a
-// seed's read of a document or of a new parent (PendingBasisRead, BasisChangesRead, ReparentRead)
-// carries no value of the copy at a Dispatch sequence. Each row is applied in a transaction of its
-// own, which is rolled back, so each meets an empty copy.
 func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	pool := migratedPool(t)
 	mirror := NewMirror(record.NewStore(), testProject)
@@ -70,10 +59,8 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		{fact: intake.DispatchIssue{Key: "LEGION-900", Seq: 4, Status: "todo"}, rows: []string{"LEGION-900"}},
 		{name: "ControllerTick with observations", fact: intake.ControllerTick{Observed: []intake.IssueStatus{
 			{Key: "LEGION-901", Project: testProject, Status: "done", Seq: 6}}}, rows: []string{"LEGION-901"}},
-		// A turn with nothing waiting reads nothing from Dispatch, which is almost every turn.
 		{name: "ControllerTick with no observation", fact: intake.ControllerTick{}},
 		{fact: intake.DispatchClaim{Key: "LEGION-903", Seq: 3, ClaimedBy: "user:alice"}, claims: []string{"LEGION-903"}},
-		// A check's state is a reading of Dispatch that carries no value of the copy.
 		{fact: intake.DispatchCheckState{Key: "LEGION-904", Mark: record.EventMark{Seq: 8}, Repo: "acme/widgets",
 			Head: "1111111111111111111111111111111111111111", Checks: []string{"k1"}, Check: "k1", State: "yes"}},
 	}
@@ -89,7 +76,7 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.PullRequestMergeability{}, intake.PullRequestMerged{}, intake.PullRequestClosed{}, intake.PullRequestDequeued{},
 		intake.PullRequestReviewRequests{}, intake.PullRequestDraft{}, intake.PullRequestMergeStateUnread{},
 		intake.PullRequestConflictSeen{}, intake.PullRequestUnwatched{}, intake.PullRequestStreamRead{},
-		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.StackedCarryReadDone{}, intake.CloseChecksRead{},
+		intake.MergeQueueReadDone{}, intake.ConflictConfirmDone{}, intake.PullRequestLinkReadDone{}, intake.PullRequestBranchReadDone{}, intake.CloseChecksRead{},
 		intake.MergeSnapshotRead{}, intake.PullRequestMissing{}, intake.Push{}, intake.BasePush{},
 		intake.ForwardMergeComputed{},
 		intake.HandoffComplete{}, intake.DefectReport{}, intake.DefectWithdrawal{}, intake.BackwardMove{}, intake.RetryOrEscalate{}, intake.RestartPhase{}, intake.SignOff{},
@@ -102,8 +89,6 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 		intake.CheckBound{}, intake.RetroReport{}, intake.RetroBoundEnded{}, intake.ListenerWake{}, intake.PodBackstopDue{},
 		intake.WorkerSilent{}, intake.WorkerBackgroundStalled{}, intake.PendingBasisRead{}, intake.BasisChangesRead{},
 		intake.ReparentRead{}, intake.TaskJoined{}, intake.MergeRead{}, intake.MergeUnread{},
-		// A worker's declared wait, the news its session reports and the wait's time are the
-		// daemon's own reading of a claim's request and its timer, never a reading of Dispatch.
 		intake.WaitDeclared{}, intake.WaitNews{}, intake.WaitDue{},
 	} {
 		rows = append(rows, row{fact: fact})
@@ -142,16 +127,10 @@ func TestOnlyAReadingOfDispatchWritesTheCopy(t *testing.T) {
 	}
 }
 
-// A reading of Dispatch writes the values it carries and leaves every other value as the copy
-// holds it, at the sequence of the reading that wrote it. Each row first takes one reading at 10
-// of all five values (a), then one reading of its kind at 20 (b), and reads each value back with
-// its sequence. An issue event, an Observed fact, a turn's re-read and a listing carry
-// all five values. Only facts the daemon applies raise the row's applied sequence.
 func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
 	mirror := NewMirror(records, testProject)
-	// b's status and rank are the captured event's own; its text is edited for the other three.
 	parent, blockedBy, labels := "LEGION-810", []string{"LEGION-902", "LEGION-903"}, []string{"legion", "urgent"}
 	a := copyRow{Status: "backlog", StatusSeq: 10, Parent: "LEGION-800", ParentSeq: 10, Blockers: []string{"LEGION-901"}, BlockersSeq: 10,
 		Labels: []string{"design"}, LabelsSeq: 10, Rank: "a0", RankSeq: 10, Seq: 10}
@@ -201,9 +180,6 @@ func TestAReadingLeavesTheValuesItDoesNotCarry(t *testing.T) {
 	}
 }
 
-// The periodic turn's re-read rides on the controller tick, and every row it observed is written
-// value by value as an event's row is: a view fresher than a value replaces it, and one older than
-// the values an event already wrote leaves those values exactly as they stand.
 func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -233,10 +209,6 @@ func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	}
 }
 
-// Reconcile is the boot listing's own write of every summary, as a reading of all five values: a
-// listing older than an event already applied leaves the values that event wrote alone. A listing
-// shows each issue's claim, nobody here, which lands behind the claim's own fence: the event wrote
-// no claim.
 func TestReconcileMirrorsEverySummaryUnderTheFence(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
@@ -273,7 +245,6 @@ func mirrored(t *testing.T, pool *pgxpool.Pool, records record.Store) []record.D
 	return rows
 }
 
-// keysOf is the keys query selects in tx, in its order.
 func keysOf(t *testing.T, tx pgx.Tx, query string) []string {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), query)
@@ -287,9 +258,6 @@ func keysOf(t *testing.T, tx pgx.Tx, query string) []string {
 	return keys
 }
 
-// copyRow is one row of the copy as these tests read it by SQL: each of its five values with the
-// sequence of the reading that wrote it (a parent of none read as ""), and the row's own sequence,
-// the highest of any reading the row took.
 type copyRow struct {
 	Status      string
 	StatusSeq   int64
@@ -305,7 +273,6 @@ type copyRow struct {
 	AppliedSeq  int64
 }
 
-// copiedRow is key's row of the copy, read by SQL.
 func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	t.Helper()
 	var row copyRow
@@ -318,10 +285,6 @@ func copiedRow(t *testing.T, pool *pgxpool.Pool, key string) copyRow {
 	return row
 }
 
-// capturedIssueEvent is Dispatch's captured issue.updated event (intake's testdata), as Dispatch's
-// event log serves it, made an event of this project's issue <project>-3 at seq, with its parent,
-// its blockers and its labels written into its own JSON text, and decoded by the daemon's own
-// decoder. Its status (todo) and its rank (UUU) are the captured ones.
 func capturedIssueEvent(t *testing.T, seq int64, parent string, blockedBy, labels []string) intake.Fact {
 	t.Helper()
 	captured, err := os.ReadFile("../intake/testdata/dispatch/issue-updated.json")
@@ -378,9 +341,6 @@ func inTx(t *testing.T, pool *pgxpool.Pool, fn func(pgx.Tx)) {
 	}
 }
 
-// migratedPool is a migrated database of this test's own, cloned from the package's template: the
-// mirror's writes are SQL — an upsert fenced in its own where clause — so they are tested against
-// the real schema, as every other package's record tests are.
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	return testpg.ClonePool(t, "legion_blockers_test")

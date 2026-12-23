@@ -15,19 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds starts each case with an
-// effective GitHub approval and another issue waiting for the only admission slot. It follows
-// the stored approval, the complete slot tuple, and the outbox lane's listing and claim of
-// queued starts. No agent process needs to run to show which starts admission lets through.
-// The fixtures start at a completed review round, with a plan already in force where the
-// case needs one. The member fixtures supply the old tree and the child's membership before
-// its approval, so the case starts with the child's slot rather than starting the whole tree.
-// The no-carry case presents that real approval at the adoption boundary with no task to carry;
-// it does not ask another tree to adopt a member whose task is still running.
-// The merge-forward case supplies an outstanding request to merge the base, so the synchronize
-// fact must record its landing rather than just move the head.
-// The carry's new branch is treated as delivered at the same boundary as the other
-// admission tests (runBranchRows), so it cannot mask the new start's slot requirement.
 func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.T) {
 	t.Parallel()
 	const work, competitor = pathsChild, "LEGION-300"
@@ -135,9 +122,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		assertBindingEndsStartHeld(t, pool, competitor)
 		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
 
-		// Task a now has no reviewer: its tester attests its work, and its pass starts its retro on no
-		// slot. Each completion comes from the claim that runs the step, the only one the
-		// step-worker fence takes (intake.StepWorkerFence).
 		accepted(t, pool, "changed-implemented", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
 			Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42",
 			Summary: "Implemented task a.", HandoffRecord: "implement-a", HandoffVersion: 1}, admission.engine, admission)
@@ -157,8 +141,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		pwApplied(t, pool, admission, "dispatch", "park-tree", status(pathsRoot, "backlog", 2))
 		assertLiveApproval(t, pool, work, binding)
 		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
-		// Parking drops the original start with the member's suspended claims. Queue a
-		// start through the normal writer to exercise a pending row at the reset boundary.
 		oweMemberStart(t, pool, pathsRoot, work, phase.Retro)
 		id, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer)
 		if !marked {
@@ -296,8 +278,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	})
 }
 
-// assertLiveApproval reads the identity of the approval from the issue, including where it is
-// live. A new grant, a different head or a binding left on the old tree is not the same approval.
 func assertLiveApproval(t *testing.T, pool *pgxpool.Pool, key string, want record.SlotBinding) {
 	t.Helper()
 	got := issue(t, pool, key)
@@ -309,8 +289,6 @@ func assertLiveApproval(t *testing.T, pool *pgxpool.Pool, key string, want recor
 	}
 }
 
-// assertEndedApproval requires the stored binding to be gone, not just hidden by a newer
-// generation or by a phase that does not use it.
 func assertEndedApproval(t *testing.T, pool *pgxpool.Pool, key, moved string) {
 	t.Helper()
 	if got := issue(t, pool, key); got.SlotBinding != nil {
@@ -318,8 +296,6 @@ func assertEndedApproval(t *testing.T, pool *pgxpool.Pool, key, moved string) {
 	}
 }
 
-// assertBindingEndsStartHeld checks both reads of the waiting implementer's marked start.
-// The lane cannot list it or claim it by id while another issue uses the only slot.
 func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	heldWithNoSlot(t, pool, key)
@@ -331,8 +307,6 @@ func assertBindingEndsStartHeld(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// assertBindingEndsStart checks the actual outbox listing and leases the start, including one
-// that needs no slot. It finishes the delivery so it cannot be mistaken for a later start.
 func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, needsSlot bool) {
 	t.Helper()
 	role := recordtest.LineRole(at)
@@ -359,10 +333,6 @@ func assertBindingEndsStart(t *testing.T, pool *pgxpool.Pool, key string, at pha
 	})
 }
 
-// bindingEndsPullRequest reads the recorded pull request acme/widgets#number, so an ignored fact
-// cannot pass a case that expects either a new number or a new head on the same number. The record
-// keys a pull request by its repository and number, and a second pull request from the issue's
-// branch replaces none, so the new number is read by that key.
 func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, number int) record.PullRequest {
 	t.Helper()
 	var pr *record.PullRequest

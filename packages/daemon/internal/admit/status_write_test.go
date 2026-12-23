@@ -83,14 +83,12 @@ func TestADispatchMoveWhileWaitingOrLingering(t *testing.T) {
 	until := fixedNow.Add(time.Hour)
 	parent := "LEGION-1"
 	for _, tc := range []struct {
-		name   string
-		issues []record.Issue
-		slots  []string
-		key    string
-		status string
-		taken  func(t *testing.T, pool *pgxpool.Pool)
-		// neverMerged are the closed issues a person confirmed never merged (D17): a todo on a
-		// closed issue with no merge in its record runs as today only on that confirmation.
+		name        string
+		issues      []record.Issue
+		slots       []string
+		key         string
+		status      string
+		taken       func(t *testing.T, pool *pgxpool.Pool)
 		neverMerged []string
 	}{
 		{name: "a running tree's child parked", key: "LEGION-2", status: "backlog",
@@ -162,7 +160,6 @@ func TestADispatchMoveWhileWaitingOrLingering(t *testing.T) {
 	}
 }
 
-// An edit can still show the previous Dispatch status while a phase write is in flight.
 func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) {
 	t.Parallel()
 	type step struct {
@@ -258,7 +255,6 @@ func seedQueuedStatusWrite(t *testing.T, tx pgx.Tx, key string, write record.Sta
 	}
 }
 
-// A delayed edit can still show the old status after the outbox has finished its correction.
 func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing.T) {
 	t.Parallel()
 	for _, editor := range []struct{ name, actor string }{{"the outside session", "ses-outsider"}, {"a person", ""}} {
@@ -300,10 +296,6 @@ func TestAnEditReachesTheSameOutcomeWhetherOrNotTheSetBackHasFinished(t *testing
 	}
 }
 
-// A person parks a tree the daemon has just admitted, while the promotion's in_progress is still on
-// its way to Dispatch, and sets it back to todo: that todo changes Dispatch's status from the backlog
-// before it, so it re-admits the tree, and the promotion's write, queued over the todo Dispatch showed
-// then, does not land over the park.
 func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

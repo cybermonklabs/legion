@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// keepEvent retains an event under the caller's lock. Status requests and explicitly retained
-// history use the same envelope and ascending sequence rule.
 func (b *liveDispatch) keepEvent(key string, seq int64, kind string, actor any, payload any) liveDispatchEvent {
 	log := b.retained[key]
 	if last := len(log) - 1; last >= 0 && seq <= log[last].seq {
@@ -35,8 +33,6 @@ func (b *liveDispatch) keepEvent(key string, seq int64, kind string, actor any, 
 	return event
 }
 
-// trackStatusWrites retains subsequent status requests of key, starting after seq, which is the
-// sequence of its last echo the proof delivered. Each answer then names its actual sequence.
 func (b *liveDispatch) trackStatusWrites(key string, seq int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -46,18 +42,12 @@ func (b *liveDispatch) trackStatusWrites(key string, seq int64) {
 	b.retainedWrites[key] = true
 }
 
-// showResults supplies the checks a real close read will receive over the results route.
 func (b *liveDispatch) showResults(answer dispatch.IssueResults) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.results[answer.Issue] = answer
 }
 
-// serveVerification answers the close read's two reads of the Verification document a shown
-// results answer names (dispatch.Client's ApprovedVersionBefore and VersionBlocks), as Dispatch
-// answers for a document whose version 1 a person approved and that holds no check block, and
-// says whether it did; every other request is the caller's. The close read reads the document's
-// approval (approve) first.
 func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Request) bool {
 	rest, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/")
 	if req.Method != http.MethodGet || !ok {
@@ -85,9 +75,6 @@ func (b *liveDispatch) serveVerification(w http.ResponseWriter, req *http.Reques
 	return true
 }
 
-// retainCue appends a non-issue event, such as a result or comment, at the sequence after the
-// issue's newest (lastSeq) without changing its status. The proof can publish that same retained
-// envelope.
 func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEvent {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -97,12 +84,6 @@ func (b *liveDispatch) retainCue(key, kind string, payload any) liveDispatchEven
 	return b.keepEvent(key, issue.listedSeq, kind, map[string]string{"kind": "user", "id": "operator"}, payload)
 }
 
-// takeStatusWrite takes the actual status request. A marked write always retains its event and
-// UUID; other writes retain history only for an issue trackStatusWrites opted in. That mode also
-// checks the request's real sequence fence and returns the whole written issue, as Dispatch does.
-// Every write it takes is one event of the issue (appendEvent): every reader of the issue answers
-// the sequence after it, and each event log the board serves of the issue keeps it, as Dispatch
-// appends one for every write it takes.
 func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Request, w http.ResponseWriter) {
 	var write struct {
 		Status           string         `json:"status"`
@@ -150,7 +131,6 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 		answer = b.issueBody(key)
 	}
 	b.mu.Unlock()
-	// Dispatch's keyed response echoes its key; without it the client treats the result as unsettled.
 	if idempotencyKey := req.Header.Get(dispatch.IdempotencyKeyHeader); idempotencyKey != "" {
 		w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 	}
@@ -163,7 +143,6 @@ func (b *liveDispatch) takeStatusWrite(key string, marked bool, req *http.Reques
 	}
 }
 
-// liveDispatchLabels is an issue's labels: Legion's when it is handed to Legion, none otherwise.
 func liveDispatchLabels(handed bool) []string {
 	if handed {
 		return []string{dispatch.LegionLabel}
@@ -171,12 +150,6 @@ func liveDispatchLabels(handed bool) []string {
 	return []string{}
 }
 
-// The outbox's status writes of one issue each go fenced on the sequence the board answers, and
-// each records its row at that reading (the outbox's ownWrite). The board moves the issue past each
-// write and each message, as Dispatch does, so neither the daemon's own earlier write nor a write
-// that never landed holds the next one for good. On a board whose sequence stood at 1, the second
-// write found the first's row at its reading, fenced it, read sequence 1 again, and gave up after
-// three reads: the retro-after-close proof's status writes and sign-offs failed so.
 func TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard(t *testing.T) {
 	t.Parallel()
 	setUp := func(t *testing.T, issue string) (*liveDispatch, *outbox) {

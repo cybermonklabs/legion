@@ -36,12 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// installations answers each App's installation on each repository, by "<role> <owner/name>";
-// a repository it does not name is installed for both Apps, fail answers an error for every read
-// and failing an error for the reads it names. delay is how long each read takes, as a GitHub
-// that answers slowly; reads wait it out side by side. It answers a name for itself, as GitHub
-// answers a name it redirects nowhere, so InstalledUnder answers as InstalledOn does and is asked
-// as it is. kinds is the caller kind of each read's context (githubrate.CallerOf), in order.
 type installations struct {
 	mu      sync.Mutex
 	missing map[string]bool
@@ -78,7 +72,6 @@ func (i *installations) InstalledUnder(ctx context.Context, role appauth.AppRole
 	return i.InstalledOn(ctx, role, repo)
 }
 
-// setFailing makes the reads keys names fail with err, or answer again when err is nil.
 func (i *installations) setFailing(err error, keys ...string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -90,7 +83,6 @@ func (i *installations) setFailing(err error, keys ...string) {
 	}
 }
 
-// reads is how many installation reads were asked of key ("<role> <owner/name>").
 func (i *installations) reads(key string) int {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -103,8 +95,6 @@ func (i *installations) reads(key string) int {
 	return count
 }
 
-// setMissing makes the reads keys names answer that the App is not installed, or installed when
-// missing is false, as a transfer does to the name a repository moved away from.
 func (i *installations) setMissing(missing bool, keys ...string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -116,9 +106,6 @@ func (i *installations) setMissing(missing bool, keys ...string) {
 	}
 }
 
-// asks is every installation read asked of i, as "<role> <owner/name>", sorted and with its
-// repeats: what a case that pins the reads a preparation makes compares, since the reads run at
-// once and arrive in no order of their own.
 func (i *installations) asks() []string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -127,16 +114,6 @@ func (i *installations) asks() []string {
 	return asked
 }
 
-// repositoryDispatch is a Dispatch whose project listing is listed (counted in listings, its next
-// listFailures reads failing, and the next one holdListing names kept unanswered until released),
-// whose row of an issue (IssueRow) is issues' entry for a key it names, failing's error for a key
-// it names, and the embedded issue for any other, each key it is asked recorded in rowAsked,
-// and whose webhook App check answers not installed for each repository webhookMissing names, by its "<owner>/<name>"
-// without case, and installed for every other (the embedded Dispatch's answer). webhookAsked is
-// each repository it was asked the check for: the name each preparation read a repository under,
-// in GitHub's spelling (prepareName), and each repository a read of the live records added
-// (refreshLive). It answers the read-back of each event a test shelved before it published it
-// (events), and fails the test for any other, as the embedded Dispatch does.
 type repositoryDispatch struct {
 	outboxDispatch
 	mu             sync.Mutex
@@ -148,11 +125,9 @@ type repositoryDispatch struct {
 	rowAsked       []string
 	webhookMissing map[string]bool
 	webhookAsked   []string
-	// hold is what the next listing waits on once it has read what it lists, nil for none
-	// (holdListing), and heldListings is how many listings waited on a hold.
-	hold         chan struct{}
-	heldListings int
-	events       shelvedEvents
+	hold           chan struct{}
+	heldListings   int
+	events         shelvedEvents
 }
 
 func (d *repositoryDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -172,7 +147,6 @@ func (d *repositoryDispatch) ApprovedVersionBefore(context.Context, string, int)
 	return 0, nil, nil
 }
 
-// webhookChecks is every repository Dispatch was asked the webhook App check for, sorted.
 func (d *repositoryDispatch) webhookChecks() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -206,9 +180,6 @@ func (d *repositoryDispatch) ListIssues(ctx context.Context, _ string, _ []strin
 	return listed, nil
 }
 
-// holdListing makes the next listing read what Dispatch shows at that moment, then keep its answer
-// until release is called, as a slow Dispatch would, and answer what it read. release may be
-// called more than once.
 func (d *repositoryDispatch) holdListing() (release func()) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -218,14 +189,12 @@ func (d *repositoryDispatch) holdListing() (release func()) {
 	return func() { once.Do(func() { close(hold) }) }
 }
 
-// heldListingCount is how many listings waited on a hold.
 func (d *repositoryDispatch) heldListingCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.heldListings
 }
 
-// listingCount is how many project listings were asked of d.
 func (d *repositoryDispatch) listingCount() int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -247,7 +216,6 @@ func (d *repositoryDispatch) IssueRow(ctx context.Context, key string) (dispatch
 	return d.outboxDispatch.IssueRow(ctx, key)
 }
 
-// rowReads is how many times Dispatch was asked to read key alone (IssueRow).
 func (d *repositoryDispatch) rowReads(key string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -260,12 +228,6 @@ func (d *repositoryDispatch) rowReads(key string) int {
 	return count
 }
 
-// The preparation of the repositories the records name bounds each installation read by
-// its read attempt bound (repositoryReadBounds.attempt) and nothing else: ten repositories, twenty
-// slow reads, two rounds of repositoryReads that take longer as a whole than the bound, are each
-// answered and every repository recorded on, however long the whole preparation takes, and a read
-// longer than the bound is a read that did not answer, kept as the repository's read error for the
-// refresher to read again.
 func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
 	t.Parallel()
 	var repos []ghrepo.Repository
@@ -301,13 +263,6 @@ func TestEachInstallationReadIsBoundedOnItsOwn(t *testing.T) {
 	}
 }
 
-// A read of a repository's default branch that GitHub never answers is bounded by
-// its read attempt bound (repositoryReadBounds.attempt), as every other read of a preparation is (prepareName), so it holds up neither
-// the refresher's first job nor any job after it. Here GitHub holds zeta/tools' read open until its
-// reader goes: the first job keeps the read's deadline as zeta/tools' read error and records on
-// acme/widgets, and the refresher's loop then runs its sixth job at the close of zeta/tools'
-// tree, which takes the repository out of the cache set. Control: with prepareName's read made on
-// the caller's context, the first job never returns and zeta/tools keeps no answer.
 func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testing.T) {
 	t.Parallel()
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(rw http.ResponseWriter, r *http.Request) {
@@ -336,14 +291,6 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 	})
 }
 
-// An admission's read of the name and default branch of a repository no entry records issues on
-// is bounded by its read attempt bound (repositoryReadBounds.attempt), as the refresher's and a launch's are: all three run the one
-// preparation step (prepareName). Here GitHub holds zeta/tools' read open until its reader goes,
-// and the preparation of a todo issue on it answers within the bound, leaving the repository unread
-// with the read's deadline as its reason, kept once as its entry's read error, for the recovery to
-// read again. Before the one step, an admission's read waited for as long as its caller's context
-// allowed. Control: with prepareName's read made on the caller's context, the preparation waits
-// until the test's own deadline and names that.
 func TestAnAdmissionsReadOfANameGitHubNeverAnswersIsBounded(t *testing.T) {
 	t.Parallel()
 	silent := githubtest.Server(t, githubtest.Spec{Handle: func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }})
@@ -369,14 +316,6 @@ func TestAnAdmissionsReadOfANameGitHubNeverAnswersIsBounded(t *testing.T) {
 	}
 }
 
-// The refresher's first job, the boot's preparation of the repositories the records name, records
-// on each repository whose installation reads GitHub answered and keeps, for one whose read failed,
-// transient or not, the App, the repository and the failure as its read error, which legion state
-// shows once a live record names it: no boot waits on it or is refused for it. It says so at WARN,
-// never at ERROR, and the line is true of a repository only finished records name, as both are
-// here: it says no live record names it and names no retry, since neither legion state nor the
-// refresher's second job reads such a repository (view, badLive). Control: with the line logged
-// as a live repository's whatever the live set holds, naming a retry, it fails.
 func TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -428,10 +367,6 @@ func TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer
 	}
 }
 
-// webhookDispatch is a Dispatch over HTTP, read through the real client, that answers its webhook
-// App check for each repository installed names, by "owner/name", or with the status and body
-// failing names for it. Without route it is a Dispatch older than the check: the route is not
-// found. asked counts each repository's checks.
 type webhookDispatch struct {
 	url string
 
@@ -476,47 +411,38 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 	return d
 }
 
-// serve is the rig option that has the runtime read Dispatch from d, through the real client.
 func (d *webhookDispatch) serve(w *workflowRuntime) {
 	w.dispatch = dispatch.New(d.url, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
-// install has the check answer that Dispatch's GitHub App is installed on repo.
 func (d *webhookDispatch) install(repo string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.installed[repo] = true
 }
 
-// fail has the check answer 502 with body for repo.
 func (d *webhookDispatch) fail(repo, body string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.failing[repo] = body
 }
 
-// answer has the check for repo answered again, as installed names it, after fail.
 func (d *webhookDispatch) answer(repo string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.failing, repo)
 }
 
-// checks is how many webhook App checks Dispatch was asked for repo.
 func (d *webhookDispatch) checks(repo string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.asked[repo]
 }
 
-// liveView is the state's repositories block over the repositories w's live records name, as
-// legion state reads it (repositories.view).
 func liveView(w *workflowRuntime) api.RepositoriesView {
 	return w.repositories.view(w.repositories.liveNames(), nil)
 }
 
-// liveOf is the live map a read of records naming repos, one record each, hands view
-// (repositoriesOf): each repository once, by its lowercased <owner>/<name>, in the first spelling.
 func liveOf(t *testing.T, repos ...string) map[string]ghrepo.Repository {
 	t.Helper()
 	issues := make([]record.Issue, 0, len(repos))
@@ -530,7 +456,6 @@ func liveOf(t *testing.T, repos ...string) map[string]ghrepo.Repository {
 	return live
 }
 
-// liveEntry is the state's entry for repo, compared without case, and whether the state lists it.
 func liveEntry(w *workflowRuntime, repo string) (api.LiveRepositoryView, bool) {
 	for _, entry := range liveView(w).Live {
 		if strings.EqualFold(entry.Repo, repo) {
@@ -540,8 +465,6 @@ func liveEntry(w *workflowRuntime, repo string) (api.LiveRepositoryView, bool) {
 	return api.LiveRepositoryView{}, false
 }
 
-// webhookGap is the reason the state's withoutWebhookApp gives for repo, compared without case,
-// and "" where the list does not name it: what the state says of Dispatch's GitHub App on repo.
 func webhookGap(w *workflowRuntime, repo string) string {
 	for _, gap := range liveView(w).WithoutWebhookApp {
 		if strings.EqualFold(gap.Repo, repo) {
@@ -551,20 +474,10 @@ func webhookGap(w *workflowRuntime, repo string) string {
 	return ""
 }
 
-// notInstalledWebhookApp is the state's webhook App gap for repo while Dispatch's GitHub App is not
-// installed on it (checkWebhookApp).
 func notInstalledWebhookApp(repo string) string {
 	return "Dispatch's GitHub App is not installed on " + repo + ": GitHub sends Legion none of its events, nothing redelivers them, and no periodic pass makes up for them, so its issues stand still until the App is installed"
 }
 
-// A repository a record names that Dispatch's GitHub App is not installed on is one GitHub sends
-// Legion no event of: the daemon works it all the same, recording issues on it, and the state names
-// it with why; a repository a role App is missing on is named with the App too, and Dispatch is
-// asked nothing of it, since a preparation checks Dispatch's webhook App only once both role Apps
-// answered installed (prepareName). Both are bad answers the refresher reads again
-// (rereadBadAnswers), so once the App is installed the state names nothing more, with no restart.
-// Control: with the webhook App checked whatever the role Apps answered, Dispatch is asked of
-// zeta/tools.
 func TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
 	t.Parallel()
 	standIn := newWebhookDispatch(t, true, map[string]bool{"acme/widgets": false, "zeta/tools": false})
@@ -588,10 +501,6 @@ func TestARepositoryWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
 	}
 }
 
-// A webhook App check Dispatch fails is no answer: the state names the repository with the
-// failure, and the repository is worked throughout, issues recorded on it. A gap is a bad answer,
-// so the refresher checks again while it stands (rereadBadAnswers, INFRA-4401 D6), and the state
-// names nothing once Dispatch answers.
 func TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked(t *testing.T) {
 	t.Parallel()
 	standIn := newWebhookDispatch(t, true, map[string]bool{"zeta/tools": true, "acme/widgets": true})
@@ -615,8 +524,6 @@ func TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked(
 	})
 }
 
-// A Dispatch older than the webhook App check answers its route 404: the state names every
-// repository a live record names with that, and works each.
 func TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed(t *testing.T) {
 	t.Parallel()
 	standIn := newWebhookDispatch(t, false, nil)
@@ -631,17 +538,10 @@ func TestAnOlderDispatchWithoutTheWebhookAppRouteIsNamed(t *testing.T) {
 	}
 }
 
-// withoutWebhookAppFor is the rig option under which Dispatch answers that its GitHub App is not
-// installed on strangerRepo, a repository no record names before the test's own.
 func withoutWebhookAppFor(w *workflowRuntime) {
 	w.dispatch.(*repositoryDispatch).webhookMissing = map[string]bool{strangerRepo: true}
 }
 
-// A repository only the record of one issue names is worked as any other is, so the state names
-// it without Dispatch's GitHub App, with why (INFRA-2543 R6): from the preparation that read GitHub
-// for it, so from the record that first names it, and again at each read again of its bad answer,
-// which takes an App installed since. The repository is worked throughout and the issue recorded
-// on it: a missing Dispatch App refuses no work.
 func TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-951"
@@ -664,14 +564,9 @@ func TestARepositoryOnlyARecordNamesWithoutTheWebhookAppIsWorkedAndNamed(t *test
 	})
 }
 
-// A daemon that boots over a live tree on a repository no other record names names it without
-// Dispatch's GitHub App from the refresher's first job, which checks Dispatch's webhook App on each
-// repository a record names (prepareAtStart, INFRA-4401 D10): no preparation of an issue's event
-// is needed for it, so the gap stands on what the restarted process read itself.
 func TestARepositoryALiveRecordNamesIsNamedWithoutTheWebhookAppAfterARestart(t *testing.T) {
 	t.Parallel()
 	w, _, installs, _ := preparationRig(t, &installations{}, withoutWebhookAppFor, func(w *workflowRuntime) {
-		// The tree an earlier process recorded, which this one boots over.
 		putOutboxIssue(t, w.pool, w.records, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
 	})
@@ -684,9 +579,6 @@ func TestARepositoryALiveRecordNamesIsNamedWithoutTheWebhookAppAfterARestart(t *
 	}
 }
 
-// hangingWebhookDispatch is a Dispatch whose webhook App check answers only once its context
-// ends, as one whose own read of GitHub never returns, keeping each repository it was asked of
-// (repositoryDispatch.webhookChecks).
 type hangingWebhookDispatch struct{ repositoryDispatch }
 
 func (d *hangingWebhookDispatch) WebhookAppInstalled(ctx context.Context, repo string) (bool, error) {
@@ -697,12 +589,6 @@ func (d *hangingWebhookDispatch) WebhookAppInstalled(ctx context.Context, repo s
 	return false, ctx.Err()
 }
 
-// The read again of the live records checks Dispatch's webhook App on each repository it added
-// that no preparation checked (refreshLive, uncheckedLive), each check bounded by
-// reads().attempt, repositoryReads of them at once, and nothing bounds the whole. A Dispatch
-// that never answers costs each repository its read attempt bound (repositoryReadBounds.attempt), so more repositories than one
-// round of repositoryReads are each named with the check's deadline, and a repository a
-// preparation already checked is asked nothing again.
 func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -744,9 +630,6 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 	}
 }
 
-// namedGitHub answers GET /repos/{owner}/{repo} for each repository it names, as
-// "<GitHub's spelling>@<default branch>", or as "301 <owner>/<name>" for one GitHub renamed, which
-// it answers as GitHub does: a 301 to the new name's path.
 type namedGitHub struct{ url string }
 
 func newNamedGitHub(t *testing.T, repos map[string]string) *namedGitHub {
@@ -768,10 +651,6 @@ func newNamedGitHub(t *testing.T, repos map[string]string) *namedGitHub {
 	}})}
 }
 
-// The state's repositories block carries each repository a live record names with its cache,
-// matched by repository whatever its case, with its last health read; a cache of a repository no
-// live record names is listed apart with when the sweep retires it; a repository with no cache
-// carries none.
 func TestTheStatesViewCarriesTheRepositoryCaches(t *testing.T) {
 	t.Parallel()
 	repos := newRepositories("LEGION", ghrepo.Renames{})
@@ -799,11 +678,6 @@ func TestTheStatesViewCarriesTheRepositoryCaches(t *testing.T) {
 	}
 }
 
-// The state's repositories are exactly the repositories the live records of its own read name
-// (INFRA-4401 D9), once each whatever their case, each from what GitHub last answered for the name
-// it is served under: both role Apps installed, one App missing, or nothing yet where GitHub has
-// not answered. A read a preparation kept for a repository no live record names puts nothing in
-// the state: the preparation of a person's own todo issue keeps one, and no tree works there.
 func TestTheStatesRepositoriesAreTheOnesTheLiveRecordsName(t *testing.T) {
 	t.Parallel()
 	repos := newRepositories("LEGION", ghrepo.Renames{})
@@ -824,11 +698,6 @@ func TestTheStatesRepositoriesAreTheOnesTheLiveRecordsName(t *testing.T) {
 	}
 }
 
-// The state's withoutWebhookApp is each repository the live records name whose served name's entry
-// holds Dispatch's webhook App gap, under the name the records keep it under with that gap as its
-// reason, in the order of the block's live entries: the one place the block reports Dispatch's
-// webhook App (INFRA-4401 A6). A gap kept for a repository no live record names is in no list, and
-// a state whose live repositories hold no gap lists none.
 func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) {
 	t.Parallel()
 	repos := newRepositories("LEGION", ghrepo.Renames{})
@@ -851,12 +720,6 @@ func TestTheStatesWebhookAppGapsAreTheLiveRepositoriesThatHoldOne(t *testing.T) 
 	}
 }
 
-// The repositories block names a record kept on a configured pair's `from` under the pair's `to`
-// exactly where the rename rule serves it there (servesLocked): GitHub answered the `to` served
-// and the `from` not; GitHub answered neither name yet, which serves the pair as the operator
-// configured it; and never where GitHub answered both names served, since each is then a
-// repository of its own. The entry reads its Apps and its read error from the served name's entry,
-// and shows Apps only once GitHub answered both reads.
 func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testing.T) {
 	t.Parallel()
 	renames := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -910,8 +773,6 @@ func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testin
 	}
 }
 
-// Both repository resolution and admission preparation must use the same lookup, including a
-// configured rename. Preparation reads the role Apps only when the lookup has no entry.
 func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -958,10 +819,6 @@ func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	}
 }
 
-// Under github_apps.one_app_for_both_roles both roles are the one App, which has one installation
-// covering a repository whichever role works there, so a preparation reads it once, as the
-// implement App's, and answers both roles from that read: installed for both where the App is
-// installed, not installed for both where it is not. With two Apps it reads each App's.
 func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
 	t.Parallel()
 	installed := appInstallation{answered: true, installed: true}
@@ -993,13 +850,6 @@ func TestOneAppForBothRolesReadsARepositorysInstallationOnce(t *testing.T) {
 	}
 }
 
-// An unlabelled todo issue under a parent of another project is the top of a tree of its own, which
-// only its own legion label hands to Legion: admission records nothing of it, so its event is no
-// admission event (intake.DispatchIssue.AdmissionBound), and its preparation reads GitHub for
-// nothing and leaves no repository unread, after the boot or in its listing, since nothing would
-// ever record it and no recovery would ever let that repository go. An unlabelled todo issue under
-// a parent of its own project is a child its parent's tree records, and its preparation still
-// reads GitHub, here failing, so the repository is left unread for the recovery.
 func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *testing.T) {
 	t.Parallel()
 	const repo = "other/thing"
@@ -1037,18 +887,11 @@ func TestAnUnlabelledTodoIssueUnderAParentOfAnotherProjectIsNoAdmissionEvent(t *
 	}
 }
 
-// A repository must stay pending when an issue went silent or a newer preparation marked it
-// while recovery was working on an older listing.
 func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 	t.Parallel()
 	const repo = "stranger/tools"
 	for _, tc := range []struct {
-		name string
-		// unread and recovering are how the repository stands once the pass's listing has
-		// applied, and silent is whether an issue fell silent for it since the pass began: the
-		// pass's own deferral of a todo issue on it, or an event's. failed and answeredNow are
-		// what a preparation that ran while the pass did found: GitHub failing (leaveUnread), or
-		// GitHub answering (readAnswered), after the pass took its set.
+		name                                            string
 		unread, recovering, silent, failed, answeredNow bool
 		answered, kept                                  bool
 	}{
@@ -1071,7 +914,6 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 			if tc.silent {
 				w.noteUnread("LEGION-3", repo)
 			}
-			// The pass takes its set, the repository's mark among it, before anything below.
 			marks := map[string]uint64{repo: w.unreadMarks[repo]}
 			if tc.failed {
 				w.leaveUnread(ghrepo.MustParse(repo), "the implement App's installation on stranger/tools could not be read: GitHub answered 502")
@@ -1090,20 +932,6 @@ func TestARecoverySettlesOnlyTheRepositoriesGitHubAnsweredFor(t *testing.T) {
 	}
 }
 
-// An issue the workflow does not record, such as an operator's claim, works the repository Dispatch
-// resolves it to (resolved_repo: its own, its nearest ancestor's, or the project's default), read
-// from Dispatch at the launch and prepared as the refresher prepares a record's repository: both
-// role Apps' installations, GitHub's name and default branch. It launches on X at X's default
-// branch as GitHub names it, and the answer is kept for the issue while it holds its workspace, so
-// a second launch asks Dispatch nothing; once the workspace is gone the next launch reads Dispatch
-// again. An issue that resolves to no repository refuses that one launch with INFRA-4401 A3's
-// text, and so do a Dispatch that does not answer, a role App that is not installed on the
-// repository and a read that did not answer, each naming its cause; the next launch of another
-// issue succeeds, so the daemon is up throughout.
-//
-// The control is issueRepository's read of the project's default back (dispatch://INFRA-4401
-// check a-go, item 5): no issue here names a repository the daemon holds a default for, so each
-// launch would refuse.
 func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1152,14 +980,6 @@ func TestAnUnrecordedIssuesLaunchWorksItsResolvedRepository(t *testing.T) {
 	}
 }
 
-// A later launch of an issue the workflow does not record puts the repository kept for the issue
-// back in the cache set once a read of the live records has replaced the set (INFRA-4401 D8:
-// "unless a later launch names it again"): no record of the issue names the repository there, and
-// a repository out of the set is stamped at the sweep and retired after retain_hours while the
-// issue's pod still works in it. The launch answers from what is kept for the issue
-// (keptRepository), reading neither Dispatch nor GitHub again. Control: with workLaunched deleted
-// from unrecordedRepository's kept path, the cache set stays without Acme/Widgets after the second
-// launch.
 func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1193,10 +1013,6 @@ func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T
 	}
 }
 
-// A tmux pane adopted after a restart holds its write token for the repository its claim's issue
-// works, the one its launch was minted for and whose owner names the directory it writes
-// through: its record's, or, for an issue the workflow does not record, the one Dispatch resolves
-// it to. A token no claim holds is refused.
 func TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

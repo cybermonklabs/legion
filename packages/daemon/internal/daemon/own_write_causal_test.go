@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// Both the outbox and acceptance tests drive one live tree with a closed, merged child.
 type causalRig struct {
 	*mnwRig
 	d         *mnwDispatch
@@ -29,32 +28,25 @@ type causalRig struct {
 	grants    *credential.Grants
 	owner     claim.Token
 	architect supervise.Claim
+	rootSeq   int64
 }
 
 func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, rootSeq int64, pool *store.Pool) *causalRig {
 	t.Helper()
+	r := newCausalRigOn(t, d, client, rootSeq, pool)
+	r.seed(t)
+	return r
+}
+
+func newCausalRigOn(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, rootSeq int64, pool *store.Pool) *causalRig {
+	t.Helper()
 	local := *d
 	local.t = t
-	shown, err := client.IssueRow(t.Context(), mnwChild)
-	if err != nil {
-		t.Fatalf("read the child: %v", err)
-	}
-	closedSeq := shown.LastSeq
-	if shown.Status != record.DoneStatus {
-		closedSeq = local.patch(mnwChild, map[string]any{"status": record.DoneStatus})
-	}
 	r := newMNWRigOn(t, pool, client, "")
-	r.liveTree(rootSeq, closedSeq)
-	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := r.records.PutMergeSnapshot(ctx, tx, mnwChild, record.Merge{Number: 43, Head: strings.Repeat("1", 40),
-			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
-		return err
-	})
 	owner, err := claim.NewToken(mnwToken, mnwRoot, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedSessionClaim(t, r.pool, string(owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
 	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: mnwRoot, Issue: mnwRoot,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-causal-owner",
@@ -62,10 +54,31 @@ func newCausalRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTPClient, roo
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &causalRig{mnwRig: r, d: &local, client: client, sup: sup, grants: credential.New(nil), owner: owner, architect: machine.Claim()}
+	return &causalRig{mnwRig: r, d: &local, client: client, sup: sup, owner: owner, architect: machine.Claim(), rootSeq: rootSeq}
 }
 
-// Use consumer preparation so earlier pending writes are reconciled before this fact.
+func (r *causalRig) seed(t *testing.T) {
+	t.Helper()
+	r.mnwRig.t = t
+	r.d.t = t
+	r.grants = credential.New(nil)
+	shown, err := r.client.IssueRow(t.Context(), mnwChild)
+	if err != nil {
+		t.Fatalf("read the child before the schedule: %v", err)
+	}
+	closedSeq := shown.LastSeq
+	if shown.Status != record.DoneStatus {
+		closedSeq = r.d.patch(mnwChild, map[string]any{"status": record.DoneStatus})
+	}
+	r.liveTree(r.rootSeq, closedSeq)
+	r.transact(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.PutMergeSnapshot(ctx, tx, mnwChild, record.Merge{Number: 43, Head: strings.Repeat("1", 40),
+			SHA: strings.Repeat("2", 40), Base: "main", Repo: liveRepo, MergedAt: r.clock().Add(-time.Hour)})
+		return err
+	})
+	seedSessionClaim(t, r.pool, string(r.owner), mnwToken, mnwRoot, mnwRoot, "ses-causal-owner")
+}
+
 func (r *causalRig) consumerApply(t *testing.T, fact intake.DispatchIssue) {
 	t.Helper()
 	prepared, err := r.w.prepareRepository(r.ctx, fact)

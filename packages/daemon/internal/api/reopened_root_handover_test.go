@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// unstartedChildHarness builds the daemon's handler chain with a root in retro and a child that has
-// not started. It keeps the engine's log so the test can see if a stale hand-over was rejected.
 func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRecorder, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -60,6 +58,7 @@ func unstartedChildHarness(t *testing.T) (*harness, []intake.Handler, *statusRec
 }
 
 func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses, logs := unstartedChildHarness(t)
 	ctx := context.Background()
 	apply := func(id string, fact intake.Fact) {
@@ -70,7 +69,6 @@ func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		settleOwedPasses(t, h.store.Pool(), handlers...)
 	}
 
-	// A person closes the accepted root by hand, and its tree lingers.
 	apply("root-closed", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.closed",
 		Status: "done", Title: statusRoot, Rank: "A", HandedOver: true})
 	if root := recordedChild(t, h, statusRoot); root == nil || !root.Lingers() {
@@ -81,14 +79,11 @@ func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 			statusChild, got)
 	}
 
-	// The root closed with no merge in its record: a person's confirmation that its work never
-	// merged (D17 of the done-by-checks plan) is what lets the todo below take today's re-admission.
 	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().ConfirmNeverMerged(ctx, tx, statusRoot)
 	}); err != nil {
 		t.Fatalf("confirm that the work of %s never merged: %v", statusRoot, err)
 	}
-	// A person reopens the root inside its linger: the tree is Legion's again, at a new generation.
 	apply("root-reopened", intake.DispatchIssue{Key: statusRoot, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated",
 		Status: "todo", Title: statusRoot, Rank: "A", HandedOver: true})
 	root := recordedChild(t, h, statusRoot)
@@ -111,7 +106,6 @@ func TestChildTodoUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 	}
 }
 
-// handoverRows is how many durable hand-over fences name issue.
 func handoverRows(t *testing.T, h *harness, issue string) int {
 	t.Helper()
 	var rows int
@@ -121,7 +115,6 @@ func handoverRows(t *testing.T, h *harness, issue string) int {
 	return rows
 }
 
-// backlogWrites is how many Dispatch writes putting issue back to backlog are queued.
 func backlogWrites(t *testing.T, h *harness, issue string) int {
 	t.Helper()
 	var rows int

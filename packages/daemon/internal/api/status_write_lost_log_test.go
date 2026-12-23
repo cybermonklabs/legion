@@ -18,28 +18,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// writeBackUnsettledLine is the line an acceptance leaves where its fact did not take and Dispatch
-// left the write of its status back unsettled, held whole.
 const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Dispatch did not settle the write of its status back, which may have landed; the act's set-back stands for the outbox"
 
 // An unsettled rollback can have landed. A broken fence or a failed read after posting the
 // fence must not be reported as Dispatch refusing a write the daemon never sent.
 func TestAcceptanceAnswersClaimOnlyWhatTheDaemonKnowsAboutStatusWrites(t *testing.T) {
+	t.Parallel()
 	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
 	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
-	// heldAcceptance is another status write's row standing at the issue's reading, which the
-	// sign-off's request finds there.
 	heldAcceptance := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 7, Status: "backlog", Operation: "legion:outbox:7"}
 	for _, tc := range []struct {
-		name string
-		// run makes the call on a harness of its own, and answers it with the attributes its line
-		// names.
-		run    func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string)
-		status int
-		code   string
-		says   []string
-		// line is the message of the one line the call leaves, holding cause in its error; none
-		// where it is empty. notLines are messages the log must not hold.
+		name        string
+		run         func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string)
+		status      int
+		code        string
+		says        []string
 		line, cause string
 		notLines    []string
 	}{
@@ -69,7 +62,6 @@ func TestAcceptanceAnswersClaimOnlyWhatTheDaemonKnowsAboutStatusWrites(t *testin
 		{name: "a sign_off whose reading another write holds, and whose read after its fence fails", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 			h, _, statuses := loggedAcceptanceHarness(t, nil)
 			standingAsker(t, h, heldAcceptance)
-			// Every read after the fence is posted fails.
 			statuses.beforeRead = func(context.Context, string) {
 				if len(statuses.taken) > 0 {
 					statuses.readFails = map[string]error{"LEGION-208": starting}
@@ -119,9 +111,6 @@ type failedFence struct {
 
 func (d *failedFence) PostMessage(context.Context, string, string, string) error { return d.err }
 
-// loggedAcceptanceHarness is newAcceptanceHarness, with no judgement, whose server logs to the
-// harness's serverLog and takes its Dispatch from over, which is given the harness's fake; a nil
-// over serves the fake itself.
 func loggedAcceptanceHarness(t *testing.T, over func(*statusRecorder) dispatch.Client) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
@@ -137,7 +126,6 @@ func loggedAcceptanceHarness(t *testing.T, over func(*statusRecorder) dispatch.C
 	return h, facts, statuses
 }
 
-// signOffOf is the sign_off of the issue by the architect of its tree.
 func signOffOf(t *testing.T, h *harness) *httptest.ResponseRecorder {
 	t.Helper()
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

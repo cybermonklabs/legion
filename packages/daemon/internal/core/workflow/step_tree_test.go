@@ -41,8 +41,6 @@ func openChildren(children ...OpenChild) func(*State) {
 	return func(s *State) { s.OpenChildren = children }
 }
 
-// awaitingWords is the awaiting-children notice of LEG-7 holding the start of held for cause, with
-// its open children named, the cycles among them, and where the return takes the start.
 func awaitingWords(held, cause, children, cycles, back string) string {
 	return "LEG-7 is in awaiting_children, holding the start of " + held + ": " + cause +
 		". No phase of LEG-7 starts while Dispatch shows an open child under it: " + children + "." + cycles +
@@ -54,8 +52,6 @@ func awaitingWords(held, cause, children, cycles, back string) string {
 		record.EndChildRule
 }
 
-// heldNoticeWords is the retro-held notice of LEG-7 held while holding, with what the owner does
-// about it, and the rules for ending a child where they follow.
 func heldNoticeWords(holding, todo string, childRules bool) string {
 	words := "LEG-7 passed its last step, and Legion holds it before its retro while " + holding + ". " + todo + " " + intake.HeldParentRetroStarts
 	if childRules {
@@ -64,7 +60,6 @@ func heldNoticeWords(holding, todo string, childRules bool) string {
 	return words
 }
 
-// waited is s once its wait on LEG-7's open children began at at: every run it holds started before.
 func waited(s *State, start Phase, reason string, at core.Time, children ...string) {
 	for i := range s.Runs {
 		s.Runs[i].BeforeWait = true
@@ -112,10 +107,9 @@ func treeSequences() []sequence {
 		return Effect{ID: 2, Kind: EffectNotice, Notice: Notice{To: owner, Kind: NoticeAwaitingChildren, Task: "a", Place: 4, Role: Architect,
 			Phase: Testing, Summary: "tests pass", Verdict: VerdictPass, Why: why}}
 	}
-	const backAsTesting = ", as testing unless its pull request merged meanwhile (a merge into another issue's branch is no merge of it)"
+	const backAsTesting = ", as testing unless its pull request merged meanwhile"
 
 	merged := with(testingOpen, func(s *State) { s.PullRequest.State = PullRequestMerged })
-	intoBase := with(merged, func(s *State) { s.PullRequest.MergedIntoIssueBase = true })
 	twoTasks := with(testingOpen, func(s *State) {
 		s.Tasks = append(s.Tasks, Task{ID: "b", At: 1, State: TaskRunning, Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}}})
 	})
@@ -132,8 +126,6 @@ func treeSequences() []sequence {
 	reviewingOpen := with(atReviewing(DecisionChangesRequested, "h2"), openChildren(leg8))
 
 	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
-	// besideMerge is approvedBeneath on the line of the retro beside the merge: no retro place, the
-	// merge at place 5.
 	besideMerge := with(approvedBeneath, func(s *State) {
 		s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5)
 	})
@@ -250,17 +242,6 @@ func treeSequences() []sequence {
 			control: "the wait reads no merge of the pull request",
 			start:   merged,
 			steps:   []step{{NewReport(200, testerPass()), movedOn(merged), reviewerOwed(1)}},
-		},
-		{
-			name:    "an open Dispatch child holds the start after a merge into another issue's branch, which is no merge of the issue",
-			control: "a merge into another issue's branch reads as the issue's own merge",
-			start:   intoBase,
-			steps: []step{
-				{NewReport(200, testerPass()), reviewerWaits(intoBase,
-					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo)", "LEG-8"),
-					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo)", "", backAsTesting)),
-						testerEnd(3, 1, ResultPassed, 0)}},
-			},
 		},
 		{
 			name:    "an open Dispatch child, which binds no task, holds no start of a plan of two tasks",

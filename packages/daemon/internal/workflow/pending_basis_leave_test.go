@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A late retro cannot end the wait against a newer copy of Dispatch. A queued rollback also
-// prevents retro from counting until the rollback finishes.
 func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -24,8 +22,6 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	apply("register-pending", onBasis(pendingBasis(), 6))
 	seeds := len(pendingSeeds(t, pool, gatedRoot))
 
-	// The record took the person's retro at seq 10 and the copy then took a reading at seq 11
-	// that shows the ancestor back in_progress, as a boot's listing does.
 	ancestor := issueRecord(t, pool, basisAncestor)
 	ancestor.DispatchStatus, ancestor.LastDispatchSeq = "retro", 10
 	seedIssue(t, pool, *ancestor)
@@ -42,7 +38,6 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	if got := len(pendingSeeds(t, pool, gatedRoot)); got != seeds+1 {
 		t.Fatalf("pending-basis seeds after the late retro = %d, want %d: the event is a cue, and the seed's read of Dispatch judges it", got, seeds+1)
 	}
-	// The seed the late retro queued reads Dispatch showing the person's undo, in_progress.
 	apply("late-retro-seed", seedRead(requestOpen(), ancestorAtWork))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("the seed of the late retro, with the copy at seq 11 showing in_progress and the record still holding retro, left the spec step %#v; want it still waiting", gate)
@@ -59,16 +54,12 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("the seed after the session's retro, reading Dispatch still showing retro with the daemon's re-assert queued, left the spec step %#v; want it still waiting", gate)
 	}
-	// This event has no changed list, so it cannot retire the rollback.
 	copyReading(t, pool, basisAncestor, "retro", 13)
 	apply("person-under-set-back", retro(13, ""))
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() {
 		t.Fatalf("a person's event at seq 13, with the daemon's set-back over retro still queued, left the spec step %#v; want it still waiting", gate)
 	}
 
-	// The set-back lands: the outbox writes the ancestor's status back and finishes its row, and the
-	// write's own event reaches the copy and the record. The person's fresh retro, with the copy
-	// showing it, moves the ancestor into retro again and ends the wait.
 	seedRecord(t, pool, func(tx pgx.Tx) error { return record.NewStore().DropStatusWrites(t.Context(), tx, basisAncestor) })
 	copyReading(t, pool, basisAncestor, "in_progress", 14)
 	ancestor = issueRecord(t, pool, basisAncestor)
@@ -85,12 +76,6 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	}
 }
 
-// A person's edit of the ancestor made while a sign_off's retro stood ahead of its fact ends no
-// wait at once (endPendingOnLeave): the route wrote retro at seq 7, which the copy and the record
-// took, the fact was refused, and the route wrote the old status back and retired its set-back
-// before the edit's event at seq 8 reached the daemon, its copy showing retro. The edit moves no
-// status the record held, so it queues the seed, which reads Dispatch as it stands. The person's
-// move into retro, which does end the wait at once, is the last step of the test above.
 func TestAPersonsEditUnderARetroTheRecordAlreadyHoldsEndsNoWaitAtOnce(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)
@@ -111,8 +96,6 @@ func TestAPersonsEditUnderARetroTheRecordAlreadyHoldsEndsNoWaitAtOnce(t *testing
 	}
 }
 
-// copyReading writes the daemon's copy of Dispatch for key as one reading at seq showing status,
-// as the copy's own handler writes it for an event of the issue.
 func copyReading(t *testing.T, pool *pgxpool.Pool, key, status string, seq int64) {
 	t.Helper()
 	seedRecord(t, pool, func(tx pgx.Tx) error {

@@ -1,7 +1,3 @@
-// The plan an owner gives for a child of its tree before the daemon records the child, through the
-// re-admission of the tree's root. The test boots the whole daemon over the real Dispatch of this
-// package's tests and walks the root from its owner's plan (ownerStepsRig, owner_steps_rig_test.go);
-// each fact reaches the daemon through its own routes, its own reads and the stream it consumes.
 package daemon
 
 import (
@@ -121,18 +117,6 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The architect of a tree gives the plan `implementer reviewer` for a child the daemon has not
-// recorded, which stores it at generation 0. The root walks its own plan to its merge, where it
-// waits in verifying, since the child in backlog holds its close (Dispatch lists it open). A person
-// closes the root, the linger closes its tree, and a person sets the root todo again. The root's
-// work merged, so that request starts the root's next change at generation 2 (D17 of the
-// done-by-checks plan, admission's continuation mode): no clear runs, and the gate stands. The
-// child's rows at generation 0 stand as given, and the root's plan stays at generation 1 as it ran.
-// The architect of a tree is the claim of its root's key at every generation
-// (record.ArchitectOfTree), so the root's architect, which the change's promotion resumes, still
-// owns both plans. The change's first phase waits on the open child (awaiting_children, D10), and
-// a person's Dispatch todo starts the child at the first step of the stored plan. Without a
-// plan, the same Dispatch move starts planning instead.
 func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -173,11 +157,6 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 
 			launched := len(r.launchesOfRole(claim.RoleArchitect))
 			r.todoAgain()
-			// The root's work merged, so the person's todo starts one next change of it at generation 2
-			// (D17), whose first phase waits on the child open in backlog (D10): held at admitted, or in
-			// awaiting_children holding that start. D17's opposite of the re-admission: no clear runs,
-			// so the gate stays approved and needs no new opening, and the change is the one next
-			// change of the root.
 			var stands api.Issue
 			if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 				stands = r.d.state().Issues[root]
@@ -196,8 +175,6 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 				t.Fatalf("%s is recorded before its release, want it unrecorded", child)
 			}
 
-			// The linger's close of the tree suspended the architect, and the change's promotion resumes
-			// it in its own session, whose pane comes up in that launch (reattach).
 			testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the resume of "+string(architect), func() bool {
 				return len(r.launchesOfRole(claim.RoleArchitect)) > launched
 			})
@@ -233,10 +210,6 @@ func TestAPlanGivenBeforeAChildIsReleasedWaitsThroughItsRootsReadmission(t *test
 	}
 }
 
-// wantOneNextChangeOnItsKeptGate fails the test unless issue stands on one next change, at
-// generation, with every row of its design gate still approved: a request on merged work starts
-// that change with the gate kept and runs no clear of the tree (D17 of the done-by-checks plan),
-// where a re-admission empties the gate and asks for a new opening.
 func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation uint64) {
 	r.t.Helper()
 	ctx := context.Background()
@@ -265,7 +238,6 @@ func (r *ownerStepsRig) wantOneNextChangeOnItsKeptGate(issue string, generation 
 	}
 }
 
-// Keep the child out of admission until the test is ready to start it.
 func (r *ownerStepsRig) childInBacklog() string {
 	r.t.Helper()
 	var created createdIssue
@@ -282,7 +254,6 @@ func (r *ownerStepsRig) moveChildToTodo(child string) {
 	r.relayIssueEvent(child, "todo", "issue.updated", moved)
 }
 
-// storedPlan is the plan of issue at generation as the daemon's store holds it, nil for none.
 func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.StoredPlan {
 	r.t.Helper()
 	ctx := context.Background()
@@ -297,7 +268,6 @@ func (r *ownerStepsRig) storedPlan(issue string, generation uint64) *record.Stor
 	return stored
 }
 
-// stepRoles is the roles of steps in their order, one space between two.
 func stepRoles(steps []record.PlanStep) string {
 	roles := make([]string, len(steps))
 	for i, step := range steps {
@@ -306,9 +276,6 @@ func stepRoles(steps []record.PlanStep) string {
 	return strings.Join(roles, " ")
 }
 
-// waitLingerEnded waits for the record to hold the end of the linger of the walk's issue at
-// generation as applied (intake.LingerExpired): the outbox applies it once the linger's time has
-// passed, and it closes the tree.
 func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	r.t.Helper()
 	event := fmt.Sprintf("linger:%s:%d", r.key, generation)
@@ -322,15 +289,6 @@ func (r *stepRecordsRig) waitLingerEnded(generation uint64) {
 	})
 }
 
-// waitTreeCleaned waits for the cleanup of the walk's tree, which the end of its linger began
-// (waitLingerEnded), to be confirmed (tree_lifecycles.cleanup_confirmed_at). The outbox closes the
-// tree after that end is applied: it suspends and retires every claim of the tree, each retirement
-// through the runtime's release of the claim, and the confirmation follows the last of them and
-// the runtime's release of the tree (store.CleanupReservedTree). So a test that acts at the
-// linger's end, a stop of the daemon among its acts, acts at any point of that close. Once the
-// cleanup is confirmed, each pane of the tree is gone, as the runtime's release stopped its
-// process, so a restart reconnects none of them (reboot): the daemon knows no boot token of a
-// retired claim, and would refuse the hello of its pane.
 func (r *stepRecordsRig) waitTreeCleaned() {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 100*time.Millisecond, "the cleanup of the tree of "+r.key, func() bool {
@@ -353,14 +311,11 @@ func (r *stepRecordsRig) waitTreeCleaned() {
 	}
 }
 
-// todoAgain is a person setting the walk's issue todo in Dispatch, and the event Dispatch relays for
-// that write (personMoves). The daemon's consumer reads it as it reads any issue event.
 func (r *stepRecordsRig) todoAgain() {
 	r.t.Helper()
 	r.personMoves("todo", "issue.updated")
 }
 
-// waitStands waits for issue to stand in want at generation.
 func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.Phase) {
 	r.t.Helper()
 	var last api.Issue
@@ -372,8 +327,6 @@ func (r *stepRecordsRig) waitStands(issue string, generation uint64, want phase.
 	}
 }
 
-// doneByPerson is a person setting the walk's issue done in Dispatch, and the event Dispatch relays
-// for that write (personMoves). The daemon's consumer reads it as it reads any issue event.
 func (r *ownerStepsRig) doneByPerson() {
 	r.t.Helper()
 	r.personMoves("done", "issue.closed")

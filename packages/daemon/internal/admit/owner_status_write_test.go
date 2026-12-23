@@ -30,9 +30,9 @@ import (
 const (
 	ownerRoot       = "LEGION-1"
 	ownerChild      = "LEGION-2"
-	ownerGrandchild = "LEGION-3" // under ownerChild
+	ownerGrandchild = "LEGION-3"
 	ownerSibling    = "LEGION-4"
-	ownerNephew     = "LEGION-5" // under ownerSibling
+	ownerNephew     = "LEGION-5"
 )
 
 const (
@@ -52,7 +52,6 @@ type ownerClaim struct {
 	turn        bool
 }
 
-// Live turns let the tests distinguish closing a running claim from closing an idle one.
 func treeClaims() []ownerClaim {
 	return []ownerClaim{
 		{tree: ownerRoot, issue: ownerRoot, role: claim.RoleArchitect, session: rootArchitect, state: supervise.StateWorking, turn: true},
@@ -107,9 +106,7 @@ type ownerRig struct {
 	pool      *pgxpool.Pool
 	admission *Admission
 	engine    *workflow.Engine
-	// mirrored applies each event through the blockers mirror first, as the daemon does, for a
-	// test whose outcome reads what Dispatch shows of a blocker.
-	mirrored bool
+	mirrored  bool
 }
 
 func seedOwnerTree(t *testing.T, shape func(map[string]*record.Issue)) *ownerRig {
@@ -278,17 +275,10 @@ func rolesOf(rows []effect, op record.SuperviseOp) []claim.Role {
 	return roles
 }
 
-// sameRoles reports whether got and want hold the same roles, each as often, in any order. A walk
-// over every claim of an issue writes a row naming each stored claim, in token order, and then a
-// row by the role alone for each other role (workflow's claimTargets). So the order of its rows
-// follows which claims the record stores, and nothing depends on it: each row is a request of its
-// own, which the outbox runs on its own.
 func sameRoles(got, want []claim.Role) bool {
 	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
-// supervisedByRole is rows, each a supervise row, sorted by the role it names, for a comparison of
-// the rows of a walk over every claim in any order (sameRoles).
 func supervisedByRole(rows []effect) []effect {
 	return slices.SortedFunc(slices.Values(rows), func(a, b effect) int {
 		left, _ := a.payload.(record.SuperviseRequest)
@@ -308,7 +298,6 @@ func childNotices(rows []effect) []record.Notice {
 	return notices
 }
 
-// A close retires claims; other departures suspend them so a later todo can resume them.
 func (r *ownerRig) assertLeft(key, status string) {
 	r.t.Helper()
 	got, root := issue(r.t, r.pool, key), issue(r.t, r.pool, ownerRoot)
@@ -458,9 +447,6 @@ func TestADispatchDepartureEndsTheWaitOfAMergedAncestor(t *testing.T) {
 	}
 }
 
-// readPasses records key's production check of its generation as recorded on its merged pull
-// request number, as Legion's check in verifying would, and applies the read of key's checks,
-// whose Verification document holds none: the close then waits for nothing the read decides.
 func (r *ownerRig) readPasses(key string, number int) {
 	r.t.Helper()
 	recorded := issue(r.t, r.pool, key)

@@ -37,9 +37,7 @@ func TestDispatchCanParkAChildWithoutADaemonSetback(t *testing.T) {
 			rig.observe(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.updated",
 				Status: "backlog", Title: waitChild, Parent: waitRoot, Rank: "V",
 				ActorSession: "session-implementer", StatusChanged: true})
-			if got := rig.issue(waitChild).Status; got != "backlog" {
-				t.Errorf("child's status after Dispatch accepted backlog = %s, want backlog", got)
-			}
+			rig.stands(waitChild, phase.Done, "backlog")
 			if got := rig.reassertions(waitChild, before); got != 0 {
 				t.Errorf("daemon writes setting the child's status back to %s = %d, want none", before, got)
 			}

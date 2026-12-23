@@ -19,7 +19,6 @@ const liveTree, closedTree = "LEGION-168", "LEGION-500"
 
 const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 
-// Expiry does not clear the deadline; a later generation does.
 func closedRoot(key string, generation uint64) record.Issue {
 	ran := fixedNow.Add(-time.Hour)
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
@@ -42,7 +41,6 @@ func snapshot(t *testing.T, pool *pgxpool.Pool, keys ...string) map[string]recor
 	return got
 }
 
-// Check the held reason that state serves, not a diagnostic from the admission pass.
 func heldRowsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldIssue {
 	t.Helper()
 	rows := map[string]record.HeldIssue{}
@@ -108,7 +106,6 @@ func TestAdmissionLeavesClosedTreeMembersHeld(t *testing.T) {
 		putIssue(t, pool, treeMember(deep, closedTree, closedTree, "D", 5))
 		seedMirror(t, pool, blocked, "todo", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-		// A repeated pass must not duplicate or consume the existing hand-over.
 		inTx(t, pool, func(tx pgx.Tx) {
 			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: plain, Tree: closedTree, Generation: 4}); err != nil {
 				t.Fatalf("seed the hand-over fence: %v", err)
@@ -169,7 +166,6 @@ func TestAdmissionLeavesAParkedTreeAndItsMembersUnchanged(t *testing.T) {
 	root := closedRoot(parkedTree, 3)
 	root.Status, root.DispatchStatus = "backlog", "backlog"
 	putIssue(t, pool, root)
-	// The member ran: it was implementing at the generation its root was parked at.
 	working := treeMember(member, parkedTree, parkedTree, "F", 4)
 	working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 	putIssue(t, pool, working)

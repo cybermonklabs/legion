@@ -47,8 +47,6 @@ func TestGrantServesEveryRedemptionUntilItExpires(t *testing.T) {
 		t.Fatalf("Redeem of an unknown id = %v, want ErrUnavailable", err)
 	}
 
-	// An expired record is kept for an hour, so a command that outran its grant hears it expired;
-	// the first mint after that hour prunes it.
 	now = issued.ExpiresAt.Add(time.Hour)
 	if _, err := grants.MintController("ses_controller", 0); err != nil {
 		t.Fatalf("MintController: %v", err)
@@ -75,9 +73,6 @@ func TestGrantsRequireAnAuthenticatedClaim(t *testing.T) {
 	}
 }
 
-// A controller grant says who minted it, which a project's pause records as who acted
-// (dispatch://INFRA-3759): the controller session's grant names that session, the operator
-// bearer's grant says it is the operator's, each redeems as minted, and a claim's grant is neither.
 func TestAControllerGrantSaysWhoMintedIt(t *testing.T) {
 	grants := New(nil)
 	session, err := grants.MintController("ses_controller", 1)
@@ -137,10 +132,6 @@ func TestGrantStillMatchesTheClaimThatMintedIt(t *testing.T) {
 	}
 }
 
-// A confirmed controller mint ends every controller grant of a lower generation and no other: the
-// incumbent controller's in-flight command loses its credential once the mint that replaced it is
-// confirmed, a newer mint's grants stand when an older mint's confirmation comes late, and the
-// phase workers' commands run on.
 func TestARevocationEndsOnlyGrantsOfLowerGenerations(t *testing.T) {
 	grants := New(nil)
 	mintController := func(session string, generation uint64) Grant {
@@ -182,12 +173,6 @@ func TestARevocationEndsOnlyGrantsOfLowerGenerations(t *testing.T) {
 	redeems(worker, nil)
 }
 
-// A controller session's grant is decided on a read of the controller record, and a confirmed
-// mint's revocation can land between that read and the grant: the mint's commit was still landing
-// when the route read the record, so the record still named the replaced session, and the store
-// said it committed only after. Such a grant is refused, since the revocation that ends every
-// grant of the replaced generation has already run. The control mints the same grant before the
-// revocation, which then ends it, and a grant of the confirmed generation stands.
 func TestASessionGrantOfAGenerationAConfirmedMintReplacedIsRefused(t *testing.T) {
 	grants := New(nil)
 	before, err := grants.MintController("ses_replaced", 1)

@@ -11,10 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A child can start before its root merges, but its work still holds the root's close.
-
-// lineOffersASlot says whether the waiting line offers key one of the project's slots, read as
-// an admission pass reads it (record.ReadLineFacts, record.Waiting).
 func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 	t.Helper()
 	offered := false
@@ -35,7 +31,6 @@ func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 	return offered
 }
 
-// beneath is the keys the stored wait of key names as the issues beneath it.
 func (r *waitRig) beneath(key string) []string {
 	r.t.Helper()
 	var keys []string
@@ -70,10 +65,6 @@ func TestAMergedRootWaitsForAChildThatWasReadyBeforeItsMerge(t *testing.T) {
 	}
 }
 
-// A child whose own close waits in verifying holds its parent's close and not its sign-off: the
-// parent's head should carry the child's merged work, which it does, so the sign-off is taken,
-// while the parent's own close waits for the child until it closes. The control is the same child
-// at work in implementing, whose sign-off is refused.
 func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	t.Parallel()
 	t.Run("the sign-off is taken", func(t *testing.T) {
@@ -113,9 +104,6 @@ func TestAChildInVerifyingHoldsTheCloseAndNotTheSignOff(t *testing.T) {
 	})
 }
 
-// A child the architect filed in Dispatch and never released, standing in backlog with no record
-// of its own, holds its root's close: the read answers it under the issue, and the children-first
-// rule reads it as open. Its move to icebox frees the close at the next read.
 func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

@@ -27,13 +27,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// statusRoot and statusChild are the live tree and the running child these tests move.
 const (
 	statusRoot  = "LEGION-208"
 	statusChild = "LEGION-209"
 )
 
-// statusHarness runs the mirror, workflow and admission over a live tree with one child.
 func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
@@ -75,19 +73,12 @@ func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intak
 	return h, handlers, statuses
 }
 
-// statusHandlers is the handler chain statusHarness serves (daemon/workflow.go): the blockers
-// mirror, the workflow engine and admission, all over records, with an admission cap of 2, the
-// engine and admission logging nowhere; and the engine, which the server's completion runner reuses.
 func statusHandlers(records record.Store) ([]intake.Handler, *workflow.Engine) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
 	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}, engine
 }
 
-// superviseRows counts the child's queued supervise rows of op for role. A phase worker's start
-// is one row, which carries the task and waits for the issue's admission slot
-// (workflow.StartOrOwe); a start with no task at all is a role admission brings back beside it,
-// which these tests do not count, as every other assertion about a start in this tree does not.
 func superviseRows(t *testing.T, h *harness, op string, role claim.Role) int {
 	t.Helper()
 	var rows int
@@ -137,10 +128,8 @@ func outboxRows(t *testing.T, h *harness, issue string) map[string]int {
 	return rows
 }
 
-// An older plugin still offers its agents an operation that called a child route this daemon no
-// longer serves. The route returns 410 ROUTE_REMOVED and explains how the child closes.
-// No request body, Dispatch write, child record, outbox row or applied fact is needed.
 func TestTheRemovedChildRouteExplainsHowTheChildCloses(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
@@ -182,6 +171,7 @@ func TestTheRemovedChildRouteExplainsHowTheChildCloses(t *testing.T) {
 }
 
 func TestOwningArchitectBacklogAndDispatchTodoRestartTheChild(t *testing.T) {
+	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
@@ -207,6 +197,7 @@ func TestOwningArchitectBacklogAndDispatchTodoRestartTheChild(t *testing.T) {
 }
 
 func TestVerificationParkKeepsItsWaitForAControllerWrite(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		for _, byController := range []bool{true, false} {
 			actor := "person"
@@ -248,8 +239,8 @@ func TestVerificationParkKeepsItsWaitForAControllerWrite(t *testing.T) {
 	}
 }
 
-// Both checks for close_root tell the architect how to have the child closed instead.
 func TestTheRootRequiredRefusalExplainsHowTheChildCloses(t *testing.T) {
+	t.Parallel()
 	h, handlers, _ := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	for _, tc := range []struct {

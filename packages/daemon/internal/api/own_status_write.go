@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// ownWriteUnsettled is sendOwnWrite's error where Dispatch's answer leaves the write unsettled, so
-// its row stands: an answer that settles nothing (dispatch.Unsettled), a transport failure among
-// them; KEY_COMMITTED (dispatch.Committed); and a refusal that settles nothing of the row's first
-// request, a fresh refusal of a write sent again under its standing row's key or KEY_REUSED. The
-// write may have landed. It wraps Dispatch's answer, so a reader still takes its code
-// (dispatch.Error).
 type ownWriteUnsettled struct{ err error }
 
 func (e *ownWriteUnsettled) Error() string { return e.err.Error() }
@@ -50,10 +44,6 @@ func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write
 	return written, err
 }
 
-// landOwnWrite keeps on write's row the sequence Dispatch answered the write at
-// (record.Store.LandOwnWriteAsker). A server with no store records nothing; a Dispatch that answered
-// no sequence past the reading, and a keep that fails, leave the row as its writer left it, which a
-// later event of the write takes as a write whose writer has finished, and the failure is logged.
 func (s *server) landOwnWrite(ctx context.Context, write record.OwnWriteAsker, landedSeq int64) {
 	if s.pool == nil || landedSeq <= write.ReadingSeq {
 		return
@@ -66,14 +56,10 @@ func (s *server) landOwnWrite(ctx context.Context, write record.OwnWriteAsker, l
 	}
 }
 
-// ownWriteKey is short enough for Dispatch's Idempotency-Key bound.
 func ownWriteKey(writer, issue string) string {
 	return "legion:" + writer + ":" + issue + ":" + uuid.NewString()
 }
 
-// ownWriteDropFailed logs a delete of write's row that failed once Dispatch refused that very write
-// (intake.OwnWrite.DropFailed): the row is left to the issue's next real event past the reading,
-// which takes it, and the refusal is answered all the same.
 func (s *server) ownWriteDropFailed(write record.OwnWriteAsker, err error) {
 	s.log.Warn("api: could not drop the row of a status write Dispatch refused; the issue's next event past its reading takes it",
 		"issue", write.Issue, "sequence", write.ReadingSeq, "operation", write.Operation, "error", err)
@@ -83,8 +69,6 @@ type ownWriteFailure struct {
 	code, message string
 }
 
-// An acceptance rollback records the restored status at the write's sequence so its later
-// Dispatch event cannot apply the same move again.
 func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issue, requester claim.Role) *ownWriteFailure {
 	if written.LastSeq <= 0 || !s.ownDispatchIssue(written.Key) {
 		return nil
@@ -113,7 +97,6 @@ func (s *server) recordOwnStatusWrite(ctx context.Context, written dispatch.Issu
 	return nil
 }
 
-// ownDispatchIssue uses the same project boundary as the Dispatch event consumer.
 func (s *server) ownDispatchIssue(key string) bool {
 	project, _, _ := strings.Cut(key, "-")
 	return s.dispatchProject == "" || project == s.dispatchProject

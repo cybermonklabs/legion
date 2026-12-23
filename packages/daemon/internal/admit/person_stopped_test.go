@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rowsOf is every outbox row queued for key, decoded, so a test can say the daemon wrote it
-// nothing at all rather than nothing of one kind.
 func rowsOf(t *testing.T, pool *pgxpool.Pool, key string) []effect {
 	t.Helper()
 	var got []effect
@@ -25,27 +23,21 @@ func rowsOf(t *testing.T, pool *pgxpool.Pool, key string) []effect {
 	return got
 }
 
-// Turning off the root's Legion label pauses its admission, not the members already at work.
 func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	t.Parallel()
 	const parkedTree, parkedMember = "LEGION-700", "LEGION-701"
 	const labelOffRoot, labelOffMember = "LEGION-710", "LEGION-711"
 	const closedTreeOfItsOwn, closedMember = "LEGION-720", "LEGION-721"
 	pool := migratedPool(t)
-	// Two slots, both held: the live tree's root and the member at work under the label-off root,
-	// so a record this pass moved would have to take a slot that is not there.
 	admission := quiet(t, 2)
 	seedOpenTree(t, pool, liveTree)
 
-	// A tree a person parked to backlog, with the member the park left behind at admitted.
 	parked := closedRoot(parkedTree, 1)
 	parked.Status, parked.DispatchStatus = "backlog", "backlog"
 	putIssue(t, pool, parked)
 	seedLifecycle(t, pool, parkedTree)
 	putIssue(t, pool, treeMember(parkedMember, parkedTree, parkedTree, "B", 1))
 
-	// A root of its own tree whose record says the Legion label is off, standing at admitted,
-	// with its tree running under it: a member mid-phase, holding the slot it started on.
 	putIssue(t, pool, record.Issue{Key: labelOffRoot, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
 		Project: testProject, Title: labelOffRoot, Tree: labelOffRoot, Phase: phase.Admitted, Generation: 1,
 		Status: "todo", DispatchStatus: "todo", Rank: "C", HandedOver: false, LastDispatchSeq: 1})
@@ -59,15 +51,12 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 		}
 	})
 
-	// The member did not start before its root finished and its linger expired.
 	putIssue(t, pool, closedRoot(closedTreeOfItsOwn, 3))
 	putIssue(t, pool, treeMember(closedMember, closedTreeOfItsOwn, closedTreeOfItsOwn, "D", 3))
 
 	stopped := []string{parkedMember, labelOffRoot, closedMember}
 	before := snapshot(t, pool, append(stopped, labelOffMember)...)
 	slotsBefore := slots(t, pool)
-	// The lifecycle rows as they stand: the two trees that ran have one each, and the two
-	// members have none. A pass that made a tree root of any of these would open one.
 	lifecyclesBefore := map[string]int{}
 	for _, key := range stopped {
 		lifecyclesBefore[key] = lifecycleRows(t, pool, key)
@@ -93,9 +82,6 @@ func TestNothingAPersonStoppedIsStarted(t *testing.T) {
 	} {
 		assertHeld(t, pool, admission, want, key)
 	}
-	// The tree running under the root whose label is off is not stopped: its member keeps the
-	// record and the slot it was started on, and the only row the pass queues for it is the start
-	// that brings its role back — nothing suspends it, closes its tree or writes its status.
 	for _, row := range rowsOf(t, pool, labelOffMember) {
 		request, start := row.payload.(record.SuperviseRequest)
 		if !start || request.Op != "start" {

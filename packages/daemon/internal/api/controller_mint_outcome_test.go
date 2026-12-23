@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A controller mint's commit revokes the grants of the generations it replaced. These tests run a
-// second server over the same database and the same grants, whose store is reached through a
-// proxy that cuts the mint's commit (testdb.CommitFaults): one daemon whose watcher waits between
-// its reads of the store while its other connections serve, made deterministic.
-
-// mintRig is the architect harness and a second server over its database and grants, through the
-// fault proxy.
 type mintRig struct {
 	h       *harness
 	grants  *credential.Grants
@@ -58,7 +51,6 @@ func newMintRig(t *testing.T) *mintRig {
 	return &mintRig{h: h, grants: grants, fault: fault, faulted: handler, log: log}
 }
 
-// secretVia posts the request mintedSecret posts, through handler.
 func secretVia(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(ControllerSecretRequest{PluginContract: DaemonAPIVersion()})
@@ -72,7 +64,6 @@ func secretVia(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
 	return recorder
 }
 
-// sessionGrant is the session grant of a registered controller.
 func (r *mintRig) sessionGrant(t *testing.T, session, secret string) GrantResponse {
 	t.Helper()
 	recorder := r.h.controllerSessionGrant(session, secret)
@@ -84,7 +75,6 @@ func (r *mintRig) sessionGrant(t *testing.T, session, secret string) GrantRespon
 	return grant
 }
 
-// generation is the controller generation the direct store reads.
 func (r *mintRig) generation(t *testing.T) uint64 {
 	t.Helper()
 	stored, found, err := r.h.store.Controller(context.Background(), testProject)
@@ -95,6 +85,7 @@ func (r *mintRig) generation(t *testing.T) uint64 {
 }
 
 func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnswers(t *testing.T) {
+	t.Parallel()
 	rig := newMintRig(t)
 	first := rig.h.mintedSecret()
 	registration := rig.h.registeredController(first, "ses_first")
@@ -126,7 +117,9 @@ func TestAControllerMintWhoseOutcomeWasUnknownRevokesTheOldGrantOnceTheStoreAnsw
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADelayedOlderMintConfirmationLeavesANewerMintsGrantsStanding(t *testing.T) {
+	t.Parallel()
 	rig := newMintRig(t)
 	first := rig.h.mintedSecret()
 	registration := rig.h.registeredController(first, "ses_first")

@@ -11,43 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// adoption is a queued root and its destination in the current admission pass.
 type adoption struct {
 	issue, target record.Issue
 }
 
-// adoptQueuedRoots moves every todo root of this project, waiting in admission's queue or not yet
-// handed to Legion, into the live tree its recorded parent runs in, when that root never ran as a
-// tree of its own: a person made it a child of that tree,
-// so it takes no slot and no architect as a root of its own, and runs in the tree as any of its
-// todo children does: a slot and its own architect come with its first phase start (workflow's
-// Engine.StartFirstPhase). A candidate is a recorded root of this project in todo whose parent is
-// recorded in a tree other than its own. One that ran as a tree of its own, or carries a run
-// handed over to it, keeps queueing as its own root: taking it out of the line would strand its
-// run with nobody told. So does one handed over as a root of its own (record.Issue.HandedOverFrom),
-// its old root's re-admission included: the hand-over made it a tree of its own for good. A key
-// Reconcile holds, the candidate's or its target's, is left for release to apply first, when
-// respectHolds is set.
-//
-// Only a queued root is a candidate here.
-//
-// It loops until a pass adopts nothing, and returns the read that pass took (readPass, with the
-// transaction's count of the rows a judgement reads): it wrote nothing, so the issues, slots and
-// line facts are the record as it stands, and promotion reuses them rather than reading the tree
-// lifecycles, the gates and the owed starts a second time. Each adoption makes a root a member,
-// never a root again, so the roots bound the passes. A candidate whose target root is itself a
-// candidate waits for the next pass, so nested queued roots join the live tree at the top once
-// each, rather than passing through the queued tree between; candidates whose parents form a
-// cycle are each other's targets and stay roots of their own.
-//
-// It reads the project's live records (record.Store.LiveIssues), or takes the pass's last read
-// where it still stands (standingRead): the rank read's check of its answer judged the records
-// in this transaction just before its pass (applyRankRead), so that pass reads them no second
-// time. Each pass after an adoption reads them again (readPass) without asking whether that read
-// stands: the adoption wrote the issues row of each member it moved (workflow's moveIntoTree), a
-// table a judgement reads, so it stands no longer (lastStands). A candidate's parent may be a
-// finished child of a live tree, which that read leaves out, so the parents it does not hold are
-// read by key (record.Store.IssuesOf); a target is a live tree's root, which it always holds.
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
 	take := a.standingRead
 	for {
@@ -56,7 +23,6 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			return passRead{}, err
 		}
 		issues, facts := read.issues, read.facts
-		// A target whose tree is not live is skipped here, so every target asked about is live.
 		live := record.LiveRoots(issues, facts)
 		recorded := make(map[string]record.Issue, len(issues))
 		for _, issue := range issues {

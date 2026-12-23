@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A concurrent Dispatch comment must not stop the status write after a real merge.
 func TestAChildsMergeWritesTestingAfterACommentOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -43,16 +42,11 @@ func TestAChildsMergeWritesTestingAfterACommentOvertakesItsRead(t *testing.T) {
 		t.Fatalf("after the merge %s stands in %s, want verifying", child, got.Phase)
 	}
 
-	// A comment lands on the child while the first status row is between its read and its request.
 	client := &interleaving{Client: dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), act: func() {
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+child+"/messages", map[string]any{"body": "close-wait.md, version 1"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
 		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	// The child's status rows and close-wait.md uploads run as the outbox's lanes run them: oldest
-	// first among those due (record's outboxInOrder holds a status row behind an older unfinished
-	// one and behind an older unfinished upload), each finished before the next is read; a row that
-	// answers an error is due again, as its backoff makes it.
 	ran := 0
 	for range 8 {
 		var due []record.OutboxRow

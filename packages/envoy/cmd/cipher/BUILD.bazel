@@ -303,7 +303,6 @@ _CIPHER_TEST_DATA = glob(["testdata/**"]) + [
     ":cipher_test_backoff",
     ":cipher_test_stamped",
     "//packages/contracts:fixtures/short-thumbprint.json",
-    "//packages/envoy/internal/cipher/api:all_files",
 ]
 
 _CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
@@ -558,6 +557,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
@@ -581,6 +581,7 @@ go_test(
             "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/githubtest",
+            "//packages/envoy/testopen",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [

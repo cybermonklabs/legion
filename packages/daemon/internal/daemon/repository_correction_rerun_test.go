@@ -24,13 +24,10 @@ const (
 	rerunChildRank  = "B"
 )
 
-// The todo that reopens the parked child also carries its new repository. The first planner
-// launch must use that repository and its default branch, not the repository of the prior run.
 func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	r := newCorrectionRig(t)
-	// The live root holds one slot. The reopened child can take the second slot.
 	r.admission = admit.New(r.records, r.engine, 2, correctionProject, quietLogger())
 	root := correctionKey
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -74,7 +71,6 @@ func TestRepositoryCorrectionFollowsRerunChildIntoTheFirstLaunch(t *testing.T) {
 		t.Fatalf("the rerun child holds %d planner starts carrying a task, want the one its promotion queued: the planner is its first worker", planners)
 	}
 
-	// The planner's launch, built as the daemon builds it from the record as it stands now.
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("compose the shipped prompts: %v", err)

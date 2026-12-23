@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A snapshot that moves a recorded issue's status wrote it
-// straight through recordObservation, with no suspend, no linger, and no linger_close — the
-// engine's own leave/beginLinger never ran, so a root parked while the daemon was down kept its
-// workers with no slot and no linger close, and the record's LastDispatchSeq moved to the
-// snapshot's own sequence, so the real Dispatch event, once it finally arrived, was dropped by
-// Engine.dispatchIssue's sequence check. applySummary now routes a status-changing snapshot
-// through the engine first, exactly as the live event it stands in for would, before recording it.
 func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -68,10 +61,6 @@ func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheR
 	}
 }
 
-// The same regression, reached through Reconcile's own immediate-apply path (the consumer already
-// caught up at boot, so nothing is deferred): a recreated consumer idle from its first read
-// applies every summary at once, and a status-changing one must reach the engine exactly the same
-// way release's own reapplication does.
 func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheConsumerIsAlreadyCaughtUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -86,8 +75,6 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 		}
 	})
 
-	// idle true: caughtUp regardless of target, so Reconcile applies this summary immediately
-	// rather than deferring it.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-757", ResolvedRepo: "acme/widgets", Title: "park2", Status: "done", Rank: "A", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)
@@ -111,13 +98,6 @@ func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheCo
 	}
 }
 
-// Routing a snapshot's status change through the engine only for
-// record.OutOfWorkflow statuses pre-filtered a decision Engine.dispatchIssue already makes on its
-// own sequence fence, which also re-enters a child set back to todo (ReenterChild). A parked
-// child — recorded todo at phase done under a live tree because its own live todo event never
-// arrived (the recreated-consumer case) — was left stranded: recordObservation wrote its status to
-// todo with no generation bump and no re-entry. The condition is now sequence-based
-// (summary.LastSeq > stored.LastDispatchSeq), not status-based, so this reaches the engine too.
 func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -128,8 +108,6 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 		Key: "LEGION-CHILD", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-ROOT", Project: testProject, Title: "child", Parent: &parent,
 		Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1,
 	})
-	// The child closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the listing's todo re-enters it as today.
 	confirmNeverMerged(t, pool, "LEGION-CHILD")
 
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
@@ -154,13 +132,11 @@ func TestAnEqualSequenceListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.
 		if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}); err != nil {
 			t.Fatalf("seed slot: %v", err)
 		}
-		// Slot release also depends on whether the tree actually runs.
 		seedLifecycleTx(t, tx, "LEGION-AGENT")
 		seedQueuedStatusWrite(t, tx, "LEGION-AGENT", record.ReassertStatusWrite("in_progress", "done", 5))
 	})
 	seedWaiting(t, pool, "LEGION-NEXT", "B")
 
-	// The listing was taken before the queued correction reached Dispatch.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-AGENT", ResolvedRepo: "acme/widgets", Title: "agent", Status: "done", Rank: "A", HandedOver: true, LastSeq: 5},
 	}, 10, 10, true)
@@ -172,7 +148,6 @@ func TestAnEqualSequenceListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A comment advances the boot listing past the corrected move without changing its status.
 func TestAHeldBootListingOfACorrectedStatusKeepsTheRunningSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -239,8 +214,6 @@ func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-LATE", Index: 0, AdmittedAt: fixedNow}})
 
-	// An older event, already superseded by the summary that created this record, arrives late —
-	// a nak's redelivery, or the outbox's own publish backoff finally catching up.
 	apply(t, pool, admission, "older-late-event", intake.DispatchIssue{Key: "LEGION-LATE", ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "late", Rank: "A", HandedOver: false}, engineStub{})
 	if got := issue(t, pool, "LEGION-LATE"); !got.HandedOver {
 		t.Fatalf("LEGION-LATE after an older late event = %#v, want HandedOver still true: the event is older than what created the record", got)
@@ -281,11 +254,8 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 		Title: "closed", Tree: "LEGION-CLOSED", Phase: phase.Done, Generation: 3, Status: "done", DispatchStatus: "done",
 		Rank: "A", HandedOver: true, LastDispatchSeq: 1,
 	})
-	// The root closed with no merge in its record: a person confirmed that its work never merged
-	// (D17), so the listing's todo re-admits it as today rather than waiting for its merge read.
 	confirmNeverMerged(t, pool, "LEGION-CLOSED")
 
-	// Dispatch showed the close before this newer todo, so the workflow leaves its re-admission to admission.
 	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
 	}, 10, 10, true)

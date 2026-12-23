@@ -1,33 +1,5 @@
 //go:build e2e
 
-// The whole daemon verifies a child after the merge of the task it is merging. The proof
-// covers entry to verifying, checks that pass or wait, status echoes, and a refused status
-// write followed by a retry. Two controls merge a held and an implementing child without
-// advancing either into verifying.
-//
-// The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonLogging, by way of liveIssueProof's boot), so the proof exercises
-// the real configuration, the real store and its migrations, the real HTTP API, the real claim
-// supervision, the real openWorkflow, the real JetStream consumers, the real admission pass and the
-// real outbox lanes, which make each status write, each read of a child's checks and each upload of
-// its close-wait.md. Facts enter only as production's do: Dispatch's issue envelopes on the
-// ENVOY_NOTIFICATIONS stream for each done and each echo, GitHub's pull-request envelopes on the
-// same stream for the opening and the merge of each child's pull request, and the daemon's own HTTP
-// routes for the architect's registration and readiness. Every scenario is read back from GET
-// /legion/v1/state and from what the daemon wrote to the Dispatch stand-in; the driver reads the
-// store for the processed_events row of each event it waits on and for the outbox's status rows of
-// a child, which no route shows. It names no function of the change, so it builds and runs against
-// the daemon code of the change's merge base too.
-//
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. Envoy's listener is the package's
-// noticeListener. GitHub is the harness's REST stand-in for the root's pull request (liveGitHub),
-// which answers the create of the issue branch a child that runs again makes. The two Apps' tokens
-// are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
-// fake runtime, which provisions each workspace in the claim's own pod. The root, its pull request,
-// its slot, its approved design gate and its implementer's and architect's claims, and each child's
-// record, plan, hold, slot and claims, are seeded through the store, as every daemon test seeds its
-// fixture.
 package daemon
 
 import (
@@ -43,19 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planwords "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// heldMergeCloseBase is the root's base branch, the repository's default, which every child's pull
-// request merges into; heldMergeCloseHead is the head of the root's own pull request.
-// The fixture uses one architect session and a fixed rank for each child.
-// heldMergeCloseWait bounds each wait for what a scenario's daemon must do, asked every
-// heldMergeClosePoll, and heldMergeCloseEchoRounds is how many rounds of status writes the echoes
-// of one child follow before the driver takes them for writes that never settle.
 const (
 	heldMergeCloseBase       = "main"
 	heldMergeCloseHead       = "hmc-root"
@@ -66,18 +32,12 @@ const (
 	heldMergeCloseEchoRounds = 10
 )
 
-// Each subtest has its own child, on the same daemon.
 type heldMergeCloseLive struct {
 	liveIssueProof
-	// Five children merge in merging; alone and running are the negative cases.
 	entry, closes, waits, echoes, refused, alone, running *heldMergeChild
 	at                                                    string
 }
 
-// heldMergeChild is one scenario's child: its key, the number of its own pull request, the head that
-// pull request merges at and its merge commit, the id of the one check of its Verification document
-// ("" for a child the board gives none), and the sequence of its newest Dispatch event, which each
-// envelope of it raises.
 type heldMergeChild struct {
 	key         string
 	number      int
@@ -86,15 +46,10 @@ type heldMergeChild struct {
 	seq         int64
 }
 
-// verification is the id of c's Verification document on the board.
 func (c *heldMergeChild) verification() string {
 	return "verification-" + c.key
 }
 
-// TestHeldMergeCloseLive drives the seven scenarios against one booted daemon, each on its own
-// child and each a subtest of its own, in the order of the checks they serve: a, b, c, e and g,
-// then d and f.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its subtests watch liveSettle's 3 s for what must not happen.
 func TestHeldMergeCloseLive(t *testing.T) {
 	r := newHeldMergeCloseLive(t)
@@ -107,7 +62,6 @@ func TestHeldMergeCloseLive(t *testing.T) {
 	r.run("f-an-early-merge-leaves-the-child-implementing", r.earlyMergeLeavesItImplementing)
 }
 
-// Wait for boot to finish reading the tree before delivering the merges.
 func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	t.Helper()
 	r := &heldMergeCloseLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/held-merge-close.sh", heldMergeCloseBase,
@@ -130,8 +84,6 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	return r
 }
 
-// Seed open merger runs for the checks cases. Only the stopped and implementing controls
-// receive a new pull request after boot.
 func (r *heldMergeCloseLive) seed() {
 	t := r.t
 	t.Helper()
@@ -206,8 +158,6 @@ func (r *heldMergeCloseLive) seed() {
 	}); err != nil {
 		t.Fatalf("record the unfinished launch of %s's implementer: %v", running.key, err)
 	}
-	// A child that runs again under the daemon code of a negative control launches roles the seed
-	// never launched, each of which needs its prompt on disk, as the daemon's own launch writes it.
 	for _, c := range r.children() {
 		for _, role := range claim.Roles {
 			writePrompt(t, r.cfg, r.childToken(c, role))
@@ -225,13 +175,10 @@ func (r *heldMergeCloseLive) seed() {
 		r.entry.key, r.waits.key, r.echoes.key, r.refused.key, r.closes.key)
 }
 
-// children is every child of the tree, in the order of the scenarios.
 func (r *heldMergeCloseLive) children() []*heldMergeChild {
 	return []*heldMergeChild{r.entry, r.closes, r.waits, r.echoes, r.refused, r.alone, r.running}
 }
 
-// child is c's record at ph with status, under the root, handed to Legion, at generation 1 and
-// sequence 1; a held child holds from admitted for its stopped task.
 func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status string) record.Issue {
 	parent := r.key
 	issue := record.Issue{
@@ -245,9 +192,6 @@ func (r *heldMergeCloseLive) child(c *heldMergeChild, ph phase.Phase, status str
 	return issue
 }
 
-// seedPlan records version 1 of c's plan at generation 1, given by the root's architect: task a,
-// standing in state at place, whose steps are the implementer's and the reviewer's, on c's own issue
-// branch.
 func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMergeChild, state record.TaskState, place record.TaskPlace) error {
 	version := record.PlanVersion{Issue: c.key, Generation: 1, Version: 1, ArtifactID: "plan-" + c.key, Source: record.PlanSourceOwner,
 		GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now()}
@@ -273,7 +217,6 @@ func (r *heldMergeCloseLive) seedPlan(ctx context.Context, tx pgx.Tx, c *heldMer
 	return err
 }
 
-// childToken is the claim token of role on c, as the daemon spells it.
 func (r *heldMergeCloseLive) childToken(c *heldMergeChild, role claim.Role) claim.Token {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, c.key, role)
@@ -283,19 +226,12 @@ func (r *heldMergeCloseLive) childToken(c *heldMergeChild, role claim.Role) clai
 	return token
 }
 
-// afterMerge is c's one check as Dispatch's results read answers it: an after_merge check of c's
-// Verification document compared with the base branch at c's merge commit, Dispatch's merge of c's
-// work on that branch, with Dispatch's answer and reason, as the workflow's tests of these scenarios
-// build theirs (passing and noResult).
 func (r *heldMergeCloseLive) afterMerge(c *heldMergeChild, answer, reason string) dispatch.CheckBlock {
 	return dispatch.CheckBlock{BlockID: c.check, ArtifactID: c.verification(), When: dispatch.CheckAfterMerge,
 		ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: r.base, MergeCommit: c.merge}},
 		PassStands:   dispatch.PassStands{Answer: answer, Reason: reason}}
 }
 
-// awaitBootFact waits for the processed_events row of this boot's own fact (source daemon, event id
-// boot:<project>:<boot>), which commits with the fact's take of the running issues' links: from then
-// on a merge's move no longer waits for the boot.
 func (r *heldMergeCloseLive) awaitBootFact() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the daemon's boot fact applied", func() bool {
@@ -309,12 +245,6 @@ func (r *heldMergeCloseLive) awaitBootFact() {
 	r.note("read back: the daemon applied its boot fact")
 }
 
-// ---- how a scenario runs and fails ---------------------------------------------------------------
-
-// run runs one scenario as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
-// with every read and wait failing that subtest rather than the whole run: r.t is the subtest's own
-// testing.T while it runs. A scenario that fails prints `FAIL name at <assertion> (<s>s)`, naming
-// the assertion it failed at (fails), and the next scenario runs.
 func (r *heldMergeCloseLive) run(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
@@ -338,15 +268,11 @@ func (r *heldMergeCloseLive) run(name string, body func()) {
 	})
 }
 
-// fails ends the running scenario at its named assertion, which run prints and the negative
-// controls read back.
 func (r *heldMergeCloseLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.at = assertion
 	r.t.Fatalf(assertion+": "+format, args...)
 }
-
-// ---- the scenarios -------------------------------------------------------------------------------
 
 func (r *heldMergeCloseLive) mergeStandsItInVerifying() {
 	c := r.entry
@@ -448,7 +374,6 @@ func (r *heldMergeCloseLive) echoesLeaveItInVerifying() {
 	r.note("read back over %s after the echoes: %s, Dispatch shows %s", liveSettle, describeChild(c, r.issue(c.key)), r.board.statusOf(c.key))
 }
 
-// Require the refusal before checking the final status, so a passing run exercises the retry.
 func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	c := r.refused
 	r.board.refuseNextStatusWrite(c.key)
@@ -472,9 +397,6 @@ func (r *heldMergeCloseLive) refusedWriteStillLeavesItAtTesting() {
 	r.note("read back after the retry and the echoes: %s, and Dispatch shows %s at %s", describeChild(c, r.issue(c.key)), c.key, r.board.statusOf(c.key))
 }
 
-// Scenario d. The held child's own pull request opens and merges, and nobody writes done on it: over
-// liveSettle it stays held from admitted for its stopped task, at the status todo and generation 1,
-// and the board takes no status write of it.
 func (r *heldMergeCloseLive) mergeAloneLeavesItHeld() {
 	c := r.alone
 	r.opensAndMerges(c)
@@ -514,11 +436,6 @@ func (r *heldMergeCloseLive) earlyMergeLeavesItImplementing() {
 	})
 }
 
-// ---- what the scenarios drive ------------------------------------------------------------------
-
-// opensAndMerges opens and merges c's own pull request, from its issue branch into the base, as
-// GitHub's envelopes say (publishPull), each read back from GET /legion/v1/state as the pull request
-// so recorded before the next.
 func (r *heldMergeCloseLive) opensAndMerges(c *heldMergeChild) {
 	r.t.Helper()
 	r.publishPull(c, "opened")
@@ -534,11 +451,6 @@ func (r *heldMergeCloseLive) merge(c *heldMergeChild) {
 	r.awaitPullRequest(c, record.PullRequestMerged)
 }
 
-// publishPull publishes GitHub's event of action on c's own pull request, from its issue branch into
-// the base at c's head (publishPullRequest), and waits until the daemon applied it (processed):
-// "opened" records the pull request for c, and "closed" carries c's merge commit and GitHub's
-// merged_at, now, its merge in c's current generation, which the merge snapshot keeps as the time
-// the close waits since.
 func (r *heldMergeCloseLive) publishPull(c *heldMergeChild, action string) {
 	r.t.Helper()
 	now := time.Now().UTC()
@@ -552,7 +464,6 @@ func (r *heldMergeCloseLive) publishPull(c *heldMergeChild, action string) {
 		claim.IssueBranch(c.key), r.base, c.head)
 }
 
-// awaitPullRequest waits until GET /legion/v1/state shows c's own pull request recorded at state.
 func (r *heldMergeCloseLive) awaitPullRequest(c *heldMergeChild, state record.PullRequestState) {
 	r.t.Helper()
 	var got api.Issue
@@ -565,12 +476,6 @@ func (r *heldMergeCloseLive) awaitPullRequest(c *heldMergeChild, state record.Pu
 	r.note("read back: %s's pull request #%d recorded %s", c.key, c.number, state)
 }
 
-// echo feeds Dispatch's echo of each status write the daemon posted for c, as production's Dispatch
-// publishes one for each write it takes: once no status row of c is left in the daemon's outbox
-// (statusRowsRan), each write the board took of c that is not echoed yet, in the order the board
-// took them, as Dispatch's event of that status under the daemon's own session, each applied before
-// the next (publishIssue). The board took each write already, so it does not move. A write an echo
-// makes is echoed in the next round, until a round finds none; it answers every status echoed.
 func (r *heldMergeCloseLive) echo(c *heldMergeChild) []string {
 	r.t.Helper()
 	var echoed []string
@@ -590,11 +495,6 @@ func (r *heldMergeCloseLive) echo(c *heldMergeChild) []string {
 	return echoed
 }
 
-// publishIssue publishes Dispatch's own event of c at status, written by actor, under the root, as
-// Dispatch publishes one for a status move: issue.closed for done, issue.updated for any other
-// status, naming the status among its changed fields, handed to Legion as the board holds c, and
-// the next of c's own sequence. The board stores the event (publishDispatch), which the daemon reads
-// back, and the driver waits until the daemon applied it (processed).
 func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, actor map[string]string) {
 	r.t.Helper()
 	c.seq++
@@ -615,12 +515,6 @@ func (r *heldMergeCloseLive) publishIssue(c *heldMergeChild, status string, acto
 	r.note("drove Dispatch's %s envelope of %s: %s under %s, actor %s %s, sequence %d", kind, c.key, status, r.key, actor["kind"], actor["id"], c.seq)
 }
 
-// ---- what the scenarios read -------------------------------------------------------------------
-
-// processed waits for the daemon's processed_events row of the event eventID from source, which the
-// intake writes in the transaction that applies the event, so what a scenario reads next follows
-// that event; what names the event in the failure. It is liveProof.waitProcessed for either source,
-// bounded by heldMergeCloseWait, so a scenario whose daemon never applies an event fails alone.
 func (r *heldMergeCloseLive) processed(source, eventID, what string) {
 	r.t.Helper()
 	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
@@ -635,9 +529,6 @@ func (r *heldMergeCloseLive) processed(source, eventID, what string) {
 	}
 }
 
-// statusRowsRan waits until the daemon's outbox holds no status row of c (record's
-// OutboxKindDispatchStatus): each status write it queued for c has run, so the board took every one
-// of them that lands. No route shows the outbox.
 func (r *heldMergeCloseLive) statusRowsRan(c *heldMergeChild) {
 	r.t.Helper()
 	var waiting int
@@ -652,9 +543,6 @@ func (r *heldMergeCloseLive) statusRowsRan(c *heldMergeChild) {
 	}
 }
 
-// staysFor watches c over liveSettle, failing the scenario at assertion the first time stands
-// answers why GET /legion/v1/state's view of c is not what it must stay; stands answers "" while it
-// is.
 func (r *heldMergeCloseLive) staysFor(assertion string, c *heldMergeChild, stands func(api.Issue) string) {
 	r.t.Helper()
 	deadline := time.Now().Add(liveSettle)
@@ -666,9 +554,6 @@ func (r *heldMergeCloseLive) staysFor(assertion string, c *heldMergeChild, stand
 	}
 }
 
-// heldAsSeeded is "" where got, c as GET /legion/v1/state shows it, stands as the fixture seeded a
-// held child: held from admitted for its stopped task, at the status todo and generation 1; and
-// otherwise what it shows instead.
 func heldAsSeeded(c *heldMergeChild, got api.Issue) string {
 	if got.Phase == phase.Held && got.HeldFrom == string(phase.Admitted) && got.HoldReason == string(record.HoldTaskStopped) &&
 		got.Status == "todo" && got.Generation == 1 {
@@ -677,7 +562,6 @@ func heldAsSeeded(c *heldMergeChild, got api.Issue) string {
 	return describeChild(c, got) + ", want held from admitted for its stopped task at status todo and generation 1"
 }
 
-// describeChild is c as GET /legion/v1/state shows it, in the fields the scenarios turn on.
 func describeChild(c *heldMergeChild, got api.Issue) string {
 	held := ""
 	if got.HeldFrom != "" || got.HoldReason != "" {
@@ -686,7 +570,6 @@ func describeChild(c *heldMergeChild, got api.Issue) string {
 	return fmt.Sprintf("%s stands in %s,%s at status %s and generation %d", c.key, got.Phase, held, got.Status, got.Generation)
 }
 
-// lastOf is the last of texts, "" for none.
 func lastOf(texts []string) string {
 	if len(texts) == 0 {
 		return ""
