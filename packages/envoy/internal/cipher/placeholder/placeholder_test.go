@@ -100,7 +100,6 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 			{"a three-byte letter", prefix + "Ａ" + body[:29]},
 			{"the Kelvin sign", prefix + body[:29] + "\u212a"},
 		} {
-			// A case of another length would break the length clause too.
 			if len(c.text) != len(prefix)+placeholder.Length {
 				t.Fatalf("%s: %q is %d bytes, not the form's %d", c.name, c.text, len(c.text), len(prefix)+placeholder.Length)
 			}

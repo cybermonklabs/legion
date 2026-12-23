@@ -16,10 +16,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -213,7 +216,7 @@ func planted(err error) bool {
 		})
 	})
 
-	rows, errs := inventory.reads(fset)
+	rows, errs := inventory.reads(t, fset)
 	for _, err := range errs {
 		t.Errorf("%v", err)
 	}
@@ -273,11 +276,8 @@ func listDaemonInventory() (daemonInventory, error) {
 	}
 	cmd := exec.Command(goPath, "list", "-f", "{{.ImportPath}}\t{{.Dir}}\t{{join .Imports \" \"}}", "./...")
 	cmd.Dir = inv.root
-	out, err := cmd.Output()
+	out, err := testgo.Output(cmd)
 	if err != nil {
-		if e, ok := err.(*exec.ExitError); ok {
-			return daemonInventory{}, fmt.Errorf("list daemon packages: %v: %s", err, e.Stderr)
-		}
 		return daemonInventory{}, fmt.Errorf("list daemon packages: %w", err)
 	}
 	imports := map[string]bool{}
@@ -306,8 +306,9 @@ func listDaemonInventory() (daemonInventory, error) {
 // reads type-checks each package of the inventory and answers the boundary reads of each, in the
 // inventory's order, and why each package that did not check did not. GOMAXPROCS workers check
 // packages beside each other, each through an importer of its own over the one lookup, since the
-// gc importer keeps the packages it has imported in a map that no lock guards.
-func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []error) {
+// gc importer keeps the packages it has imported in a map that no lock guards. The check fails t
+// where the workers have not checked every package by the end of checkSpan.
+func (inv daemonInventory) reads(t *testing.T, fset *token.FileSet) (rows []string, errs []error) {
 	type result struct {
 		rows []string
 		err  error
@@ -328,11 +329,13 @@ func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []err
 			}
 		})
 	}
-	for i := range inv.packages {
-		next <- i
-	}
-	close(next)
-	workers.Wait()
+	testwait.Returns(t, "the workers to type-check every package of the inventory", func() {
+		for i := range inv.packages {
+			next <- i
+		}
+		close(next)
+		workers.Wait()
+	}, checkSpan)
 	for _, r := range results {
 		if r.err != nil {
 			errs = append(errs, r.err)
@@ -341,6 +344,10 @@ func (inv daemonInventory) reads(fset *token.FileSet) (rows []string, errs []err
 	}
 	return rows, errs
 }
+
+// checkSpan bounds reads' type-check of every daemon package: pure CPU over the whole module,
+// which on a loaded machine, or one with few CPUs for its GOMAXPROCS workers, takes minutes.
+const checkSpan = testwait.Span(15 * time.Minute)
 
 type plantedBoundaryRead struct {
 	line int

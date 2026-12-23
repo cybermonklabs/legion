@@ -2121,17 +2121,17 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 // no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
-// githubFilters are the GitHub consumer's filters of repositories: for each, every kind of GitHub's
-// lane under the repository's prefix but the copies of CI deliveries
-// (subjectforms.GithubFiltersWithoutCI), which carry each CI delivery's body whole and of which no
-// fact of the daemon reads one.
+// githubFilters hear webhook and settlement topics for each repository, plus an explicit
+// Event Streams follow for the conflict, read and unwatched facts. Raw CI copies are not decoded.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
 	}
 	var filters []string
 	for _, repo := range repositories {
-		filters = append(filters, subjectforms.GithubFiltersWithoutCI(GitHubRepositoryPrefix(repo))...)
+		prefix := GitHubRepositoryPrefix(repo)
+		filters = append(filters, subjectforms.GithubFiltersWithoutNamedOnly(prefix)...)
+		filters = append(filters, prefix+"."+subjectforms.GithubEventStreamsKind+".>")
 	}
 	return filters
 }

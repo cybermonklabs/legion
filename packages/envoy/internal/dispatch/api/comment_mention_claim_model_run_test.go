@@ -35,8 +35,7 @@ func newCmRun(v cmVariant, periods int, tracing bool) *cmRun {
 	// already end the run.
 	r := &cmRun{
 		v: v, slots: periods * cmSlots, stop: stop, done: make(chan struct{}), tracing: tracing,
-		arrivals: make(chan cmArrival, 2), locks: make(chan cmLockArrival, 2), tries: map[int]*cmTry{},
-		sweeps: map[int]*cmSweep{},
+		arrivals: make(chan cmArrival, 2), locks: make(chan cmLockArrival, 2),
 	}
 	arrive := func(a cmArrival) bool {
 		select {
@@ -274,7 +273,9 @@ func (r *cmRun) fail(kind, format string, args ...any) {
 	}
 	r.broke = append(r.broke, kind)
 	r.fresh = append(r.fresh, kind)
-	r.log("BROKEN (%s): %s", kind, fmt.Sprintf(format, args...))
+	if r.tracing {
+		r.log("BROKEN (%s): %s", kind, fmt.Sprintf(format, args...))
+	}
 }
 
 // ended is whether the run stops here: s1 took the comments out of order or one of them twice.
@@ -356,18 +357,6 @@ func (r *cmRun) sweepClaims(c int) {
 	r.sweeps[c] = &cmSweep{item: item}
 	r.log("the delivery sweep claims %s's owed attempt %s, which waits behind event %d", cmComments[c], r.name(row.claim),
 		by.EventID)
-}
-
-func (r *cmRun) lanes() map[laneKey][]mentionKey {
-	r.lock.Mutex.Lock()
-	defer r.lock.Mutex.Unlock()
-	lanes := map[laneKey][]mentionKey{}
-	for lane, sends := range r.sender.lanes {
-		for _, send := range sends {
-			lanes[lane] = append(lanes[lane], send.key())
-		}
-	}
-	return lanes
 }
 
 // start is the record of a goroutine the step being taken started: the refresh, or a lane

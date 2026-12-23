@@ -17,38 +17,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// equivalenceFlow is one route's document calls, run in a joined transaction of its own.
 type equivalenceFlow struct {
-	name string
-	// corrupt gives the document a stored tree outside the schema, written while no room holds
-	// it, in place of the browser edit every other flow starts from.
-	corrupt func(context.Context, *store.Store, string) error
-	// wantErr is the refusal the flow ends in, nil for one that commits.
-	wantErr error
-	// refreshing names the operations whose anchor refresh must write: the browser edit before
-	// the flow moved anchors for them to refresh, so a refresh there that writes nothing tests
-	// nothing.
+	name       string
+	corrupt    func(context.Context, *store.Store, string) error
+	wantErr    error
 	refreshing []string
 	run        func(*flowRun) error
 }
 
-// equivalenceFlows are the flows each document is put through: the comment routes that write a
-// margin record (api/comment_create.go, api/comment_actions.go), both after an operation of their
-// own transaction left a rendering to reuse and as the transaction's first document operation,
-// the record bound's refusal on each of those two paths, and a margin write on each stored tree
-// outside the schema.
-func equivalenceFlows() []equivalenceFlow {
-	longBody := strings.Repeat("A margin record past its bound. ", maxMarginRecordBytes/32+8)
-	flows := []equivalenceFlow{
+func oversizedMarginBody() string {
+	return strings.Repeat("A margin record past its bound. ", maxMarginRecordBytes/32+8)
+}
+
+func anchoredCommentFlows() []equivalenceFlow {
+	longBody := oversizedMarginBody()
+	return []equivalenceFlow{
 		{name: "an anchored comment", refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
 			return r.anchoredComment("A new comment on this sentence.", false)
 		}},
-		// The browser's edit lands after the transaction's one read of the document, so it moves
-		// no anchor of this transaction and its ProjectMark refreshes none; the later writes'
-		// flows above and below cover a ProjectMark that refreshes.
 		{name: "an anchored comment beside a browser edit", refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
 			return r.anchoredComment("A new comment written while a browser edits.", true)
 		}},
+		{name: "an anchored comment past the record bound", wantErr: ErrDocumentTooLarge, refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
+			return r.anchoredComment(longBody, false)
+		}},
+	}
+}
+
+func existingCommentFlows() []equivalenceFlow {
+	longBody := oversizedMarginBody()
+	return []equivalenceFlow{
 		{name: "a reply", refreshing: []string{"ProjectMark"}, run: func(r *flowRun) error {
 			return r.reply("A reply to the seeded comment.")
 		}},
@@ -58,19 +56,17 @@ func equivalenceFlows() []equivalenceFlow {
 		{name: "a reply past the record bound", wantErr: ErrDocumentTooLarge, run: func(r *flowRun) error {
 			return r.reply(longBody)
 		}},
-		{name: "an anchored comment past the record bound", wantErr: ErrDocumentTooLarge, refreshing: []string{"MarkQuote"}, run: func(r *flowRun) error {
-			return r.anchoredComment(longBody, false)
-		}},
 	}
+}
+
+func invalidSchemaMarginFlows() []equivalenceFlow {
+	flows := make([]equivalenceFlow, 0, len(OutsideSchemaCorruptionsForTest)+1)
 	for _, corruption := range OutsideSchemaCorruptionsForTest {
 		flows = append(flows, equivalenceFlow{
 			name: "a reply on " + corruption.Name, corrupt: corruption.Corrupt, wantErr: ErrDocSchema,
 			run: func(r *flowRun) error { return r.reply("A reply to the seeded comment.") },
 		})
 	}
-	// A mark no manifest of this build names is an element this build does not know, which a
-	// newer build serving the same database can have written: a write over it is refused as
-	// newer content, which no repair answers, not as a tree outside the schema.
 	flows = append(flows, equivalenceFlow{
 		name:    "a reply on a mark this build does not know",
 		corrupt: appendTextMark(crdt.Attributes{"unknown": map[string]any{}}),
@@ -80,8 +76,6 @@ func equivalenceFlows() []equivalenceFlow {
 	return flows
 }
 
-// marginPath is how a margin write came by the rendering it records: reused from the
-// transaction's previous operation, or read and rendered from its fork.
 type marginPath string
 
 const (
@@ -89,7 +83,6 @@ const (
 	readRendering   marginPath = "read and rendered the document"
 )
 
-// flowRun is one flow on one side: the transaction it runs in and what it observes.
 type flowRun struct {
 	t            *testing.T
 	side         *equivalenceSide
@@ -102,10 +95,6 @@ type flowRun struct {
 	marginWrites int
 }
 
-// operation runs one document call of the flow, recording its result, the rows its anchor
-// refreshes refreshed and where in the write phase its events fall. A transaction's events are
-// appended when its write phase runs (Ledger.Commit, INFRA-636), so the events themselves are
-// read off the ledger afterwards (flowObservation.readEvents).
 func (r *flowRun) operation(name string, call func() (any, error)) error {
 	operation := observedOperation{Name: name, from: r.eventBoundary()}
 	refreshed := r.side.refreshes.Load()
@@ -117,11 +106,6 @@ func (r *flowRun) operation(name string, call func() (any, error)) error {
 	return err
 }
 
-// eventBoundary marks how many events the transaction had appended at this point of its write
-// phase: a statement of the write phase, queued here, writing nothing, whose callback the batch
-// runs in statement order, as the appends' own callbacks run in theirs. Both sides queue one
-// before and one after every operation alike. A flow that is refused never runs its write phase,
-// so its boundaries stay unreached (-1) and it appended nothing at all.
 func (r *flowRun) eventBoundary() *int {
 	at := -1
 	if err := r.ledger.Queue(func(b *store.WriteBatch) error {
@@ -136,8 +120,6 @@ func (r *flowRun) eventBoundary() *int {
 	return &at
 }
 
-// project writes the margin record as the side does, and holds the margin write to the path the
-// flow expects it to take.
 func (r *flowRun) project(markID string, record MarkRecord, path marginPath) error {
 	return r.operation("ProjectMark", func() (any, error) {
 		var kept *pmdoc.Node
@@ -162,11 +144,6 @@ func (r *flowRun) project(markID string, record MarkRecord, path marginPath) err
 	})
 }
 
-// anchoredComment is a new anchored comment as the create route writes it: the anchor
-// (resolveAnchor's MarkQuote and SnapshotVersion), the comment's row, and its margin record, which
-// reuses the rendering MarkQuote kept. With lateEdit a browser edit lands in the room between the
-// row and the margin record; the transaction reads the document once, so the edit never reaches
-// its fork and the kept rendering describes it still.
 func (r *flowRun) anchoredComment(body string, lateEdit bool) error {
 	var anchored Anchored
 	if err := r.operation("MarkQuote", func() (any, error) {
@@ -199,8 +176,6 @@ func (r *flowRun) anchoredComment(body string, lateEdit bool) error {
 	}, reusedRendering)
 }
 
-// reply is a reply to an anchored comment as the create route writes it: the reply's row, then
-// the root's margin record with the reply in it, the transaction's first document operation.
 func (r *flowRun) reply(body string) error {
 	root := r.document.anchors[replyRoot]
 	if err := insertComment(r.ctx, r.tx, r.ids, replyCommentID, &root.id, flowActor, body, nil, nil, nil, nil, repliedAt); err != nil {
@@ -211,7 +186,6 @@ func (r *flowRun) reply(body string) error {
 	return r.project(root.id, record, readRendering)
 }
 
-// resolve is the resolve route on an open anchored comment.
 func (r *flowRun) resolve() error {
 	target := r.document.anchors[resolveTarget]
 	if err := r.setResolved(target.id, true); err != nil {
@@ -222,8 +196,6 @@ func (r *flowRun) resolve() error {
 	return r.project(target.id, record, readRendering)
 }
 
-// reopen is the reopen route on a resolved anchored comment, whose anchor the browser edit moved
-// while it was resolved, so only the reopen's refresh brings it up to date.
 func (r *flowRun) reopen() error {
 	target := r.document.anchors[reopenTarget]
 	if err := r.setResolved(target.id, false); err != nil {
@@ -247,9 +219,6 @@ func (r *flowRun) setResolved(id string, resolved bool) error {
 	return err
 }
 
-// accept is the accept route on the seeded suggestion: its kind (SuggestionKind), the text change
-// (AcceptSuggestion), the row, the margin record, which reuses the rendering the text change kept,
-// and the named version the decision produces.
 func (r *flowRun) accept() error {
 	target := r.document.anchors[suggestionAnchor]
 	var kind string
@@ -291,10 +260,6 @@ func (r *flowRun) accept() error {
 	})
 }
 
-// comparableVersion is result without the clock its row took from the database, and without the
-// facts its block index stated: those are addressed by the document's own ref_key and dated its
-// own version's time, so two documents never state them alike, and they are no part of what the
-// two flows must agree on.
 func comparableVersion(result VersionResult) VersionResult {
 	result.Version.CreatedAt = time.Time{}
 	result.Blocks = graphstore.Uncaused{}

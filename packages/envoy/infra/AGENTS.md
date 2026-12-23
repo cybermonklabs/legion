@@ -19,6 +19,10 @@ Operators read `README.md`, which also has the commands and the tests; `docs/nat
 
 - `downloadURL` in `provider/provider.go` and the archive names `release-envoy-infra.yaml` publishes must agree: changing either breaks every install.
 
+- `aws-provider/` builds the corrected AWS plugin that `release-envoy-infra.yaml` publishes under its own tag, `envoy-infra-aws-v<version of pins.json>`.
+  The consumer selects its version and download URL on its own explicit AWS provider; neither the component SDK pin nor a child resource's version replaces that provider.
+  A change to its source identity (each file `build.sh identity` reads, or the Pulumi AWS SDK version in `go.mod`) needs a new version in `pins.json`: a complete release of the old version refuses the changed inputs, and a published archive is never replaced.
+
 - Change the watchdog's create and delete texts, the hub's cloud-config text and the permission sets in `core/permissions.go` only with their goldens in `testdata/`:
   a change reruns create on every host, or replaces every VM hub and rewrites every clustered hub's `auth.conf`.
 

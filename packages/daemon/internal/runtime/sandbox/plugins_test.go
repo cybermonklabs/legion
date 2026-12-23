@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // testPlugins is the pair an installing launch's spec carries in these tests.
@@ -182,7 +183,10 @@ func bunInstallArgs(t *testing.T, plugins *runtime.PluginInstall) []string {
 		t.Fatalf("the install script does not call bun by the image path:\n%s", script)
 	}
 	script = strings.Replace(script, "/usr/local/bin/bun", shellQuote(stub), 1)
-	cmd := exec.Command("sh", "-c", script, startName, "0", "true")
+	cmd := exec.CommandContext(testwait.Context(t), "sh", "-c", script, startName, "0", "true")
+	// Once the script has exited, or been killed at its testwait bound, its output is read for a
+	// second more at most: a child of it that held the pipe would otherwise hold this wait.
+	cmd.WaitDelay = time.Second
 	cmd.Env = append(os.Environ(), "BUN_INSTALL_CACHE_DIR="+filepath.Join(dir, "cache"))
 	out, err := cmd.CombinedOutput()
 	if err == nil {
@@ -423,7 +427,10 @@ func runClaudeStart(t *testing.T, machine, npmBody string, seedCache ...func(t *
 	for _, seed := range seedCache {
 		seed(t, run.cache)
 	}
-	cmd := exec.Command("/bin/sh", "-c", script, startName, "0", "/bin/sh", "-c", `echo ran >"$0"`, agentLog)
+	cmd := exec.CommandContext(testwait.Context(t), "/bin/sh", "-c", script, startName, "0", "/bin/sh", "-c", `echo ran >"$0"`, agentLog)
+	// Once the wrapper has exited, or been killed at its testwait bound, its output is read for a
+	// second more at most: a child of it that held the pipe would otherwise hold this wait.
+	cmd.WaitDelay = time.Second
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "XDG_CACHE_HOME="+filepath.Join(dir, "cache"), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var stdout, stderr strings.Builder
@@ -690,7 +697,7 @@ func installLockProbe(t *testing.T, unlock bool) []string {
 			_ = cmd.Wait()
 		}()
 	}
-	wg.Wait()
+	testwait.Returns(t, "the two start scripts to exit", wg.Wait)
 	recorded, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatalf("neither script ran the stand-in bun: %v", err)
@@ -774,8 +781,8 @@ func TestTwoRenderedInstallsSerialiseOnTheSharedBunCache(t *testing.T) {
 }
 
 // queuedInstalls and installBudget are what the wait must be big enough for, from the feature
-// rather than from the derivation: the last of the six roles of a pod whose deployment defines
-// none of its own queues behind the five installs before it, and a cold install of the plugin pair
+// rather than from the derivation: the last of the six roles of a pod queues behind the five
+// installs before it, and a cold install of the plugin pair
 // measured 505 milliseconds in an issue pod of this cluster, so a second each is a generous
 // budget. They are the lower bound the derivation exists to leave room for, and nothing in
 // installLockWait computes them.
@@ -933,7 +940,11 @@ func runStart(t *testing.T, start, bin, bun, cache string, plugins *runtime.Plug
 	if bun != "" {
 		argv[2] = strings.Replace(argv[2], "/usr/local/bin/bun", shellQuote(bun), 1)
 	}
-	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
+	// Once the wrapper has exited, or been killed at its testwait bound, its output is read for a
+	// second more at most: a setup or agent child of it that held the pipe would otherwise hold
+	// this wait.
+	cmd.WaitDelay = time.Second
 	cmd.Dir = start
 	cmd.Stdin = strings.NewReader("frame\n")
 	// This run keeps the test process's own environment, where every other fixture command of this

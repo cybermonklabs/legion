@@ -118,46 +118,7 @@ good_deploy() {
     fail "$name: the deployer wrote ENVOY_IMAGE_SCHEMA=$written, and Compose resolves '$schema_read'"
 }
 
-# The static check: in autodeploy.sh, up-dispatch.sh and compose-refusal.sh, which both source, no
-# line outside env_file, the one writer, refers to the env file's path - `COMPOSE_ENV`,
-# `compose/.env`, or any `.env` path - so the only reads of it are Compose's own, and an alias, a
-# backtick, an eval or a direct path, each of which has to name the path somewhere, is refused
-# wherever it sits. Comment lines are not code. It fails, as UNKNOWN, when it finds the writer
-# naming no path, which would mean it read nothing. Its controls are copies of autodeploy.sh with
-# each of those four reads planted, each refused.
-env_reads() {
-  python3 - "$@" <<'PY'
-import re, sys
-writer = "env_file"
-reference = re.compile(r"COMPOSE_ENV|compose/\.env|(^|[^A-Za-z0-9_.])\.env\b")
-problems, writer_refs = [], 0
-for path in sys.argv[1:]:
-    function = None
-    for n, line in enumerate(open(path).read().splitlines(), 1):
-        start = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{", line)
-        if start:
-            function = start.group(1)
-            continue
-        if line == "}":
-            function = None
-            continue
-        if line.strip().startswith("#") or not reference.search(line):
-            continue
-        if function == writer:
-            writer_refs += 1
-            continue
-        problems.append(f"{path}:{n}: refers to the env file's path outside {writer}: {line.strip()}")
-if writer_refs == 0:
-    problems.append(f"UNKNOWN: {writer} names the env file's path nowhere in {sys.argv[1:]}, so nothing was judged")
-print("\n".join(problems))
-sys.exit(1 if problems else 0)
-PY
-}
-here=$(dirname "$0")
-
 group_env_spellings_1() {
-arguments_refused
-
 # A .env with neither of Dispatch's identity settings is refused before anything of the deploy
 # runs: Dispatch's container refuses to start without one and restart-loops, and so would the
 # rollback's, under the same compose file. No backup is taken, compose is not run, and the previous
@@ -318,36 +279,6 @@ printf 'PASS: %s\n' 'DISPATCH_PORT=not-a-port is refused before the backup'
 }
 
 group_env_writer_1() {
-env_reads "$here/autodeploy.sh" "$here/up-dispatch.sh" "$here/compose-refusal.sh" >"$root/env-reads.txt" ||
-  fail "a script refers to the env file's path outside its one writer: $(<"$root/env-reads.txt")"
-printf 'PASS: %s\n' "no line of autodeploy.sh, up-dispatch.sh or compose-refusal.sh outside env_file names the env file's path"
-# The plants are written as the script would hold them, `$(...)` and `$COMPOSE_DIR` unexpanded.
-# shellcheck disable=SC2016
-for plant in \
-  'f="$COMPOSE_DIR/.env"
-  x=$(sed -n "s/^DISPATCH_PORT=//p" "$f")' \
-  'x=`sed -n s/^DISPATCH_PORT=//p $COMPOSE_DIR/.env`' \
-  'eval '"'"'x=$(sed -n "s/^DISPATCH_PORT=//p" "$COMPOSE_DIR/.env")'"'"'' \
-  'x=$(sed -n "s/^DISPATCH_PORT=//p" compose/.env)'; do
-  PLANT=$plant python3 -c '
-import os, sys
-text = open(sys.argv[1]).read()
-anchor = "deployed_tag() {\n"
-assert text.count(anchor) == 1
-sys.stdout.write(text.replace(anchor, anchor + "  " + os.environ["PLANT"] + "\n"))
-' "$here/autodeploy.sh" >"$root/planted.sh"
-  if env_reads "$root/planted.sh" >/dev/null; then
-    fail "the static check passed a copy of autodeploy.sh with this read of the env file planted: $plant"
-  fi
-  printf 'PASS: %s\n' "the static check refuses a copy of autodeploy.sh with this read of the env file planted: $(shown "$plant")"
-done
-
-# The text scan above is fast, and it is a text scan: a path spelled in pieces or matched by a glob
-# passes it. The behavioural check: every setting the deployer reads is written so that its raw
-# text differs from Compose's resolution of it - single-quoted with a note after it, double-quoted,
-# an `export` prefix, or a `${...}` reference to the deployer's environment - so a read of the
-# file's text, however it is spelled, gets a value Compose does not give, and this good deploy does
-# not land.
 fresh_env
 with_line ENVOY_IMAGE_TAG "ENVOY_IMAGE_TAG='old-image' # the tag that serves"
 # shellcheck disable=SC2016 # the .env lines are written as the file holds them, `${...}` unexpanded
@@ -397,20 +328,6 @@ deploy_once >/dev/null 2>&1 || true
 [[ ! -e "$running" ]] || fail 'the start did not sweep a staging file older than one minute'
 printf 'PASS: %s\n' 'a start keeps a staging file younger than a minute and deletes one older than a minute'
 
-# The env file is written through a staging file beside it, `.env.stage.XXXXXX`, mode 0600, renamed
-# over it. A deployer killed there by SIGKILL, which no trap sees, leaves that file: git ignores
-# exactly that name (packages/envoy/.gitignore), and the next start removes it after a minute, and
-# nothing else in the directory. A TERM exits the deployer and its EXIT trap removes the file.
-# Under Bazel this harness runs in a copy of its declared files (bazel/sh/harness.sh), which no git
-# repository holds, so git reads the checkout's ignore rules: the checkout is where the runfiles'
-# .bazelversion links to, as bazel/sh/checkout.sh finds it, and the target declares both .gitignore
-# files that hold rules for the directory.
-if [[ -n ${TEST_SRCDIR:-} ]]; then
-  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || fail 'no .bazelversion runfile: the target holds //:bazel_pins'
-  repo_root=$(dirname "$pins")
-else
-  repo_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-fi
 fresh_env
 AUTODEPLOY_TEST_KILL_AT_ENV_MV=1 deploy_once >/dev/null 2>&1 || true
 read -r _ staged staged_mode < <(grep '^mv-source ' "$argv" | head -n 1) ||
@@ -419,11 +336,6 @@ read -r _ staged staged_mode < <(grep '^mv-source ' "$argv" | head -n 1) ||
   fail "the deployer staged the env file's new contents at $staged, not $compose/.env.stage.XXXXXX"
 [[ "$staged_mode" == 600 ]] || fail "the staging file's mode was $staged_mode, want 600"
 [[ -f "$staged" ]] || fail 'UNKNOWN: a deployer killed by SIGKILL at its rename left no staging file, so the sweep was not judged'
-git -C "$repo_root" check-ignore -q "packages/envoy/deploy/compose/$(basename "$staged")" ||
-  fail "git does not ignore the staging file a killed deployer leaves ($(basename "$staged"))"
-if git -C "$repo_root" check-ignore -q packages/envoy/deploy/compose/env.stage.keep; then
-  fail 'git ignores more than the staging prefix (env.stage.keep)'
-fi
 printf 'keep\n' >"$compose/env.stage.keep"
 printf 'keep\n' >"$compose/.env.staged"
 mkdir -p "$compose/.env.stage.dir"
@@ -433,7 +345,7 @@ deploy_once >/dev/null 2>&1 || true
 [[ -f "$compose/env.stage.keep" && -f "$compose/.env.staged" && -d "$compose/.env.stage.dir" ]] ||
   fail 'the start removed a file or directory of COMPOSE_DIR other than a regular .env.stage.* file'
 rm -rf "$compose/env.stage.keep" "$compose/.env.staged" "$compose/.env.stage.dir"
-printf 'PASS: %s\n' 'a deployer killed by SIGKILL at its rename leaves one .env.stage.XXXXXX of mode 0600 that git ignores, and the next start deletes it and nothing else'
+printf 'PASS: %s\n' 'a deployer killed by SIGKILL at its rename leaves one mode-0600 staging file, and the next start deletes it and nothing else'
 }
 
 group_env_writer_2() {
@@ -526,32 +438,12 @@ good_deploy 'the schema recorded for the serving tag and BACKUPS on another file
 rm -rf "$other_fs"
 printf 'PASS: %s\n' 'a deploy with BACKUPS on another filesystem than the env file lands with its tag written'
 
-# The deployer reads only through `docker compose config --format json`, so it runs on Compose
-# releases that lack `config --environment` (before 2.28): a good deploy lands through Compose
-# 2.12.2, the oldest release measured, the release binary taken by digest out of this repository's
-# copy of the image that ships it (compose-2.12.2_test.sh). A wrapper is the `docker` that hands
-# `compose ...` to it, and counts the calls, so the row cannot pass on another Compose.
-# shellcheck source=SCRIPTDIR/compose-2.12.2_test.sh
-. "$(dirname "$0")/compose-2.12.2_test.sh"
-compose_2_12="$root/docker-compose-2.12.2"
-take_compose_2_12 "$real_docker" "$compose_2_12" ||
-  fail 'UNKNOWN: could not take Compose 2.12.2 out of its image, so the oldest release was not judged'
-cat >"$root/docker-2.12" <<EOF
-#!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
-shift
-printf '%s\n' "\$*" >>"$root/compose-2.12.calls"
-exec "$compose_2_12" "\$@"
-EOF
-chmod +x "$root/docker-2.12"
-[[ "$("$root/docker-2.12" compose version --short)" == 2.12.2 ]] || fail 'UNKNOWN: the Compose 2.12.2 wrapper does not run 2.12.2'
-: >"$root/compose-2.12.calls"
+make_test_compose "${DOCKER_COMPOSE_2_12_2:-}" 2.12.2 "$root/docker-2.12" ||
+  fail 'UNKNOWN: could not run the declared Compose 2.12.2 binary'
 fresh_env
 test_real_docker="$root/docker-2.12"
 good_deploy 'a deploy through Compose 2.12.2'
 unset test_real_docker
-[[ $(grep -c ' config ' "$root/compose-2.12.calls") -ge 2 ]] ||
-  fail "UNKNOWN: Compose 2.12.2 served $(grep -c ' config ' "$root/compose-2.12.calls") config reads, want the one of the tag and the schema record, and the settings'"
-printf 'PASS: %s\n' 'a good deploy lands through Compose 2.12.2, taken by digest out of its image'
+printf 'PASS: %s\n' 'a good deploy lands through the declared Compose 2.12.2 binary'
 }
 

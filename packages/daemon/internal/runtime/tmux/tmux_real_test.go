@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -137,8 +138,8 @@ func standins(t *testing.T) (legion, omp string) {
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
 				return
 			}
-			if out, err := build.CombinedOutput(); err != nil {
-				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
+			if _, err := testgo.Output(build); err != nil {
+				standinErr = fmt.Errorf("build %s: %v", source, err)
 				return
 			}
 		}
@@ -504,6 +505,10 @@ func (c *stubConn) Sequence() uint64 { return c.seq }
 
 func (c *stubConn) Compact(context.Context, string, time.Duration) error {
 	return errors.New("the stream stub does not compact sessions")
+}
+
+func (c *stubConn) ReadUnpushed(context.Context, runtime.UnpushedRead, time.Duration) (runtime.UnpushedWork, error) {
+	return runtime.UnpushedWork{}, errors.New("the stream stub reads no workspace")
 }
 
 func (c *stubConn) WorkspaceWork(context.Context, string, time.Duration, []string) (runtime.WorkspaceWork, error) {

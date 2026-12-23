@@ -53,11 +53,8 @@ const (
 // fallback pass.
 var Callers = []string{"internal/dispatch/api", "internal/dispatch/outbox"}
 
-// ruleNames are the names of the rule's statements in package model.
 var ruleNames = []string{"MentionCopyHolderSQL", "MentionCopyRolesSQL", "MentionCopyRuleSQL"}
 
-// ruleText is each fragment of the rule's SQL that no other statement holds, with how a message
-// names it. A pattern's words are apart by \s+, so this source holds no fragment of its own.
 var ruleText = []struct {
 	pattern *regexp.Regexp
 	name    string
@@ -117,13 +114,8 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// readThroughHolder is what a reader beside Holder does instead.
 const readThroughHolder = "Read the copy rule through copyrule.Holder, which both roads of a mention's copy call, so the rule is read in one snapshot on both and a second copy of it cannot drift from it"
 
-// ownSpans are the nodes of file, at name within the module, that may name the rule: in a file of
-// package model each constant spec that declares one of the rule's statements, its names and its
-// values, and in copyrule.go the body of Holder, the rule's one reader. Every other node of those
-// files is read as any file's is.
 func ownSpans(name string, file *ast.File) []ast.Node {
 	var own []ast.Node
 	for _, decl := range file.Decls {

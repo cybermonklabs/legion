@@ -94,6 +94,11 @@ import (
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
 //     row leaves off.
+//   - parent_pull_requests: delivery/parent_pull_requests.go, the step of the delivery reconcile's
+//     pass that moves a fork's parent's pull request to the parent's key and reads each such open
+//     row on its timer (delivery.Reconcile.ReadParentPullRequests), with the refresh it reads
+//     through (pull_request_heads.go), on a context the step tags itself. The row drives the step
+//     alone, since the pass around it makes delivery_reconcile calls of its own.
 //   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
@@ -114,17 +119,17 @@ import (
 //   - merge_bot: the merge bot as main builds it (newMergeBot). Each method of its GitHub surfaces
 //     tags a context of its own merge_bot (mergebotgithub's botRepo), so a row drives each such
 //     method, and its first call stands for the others it makes on that context: the reads of
-//     mergebotgithub's reads.go, completed_attempts.go, removal_event.go, staging_reads.go and
-//     flaky_record.go (Bot.GitHub, StagingGitHub and Flaky) with the delivery reads they make
-//     (merge_bot_reads.go among them), the landing's reads of a branch's head, of a commit and of
+//     mergebotgithub's reads.go, completed_attempts.go, removal_event.go and staging_reads.go
+//     (Bot.GitHub and StagingGitHub), with the delivery reads they make (merge_bot_reads.go among
+//     them), the landing's reads of a branch's head, a commit and
 //     the open pull requests (StagingGitHub's BranchHead, Commit and OpenPullRequests,
 //     mergebot.LandReads), the staging read of a cancelled job's annotations (listAttemptJobs)
 //     after its jobs' listing, and land_writes.go's writes (Bot.Writes, mergebot.LandWrites) on the
 //     context their write tags: its check post, its squash merge, its stack merge and its read of a
 //     stack merge request. Those writes go out on the writer's App client (mergeBotWriter) with a
 //     grant of the secrets broker, which the rig stands in for with a placeholder grant
-//     (censusGrants) and the App's own client, so they reach the fake. Confirmed hands its context
-//     to Read, which tags it. Bot.Tokens (cmd/dispatch/merge_bot_broker.go) and the landing's grant
+//     (censusGrants) and the App's own client, so they reach the fake. Bot.Tokens
+//     (cmd/dispatch/merge_bot_broker.go) and the landing's grant
 //     taken ahead of a merge (Bot.Writes.PrepareMerge) ask the broker alone and call no GitHub.
 //     api/gate_results.go places checks using stored heads; it asks GitHub nothing
 //     to place them. The issue-results, staging-readiness and direct gate rows
@@ -180,6 +185,15 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	})
 	// The counter excludes rate-limit reads, so requests counts those separately.
 	var answered, requests, rollupQueries atomic.Int64
+	// paths counts the requests the fake was sent by path, for a row that asserts which of its
+	// calls reached GitHub beside the kinds they counted under.
+	var pathsMu sync.Mutex
+	paths := map[string]int{}
+	sentTo := func(path string) int {
+		pathsMu.Lock()
+		defer pathsMu.Unlock()
+		return paths[path]
+	}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		if !ciResults.serve(w, r) {
 			fake.serve(w, r)
@@ -193,6 +207,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
 			rollupQueries.Add(1)
 		}
+		pathsMu.Lock()
+		paths[r.URL.Path]++
+		pathsMu.Unlock()
 	}})
 	kinds := &gitHubCallKinds{row: map[string]int{}}
 	counter := githubrate.NewCounter()
@@ -254,7 +271,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	`, fmt.Sprintf("%040d", 3), issue.Key); err != nil {
 		t.Fatalf("store the head of the issue's pull request: %v", err)
 	}
-	// The gate places c2 from the stored branch without looking up its older pass.
+	// c1 is a whole-issue check that CI proves. The gate places the branch check c2 from the
+	// stored pull request branch without asking GitHub which pull request carried its older pass.
 	botHead, botResultCommit := fmt.Sprintf("%040d", 4), fmt.Sprintf("%040d", 14)
 	var botIssue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues",
@@ -544,6 +562,32 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					Run(ctx, reconcileLeases)
 			})
 		}},
+		{"parent_pull_requests", "the delivery reconcile's read of a fork's parent's pull request (delivery.Reconcile.ReadParentPullRequests)", "parent_pull_requests", func(t *testing.T) {
+			// A repository no earlier row reads, so the client's repository cache holds none of it
+			// and the step's mint for it looks its installation up.
+			const fork, parent = "acme/parent-pull-requests-fork", "acme-upstream/widgets"
+			readAt := time.Now().Add(-2 * time.Hour)
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: parent, Number: 7, HeadSHA: fmt.Sprintf("%040d", 7), HeadRef: "legion/work", BaseRef: "main", State: "open",
+				AttributionSource: "none", AttributionComplete: true, Title: "the parent's work",
+				URL: "https://github.com/" + parent + "/pull/7", ReadVia: fork, EventAt: &readAt, CheckedAt: &readAt,
+			}); err != nil {
+				t.Fatalf("store the head row of %s#7: %v", parent, err)
+			}
+			// Gone when the row ends, so no other row's pass meets it.
+			defer func() {
+				if _, err := database.Pool.Exec(t.Context(), `delete from pull_request_heads where repo = $1 and number = 7`, parent); err != nil {
+					t.Errorf("delete the head row of %s#7: %v", parent, err)
+				}
+			}()
+			lookups, reads := sentTo("/repos/"+fork+"/installation"), sentTo("/repos/"+parent+"/pulls/7")
+			if err := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).ReadParentPullRequests(t.Context(), time.Now()); err != nil {
+				t.Fatalf("read the parent's pull requests: %v", err)
+			}
+			if sentTo("/repos/"+fork+"/installation") == lookups || sentTo("/repos/"+parent+"/pulls/7") == reads {
+				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
+			}
+		}},
 		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
 			// A second head with no record beside seedCIReconcileHead's: the start read asks for no
 			// rollup of a lone head with no record, which the pass reads whatever its rollup says,
@@ -632,12 +676,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
 		}},
-		{"merge_bot_executed_targets", "the merge bot's read of a run's executed targets (Bot.StagingGitHub.ExecutedTargets)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.ExecutedTargets(t.Context(), "acme/bot-executed-targets", 26)
-		}},
-		{"merge_bot_attempt_started", "the merge bot's read of a run attempt's start (Bot.StagingGitHub.AttemptStarted)", mergebot.GitHubCaller, func(t *testing.T) {
-			_, _ = bot.StagingGitHub.AttemptStarted(t.Context(), "acme/bot-attempt-started", 27, 1)
-		}},
 		{"merge_bot_branch_head", "the landing's read of the default branch's head (Bot.StagingGitHub's BranchHead)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.StagingGitHub.(mergebot.LandReads).BranchHead(t.Context(), "acme/bot-branch-head", "main")
 		}},
@@ -658,12 +696,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}},
 		{"merge_bot_stack_merge", "the landing's read of a stack merge request (Bot.Writes.StackMerge)", mergebot.GitHubCaller, func(t *testing.T) {
 			_, _ = bot.Writes.StackMerge(t.Context(), "acme/bot-stack-merge", 39, "0b3d5f7e-0000-4000-8000-000000000039")
-		}},
-		{"merge_bot_flaky_record", "the merge bot's read of the main record a retry is confirmed by (Bot.Flaky.Confirmed)", mergebot.GitHubCaller, func(t *testing.T) {
-			flakyBoot := boot
-			flakyBoot.MergeBotRetryRecord = "on"
-			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil, mergeBotWriter{}).Flaky.
-				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {

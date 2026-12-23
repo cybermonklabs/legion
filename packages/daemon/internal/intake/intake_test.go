@@ -421,21 +421,21 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.created",
 			file:    "dispatch/issue-created.json",
 			want: DispatchIssue{Key: "CAPTURE-4", Seq: 1, Type: "issue.created", Status: "triage", Title: "Captured approval issue", Rank: "UUUU", Labels: []string{},
-				PersonActor: "smoke", LinksKnown: true},
+				CreatedAt: time.Date(2026, 9, 23, 0, 46, 14, 704977000, time.UTC), PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue updated",
 			subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			file:    "dispatch/issue-updated.json",
 			want: DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
+				CreatedAt: time.Date(2026, 9, 23, 0, 45, 31, 292611000, time.UTC), Labels: []string{}, PersonActor: "smoke", LinksKnown: true},
 		},
 		{
 			name:    "Dispatch issue closed",
 			subject: "notifications.dispatch.issue.CAPTURE-4.issue.closed",
 			file:    "dispatch/issue-closed.json",
 			want: DispatchIssue{Key: "CAPTURE-4", Seq: 6, Type: "issue.closed", Status: "done", Title: "Captured approval issue", Rank: "UUUU", ResolvedRepo: "sjawhar/legion",
-				Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
+				CreatedAt: time.Date(2026, 9, 23, 0, 46, 14, 704977000, time.UTC), Labels: []string{}, PersonActor: "smoke", LinksKnown: true, StatusChanged: true},
 		},
 		{
 			name:    "Dispatch artifact version",
@@ -537,7 +537,7 @@ func TestDecodeCapturedProducerEnvelopes(t *testing.T) {
 			file:    "dispatch/issue-updated-resolved-only.json",
 			want: DispatchIssue{Key: "CAPTURE-12", Seq: 3, Type: "issue.updated", Status: "todo", Title: "Captured child issue", Parent: "CAPTURE-7", Rank: "f",
 				Resolved: record.Resolved{Priority: record.P0, From: "OTHER-5", Known: true}, ResolvedOnly: true, Labels: []string{}, ResolvedRepo: "sjawhar/legion",
-				Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
+				CreatedAt: time.Date(2026, 11, 27, 19, 11, 36, 909798000, time.UTC), Blockers: []string{}, ClaimKnown: true, PersonActor: "alice", LinksKnown: true},
 		},
 		{
 			name:    "pull request opened",
@@ -909,7 +909,7 @@ func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t
 		t.Fatalf("decode of an event without resolved_repo = %v, want it decoded", err)
 	}
 	want := DispatchIssue{Key: "CAPTURE-3", Seq: 2, Type: "issue.updated", Status: "todo", Title: "Captured workflow issue", Rank: "UUU", ResolvedRepoMissing: true, Labels: []string{},
-		PersonActor: "smoke", LinksKnown: true}
+		CreatedAt: time.Date(2026, 9, 23, 0, 45, 31, 292611000, time.UTC), PersonActor: "smoke", LinksKnown: true}
 	if !reflect.DeepEqual(decoded.Fact, want) {
 		t.Fatalf("fact = %#v, want %#v", decoded.Fact, want)
 	}
@@ -1931,7 +1931,7 @@ func runConsumers(t *testing.T, consumers *Consumers, handlers ...Handler) func(
 	stop := func() {
 		once.Do(func() {
 			cancel()
-			if err := <-done; err != nil {
+			if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 				t.Errorf("Run: %v", err)
 			}
 		})
@@ -2128,7 +2128,7 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 		_, err := ApplyFact(ctx, firstPool, "test", "first", DispatchIssue{Key: "LEGION-208"}, increment(read, release))
 		first <- err
 	}()
-	<-read
+	testwait.Receive(t, "the first fact to read the counter", read)
 	second := make(chan error, 1)
 	go func() {
 		_, err := ApplyFact(ctx, secondPool, "test", "second", DispatchIssue{Key: "LEGION-209"}, increment(nil, nil))
@@ -2142,10 +2142,10 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 		return waiting == 1
 	})
 	letFirstFinish()
-	if err := <-first; err != nil {
+	if err := testwait.Receive(t, "the first fact to commit", first); err != nil {
 		t.Fatalf("first ApplyFact: %v", err)
 	}
-	if err := <-second; err != nil {
+	if err := testwait.Receive(t, "the second fact to apply", second); err != nil {
 		t.Fatalf("second ApplyFact: %v", err)
 	}
 	var n int
@@ -2183,7 +2183,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 		}))
 		errs <- err
 	})
-	<-inside
+	testwait.Receive(t, "the first fact to enter its handler", inside)
 	var asked sync.WaitGroup
 	for i := range 2 * int(raw.Config().MaxConns) {
 		asked.Add(1)
@@ -2205,7 +2205,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 		t.Fatalf("a read of the pool beside %d facts waiting on the barrier = %v, want it answered at once", 2*raw.Config().MaxConns, err)
 	}
 	letFirstFinish()
-	applied.Wait()
+	testwait.Returns(t, "the burst's facts to apply", applied.Wait)
 	close(errs)
 	for err := range errs {
 		if err != nil {

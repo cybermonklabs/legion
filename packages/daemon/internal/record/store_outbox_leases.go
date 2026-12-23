@@ -224,6 +224,17 @@ func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseTo
 	return nil
 }
 
+// HoldOutbox is RetryOutbox without the attempt: it puts back a row its lane claimed and did not
+// run, which is a row the daemon's project release holds (the daemon's outbox.runRow), while
+// leaseToken holds it, a lease an enqueue marked queued again (queuedAgainMark) included.
+func (s *Postgres) HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error {
+	if _, err := tx.Exec(ctx, `update outbox set next_at = $3, last_error = $4,
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, lastErr); err != nil {
+		return fmt.Errorf("hold outbox row %d: %w", id, err)
+	}
+	return nil
+}
+
 // StartFailure reads only an actual failed attempt of this exact owed start.
 func (s *Postgres) StartFailure(ctx context.Context, tx pgx.Tx, project, issue string, generation, owedEffect int64) (string, bool, error) {
 	var text string
@@ -248,7 +259,7 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 }
 
 // RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
-// refuseLostStart: the deployment no longer defines its role or model), against that step's owed
+// refuseLostStart: the deployment no longer lists its model), against that step's owed
 // effect at the obligation's generation, as the start error StartFailure reads and the obligation's
 // end clears. It answers whether it wrote the row: a refusal already recorded for that owed start
 // writes nothing, so its caller tells the controller once.

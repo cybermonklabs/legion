@@ -192,7 +192,8 @@ func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope,
 			return false, nil
 		}
 		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
-			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head, Verdict: "pass", Report: row.HandoffRecord})
+			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
+			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
 	}
 	for _, a := range approvals {
 		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
@@ -265,6 +266,12 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		joinedText = text.String()
 	}
+	reportText := func(row record.PhaseRow) string {
+		if joinedText != "" {
+			return joinedText
+		}
+		return attestationReport(s.issue, row)
+	}
 	for _, id := range failedOrder {
 		a := failed[id].evidence
 		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
@@ -284,7 +291,12 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		}
 		input, _ := stored.TaskOf(id)
 		if input.State != record.TaskPassed {
-			// Another attester already returned this input, or it is done. Never start it twice.
+			if report.row.HandoffRecord != "" {
+				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, reportText(report.row)); err != nil {
+					return err
+				}
+			}
+			// A done input stays done. An input already sent back keeps its existing return.
 			continue
 		}
 		// While the issue's merged work verifies, a failed passed input stays passed and waits
@@ -316,11 +328,7 @@ func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, tri
 		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
 			return err
 		}
-		reportText := joinedText
-		if reportText == "" {
-			reportText = attestationReport(s.issue, report.row)
-		}
-		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText)
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText(report.row))
 		if len(open) > 0 {
 			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
 				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
@@ -571,7 +579,7 @@ func (e *Engine) rejectedAttestation(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	err = e.store.PutAttestation(ctx, tx, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation,
 		Task: input.Task, Attester: task.Task, Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt,
-		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord})
+		SourceHead: input.PassedHead, ReadHead: head, Verdict: "fail", Report: row.HandoffRecord, Step: run.Kept.ID})
 	return err == nil, err
 }
 
@@ -645,6 +653,12 @@ func (e *Engine) tellOwnWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, 
 	return e.enqueue(ctx, tx, s.issue.Key, record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: body})
 }
 
+// containsAttestationHeads is the engine's own copy of the attestation-head fence, read only through
+// mergeAttested, at the gate of a move into a merge, and it reads every task. The workflow core
+// alone scopes the fence to a task that implements or merges (core/workflow
+// containsAttestationHeads). The core settles each issue a fact writes at the end of that fact
+// (SettleFact): it makes done a task this copy held back, and moves on the task that merges where
+// this gate left it waiting. So this copy can only delay a task to the end of its fact.
 func containsAttestationHeads(stored *record.StoredPlan, task record.PlanTask, evidence []record.Attestation) bool {
 	for key, head := range stored.NeededAttestationHeads(task.Task, evidence) {
 		if task.JoinedHead != head && task.JoinedInputs[key] != head {
@@ -808,7 +822,7 @@ func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.
 			continue
 		}
 		for _, a := range evidence {
-			if a.Task != task.Task || a.SourceHead != task.PassedHead || a.Verdict != "pass" {
+			if a.Task != task.Task || !stored.CurrentAttestationPass(a, task.PassedHead) {
 				continue
 			}
 			if err := e.tellInputHead(ctx, tx, issue, stored, task.Task, task.PassedHead, "passed", a.ReadHead); err != nil {

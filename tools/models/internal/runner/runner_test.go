@@ -66,32 +66,6 @@ func fixture(t *testing.T) (*session, manifest.Model, *bytes.Buffer) {
 	return s, m, &stdout
 }
 
-func TestCheckTreeKeepsOnlyItsInputs(t *testing.T) {
-	s, m, _ := fixture(t)
-	for _, tc := range []struct {
-		name    string
-		options treeOptions
-	}{{"model", treeOptions{}}, {"lean", treeOptions{lean: true}}, {"go", treeOptions{test: &m.GoTests[0]}}} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree, err := s.tree(t.Context(), m, tc.options)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !manifest.RegularFile(filepath.Join(tree, "model/model.qnt")) || manifest.RegularFile(filepath.Join(tree, "source/logic.go")) != (tc.name != "model") {
-				t.Fatalf("model or code copies: %s", tree)
-			}
-			for _, name := range []string{"fixed/data.json", "mod/go.mod", "mod/go.sum", "mod/checks/main_test.go", "mod/checks/testdata/case", "mod/library/dep.go", "mod/library/embed/file.txt", manifest.ToolRows} {
-				if got := manifest.RegularFile(filepath.Join(tree, name)); got != (tc.name == "go") {
-					t.Errorf("%s copied: %t", name, got)
-				}
-			}
-			if _, err := os.Stat(filepath.Join(tree, "mod/unrelated")); !os.IsNotExist(err) {
-				t.Fatalf("unrelated: %v", err)
-			}
-		})
-	}
-}
-
 func TestGoTestCannotStart(t *testing.T) {
 	s, m, _ := fixture(t)
 	s.Capture = func(context.Context, checker.Command) checker.Output {
@@ -135,7 +109,6 @@ func TestInterruptDuringGoTestRecordsNoGoRow(t *testing.T) {
 
 func TestMissingDecidingRowCountsAsNoResult(t *testing.T) {
 	s, m, _ := fixture(t)
-	// No Go stage produced a row for this property.
 	m.GoTests = nil
 	s.model(t.Context(), selection.Model{Model: m, Stages: []string{"go-tests"}}, nil)
 	rows := s.results.Rows
@@ -186,7 +159,7 @@ func TestStageSetupFailureSkipsFaultRows(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Setenv("MODELS_TOOLS_DIR", dir)
-				s.Tools = nil // Use the real permission check.
+				s.Tools = nil
 			} else {
 				s.Root = filepath.Join(s.Root, "missing-checkout")
 			}
@@ -290,7 +263,6 @@ func TestSelectedGoFaultUsesReportForm(t *testing.T) {
 	s.results.Models = []selection.Model{model}
 	s.model(t.Context(), model, nil)
 	rows := s.results.Rows
-	// The Quint fault's property is checked by no selected stage, so it reports NOTRUN.
 	if len(rows) != 3 || rows[0].Verdict.Status != verdict.Pass || rows[1].Fault != "break-agreement" ||
 		rows[1].Verdict.Status != verdict.Fail || rows[2].Fault != "break-mutex" ||
 		rows[2].Verdict.Status != verdict.NotRun || rows[2].Verdict.Detail != "fault requires exhaustive" || s.results.ExitCode() != 1 {

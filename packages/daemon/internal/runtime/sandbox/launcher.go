@@ -980,8 +980,8 @@ const (
 )
 
 // launcherBound is "" where pod is one whose launchers this runtime bound: the Secret of every
-// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a role the
-// deployment defined after it) exists, is the Sandbox's, binds pod by uid, and records its
+// role the pod was built with (templateRoles: a pod is judged by its own roles, never by a slot
+// the issue's plan named after it) exists, is the Sandbox's, binds pod by uid, and records its
 // gh bundle's default owner (GitHubDefaultKey, empty for a controller whose project has no GitHub
 // owner), which every role of one pod shares and l takes as its gitHubDefault, every agent's
 // GH_CONFIG_DIR. Otherwise it is why not: unboundTemplate where the stored template names no role
@@ -1103,12 +1103,20 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	}
 	_, values := r.launchEnvironment(l)
 	values = append(values, bootTokenKey+"_FILE="+dir+"/"+bootTokenKey)
+	if r.captureSessionEvidence && !l.runsClaude() {
+		shim = append(shim, "--"+shimwire.SessionEvidenceFlag, l.omp.session)
+	}
 	files := maps.Clone(l.secrets)
 	if files == nil {
 		files = map[string]string{}
 	}
 	files[bootTokenKey] = l.spec.BootToken
 	files[runtime.SystemPromptFile] = l.prompt
+	if l.promptArms != "" {
+		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
+		files[name] = l.promptArms
+		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
+	}
 	slot := l.slot()
 	claudeDir, stateHome := "", roleStateHome(slot)
 	if l.runsClaude() {

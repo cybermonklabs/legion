@@ -43,7 +43,7 @@ import (
 //   - one earlier event of T-1 that s1 must take first, and one written between the comments that
 //     only A-2 waits behind, each until the outbox sends it, at any step;
 //   - the rows' claims, and the statements on them, restated from their SQL (cmOwns, cmFree,
-//     cmRefreshWrites, owed; TestTheClaimModelsRulesAreTheSQLsRules): a send's try
+//     cmRefreshWrites, owed): a send's try
 //     (sendCommentMention), which reads the rule alone for a send that waited before and otherwise
 //     claims the attempt as claimCommentDeliveryAttempt does - a free claim, or one at or past the
 //     send's own and less than a lease after it - then waits for an earlier event or sends; the
@@ -230,10 +230,9 @@ func (r *cmRun) newRead(named []mentionClaim, reply chan cmReadAnswer) *cmRead {
 
 // readsInFlight is every re-read in flight or answered and not yet acted on: the tries', the
 // refresh's, and those their goroutines hold.
-func (r *cmRun) readsInFlight() []*cmRead {
-	var reads []*cmRead
+func (r *cmRun) readsInFlight(reads []*cmRead) []*cmRead {
 	for _, try := range r.tries {
-		if try.read != nil {
+		if try != nil && try.read != nil {
 			reads = append(reads, try.read)
 		}
 	}
@@ -482,15 +481,14 @@ type cmRun struct {
 	// else the one it started.
 	gs       []*cmG
 	released *cmG
-	tries    map[int]*cmTry
+	tries    [2]*cmTry
 	refresh  *cmRefresh
-	sweeps   map[int]*cmSweep
+	sweeps   [2]*cmSweep
 	// broke is every check the run has broken, in order, and fresh those its last step broke.
 	broke, fresh []string
-	// trusted is checkClaims' buffer of the claims the sender records and trusts, and heads
-	// apply's of each lane's head send: a step's own scratch, kept here so the search's replays
-	// do not make one each.
-	trusted []cmTrusted
+	// These scratch slices stay with this run. A step consumes its enabled list before the
+	// next call to enabled; the search stores only its length and digest.
+	choices []cmStep
 	heads   []cmLaneHead
 	// tracing has the run write its trace: a replay of a run the search found breaking a check,
 	// or failing the model, and no other, since the text is only read then.

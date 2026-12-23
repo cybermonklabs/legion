@@ -8,23 +8,8 @@ package mergewindow
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
-
-// CheckRunName is the name of the check run the window posts: delivery never names it. It is the
-// shared contracts.MergeWindowCheck, which the listener's CI store reads to tell the window's own
-// run from the CI runs of a head.
-const CheckRunName = contracts.MergeWindowCheck
-
-// BotCheckRunName is excluded from required-check readiness in the window and bot.
-// Requiring this check would make readiness circular.
-const BotCheckRunName = contracts.MergeBotCheck
-
-// OrderCheckRunName is the window's check under its other name. Readiness leaves the check out by
-// either name, as it leaves out CheckRunName and BotCheckRunName: requiring it would make readiness
-// circular.
-const OrderCheckRunName = "Legion merge order"
 
 // The mergeable answers the window keeps of a pull request at its head and base: GitHub's
 // mergeable field as the facts record it (PullRequest.Mergeable).
@@ -160,7 +145,8 @@ type StackPlace struct {
 }
 
 // PullRequest is one pull request as the window judges it. Head is its head row's head and
-// FactsHead the head its recorded facts were read at. Approvals are the approval evidence of a
+// FactsHead the head its recorded facts were read at. StoredHeadRef is the actual head branch;
+// HeadRef names only the selected stack layer. Approvals are the approval evidence of a
 // repository in review mode; ApprovalCheck is that of one in check mode (Ready): GitHub's newest
 // run of the configured approval check by the trusted App at Head, the head row's head, as the
 // loader's last read there found it. It is nil where that read found none, and also where the
@@ -208,6 +194,7 @@ type StackPlace struct {
 type PullRequest struct {
 	Number                            int
 	Head, FactsHead, HeadRef, BaseRef string
+	StoredHeadRef                     string
 	Draft, Queued                     bool
 	QueueHead                         string
 	Approvals                         []Approval

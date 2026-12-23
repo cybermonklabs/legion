@@ -11,12 +11,8 @@ import (
 	"strings"
 )
 
-// codeOwnersLocations are the places GitHub looks for CODEOWNERS on a branch, in the order it looks:
-// it applies the first file it finds and ignores the rest.
 var codeOwnersLocations = []string{".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"}
 
-// codeOwnerReview answers the ruleset of the first pull_request rule on main that requires a code
-// owner's review, and whether there is one.
 func codeOwnerReview(rules *[]branchRule) (int64, bool) {
 	if rules == nil {
 		return 0, false
@@ -29,8 +25,6 @@ func codeOwnerReview(rules *[]branchRule) (int64, bool) {
 	return 0, false
 }
 
-// readCodeOwners reads CODEOWNERS at main's head from each place GitHub looks, in its order, up to
-// the first answer that is not 404, and keeps paths, the files the run writes, beside it.
 func (c *apiClient) readCodeOwners(ctx context.Context, repo string, paths []string) (*codeOwnersRead, error) {
 	sha, err := c.mainSHA(ctx, repo)
 	if err != nil {
@@ -47,9 +41,6 @@ func (c *apiClient) readCodeOwners(ctx context.Context, repo string, paths []str
 	return read, nil
 }
 
-// readCodeOwnersFile reads the file at location on ref with GitHub's contents API. It keeps the text
-// only of a file GitHub gives whole, in base64: GitHub gives a file above 1 MB without its content,
-// and keeps no CODEOWNERS above 3 MB, so such a file is unreadable here.
 func (c *apiClient) readCodeOwnersFile(ctx context.Context, repo, location, ref string) codeOwnersFile {
 	file := codeOwnersFile{Path: location}
 	b, _, err := c.request(ctx, http.MethodGet, "/repos/"+repo+"/contents/"+location+"?ref="+url.QueryEscape(ref), nil)
@@ -70,7 +61,6 @@ func (c *apiClient) readCodeOwnersFile(ctx context.Context, repo, location, ref 
 	if json.Unmarshal(b, &answer) != nil || answer.Type != "file" || answer.Encoding != "base64" {
 		return file
 	}
-	// GitHub breaks the content into lines, and the decoder skips line breaks.
 	text, err := base64.StdEncoding.DecodeString(answer.Content)
 	if err != nil {
 		return file
@@ -79,11 +69,6 @@ func (c *apiClient) readCodeOwnersFile(ctx context.Context, repo, location, ref 
 	return file
 }
 
-// checkCodeOwners needs every file the run writes to have no code owner when main's rules require a
-// code owner's review. A code owner is a user or a team, never an App, so App 5341240's approval is
-// not a code owner's, and GitHub would refuse to merge each pull request that changes an owned file.
-// It judges the first CODEOWNERS GitHub finds in codeOwnersLocations; a place the run could not read,
-// or a read that stops before the file GitHub applies, is UNKNOWN.
 func checkCodeOwners(out *result, rules *[]branchRule, read *codeOwnersRead) {
 	ruleset, required := codeOwnerReview(rules)
 	switch {
@@ -121,8 +106,6 @@ func checkCodeOwners(out *result, rules *[]branchRule, read *codeOwnersRead) {
 	}
 }
 
-// codeOwnersLine is one rule of a CODEOWNERS file: its line number, its pattern, the paths the
-// pattern matches, and whether the line names an owner.
 type codeOwnersLine struct {
 	number  int
 	pattern string
@@ -130,10 +113,6 @@ type codeOwnersLine struct {
 	owned   bool
 }
 
-// codeOwnersLines reads text as GitHub reads CODEOWNERS: each line a pattern, then its owners up to
-// a "#" that starts an inline comment. Blank lines and lines that start with "#" hold no rule. Any
-// word after the pattern counts as an owner, whether or not GitHub would know it, so that an owner
-// GitHub would accept is never missed.
 func codeOwnersLines(text string) []codeOwnersLine {
 	var lines []codeOwnersLine
 	for i, line := range strings.Split(text, "\n") {
@@ -147,8 +126,6 @@ func codeOwnersLines(text string) []codeOwnersLine {
 	return lines
 }
 
-// ownerLine answers the line that owns path: the last line whose pattern matches it, if that line
-// names an owner. A last match with no owner leaves path unowned, as GitHub documents.
 func ownerLine(lines []codeOwnersLine, path string) *codeOwnersLine {
 	for i := len(lines) - 1; i >= 0; i-- {
 		if !lines[i].match.MatchString(path) {
@@ -162,15 +139,6 @@ func ownerLine(lines []codeOwnersLine, path string) *codeOwnersLine {
 	return nil
 }
 
-// codeOwnersPattern answers the paths a CODEOWNERS pattern matches, by gitignore's rules as GitHub
-// keeps them ("About code owners"): negation, character ranges and escapes do not work, so "!", "["
-// and "\" are plain characters. A pattern with a slash before its end is anchored at the root, and
-// one without matches at any depth. "*" and "?" match within one path segment, and "**" as a whole
-// segment before the last (a leading "**/" or an inner "/**/") spans directories. A pattern that
-// names a directory matches every file under it, so a trailing "/**" takes everything there, and a
-// trailing slash matches only a directory. A pattern that ends in "/*" matches only the files
-// directly in its directory: GitHub's docs/* matches docs/getting-started.md but not
-// docs/build-app/troubleshooting.md. "/" alone names the root, and so every path.
 func codeOwnersPattern(pattern string) *regexp.Regexp {
 	body := strings.TrimSuffix(pattern, "/")
 	directory := body != pattern

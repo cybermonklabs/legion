@@ -48,6 +48,22 @@ func runPlanRolesWayBack(t *testing.T, store *Store) {
 	}
 }
 
+// sharedReturnReportsVersion is 20261221102339_shared_return_reports, whose table
+// shared_return_reports holds a foreign key on plan_tasks: the drop of plan_tasks is refused while
+// it stands.
+const sharedReturnReportsVersion = 20261221102339
+
+// undoSharedReturnReports runs the way back of the shared return reports on store, as an operator
+// runs each way back newest first before an older one: a test that runs the way back of the plan
+// tables on a store migrated to this release meets the store that order leaves.
+func undoSharedReturnReports(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, sharedReturnReportsVersion, "the shared return reports"),
+		pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of the shared return reports: %v", err)
+	}
+}
+
 // noticeKindsBeforeOwnerSteps is the list of the notice kinds an architect is told in the release
 // this rollback goes back to (its validNoticeKinds): every kind of this release's list but the
 // three it adds and provider-errors, which a later release added.
@@ -214,6 +230,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				}
 			}
 
+			undoSharedReturnReports(t, store)
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {
@@ -289,6 +306,7 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
 			}
+			undoSharedReturnReports(t, store)
 			undoTaskAttestations(t, store)
 			runPlanRolesWayBack(t, store)
 			if _, err := store.Pool().Exec(ctx, strings.ReplaceAll(tc.block, "<PROJECT>", "LEGION"), pgx.QueryExecModeSimpleProtocol); err != nil {

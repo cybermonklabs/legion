@@ -39,12 +39,13 @@ import {
   dashboardOrigin,
   getArtifactText,
   getArtifactVersion,
+  listIssueAsks,
   listPriorities,
 } from "./api";
 import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { functionInPage } from "./function-in-page";
-import { pinFontFaces } from "./layout-check";
+import { expectPinnedFaces, pinFontFaces } from "./layout-check";
 import type { LayoutReading } from "./layout-measure";
 import { routeLegacyDist } from "./legacy-web-dist";
 import { type Bounded, settledValue, settlesWithin } from "./settled";
@@ -233,6 +234,45 @@ export interface SeededView {
   readonly stored: () => Promise<DocumentJSON | undefined>;
 }
 
+export interface SeededVersion extends SeededView {
+  readonly view: "version";
+  readonly issueKey: string;
+  readonly artifactId: string;
+}
+
+/** Waits for this spec's own decision rows, which the create schedules after committing version 1. */
+export async function awaitSeededAsks(
+  version: SeededVersion,
+  stored: DocumentJSON | undefined,
+  timeout: number
+): Promise<void> {
+  const expected = new Set<string>();
+  const collect = (node: DocumentJSON): void => {
+    if (node.type === "ask" && !node.attrs?.copied_from) {
+      const id = node.attrs?.blockId;
+      if (typeof id !== "string" || id === "") throw new Error("the stored ask has no block id");
+      expected.add(id);
+    }
+    for (const child of node.content ?? []) collect(child);
+  };
+  if (stored !== undefined) collect(stored);
+  if (expected.size === 0) return;
+
+  await expect
+    .poll(
+      async () => {
+        const indexed = new Set(
+          (await listIssueAsks(version.issueKey))
+            .filter((ask) => ask.block_artifact?.id === version.artifactId)
+            .map((ask) => ask.block_id)
+        );
+        return [...expected].filter((id) => !indexed.has(id));
+      },
+      { intervals: [50, 50, 100, 200, 500], message: "the seeded spec's indexed asks", timeout }
+    )
+    .toEqual([]);
+}
+
 function treeOf(value: unknown): DocumentJSON | undefined {
   return typeof value === "object" && value !== null && "type" in value
     ? (value as DocumentJSON)
@@ -242,6 +282,8 @@ function treeOf(value: unknown): DocumentJSON | undefined {
 /** Stores `markdown` through the API for `view`: as a new issue's spec, whose live text the
  *  editable page draws and whose version 1 the version page draws, or as a new priority's
  *  description. */
+export function seedView(view: "version", markdown: string, title: string): Promise<SeededVersion>;
+export function seedView(view: View, markdown: string, title: string): Promise<SeededView>;
 export async function seedView(view: View, markdown: string, title: string): Promise<SeededView> {
   if (view === "description") {
     const priority = await createPriority({ description: markdown, owner: "alice", title });
@@ -265,11 +307,14 @@ export async function seedView(view: View, markdown: string, title: string): Pro
       view,
     };
   }
-  return {
+  const seeded: SeededVersion = {
+    artifactId: id,
+    issueKey: issue.key,
     path: `/issues/${issue.key}/artifacts/spec?v=1`,
     stored: async () => treeOf((await getArtifactVersion(id, 1, TREES))?.markdown_tree),
     view,
   };
+  return seeded;
 }
 
 /** A signed-in page the rows read, of this build or of the base's dist. */
@@ -296,11 +341,12 @@ export async function openLayoutPage(
   return { context, page };
 }
 
-/** Opens `path` and draws its text in the pinned faces (`pinFontFaces`), so a width read off it is
- *  the same width on every machine and in both builds. */
+/** Opens `path` with its text drawn in the pinned faces from its first frame (`pinFontFaces`), so a
+ *  width read off it is the same width on every machine and in both builds. */
 export async function visit(page: Page, path: string): Promise<void> {
-  await page.goto(path);
   await pinFontFaces(page);
+  await page.goto(path);
+  await expectPinnedFaces(page);
 }
 
 /** The editor `view` draws its document in. */

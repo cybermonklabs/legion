@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -140,8 +141,12 @@ type AppContextOptions struct {
 	Sessions    auth.SessionStore
 	People      auth.PeopleStore
 	Identity    identity.Identity
-	SignIn      *oidc.CodeFlow
-	SignInRule  identity.SignInRule
+	// IdentityCache is the process's one identity cache, the one main gives Identity too; the API
+	// keeps personal tokens in it, and the sign-out and the sign-in callback drop a login's entries
+	// from it once their writes are done. Nil has the API build one of its own (api.DepsInput).
+	IdentityCache *identity.Cache
+	SignIn        *oidc.CodeFlow
+	SignInRule    identity.SignInRule
 	// GitHubLink is how a person's browser links their GitHub account (cmd/dispatch:
 	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN and
 	// DISPATCH_GITHUB_LINK_CALLBACK_URL); the zero value starts no link (authGitHubStart).
@@ -149,6 +154,10 @@ type AppContextOptions struct {
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	CIStamps    api.CIStamps
+	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS, as cmd/dispatch
+	// read them. See api.DepsInput.
+	Admins         []string
+	AccessAccounts []api.ServiceSubject
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -206,6 +215,7 @@ type AppContextOptions struct {
 	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
@@ -254,6 +264,9 @@ type AppContextOptions struct {
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
+	// CredentialCheck replaces how often the document and live sockets resolve their caller
+	// again; zero keeps the server's one second. See api.Deps.CredentialCheck.
+	CredentialCheck time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced; zero keeps the server's twelve seconds. See api.Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
@@ -263,6 +276,8 @@ type AppContextOptions struct {
 	// GoingFrozenSearch is the card's frozen seeding search, a test process's alone. See
 	// api.Deps.GoingFrozenSearch.
 	GoingFrozenSearch *api.GoingFrozenSearch
+	GoingRunEvents    *api.GoingRunEventSignal
+	Decider           *api.Decider
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -301,6 +316,10 @@ type AppContextOptions struct {
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS as the boot read it
 	// (api.NewParentStatusRule); the zero value holds in no project. See api.Deps.ParentStatusRule.
 	ParentStatusRule api.ParentStatusRule
+	// Telemetry reads the event store's views for the Legion board and each project's Delivery and
+	// Pipeline pages (cmd/dispatch: DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL);
+	// nil is a deployment whose reads say telemetry is not configured. See api.Deps.Telemetry.
+	Telemetry *telemetry.Reader
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -370,8 +389,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
+		IdentityCache:            opts.IdentityCache,
 		AgentTokens:              opts.AgentTokens,
 		CIStamps:                 opts.CIStamps,
+		Admins:                   opts.Admins,
+		AccessAccounts:           opts.AccessAccounts,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
@@ -388,6 +410,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		AnswerModel:              opts.AnswerModel,
+		Decider:                  opts.Decider,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
@@ -397,6 +420,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
+		ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 		GitHubTokenKeys:          opts.SigningKey,
 		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,
@@ -415,9 +439,11 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		RouteRosterTTL:           opts.RouteRosterTTL,
+		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,
 		GoingFrozenSearch:        opts.GoingFrozenSearch,
+		GoingRunEvents:           opts.GoingRunEvents,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
@@ -430,6 +456,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:          dashboardAssets,
 		ParentStatusRule:         opts.ParentStatusRule,
+		Telemetry:                opts.Telemetry,
 
 		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
 	})
@@ -610,20 +637,6 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 // from the mounting itself (TestAKeyedWriteNeverRunsUnkeyed).
 func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	r := newRouter(ctx)
-	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
-	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
-	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
-	authLogoutPath.HandleFunc(mux, accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))
-	githubLinkStartRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart))
-	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
-	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
-	githubLinkCompleteRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))
-	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
-	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
-	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
-	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
-	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest)))
 	// Each single read a read of several records runs passes the gate the router holds that read
 	// to when it is sent alone (gateAPIV1Member), so a member is refused as that read is. The
 	// gate goes on a copy: the context's own dependencies stay as BuildAppContext parsed them.
@@ -634,6 +647,26 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
 	}
+	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
+	// dashboard's own files, served by staticHandler, write none. The mounts beside the API table
+	// that resolve a caller (POST /auth/logout, GET /auth/whoami, the RUM forward and the GitHub
+	// proxy through r.login, and the GitHub account link's start and completion through
+	// browserPrincipal) sit inside background.TimeAuth just outside their access-log line, as every
+	// row of the table does, so each is observed once as its line is written. The sign-in flow
+	// (/auth/start, /auth/callback and /auth/_dev/signin), the GitHub link's callback and relay, and
+	// the CSP report intake (cspReportsPath) resolve no caller and are not timed.
+	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
+	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
+	authLogoutPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout)))
+	githubLinkStartRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart)))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
+	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
+	githubLinkCompleteRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete)))
+	authWhoamiPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami)))
+	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
+	rumForwardRoute.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM)))
+	// The proxy's calls to GitHub count under a kind of their own, apart from the API's rows.
+	githubRESTPath.HandleFunc(mux, background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(api.GitHubProxyCaller, r.apiGithubRest))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn))
@@ -739,7 +772,12 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
+	// A sign-in under another Google account than the address's row records ends every session of
+	// the address (auth.PeopleStore.SignInSubject), so this process's entries for the address go
+	// once the write is done. A write that failed may have landed all the same, and a drop costs
+	// only a read.
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
+	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
@@ -814,9 +852,13 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 }
 
 // authLogout signs the browser's person out: it advances their session generation, so every
-// session cookie of theirs, and so every principal cookie bound to one, binds nothing, forgets
-// the sign-in's refresh token, and clears both cookies. It keeps the person's durable principal
-// binding and whatever is linked to their account, which their next verified sign-in finds again.
+// session cookie of theirs, and so every principal cookie bound to one, binds nothing, and forgets
+// the sign-in's refresh token and confirmation. It then drops their entries from this process's
+// identity cache, so this process refuses the cookie at its next request; another process refuses
+// it once its own entry ends. A write that failed may have landed all the same, and a drop costs
+// only a read, so the entries go then too. Last it clears both cookies. It keeps the person's
+// durable principal binding and whatever is linked to their account, which their next verified
+// sign-in finds again.
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	email, ok := r.login(w, req)
 	if !ok {
@@ -824,6 +866,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	}
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
+			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "revoke session", codeSessionFailed)
 			return
@@ -832,6 +875,7 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if err := r.ctx.People.End(req.Context(), email); err != nil {
 		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
 	}
+	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -894,17 +938,34 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, answer)
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App. The App reads
+// every repository it is installed on for whoever asks, and no project's access list governs a
+// repository, so a restricted member, who sees only the projects whose lists name them, is refused
+// 403 RESTRICTED_MEMBER, and every other person is served as before.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
+	}
+	if database := r.ctx.apiDeps.Store; database != nil {
+		restricted, err := api.RestrictedMember(req.Context(), database, login)
+		if err != nil {
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			return
+		}
+		if restricted {
+			writeCodeError(w, apicode.RestrictedMember.Status(), "the GitHub proxy is served to no restricted member", apicode.RestrictedMember.Name())
+			return
+		}
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
 // login resolves the signed-in person for the browser's routes and names them in the access log.
+// api.TimeSignIn adds the resolution to the request's authentication time (Background.TimeAuth).
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
-	login, err := r.ctx.Identity.Login(req)
+	login, err := api.TimeSignIn(r.ctx.Identity, req)
 	if err != nil {
 		identity.WriteError(w, err)
 		return "", false
@@ -1551,8 +1612,9 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 	}
 }
 
-// The router's own refusal codes, for the /auth routes, the dashboard's files and
-// /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
+// The router's own refusal codes, for the /auth routes, the dashboard's files, /api/csp-reports
+// and a request that comes while the server is still starting. These refusals are outside the
+// versioned API: they are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
 	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
@@ -1584,6 +1646,8 @@ const (
 	codeAssetStoreUnavailable = "ASSET_STORE_UNAVAILABLE"
 	// codeAssetStoreBusy is a retained asset refused at the memory cap or past its fetch bound.
 	codeAssetStoreBusy = "ASSET_STORE_BUSY"
+	// codeNotReady is a request refused while the server is still starting.
+	codeNotReady = "NOT_READY"
 	// codeCSPReportsRateLimited is a POST /api/csp-reports whose reports the process's report
 	// limit has no room for now (takeCSPReports).
 	codeCSPReportsRateLimited = "CSP_REPORTS_RATE_LIMITED"
@@ -1601,6 +1665,11 @@ const (
 // apiV2Roots is the path root of /api/v2, whose refusals the router writes under that version's
 // names (writeAPIRefusal) and whose unknown paths answer NO_ROUTE.
 var apiV2Roots = []string{"/api/v2"}
+
+// RefuseWhileStarting answers an application request before the server opens its routes.
+func RefuseWhileStarting(w http.ResponseWriter, _ *http.Request) {
+	writeCodeError(w, http.StatusServiceUnavailable, "Dispatch is not ready to serve requests", codeNotReady)
+}
 
 func writeCodeError(w http.ResponseWriter, status int, message, code string) {
 	api.WriteJSON(w, status, map[string]string{"error": message, "code": code})

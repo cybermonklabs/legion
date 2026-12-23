@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // busyTurnBegunLine is the line the agent_start of a turn recorded from the agent's word writes in
@@ -114,7 +115,7 @@ func TestABusyAnswerHoldsTheTaskUntilTheTurnEnds(t *testing.T) {
 			for range 4 {
 				gated.release <- struct{}{}
 			}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			return gated.Conn
 		}},
 	} {
@@ -208,7 +209,7 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 			// One release for this send and one for the send the turn's end makes.
 			gated.release <- struct{}{}
 			gated.release <- struct{}{}
-			h.m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 			return gated.Conn
 		}},
 		{name: "the acknowledged prompt refused", answer: func(t *testing.T, h *harness, turnSeen bool) *fake.Conn {
@@ -281,7 +282,7 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 				conn.FailPrompt(nil)
 				conn.SetStreaming(false)
 				h.mustQuiet(StreamTurnEnd{Claim: testToken})
-				h.m.Wait()
+				testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 				wantTurnLine(t, h, endedLine, h.generation(), "")
 				if sent := conn.Prompts(); len(sent) != 2 || sent[1].Message != "the task" || sent[1].DeliveryID != h.pending().ID {
 					t.Fatalf("sends after the turn ended = %+v, want the task sent once more, under its pending id %s", sent, h.pending().ID)

@@ -288,7 +288,7 @@ func (s *scanHold) reached(t *testing.T) {
 // free lets the held scan go, waits for it to end, and has h wait for the guard's scans again.
 func (s *scanHold) free(h *harness) {
 	s.let()
-	h.g.scans.Wait()
+	testwait.Returns(h.t, "the held scan, and any other, to end", h.g.scans.Wait)
 	h.scansHeld = false
 }
 

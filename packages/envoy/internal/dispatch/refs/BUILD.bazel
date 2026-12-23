@@ -86,6 +86,7 @@ go_library(
 
 go_test(
     name = "refs_test",
+    size = "large",  # keep
     timeout = "long",  # keep
     srcs = [
         "ask_anchor_artifact_test.go",
@@ -154,7 +155,6 @@ go_test(
         "refs_result_forms_owed_test.go",
         "refs_store_forms_owed_test.go",
         "refs_test.go",
-        "refstest_copies_test.go",
         "repos_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
@@ -162,7 +162,6 @@ go_test(
         "scope_test.go",
         "statement_reads_test.go",
         "statement_timing_test.go",
-        "store_arm_kinds_test.go",
         "target_of_test.go",
         "version_texts_test.go",
         "visibility_census_author_test.go",
@@ -192,6 +191,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/benchtime",

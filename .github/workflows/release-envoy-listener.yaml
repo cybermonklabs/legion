@@ -4,26 +4,28 @@ name: Release Envoy Listener
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
+    inputs:
+      release_sha:
+        description: Main commit admitted by the production release gate
+        type: string
+        required: true
+    # required: GitHub refuses a call that does not pass them, at startup.
+    # why: .github/ci-notes/release.md#why-the-jobs-that-read-a-secret-run-on-the-release-environment
+    secrets:
+      DEPLOY_KEY:
+        description: The release Environment's deploy key, which release_publish's tag push uses
+        required: true
+      PRIVATE_NAME_TERMS:
+        description: The release Environment's private-name list, which release_names checks the notes against
+        required: true
   workflow_dispatch:
     inputs:
-      # "Confirm the version" in release_publish sets it when its run lost its version to another
-      # run and starts this one (release-push.sh restart); a run started by hand leaves it at 0.
-      lost_races:
-        description: "How many runs before this one lost their version to another run, each starting the next (set by release_publish; leave 0)"
-        type: number
-        default: 0
       request_id:
         description: The id `legion gh` gives a dispatch, which this run's title carries; leave it empty
         type: string
         required: false
         default: ""
-
-# why: .github/ci-notes/release-envoy-listener.md#why-only-the-newest-waiting-push-builds-and-why-a-dispatch-is-never-replaced
-concurrency:
-  group: release-envoy-listener-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: false
 
 # Every job declares its own permissions. The build jobs hold no write scope and no secret, and end
 # in a tripwire; the push, index and attestation jobs and release_publish hold the credentials and
@@ -32,6 +34,8 @@ concurrency:
 permissions: {}
 
 env:
+  RELEASE_SHA: ${{ inputs.release_sha || github.sha }}
+
   # The one version computation's arguments, shared by release_build and release_publish.
   # why: .github/ci-notes/release-envoy-listener.md#the-arguments-of-the-one-version-computation
   LEGION_ENVOY_VERSION_ARGS: >-
@@ -49,15 +53,6 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # A release is cut only from a main commit whose tree a passing CI run tested.
-  # Off main the check skips and its output is empty, so off-main candidate builds proceed.
-  # why: .github/scripts/release-tree-check.sh
-  tree_tested:
-    uses: ./.github/workflows/release-tree-tested.yaml
-    permissions:
-      actions: read
-      checks: read
-
   # why: .github/ci-notes/release.md#why-the-ref-job-and-not-githubref-decides-main
   ref:
     runs-on: ubuntu-24.04
@@ -67,9 +62,20 @@ jobs:
       main: ${{ steps.ref.outputs.main }}
     steps:
       - id: ref
+        env:
+          PRODUCTION_SHA: ${{ inputs.release_sha }}
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
-          echo "main=$main" >> "$GITHUB_OUTPUT"
+          if [[ -n "$PRODUCTION_SHA" ]]; then
+            if [[ "$GITHUB_REF" != refs/heads/main || "$PRODUCTION_SHA" != "$GITHUB_SHA" ||
+                "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main" ]]; then
+              echo '::error::The release pin does not match the main run source.'
+              exit 1
+            fi
+            echo 'main=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            echo '::error::Dispatch release.yaml on main to run all production publishers.'
+            exit 1
+          fi
 
   # The archives' architectures, and the image docker_push, image_index, attest, release_publish,
   # the worker's merge_window_push, merge_window_index and merge_window_attest, and the receiver's
@@ -77,6 +83,7 @@ jobs:
   # the jobs holding credentials may run no script to derive it.
   # why: .github/ci-notes/release-envoy-listener.md#what-the-targets-job-reads-and-derives-and-why-it-is-a-build-job
   targets:
+    needs: ref
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -87,6 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - id: read
         run: |
@@ -118,6 +126,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
@@ -150,7 +159,7 @@ jobs:
       # why: .github/ci-notes/release-envoy-listener.md#what-the-envoy-archive-holds-and-why-the-binary-is-stamped
       - name: Build envoy binary
         env:
-          SHA: ${{ github.sha }}
+          SHA: ${{ env.RELEASE_SHA }}
         run: |
           mkdir -p out
           GOOS=linux GOARCH=${{ matrix.arch }} go build -buildvcs=false \
@@ -191,7 +200,7 @@ jobs:
       OCI_ARCHIVE: envoy
       OCI_ARTIFACT: envoy-image-oci
       IMAGE_ARTIFACT: envoy-image-digest
-      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ github.sha }}
+      ENVOY_SMOKE_IMAGE: legion-envoy-smoke:${{ inputs.release_sha || github.sha }}
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image (testcontainers/ryuk, on Docker Hub) would be one more registry
       # pull the smoke test could fail on.
@@ -200,6 +209,7 @@ jobs:
       - &image_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - &image_buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -238,7 +248,7 @@ jobs:
           load: true
           provenance: false
           build-args: |
-            LEGION_COMMIT=${{ github.sha }}
+            LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.ENVOY_SMOKE_IMAGE }}
       # 5m bounds the containers' start, the asserts and an unretried NATS pull; it is no build
       # budget.
@@ -269,7 +279,7 @@ jobs:
           # envoy-dispatch's /healthz reports this as the commit it was built from; the
           # Dockerfile refuses anything but a full sha.
           build-args: |
-            LEGION_COMMIT=${{ github.sha }}
+            LEGION_COMMIT=${{ env.RELEASE_SHA }}
       # why: .github/ci-notes/release-envoy-listener.md#why-the-image-is-pushed-by-a-job-of-its-own-and-only-on-main
       - &record_archive_digest
         name: Record the archive's digest
@@ -310,8 +320,8 @@ jobs:
     name: docker push (${{ matrix.arch }})
     # targets and ref as well as docker: this job holds packages: write, so it runs no script to
     # derive the image, and `needs` is not transitive.
-    needs: [docker, targets, ref, tree_tested]
-    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
+    needs: [docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
     strategy: &push_platforms
       fail-fast: true
       matrix:
@@ -383,6 +393,7 @@ jobs:
 
   merge_window_docker:
     name: merge window docker (${{ matrix.arch }})
+    needs: ref
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -406,7 +417,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ github.sha }}
+          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - *record_archive_digest
       - *upload_archive_digest
       - *upload_archive
@@ -414,8 +425,8 @@ jobs:
 
   merge_window_push:
     name: merge window push (${{ matrix.arch }})
-    needs: [merge_window_docker, targets, ref, tree_tested]
-    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
+    needs: [merge_window_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
     strategy: *push_platforms
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -433,6 +444,7 @@ jobs:
   # why: .github/ci-notes/release-envoy-listener.md#the-receiver-image
   intake_receiver_docker:
     name: intake receiver docker (${{ matrix.arch }})
+    needs: ref
     strategy: *image_platforms
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -442,7 +454,7 @@ jobs:
       OCI_ARCHIVE: envoy-intake-receiver
       OCI_ARTIFACT: intake-receiver-image-oci
       IMAGE_ARTIFACT: intake-receiver-image-digest
-      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
+      INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ inputs.release_sha || github.sha }}
     steps:
       - *image_checkout
       - *image_buildx
@@ -456,7 +468,7 @@ jobs:
           file: packages/envoy/docker/intake-receiver.Dockerfile
           load: true
           provenance: false
-          build-args: LEGION_COMMIT=${{ github.sha }}
+          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
           tags: ${{ env.INTAKE_RECEIVER_IMAGE }}
       - name: List files and check the receiver entrypoint
         run: .github/scripts/check-intake-receiver-image.sh "$INTAKE_RECEIVER_IMAGE"
@@ -471,7 +483,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: mode=min
           outputs: type=oci,dest=${{ runner.temp }}/${{ env.OCI_ARCHIVE }}-${{ matrix.arch }}.oci.tar
-          build-args: LEGION_COMMIT=${{ github.sha }}
+          build-args: LEGION_COMMIT=${{ env.RELEASE_SHA }}
       - *record_archive_digest
       - *upload_archive_digest
       - *upload_archive
@@ -479,8 +491,8 @@ jobs:
 
   intake_receiver_push:
     name: intake receiver push (${{ matrix.arch }})
-    needs: [intake_receiver_docker, targets, ref, tree_tested]
-    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
+    needs: [intake_receiver_docker, targets, ref]
+    if: needs.ref.outputs.main == 'true'
     strategy: *push_platforms
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -511,7 +523,6 @@ jobs:
     env:
       IMAGE: ${{ needs.targets.outputs.envoy_image }}
       IMAGE_ARTIFACT: envoy-image-digest
-      SHA: ${{ github.sha }}
     outputs:
       digest: ${{ steps.index.outputs.digest }}
     steps: &index_steps
@@ -541,7 +552,7 @@ jobs:
             sources+=("$IMAGE@sha256:$hex")
           done
           docker buildx imagetools create --metadata-file "$RUNNER_TEMP/index-metadata.json" \
-            --tag "$IMAGE:$SHA" "${sources[@]}"
+            --tag "$IMAGE:$RELEASE_SHA" "${sources[@]}"
           digest=$(jq -r '."containerimage.descriptor".digest' "$RUNNER_TEMP/index-metadata.json")
           if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::imagetools create reported an invalid sha256 digest for $IMAGE"
@@ -571,7 +582,6 @@ jobs:
     env:
       IMAGE: ${{ needs.targets.outputs.envoy_image }}-merge-window
       IMAGE_ARTIFACT: merge-window-image-digest
-      SHA: ${{ github.sha }}
     outputs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
@@ -586,7 +596,6 @@ jobs:
     env:
       IMAGE: ${{ needs.targets.outputs.envoy_image }}-intake-receiver
       IMAGE_ARTIFACT: intake-receiver-image-digest
-      SHA: ${{ github.sha }}
     outputs:
       digest: ${{ steps.index.outputs.digest }}
     steps: *index_steps
@@ -646,8 +655,8 @@ jobs:
   # write scope or secret.
   # why: .github/ci-notes/release-envoy-listener.md#what-release_build-builds-and-why-it-decides-the-version
   release_build:
-    needs: [ref, tree_tested]
-    if: needs.ref.outputs.main == 'true' && needs.tree_tested.outputs.tested == 'true'
+    needs: ref
+    if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
     # About 3 times the 277 s a run took with no go-agent-secrets entry; a warm run took 121 s.
     # why: .github/ci-notes/release-envoy-listener.md#release_builds-time-limit
@@ -666,11 +675,11 @@ jobs:
       - &release_checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - &release_history
         name: Fetch the run's history and the legion-envoy-v* tags
-        run: git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA" 'refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
+        run: git fetch --no-tags --filter=blob:none --unshallow origin "$RELEASE_SHA" 'refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'
       # First, before setup-go: no dependency code has run when the tags are read.
       # why: .github/ci-notes/release-envoy-listener.md#why-the-version-is-read-first-before-setup-go
       - name: Determine next version
@@ -799,6 +808,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       # go-envoy, as in build: the grant's packages are all but one among the listener's.
       # why: .github/ci-notes/release-envoy-listener.md#why-build-docker-and-dispatch_grant-restore-go-envoy-and-save-nothing
@@ -833,6 +843,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.release_build.outputs.notes == 'true'
         with:
+          ref: ${{ env.RELEASE_SHA }}
           sparse-checkout: .github
           persist-credentials: false
       - uses: ./.github/actions/private-names-release-notes
@@ -846,22 +857,15 @@ jobs:
     # Only main moves `latest` or releases. targets too: this job runs no script to derive the
     # image, so it reads targets' output.
     # why: .github/ci-notes/release-envoy-listener.md#what-release_publish-needs-and-when-it-runs
-    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets, tree_tested]
+    needs: [attest, build, dispatch_grant, image_index, intake_receiver_attest, merge_window_attest, ref, release_build, release_names, targets]
     # On `always()`, so a skipped release_build does not skip this job; every job whose outputs
     # the `if:` or the steps below read has its result tested, targets' and ref's among them.
     if: >-
       always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true' &&
-      needs.tree_tested.result == 'success' && needs.tree_tested.outputs.tested == 'true' &&
       needs.build.result == 'success' && needs.image_index.result == 'success' &&
       needs.attest.result == 'success' && needs.merge_window_attest.result == 'success' &&
       needs.intake_receiver_attest.result == 'success' &&
       needs.targets.result == 'success'
-    concurrency:
-      # One run at a time, and every run's turn comes (`queue: max`).
-      # why: .github/ci-notes/release-envoy-listener.md#why-release_publish-queues-every-run
-      group: release-envoy-listener
-      cancel-in-progress: false
-      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The deploy key lives in the release Environment, which admits runs from main alone.
@@ -919,7 +923,7 @@ jobs:
             exit 1
           }
 
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+          if ! git merge-base --is-ancestor "$RELEASE_SHA" origin/main; then
             echo "should_tag_latest=false" >> "$GITHUB_OUTPUT"
             echo "::notice title=Latest promotion skipped::The event SHA is no longer on main."
           else
@@ -967,8 +971,7 @@ jobs:
               fi
             fi
 
-            # Promote only this run's SHA and digest.
-            promote_sha="$GITHUB_SHA"
+            promote_sha="$RELEASE_SHA"
             promote_digest="$OWN_DIGEST"
             test -n "$promote_digest"
 
@@ -1015,8 +1018,7 @@ jobs:
             --tag "$IMAGE:latest" \
             "$IMAGE@$DIGEST"
 
-      # The version computed again inside the group. If another run took it, nothing is published,
-      # and on exit 4 release-push.sh restart sees to it that a run releases this commit.
+      # Check for a tag moved outside the production group before publishing the built version.
       # why: .github/ci-notes/release-envoy-listener.md#how-confirm-the-version-decides-and-what-a-lost-race-does
       - name: Confirm the version
         id: confirm
@@ -1024,7 +1026,6 @@ jobs:
         env:
           VERSION: ${{ needs.release_build.outputs.version }}
           GH_TOKEN: ${{ github.token }}
-          LOST_RACES: ${{ inputs.lost_races || 0 }}
         run: |
           status=0
           # shellcheck disable=SC2086 # $LEGION_ENVOY_VERSION_ARGS is the argument list, split on purpose
@@ -1032,7 +1033,10 @@ jobs:
           case $status in
             0) echo "release=true" >> "$GITHUB_OUTPUT" ;;
             3) ;;
-            4) "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" restart release-envoy-listener.yaml "$LOST_RACES" ;;
+            4)
+              echo '::error::The version changed outside the production group. Dispatch release.yaml on main to recompute it.'
+              exit 4
+              ;;
             *) exit "$status" ;;
           esac
 
@@ -1177,7 +1181,7 @@ jobs:
           test -n "$IMAGE"
           test -n "$DIGEST"
           test -n "$VERSION"
-          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" \
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo "$GITHUB_REPOSITORY" --source-digest "$RELEASE_SHA" \
             --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-listener.yaml@refs/heads/main" \
             --source-ref refs/heads/main --deny-self-hosted-runners
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
@@ -1206,10 +1210,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.assets.outputs.tag }}
         run: |
-          previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
+          previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$RELEASE_SHA" --no-contains "$RELEASE_SHA" \
             --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
           if [ -z "$previous" ]; then
-            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
+            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $RELEASE_SHA, so no two-build run is dispatched"
             exit 0
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")

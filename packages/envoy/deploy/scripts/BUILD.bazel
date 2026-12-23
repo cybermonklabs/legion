@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The deploy scripts' harnesses, each a harness_test that holds this directory's scripts (:files)
 # and the compose files its lines name. Their names end _test.sh, not .test.sh, so
@@ -19,47 +19,47 @@ filegroup(
     ),
 )
 
-# Job test-x86_64: autodeploy.sh's rollback and credential cases (fakes docker/jj/curl and a libpq
-# client; the runner's Compose plugin resolves the compose file; no Postgres): harness.sh runs each
-# group that --groups prints, over two shards. The real docker CLI and its Compose plugin resolve
-# the compose file, and the cases run Compose 2.12.2 out of its image, which their docker create
-# pulls by digest through the runner's Docker: no-sandbox, requires-network. The job also sets up
-# the en_US.UTF-8 locale the cases read. A case reads what git ignores in
-# packages/envoy/deploy/compose, from the checkout (autodeploy_test_env.sh): the two .gitignore
-# files whose rules reach that directory are in its data.
-harness_test(
+# The rollback and credential cases replace Docker, jj, curl and libpq clients with stand-ins.
+# Two pinned Compose binaries resolve the actual compose file, with no Docker daemon. The URL
+# grammar controls read the declared en_US.UTF-8 locale and the git-ignore cases read both
+# .gitignore files. harness.sh runs each group in a separate process over two shards.
+tool_harness_test(
     name = "autodeploy_test",
+    size = "medium",
     src = "autodeploy_test.sh",
     data = [
         ":files",
-        "//:.gitignore",
-        "//packages/envoy:.gitignore",
+        "//bazel/postgres:locale",
+        "//bazel/postgres:locale_ctype",
         "//packages/envoy:deploy_compose",
     ],
     deadline = 900,
+    env = {"AUTODEPLOY_TEST_LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)"},
     parts = "--groups",
     shard_count = 2,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
     ],
 )
 
-# Job test-x86_64: up-dispatch.sh's identity check (fakes docker but for the runner's docker
-# compose, which resolves the compose file): no-sandbox, requires-network, as above.
-harness_test(
+# Run the identity check against configuration resolved by both pinned Compose releases.
+tool_harness_test(
     name = "up_dispatch_test",
+    size = "medium",
     src = "up-dispatch_test.sh",
     data = [
         ":files",
         "//packages/envoy:deploy_compose",
     ],
-    deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
+    timeout = "short",
+    tags = ["x86_64"],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
     ],
 )
 
