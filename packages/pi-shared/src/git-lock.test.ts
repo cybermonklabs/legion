@@ -27,8 +27,6 @@ async function staleLock(name: string, ageMs: number): Promise<string> {
   return lock;
 }
 
-/** How git's own lockfile API names a lock it could not take, and how jj's git backend does: the
- * two the note is read out of, as the daemon's gitlocknote_test.go words them. */
 function gitLockFailure(lock: string): string {
   return `error: cannot lock ref 'refs/heads/main': Unable to create '${lock}': File exists.`;
 }

@@ -44,8 +44,6 @@ func plantedLock(t *testing.T, dir, name string, now time.Time) string {
 	return lock
 }
 
-// gitLockFailure is how git's own lockfile API names a lock it could not take, and jjLockFailure
-// how jj's git backend does: the two the note is read out of (gitLockReports).
 func gitLockFailure(lock string) string {
 	return fmt.Sprintf("error: cannot lock ref 'refs/heads/main': Unable to create '%s': File exists.", lock)
 }
