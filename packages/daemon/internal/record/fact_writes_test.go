@@ -20,10 +20,8 @@ import (
 // hold's row of issue_holds and its plan's rows in issue_plans, plan_tasks and plan_steps) names
 // exactly the issues its statement wrote (IssueRecordsSince), so a read by key of the issues a
 // pass's writes named reads every record those writes changed (admit's refreshIssues). Each case
-// that is no control names in writer the function of record its write calls; textcheck's
-// TestEveryWriterOfAnIssueRecordIsACaseOfItsNamingTest fails each writer of an issue's record that
-// no case names and each case whose write calls no function of the name its writer holds. A writer
-// whose statement selects its rows by tree or by project names each key the statement matched:
+// that is no control names in writer the function of record its write calls. A writer whose
+// statement selects its rows by tree or by project names each key the statement matched:
 // its case seeds two issues the statement matches and one it does not, and wants the two named and
 // not the third. The controls, whose names open with "control: ", are statements that match no
 // row, which name nothing. Each case runs in a transaction of its own, rolled back, after a seed

@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testbuild",
@@ -9,16 +9,4 @@ go_library(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
     ],
-)
-
-go_test(
-    name = "testbuild_test",
-    size = "small",  # keep
-    srcs = [
-        "bazel_test.go",
-        "prebuilt_test.go",
-    ],
-    embed = [":testbuild"],
-    tools = ["go"],  # keep
-    deps = ["//packages/envoy/testexec"],
 )

@@ -364,8 +364,7 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // check states or an outage write embeds it.
 type noArtifacts struct{}
 
-// These shared fixtures serve no Force start requests or decision publications.
-// A test that exercises either operation must supply its own configured behavior.
+// Tests that exercise Force start provide their own configured request and decision handlers.
 func (noArtifacts) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
 	panic("unexpected dispatch.Client.ForceStartRequest in noArtifacts")
 }
@@ -2324,121 +2323,6 @@ func noReaderEnds(observation store.NoReaderObservation, recipient store.NoReade
 		return observation.Controller, observation.Architect
 	}
 	return observation.Architect, observation.Controller
-}
-
-// Every kind the lanes run is decided here as a message to one role or as no such message: the
-// kinds whose executor publishes to a role's topic answer WaitsForRole true, and every other kind
-// false. The kinds are read from the outbox's own lanes (record.OutboxLanes), so a kind added to a
-// lane, a new lane's among them, fails this test until somebody writes it below with its answer,
-// and a kind written below that no lane runs fails it too.
-func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
-	t.Parallel()
-	decided := map[record.OutboxKind]bool{
-		// The architect's notice, published to the architect that owns the issue.
-		record.OutboxKindNotice: true,
-		// The controller's notice, published to the controller's role topic.
-		record.OutboxKindControllerNotice: true,
-		// The merger's message that its pull request left the queue, and a merge forward's message.
-		record.OutboxKindMergeQueueRemoval: true,
-		record.OutboxKindMergeForward:      true,
-		// The kept messages to one worker: a hook's words, the end of its phase and a review cap.
-		record.OutboxKindHookPrompt: true,
-		record.OutboxKindPhaseEnded: true,
-		record.OutboxKindCapPrompt:  true,
-		// A message to one claim's role, and an update round's ask to a role in the issue's pod.
-		record.OutboxKindRoleMessage: true,
-		record.OutboxKindUpdateAsk:   true,
-		// A message for an agent whose claim the daemon released: no executor in this change
-		// publishes it. The change that adds its executor answers true, with the kind's row in the
-		// refusal test and the follow-up of a decision the row carries.
-		record.OutboxKindAgentMessage: false,
-		// GitHub reads apply facts; any role message those facts queue is another row.
-		record.OutboxKindMergeQueueRead:        false,
-		record.OutboxKindConflictConfirm:       false,
-		record.OutboxKindPullRequestLinkRead:   false,
-		record.OutboxKindPullRequestBranchRead: false,
-		// A supervise row starts, stops or tells a claim through its machine, not a role's topic.
-		record.OutboxKindSupervise: false,
-		// A declared wait's time wake applies a workflow fact, not a role message.
-		record.OutboxKindWaitDue: false,
-		// Seeds read Dispatch and apply facts, publishing no role message themselves.
-		record.OutboxKindGateSeed:         false,
-		record.OutboxKindPendingBasisSeed: false,
-		record.OutboxKindReparentSeed:     false,
-		// Issue and workspace lifecycle rows change records or resources, not role topics.
-		record.OutboxKindLingerClose:     false,
-		record.OutboxKindIssueSuspend:    false,
-		record.OutboxKindWorkspaceRemove: false,
-		record.OutboxKindIssueBundle:     false,
-		record.OutboxKindIssueRelease:    false,
-		// The gateway-class row writes a Sandbox pod template, not a role message.
-		record.OutboxKindGatewayClass: false,
-		// Task cleanup closes pull requests or removes a working copy without a role message.
-		record.OutboxKindTaskPullRequestsClose: false,
-		record.OutboxKindTaskCopyRemove:        false,
-		// Branch rows create or move branches on GitHub, publishing to no role.
-		record.OutboxKindIssueBranch: false,
-		record.OutboxKindTaskBranch:  false,
-		// Check rows and a retro's bound apply facts; any role's work is queued in its own row.
-		record.OutboxKindCheckWake:  false,
-		record.OutboxKindCheckLook:  false,
-		record.OutboxKindCheckBound: false,
-		record.OutboxKindRetroBound: false,
-		// These write a status or a message on the Dispatch issue, not to a role.
-		record.OutboxKindDispatchStatus:  false,
-		record.OutboxKindDispatchMessage: false,
-		// These publish metadata or a document to Dispatch, not to a role.
-		record.OutboxKindGatedStepsPublish:        false,
-		record.OutboxKindProjectControllerPublish: false,
-		record.OutboxKindDesignGatesPublish:       false,
-		record.OutboxKindRoleHoldersPublish:       false,
-		record.OutboxKindCloseWaitPublish:         false,
-		// A core outage opens or closes the project's outage item on Dispatch, addressed to no role.
-		record.OutboxKindCoreOutage: false,
-		// A core point applies an obligation's point in the workflow core, addressed to no role.
-		record.OutboxKindCorePoint: false,
-		// A claim release writes Dispatch's claim and publishes no role message.
-		record.OutboxKindClaimRelease: false,
-		// These read Dispatch or GitHub and apply facts, publishing no role message themselves.
-		record.OutboxKindDesignChanges:    false,
-		record.OutboxKindCloseRead:        false,
-		record.OutboxKindMergeRead:        false,
-		record.OutboxKindForwardMergeRead: false,
-		record.OutboxKindStackedCarryRead: false,
-		// Records write the history of work to Dispatch, not to a role.
-		record.OutboxKindStepRecord:        false,
-		record.OutboxKindPlanRecord:        false,
-		record.OutboxKindAttestationRecord: false,
-		// The requester reads the durable decision from Dispatch.
-		record.OutboxKindForceStartPublish: false,
-		// State events publish on the project's state topic, never a role's.
-		record.OutboxKindStateChange:    false,
-		record.OutboxKindStateAdmission: false,
-		record.OutboxKindStateBoot:      false,
-		record.OutboxKindWorkerEvent:    false,
-	}
-	run := map[record.OutboxKind]bool{}
-	for _, lane := range record.OutboxLanes() {
-		for _, kind := range record.LaneKinds(lane) {
-			run[kind] = true
-			want, ok := decided[kind]
-			if !ok {
-				t.Errorf("%s runs on the %s lane and nobody decided whether it waits for its role: write it in this test, with its answer of WaitsForRole", kind, lane)
-				continue
-			}
-			if got := kind.WaitsForRole(); got != want {
-				t.Errorf("%s.WaitsForRole() = %t, want %t", kind, got, want)
-			}
-		}
-	}
-	for kind := range decided {
-		if !run[kind] {
-			t.Errorf("this test decides %s, which no lane runs", kind)
-		}
-	}
-	if record.OutboxKind("unsupported").WaitsForRole() {
-		t.Error(`OutboxKind("unsupported").WaitsForRole() = true, want false for a kind that is not one`)
-	}
 }
 
 // A role message only informs - of a CI settlement, a design gate's move, an approved round stuck

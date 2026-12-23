@@ -1303,10 +1303,7 @@ const repositoriesLiveContract = 202
 // It is a literal of its own and never DaemonAPIVersion: the number a later contract takes moves
 // that constant, and the contract the word arrived at stays where it is. It moves only with the
 // number of the entry that added the word (version.go's 213), which is why answers.go's
-// frozenContracts names it rather than its number:
-// TestSupportedContractsAreTheNumberedEntriesFromTheFloorUp holds that list to version.go's entry
-// headers, so a renumber that moves that entry and leaves this constant behind names a contract
-// no entry declares and fails there.
+// frozenContracts names it rather than its number.
 const cachesSourceContract = 213
 
 // assignmentPlanContract is the daemon contract that added each assignment's `plan`, the group an
@@ -2273,10 +2270,7 @@ type fieldArrivals struct {
 	// field is the earliest arrival of the field's list, which is the field's own: the table
 	// records each value at the later of the value's own arrival and its field's (answers.go's
 	// EnumeratedFields). A field older than the floor reads as ServingFloor. That holds while the
-	// list still declares a value the field arrived with, which
-	// TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey holds each list to, reading the
-	// key's arrival from the recorded shapes; that test says what a list that lost every such
-	// value would let through.
+	// list still declares a value the field arrived with.
 	field int
 	// values is each declared value's arrival.
 	values map[string]int
@@ -2330,8 +2324,7 @@ func arrivalsAt(keyPath string) fieldArrivals {
 }
 
 // arrivalsOf is one list of the declared table as the arrivals of its field: each value under
-// its own arrival, and the earliest of them as the field's. Every list holds at least one value,
-// which TestEveryEnumeratedFieldsEarliestValueArrivedWithItsKey holds it to.
+// its own arrival, and the earliest of them as the field's. Every list holds at least one value.
 func arrivalsOf(values []EnumeratedValue) fieldArrivals {
 	arrivals := fieldArrivals{values: make(map[string]int, len(values))}
 	for i, value := range values {

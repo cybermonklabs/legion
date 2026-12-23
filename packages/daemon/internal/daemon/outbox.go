@@ -2285,7 +2285,7 @@ type statusRowRule interface {
 // being judged in silence by whichever rule a default would lend it. An ordinary default reads
 // backwards for every other kind, each queued at or writing a status out of the workflow, and
 // would drop the very row that exists to bring the issue back into one.
-// TestEveryStatusRowKindHasARule holds the list and this switch to each other, and
+// TestEveryStatusRowKindHasAStillWantedRule holds the list and this switch to each other, and
 // TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting holds a row of a kind this switch has
 // no value for to failing on both paths with nothing written.
 func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {

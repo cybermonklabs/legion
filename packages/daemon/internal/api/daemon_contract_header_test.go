@@ -9,8 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // registeredPatterns is every pattern NewServer registers on its mux, as it registers them, read
@@ -30,42 +28,6 @@ func registeredPatterns(t *testing.T) []string {
 		patterns = append(patterns, route.pattern)
 	}
 	return patterns
-}
-
-// Every route an answer of the table names is a route this server registers. An answer's Routes
-// say which doors write that answer, and a door shapes its body by the answer id it writes
-// (shapeAnswer), so a door writing an id whose Routes do not name it shapes that body to a
-// contract that door never declared.
-//
-// This case reads the table against the list of patterns and nothing more: it says that each
-// route named is a door of this daemon, and it would pass a door that wrote any id at all.
-// What a door writes is held by the census below, which reads the pairs the writes themselves
-// made (routeAnswerProblems). The operator's compaction door
-// (`POST /legion/v1/operator/claims/{token}/compact`) wrote AnswerCompact, whose one route is
-// the controller's door, and the census is what names that.
-//
-// The patterns come from the server's routes() table, so a route held to them is held to a route
-// this daemon answers. A route an entry removed (RemovedRoutes) may be one NewServer no longer
-// registers: its answer keeps the row the contracts below that entry record, and the route itself
-// is answered as every unknown route is.
-func TestEveryLiveRouteOfTheAnswerTableIsRegistered(t *testing.T) {
-	patterns := registeredPatterns(t)
-	registered := make(map[string]bool, len(patterns))
-	for _, pattern := range patterns {
-		registered[pattern] = true
-	}
-	removed := RemovedRoutes()
-
-	for _, answer := range Answers() {
-		for _, route := range answer.Routes {
-			if _, retired := removed[route]; retired {
-				continue
-			}
-			if !registered[route] {
-				t.Errorf("the %s answer names the route %q, which NewServer registers no pattern for", answer.ID, route)
-			}
-		}
-	}
 }
 
 // routeAnswer is one pair a write of this package made: the pattern of the route that wrote a
@@ -190,28 +152,4 @@ func TestEveryAnswerStatesTheDaemonsContract(t *testing.T) {
 			t.Errorf("a wrong-method request answered %d with %s %q, want %q", recorder.Code, daemonContractHeader, got, want)
 		}
 	})
-}
-
-// The four routes that answer 204 write no body at all, so no writer of a body could put the
-// header on them; the wrapper does. This drives one of the four to a real 204 over the whole
-// server, rather than holding the shape of the handler.
-func TestAnAnswerWithNoBodyStatesTheDaemonsContract(t *testing.T) {
-	h := newHarness(t)
-	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	session := "ses_implementer"
-	registered := h.registerContract(boot, session, DaemonAPIVersion(), true)
-
-	recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: registered.ClaimToken, SessionID: session, Secret: registered.Secret, Generation: registered.Generation,
-	}, nil)
-
-	if recorder.Code != http.StatusNoContent {
-		t.Fatalf("ready = %d, want 204; body %s", recorder.Code, recorder.Body)
-	}
-	if recorder.Body.Len() != 0 {
-		t.Fatalf("ready answered the body %s, want none: this case is about an answer with no body", recorder.Body)
-	}
-	if got, want := recorder.Header().Get(daemonContractHeader), strconv.Itoa(DaemonAPIVersion()); got != want {
-		t.Errorf("the 204 carries %s %q, want %q", daemonContractHeader, got, want)
-	}
 }

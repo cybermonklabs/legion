@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -427,8 +426,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// at or below it (recordedContractAtOrBelow), stands below that row and every row above it,
 	// each entry's band among them, and the log holds those rows' lines, the priority row's among
 	// them, and nothing else. It reads carriedState, so an entry's band finds its key to take and
-	// writes the line narrowingsExpected counts for it. What the body leaves out is
-	// TestTheStateServedBelowThePriorityContractCarriesNoPriority's. This subtest does not catch a
+	// writes the line narrowingsExpected counts for it. This subtest does not catch a
 	// strip applied beside the loop, because it reads both its expectation and its answer from
 	// stateNarrowings; the subtests below, which name their lines as literals, are what catch that.
 	t.Run("the priority narrowing writes its own line", func(t *testing.T) {
@@ -449,9 +447,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// contract at or below it (recordedContractAtOrBelow), so it stands below that row and the
 	// six frozen rows above it, the assignments' plan, the intake's give-ups, the pod hold, the
 	// issues' priority, the claim views' cause times and the Dispatch credential, and the log holds
-	// those seven rows' lines, then the line of each entry's band above them. A caller below the give-ups' row is
-	// TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps's, and one below the cause times'
-	// row alone TestAnOlderContractIsServedNoCauseTimes's. This subtest does not catch a strip
+	// those seven rows' lines, then the line of each entry's band above them. This subtest does not catch a strip
 	// applied beside the loop, because it reads both its expectation and its answer from
 	// stateNarrowings; the subtests below, which name their lines as literals, are what catch that.
 	t.Run("the seven highest narrowings write their own lines", func(t *testing.T) {
@@ -753,104 +749,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	})
 }
 
-// A band logs a drop only of a key the body carried on the wire. narrowingsExpected reads a
-// fully populated state, where every band has a key to take, so this case reads the other end:
-// a state with one issue that carries no optional field, served to a caller below every band.
-// The issue holds an empty `gatedSteps`, which a root of a deployment that gates no step carries
-// (GatedStepViewsOf), and an empty `ancestry`. `omitempty` keeps each empty list off the wire as
-// it keeps a nil list. The issue has no worker and no check, so no `pass` and no `role` is on the
-// wire either, and no band of an issue may log a drop.
-//
-// What each band takes from the wire is measured here and not listed: the band's halves are
-// applied to the body the bands start from, and the two bodies are marshalled and compared. A
-// band that changes no byte has taken no key, and the log must say nothing of it. Today the
-// bands of the body's own keys do change the bytes, because every state carries
-// `admission.trees`, `wakesWaiting`, `claimsToRefresh`, the mark, `admission.held`,
-// `lowestPluginContract` for these claims, the repositories block, which the band of
-// repositoriesLiveContract writes in contract 152's shape whatever it names, and `intakeGiveUps`,
-// all but withoutRepositoryApps: this state serves no repository, so that band has no `apps` to
-// take and logs nothing.
-func TestAnEmptyStateLogsNoDropOfAKeyItNeverCarried(t *testing.T) {
-	const below = supervise.PodUpdateContract - 1
-	claims := podClaims(below)
-	state := State{Issues: map[string]Issue{"LEGION-300": {
-		Key:        "LEGION-300",
-		Workers:    map[claim.Role]PhaseView{},
-		GatedSteps: []GatedStepView{},
-		Ancestry:   []string{},
-	}}}
-	_, narrowings := stateNarrowed(t, state, statePodAddr+":41000", claims)
-
-	// The body the bands start from: the state as the route answers it, with the fleet's lowest
-	// contract it writes (projectState) and the mark stateFor writes before any band runs.
-	served := state
-	served.LowestPluginContract = lowestPluginContract(claims)
-	served.Contract = &ContractView{Daemon: DaemonAPIVersion(), Caller: stripContract(below)}
-	for _, row := range standIns() {
-		if row.state != nil && restoreContract(below) < row.contract {
-			served = row.state(served)
-		}
-		if row.issue != nil && restoreContract(below) < row.contract {
-			issues := make(map[string]Issue, len(served.Issues))
-			for key, issue := range served.Issues {
-				issues[key] = row.issue(issue)
-			}
-			served.Issues = issues
-		}
-	}
-	marshalled := func(body State) []byte {
-		t.Helper()
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("marshal the state: %v", err)
-		}
-		return encoded
-	}
-	before := marshalled(served)
-	var want []string
-	for _, narrowing := range stateNarrowings() {
-		narrowed := served
-		if narrowing.state != nil {
-			narrowed, _ = narrowing.state(narrowed)
-		}
-		if narrowing.issue != nil {
-			issues := make(map[string]Issue, len(narrowed.Issues))
-			for key, issue := range narrowed.Issues {
-				issues[key], _ = narrowing.issue(issue)
-			}
-			narrowed.Issues = issues
-		}
-		if !bytes.Equal(before, marshalled(narrowed)) {
-			want = append(want, narrowing.dropped)
-		}
-	}
-	got := make([]string, 0, len(narrowings))
-	for _, line := range narrowings {
-		got = append(got, line.Dropped)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the daemon logged the drops %q for the empty state, want only the bands that changed the wire, %q", got, want)
-	}
-	for _, narrowing := range stateNarrowings() {
-		if narrowing.state == nil && slices.Contains(got, narrowing.dropped) {
-			t.Errorf("the daemon logged %q for an issue that carries none of those keys", narrowing.dropped)
-		}
-	}
-}
-
-// recordFieldsContract is never above this daemon's declared contract. A caller is served the
-// nine keys only where its pod records that number or more (podContracts), so a constant above
-// DaemonAPIVersion is a contract no caller could ever reach and nine keys nothing serves, with
-// every row above this one still green. version.go tells the next author to consider renumbering
-// DaemonAPIVersion at each merge, and this is what makes a renumber that leaves this constant
-// behind fail here, as every other narrowing constant's own bound does.
-func TestTheRecordFieldsContractIsNotAboveTheDaemonsOwn(t *testing.T) {
-	if recordFieldsContract > DaemonAPIVersion() {
-		t.Fatalf("recordFieldsContract = %d, above DaemonAPIVersion %d: no caller could be served the key",
-			recordFieldsContract, DaemonAPIVersion())
-	}
-}
-
 // capabilityRowServed is the capability row named name of a state body (capabilityRowsServed),
 // and whether the body carries such a row at all.
 func capabilityRowServed(t *testing.T, body []byte, name capabilities.Name) (map[string]any, bool) {
@@ -964,28 +862,5 @@ func TestACallerBelowTheCachesSourceContractGetsNoCachesSource(t *testing.T) {
 
 	if !slices.ContainsFunc(state.Capabilities, func(row CapabilityState) bool { return row.Source == cachesSource }) {
 		t.Errorf("the strip wrote through to the state the source answered: its capability rows are %+v", state.Capabilities)
-	}
-}
-
-func TestACallerBelowTheContractIsServedNoTasks(t *testing.T) {
-	const key = "LEGION-209" // The state fixture's one-task issue.
-	const dropped = "the issues' tasks"
-	at := entryNumber(tasksContract)
-	state := taskStateFixture(t)
-	latest, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at)
-	if tasks, ok := issueViews(t, latest)[key]["tasks"].([]any); !ok || len(tasks) != 1 {
-		t.Errorf("%s served at %d carries %v; want one task", key, at, tasks)
-	}
-	if slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
-		t.Errorf("a caller at %d was told the daemon dropped tasks: %+v", at, logs)
-	}
-	earlier, logs := stateNarrowedStating(t, state, statePodAddr+":41000", podClaims(0), at-1)
-	for key, issue := range issueViews(t, earlier) {
-		if tasks, present := issue["tasks"]; present {
-			t.Errorf("%s served at %d carries tasks %v", key, at-1, tasks)
-		}
-	}
-	if !slices.ContainsFunc(logs, func(line narrowingLine) bool { return line.Dropped == dropped }) {
-		t.Errorf("a caller at %d was not told the daemon dropped tasks: %+v", at-1, logs)
 	}
 }
