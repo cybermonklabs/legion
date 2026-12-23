@@ -140,8 +140,7 @@ private theorem uncheckedDrain (merge : OpaqueMerge.State) :
           Option.some.inj queued
         subst effect
         exact ⟨rfl, rfl, fencedRow, rfl, Or.inr ⟨intent, rfl, rfl, stale⟩⟩
-      · unfold NativeDrain.captureQueue at queued
-        rw [ite_eq_left (rfl : (3 : Nat) = 3)] at queued
+      · simp [NativeDrain.captureQueue] at queued
         have found : (NativeDrain.world (fenced merge).fleet).daemon.attempts 3 = some attempt := rfl
         rw [found] at queued
         generalize entry : ((fenced merge).native.drain.rows i).effects (.start, 3) = stored at queued

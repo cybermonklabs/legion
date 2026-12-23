@@ -296,6 +296,12 @@ theorem noticeForkRefutesRoute (merge : OpaqueMerge.State)
     unfold Runner.limits
     rw [badPrefix 0 (by decide)]
     rfl
+  have wrongNotice : NoticeAt bad 7 key .controller none := by
+    refine ⟨congrArg timedEvent badEvent, ?_⟩
+    change (Part.controller = .agent ∧ _) ∨
+      (Part.controller = .controller ∧ none = (none : Option IssueId) ∧
+        (world (bad.state 8)).daemon.exhausted = key.child :: (world (bad.state 7)).daemon.exhausted)
+    exact Or.inr ⟨rfl, rfl, by rw [badPrefix 7 (by decide), badPrefix 8 (by decide)]; rfl⟩
   refine ⟨key, ?_, ?_, ?_, ?_, ?_⟩
   · change NativeTiming.parentDue good.limits (good.state 7).fleet key
     rw [goodLimits, goodPrefix 7 (by decide)]
@@ -303,16 +309,13 @@ theorem noticeForkRefutesRoute (merge : OpaqueMerge.State)
   · change NativeTiming.parentDue bad.limits (bad.state 7).fleet key
     rw [badLimits, badPrefix 7 (by decide)]
     exact enqueueDue merge
-  · refine ⟨by rw [goodEvent]; rfl, ?_⟩
-    rw [show 7 + 1 = 8 by rfl, goodPrefix 7 (by decide), goodPrefix 8 (by decide)]
-    exact Or.inl ⟨rfl, rfl, rfl, by intro same; cases same⟩
-  · refine ⟨by rw [badEvent]; rfl, ?_⟩
-    rw [show 7 + 1 = 8 by rfl, badPrefix 7 (by decide), badPrefix 8 (by decide)]
-    exact Or.inr ⟨rfl, rfl, rfl⟩
-  · apply misroutedNoticeRefutesRule
-    refine ⟨by rw [badEvent]; rfl, ?_⟩
-    rw [show 7 + 1 = 8 by rfl, badPrefix 7 (by decide), badPrefix 8 (by decide)]
-    exact Or.inr ⟨rfl, rfl, rfl⟩
+  · refine ⟨congrArg timedEvent goodEvent, ?_⟩
+    change (_ ∧ _ ∧ (fleet (good.state 7)).engine.pending key = none ∧
+      (fleet (good.state 8)).engine.pending key ≠ none) ∨ _
+    exact Or.inl ⟨rfl, rfl, by rw [goodPrefix 7 (by decide)]; rfl,
+      by rw [goodPrefix 8 (by decide)]; intro same; cases same⟩
+  · exact wrongNotice
+  · exact misroutedNoticeRefutesRule wrongNotice
 
 #print axioms bootedNoticeFork
 #print axioms noticePrefix

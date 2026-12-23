@@ -110,7 +110,7 @@ private def submitted (merge : OpaqueMerge.State) : RuleRunner.State :=
 
 private def onlyParent : Rules := { fleet := .stopsParentOnly }
 private def lateFeed : Rules := { fleet := .delaysStopIntake }
-private def answered (miss : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+private noncomputable def answered (miss : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := submitted merge
   let w := world s
   let next := w.stopFamily rootKey root (.person 0)
@@ -180,7 +180,9 @@ private theorem submitStep (merge : OpaqueMerge.State) :
   let t := (submitted merge).fleet
   have authorized : stopping.submittable (world s) := ⟨root, rfl, rfl, rfl, rfl, (by intro a h; cases h)⟩
   have step : TimedFleet.Step s.fleet .agent submitLabel t :=
-    .base _ _ _ _ (.terminal _ _ _ _ (.submit _ 4 stopping rfl authorized) trivial) trivial trivial
+    .base s.fleet .agent (.terminal (.submit 4)) _
+      (.terminal s.fleet.fleet .agent (.submit 4) _
+        (.submit s.fleet.fleet.terminal 4 stopping rfl authorized) trivial) trivial trivial
   have drain : Original.permitsDrainFleet s submitLabel t := by
     refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
     · rintro i ⟨kind, id⟩ effect found
@@ -205,7 +207,9 @@ private theorem stopWrite (merge : OpaqueMerge.State) :
   let s := submitted merge
   have step : TerminalCommit stopping (world s) ((world s).stopFamily rootKey root (.person 0)) :=
     .stop _ rootKey (.person 0) 0 3 root rfl rfl (Or.inl rfl) rfl rfl (by intro a h; cases h)
-  exact .base _ _ _ _ (.terminal _ _ _ _ (.accept _ 4 stopping _ rfl rfl step) trivial) trivial trivial
+  exact .base s.fleet .dispatch (.terminal (.answer 4)) _
+    (.terminal s.fleet.fleet .dispatch (.answer 4) _
+      (.accept s.fleet.fleet.terminal 4 stopping _ rfl rfl step) trivial) trivial trivial
 
 private theorem answerDrain (merge : OpaqueMerge.State) (miss : Bool) :
     Original.permitsDrainFleet (submitted merge) answerLabel (answered miss merge).fleet := by
