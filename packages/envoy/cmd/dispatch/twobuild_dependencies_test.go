@@ -198,3 +198,14 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 		}
 	})
 }
+
+// Planted control of c-7859-declared-inputs part (3), on a scratch head that never merges: a row
+// that dials an address outside the sandbox.
+func TestPlantedRowReachesAnAddressOutsideTheSandbox(t *testing.T) {
+	t.Parallel()
+	conn, err := net.Dial("tcp", "1.1.1.1:443")
+	if err != nil {
+		t.Fatalf("planted outside connection: %v", err)
+	}
+	conn.Close()
+}
