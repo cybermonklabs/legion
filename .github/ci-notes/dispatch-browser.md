@@ -1200,6 +1200,7 @@ In ci.yaml every merge group, train, daily run and named `test-browser` dispatch
 `exclusive-if-local` runs it alone in its `test-browser` leg, and a failed or missing record of it fails ci-ok ([the verdict](ci-job-targets.md#the-selection-and-the-verdict)).
 
 The nightly's `layout` job takes the alone job's steps, in the same container, with the PostgreSQL reading counting four copies, and runs the target by name.
+The layout job merges the two shards' blobs under the checkout's `packages/dispatch/e2e` test directory because each Bazel sandbox records a different root.
 Its blob, record and traces artifacts carry the same leg name, `<job>-blob-alone-chromium-layout-<attempt>` and the like; `.github/scripts/dispatch-browser-run-reads.sh` gives the job the leg `alone-chromium-layout`, so reading one holds its blob and row count against the merged report.
 The merge job needs it and its verdict reads its result; it carries no `continue-on-error`.
 

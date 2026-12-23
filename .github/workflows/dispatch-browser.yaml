@@ -241,10 +241,14 @@ jobs:
           done
           # The merge job expects one blob and one count for the layout leg, not one per shard.
           # A failed shard can leave a blob but no count. Merge before checking the counts.
+          # Each Bazel sandbox records a different root; use the checkout as in dispatch-browser-merge-reports.sh.
+          merge_config="$out/playwright.config.cjs"
+          test_dir=$(jq -cn --arg path "$PWD/e2e" '$path')
+          printf 'module.exports = { testDir: %s };\n' "$test_dir" > "$merge_config"
           status=0
           PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report" \
             PLAYWRIGHT_BLOB_OUTPUT_NAME=report-alone-chromium-layout.zip \
-            bunx playwright merge-reports --reporter=blob "$out/shard-blobs" || status=$?
+            bunx playwright merge-reports --config "$merge_config" --reporter=blob "$out/shard-blobs" || status=$?
           if [[ ! -s "$out/blob-report/report-alone-chromium-layout.zip" ]]; then
             echo "::error::The layout shard reports did not merge into a blob (exit $status)"
             exit 1
