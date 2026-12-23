@@ -1094,8 +1094,8 @@ func TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout(t *t
 	if want := "after 3 attempts: "; !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("error %q does not start with %q", err, want)
 	}
-	if timedOut.Timeout != FirstLockTimeout {
-		t.Errorf("timedOut.Timeout = %v, want FirstLockTimeout (%v), not LockTimeout", timedOut.Timeout, FirstLockTimeout)
+	if timedOut.Timeout != 2*time.Second {
+		t.Errorf("first lock timeout = %v, want 2s", timedOut.Timeout)
 	}
 	if !timedOut.FirstLock {
 		t.Errorf("timedOut.FirstLock = false, want true")
