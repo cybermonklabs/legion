@@ -1,11 +1,13 @@
 package protocol
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -171,24 +173,57 @@ func sourceWithholding(src Source, reason WithheldReason) Withheld {
 // grant refuses, the answer to any JetStream request whose reply subject names it.
 var writerLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
 
+// OnWriterLane reports whether cls, a source's classification, is of a writer's lane, whose
+// source the core decides only with its raw header block (Source.HeaderBlock).
+func OnWriterLane(cls Classification) bool {
+	return slices.Contains(writerLanes, cls.Family)
+}
+
 // directGetHeaders are the headers nats-server writes on a direct get's answer, which no writer of
 // a lane sets.
 var directGetHeaders = []string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
 
-// laneRefusal is why src, of a writer's lane by its row cls (writerLanes), is no message of that
-// lane's writer, and nil for one that is or a source of any other row: it carries a header of a
-// direct get's answer (directGetHeaders), or a Nats-Msg-Id, none among them, that
+// headerBlockEnd is the empty line that ends a header block.
+const headerBlockEnd = "\r\n\r\n"
+
+// laneHeaderBlockAllowed reports whether block, the raw header block a lane source is stored with,
+// is one a writer of the lane stores: empty, or a NATS/1.0 line and header lines up to its first
+// empty line, with no byte after it, none of them a header of a direct get's answer. nats-server
+// writes those four after the block it stores, past any empty line inside it, where nats.go's
+// decoder, which stops at the first empty line, does not read them.
+func laneHeaderBlockAllowed(block []byte) bool {
+	if len(block) == 0 {
+		return true
+	}
+	end := bytes.Index(block, []byte(headerBlockEnd))
+	if end < 0 || end+len(headerBlockEnd) != len(block) {
+		return false
+	}
+	lines := strings.Split(string(block[:end]), "\r\n")
+	for _, line := range lines[1:] {
+		name, _, _ := strings.Cut(line, ":")
+		if slices.ContainsFunc(directGetHeaders, func(header string) bool { return strings.EqualFold(strings.TrimSpace(name), header) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// laneRefusal is why src, of a writer's lane (OnWriterLane), is no message of that lane's writer,
+// and nil for one that is or a source of any other row: no reader read its raw header block, the
+// block is not a writer's (laneHeaderBlockAllowed), or its Nats-Msg-Id, none among them, is one
 // native.LaneMessageIDAllowed refuses on its subject. Such a message is copied nowhere. A writer's
 // repeat of its own id is stored once, by ENVOY_NOTIFICATIONS' duplicate window, which equals the
 // stream's age, so the core keeps no record of the ids it copied.
 func laneRefusal(src Source, cls Classification) error {
-	if !slices.Contains(writerLanes, cls.Family) {
+	if !OnWriterLane(cls) {
 		return nil
 	}
-	for _, name := range directGetHeaders {
-		if _, ok := src.Header[name]; ok {
-			return fmt.Errorf("protocol: a message on a writer's lane carries %s, a header of a direct get's answer", name)
-		}
+	if src.HeaderBlock == nil {
+		return errors.New("protocol: no reader read the header block of a message on a writer's lane")
+	}
+	if !laneHeaderBlockAllowed(src.HeaderBlock) {
+		return errors.New("protocol: a message on a writer's lane has a header block that carries a header of a direct get's answer or bytes past its first empty line")
 	}
 	var id string
 	if ids := src.Header[native.HeaderNatsMsgID]; len(ids) > 0 {

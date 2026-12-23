@@ -53,7 +53,7 @@ type Position struct {
 // Source is one stored message of ENVOY_NOTIFICATIONS as a partition owner read it.
 // Its headers never choose a route; GitHub authority uses the event's repository, a
 // sender-notice body must pass rolenotice's decoder before any copy, and a message on a writer's
-// lane must carry its writer's Nats-Msg-Id and no header of a direct get's answer (laneRefusal).
+// lane must carry its writer's Nats-Msg-Id and a raw header block of its writer's (laneRefusal).
 type Source struct {
 	// StreamID is the identity of the stream that stored the source, and Seq its sequence there.
 	StreamID string
@@ -71,6 +71,11 @@ type Source struct {
 	// adapter read it; nil on every other subject, and for a message on a head subject that is no
 	// record. Its sequence and stored time are the source's.
 	Context *ContextRecord
+	// HeaderBlock is the raw header block the stream stores for a source on a writer's lane, as
+	// store.ReadLaneBlock read it again, empty for a message with no headers; nil where no reader
+	// read it, which copies such a source nowhere. Header is nats.go's decoding of the block, which
+	// stops at the block's first empty line.
+	HeaderBlock []byte
 }
 
 // Position is the source's place in its stream.
