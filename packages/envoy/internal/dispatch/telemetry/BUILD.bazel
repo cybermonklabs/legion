@@ -273,8 +273,8 @@ filegroup(
 # the line lists three processes and its NATS and Redpanda Connect containers were not among them;
 # with a tenth more (INFRA-6469). Bazel would otherwise count a medium test's 100 MB.
 # The volume part's ClickHouse runs on 2 GiB, but on CI run 50703801985's test-arm64 (2) (job
-# 156460792425, https://github.com/cybermonklabs/legion/actions/runs/50703801985), beside two or
-# three other actions (step_daemon_fuzz_test among them), its leg's `ci-leg: machine` lines show its
+# 156460792425, https://github.com/cybermonklabs/legion/actions/runs/50703801985), beside other
+# actions, its leg's `ci-leg: machine` lines show its
 # ClickHouse server process at most 1,137 MB (01:16:18Z) and its Redpanda Connect process 200 MB
 # (01:19:05Z): 1,337 MB, with a tenth more 1,471 MB, inside the same reservation.
 # .github/scripts/go_name_lists.py checks the reservation on every public part.

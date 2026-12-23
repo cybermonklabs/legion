@@ -4,23 +4,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 
-// The rows wait on files, processes or local servers, which a loaded machine slows. Their bound
-// is a hang guard, not a verdict, for every row of this file that states none of its own.
 setDefaultTimeout(HANG_GUARD_MS);
 
 const scratch = mkdtempSync(path.join(tmpdir(), "process-group-"));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-// The watch kills the group its command leads. A caller that forgot `detached: true` runs the
-// command in its own group, and a watch that killed "its own group" would kill that caller once it
-// closed the pipe after a normal run. Run in a process of its own, in a group of its own, so a
-// wrong watch kills that process and not this test's runner.
-//
-// The caller prints only once the watch has acted: the watch is a process of the caller's group,
-// and it ends once it has seen the pipe close and run its kill, so the caller waits until no live
-// process but itself is left in its group (`/proc/<pid>/stat`: a zombie has ended). A watch that
-// killed the group kills the caller before that, however late it acts. Bun's per-test timeout is
-// the only bound.
 test("a watched command spawned without a group of its own kills nothing of its caller's", async () => {
   const caller = `
 import { readdirSync, readFileSync } from "node:fs";

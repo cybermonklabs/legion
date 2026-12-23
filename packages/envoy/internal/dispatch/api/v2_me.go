@@ -127,6 +127,9 @@ type meV2 struct {
 	ProjectScope *string  `json:"project_scope"`
 	Scopes       []string `json:"scopes"`
 	Cut          *string  `json:"cut"`
+	// MemberKind is the member kind of the person the credential acts for (memberKindOf), as GET
+	// /api/v1/whoami answers it; null for a credential that acts for none.
+	MemberKind *string `json:"member_kind" enum:"full,restricted"`
 	// SignInRequired is whether Dispatch refuses every write this credential makes until a person
 	// signs in on its machine (403 SIGN_IN_REQUIRED), the decision writeNeedsASignedInPerson acts
 	// on (signInRequired), as GET /api/v1/whoami answers it; false for a person at a browser.
@@ -140,7 +143,13 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
+	r, viewer, resolved, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential),
+		MemberKind: memberKindOf(viewer, resolved)}
 	switch {
 	case human:
 		me.Kind, me.Person, me.Project, me.Service = "user", new(actor.ID), nil, nil

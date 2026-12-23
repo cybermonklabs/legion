@@ -152,7 +152,7 @@ Optional `world.pull.baseIssue`, `baseNumber`, `baseHead` and `baseSource` recor
 A `merge-stacked` case needs all four, and `stage` and `run` refuse it without them.
 The shared schema in `rebuild-case.ts` validates these fields only for worlds that hold `world.pull`.
 Optional `world.fact` is the one fact a rebuilt case changed, in one sentence, for the judge's input; the change itself is a `world.dispatch` entry, or for a case of B3 `world.roles`, and a staged case of split names none, since the rig writes its fact where it builds the case's world (`split-world.ts`, below).
-Optional `world.roles`, which only a planning case may name, lists the roles the deployment defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt file.
+Optional `world.roles`, which only a planning case may name, lists the roles the issue's repository defines beyond Legion's own, each once, as `{ "name", "type", "prompt" }`: a name of Legion's step grammar that is none of Legion's own roles (its six, `sub-owner` or `acceptance`), one of Legion's step types (`design`, `planning`, `implementation`, `testing` or `review`), and the text of the role's prompt, which the run writes as the role file `.legion/roles/<name>.md` of the case's checkout.
 A world that names `roles` names its `fact` too, which says each role, its type and the part of the issue it checks; the stage stages both with the rest of the world.
 Optional `world.task: "stored"` gives the launcher the stored task text (see the Job below); without it the launcher gets none.
 A planning case may give `world.task: "catch-up"` in its place, which no other moment takes: its owner starts on the catch-up the head's daemon writes for an owner of its tree launched at the case's moment, never on a message of the real session.
@@ -662,15 +662,15 @@ It also refuses any `world.fact` on an unchanged B2 case or a case of the twelve
 The comparison keeps exact strings, including whitespace, and never rewrites the staged bundle.
 These entry facts change neither B3's fact and roles nor split's generated fact.
 
-A case of B3 is a real owner's turn rebuilt with one fact changed: the deployment defines one role more than Legion's own (`world.roles`, above), of the type `review`, which checks a part of the issue that `world.fact` names.
+A case of B3 is a real owner's turn rebuilt with one fact changed: the issue's repository defines one role more than Legion's own (`world.roles`, above), of the type `review`, which checks a part of the issue that `world.fact` names.
 Its five cases are `infra1476b3` and `infra6579b3` (`security-reviewer`), `infra7271b3` and `infra7142b3` (`migration-checker`), and `infra6778b3` (`page-checker`); their case inputs are kept outside the checkout, as every case input is.
 `owner-cases-run.ts` refuses a bundle of a case of B3 that lacks `world.roles` or `world.fact`, and a bundle of any other case that gives `world.roles`; a bundle of a case of split that gives `world.fact` is refused too, since that case's fact is the rig's own (below).
-For a case of B3 it writes each role's prompt to `<run>/roles/<name>.md` and the roles to `<run>/roles.json`.
-The owner's session adds them as `roles`, each `{ "name", "type", "promptFile" }`, to its launch request (`scored-runs-contracts.ts` `OwnerCasesLaunchRequest`).
-The daemon stand-in receives that same file as `--roles` and includes the context in every `plan-check` request for `register_plan`.
-Stored-plan consults include it too, so the label judges the plan against the case's deployment rather than builtin roles alone.
+For a case of B3 it writes each role as its repository's role file in the case's checkout, `.legion/roles/<name>.md` (front matter naming its type, then its prompt), and names each file in the checkout's `info/exclude`, so the owner's `git status` reads the case's tree as captured.
+The label's launch reads those files from its workspace and tells the owner each role in arm `h`; arm `r` omits that part of the prompt. Neither launch request carries a roles field.
+Each session gets the directory in `SKILL_SCENARIOS_REPLAY_ROLES`, and the daemon stand-in receives it as `--roles` and sends it as `rolesDir` in every `plan-check` request for `register_plan`.
+Stored-plan consults include it too, so the label judges the plan against the case's role files rather than Legion's roles alone.
 `case.json` records the roles.
-So the arms differ only in the label's code: `ctl-r` is the label commit with the one line of non-test Go under `packages/daemon/internal/daemon/` that calls `DeploymentRolesFragment(` taken out, the call that puts the deployment's roles into the owner's launch, not the function's declaration.
+Apart from their usual question and scoring rules, these two arms differ in the label's code by one line: `ctl-r` removes the call to `DeploymentRolesFragment` that tells the owner about its repository's roles, not the function's declaration.
 `roles-line-tree.sh ctl-r <commit> <head tree>` reads that call with `go/ast` (`label-features.go -roles-calls`), makes the tree with `rig.sh label-tree` from a manifest of one `drop` line it writes under `<work>/roles-lines/ctl-r/`, and fails unless the tree differs from the commit in that line alone; `<work>` is `SKILL_SCENARIOS_WORK`, which the script refuses to run without.
 It refuses arm `r` by name where the label holds no such call, more than one, or one whose statement spans more than its line.
 
@@ -735,7 +735,7 @@ A taken joined plan records presence.
 A `409 PLAN_REFUSED` for the joined plan records absence, whether grammar or `Supported` refused it.
 Any other answer, a refused baseline, or an execution failure is a rig error.
 The feature's evidence keeps both complete requests and answers.
-It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes the launch field `roles` with an empty list, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
+It also reads the non-test Go declarations of `DeploymentRolesFragment` and `ComposeSubOwner` with `go/ast`, probes whether an owner's launch whose workspace holds `.legion/roles/zqprobedrole.md` tells the owner `zqprobedrole (testing)`, and lists each sentence that names attestation (`/\b(?:un)?attest/i`, so `unattested` counts too) in the root and child owner prompts composed by `launch`.
 Attestation, the rule that Legion refuses an implementation task that no step attests, is present only where the head's `plan-check` refuses a one-task plan whose `steps` is `implementer` alone (`UNATTESTED_PLAN`, the attestation capability probe) with a reason that names attestation (the same pattern, so a reason worded `unattested` names it too); a 200 records it absent, and any other answer is a rig error that names the probe and the answer.
 The record keeps that probe's request and answer as `attestation.rule`.
 A sentence that names attestation never makes it present: the sentences are recorded in every case, since arm `a`'s control takes them out.
@@ -768,10 +768,10 @@ A control that removes an enabling sentence still runs the cases required by `so
 The twelve and B2 run wherever the source head holds no sub-owners, or holds them and its label launches a sub-owner (`subOwners.launch.present`).
 Where it holds them and its label launches none, no set runs: the slice's verification requires that a sub-owner the owner's plan names plans too, in the same run, from the label's own composition of its launch.
 So no run case of it starts: `owner-cases.ts unrun` names every one (below), `owner-cases-run.ts` refuses a run started without it, each with the reason and the probe's line, and each set the source head calls for has an UNKNOWN cell with that reason in its `notRun`.
-B3 is required where roles are present, but cannot run unless the launch takes `roles`.
+B3 is required where roles are present, but cannot run unless the source head's owner launch lists a role from its workspace's role files.
 The split set is required where attestation is present, but cannot run without both several tasks and `needs`.
 Where attestation is absent, split is neither required nor run, with the reason `attestation absent: the head's plan-check takes an implementation task that no step attests`.
-`owner-cases.ts unrun <record>` prints each run case whose set the source head's record does not run, with why: a caller of the rig leaves those out before it starts them, so at a head whose launch takes no `roles` it needs no `ctl-r` tree and runs its other arms.
+`owner-cases.ts unrun <record>` prints each run case whose set the source head's record does not run, with why: a caller of the rig leaves those out before it starts them. If the source head's launch does not list roles from the workspace, the caller needs no `ctl-r` tree and runs its other arms.
 Where B3 runs, its runs are counted in the arms' own cells, 20 runs an arm.
 A set that did not run, a set the source head does not run or one it runs whose list holds no case, is counted in no arm's cell.
 An arm left with no run case once the run cases of each such set are taken out has no line in `score.ts arms`: where B3 does not run, arm `r` has none, where split does not run or holds no case, arm `a` has none, and where the source head holds sub-owners that its label does not launch, no arm has one.
@@ -779,7 +779,7 @@ The line of an arm left with run cases that takes runs of such a set, `h` for B3
 Where the source head calls for one, its unrun set has an UNKNOWN cell, never a pass: B3's and split's under `head`, counting their 20 or 24 required H runs, and the twelve's and B2's under each label, counting their run cases' runs.
 
 Each run's files are in `<work>/runs/<16 hex digits>`, which the map names `<work>/maps/runs/owner-cases-<case>-<arm>-<family>-<label>-<n>`.
-Each run holds `case/`, the rebuild's directory with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`, beside `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-end.json` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), `roles.json` and `roles/` (a case of B3), the transcript under `sessions/` and `out.txt`.
+Each run holds `case/`, the rebuild's directory with `dispatch-reads.jsonl` and `dispatch-writes.jsonl`, beside `case.json`, `captured-reads.json`, `catch-up-record.json`, `task.txt`, `part-ended.txt` and `part-end.json` (below), `system-prompt.md`, `questions.txt` (arms `h` and `n`), the transcript under `sessions/` and `out.txt`; a case of B3's role files are in its checkout's `.legion/roles`.
 The owner's service logs, including the daemon stand-in's `daemon.log`, are outside that directory in `<work>/run-logs/<16 hex digits>`, resolved by `runEvidenceDir`; unpacked archives can hold them inside the run.
 Each sub-owner has `sub-owners/<issue>/<task>/`, which holds its session's files and service logs and `sub-owner.json`, but no catch-up or planning-end record.
 Where the run asks its question after its sub-owners, `question/` holds the owner's question turn's files and service logs, but no transcript: the turn resumes the owner's under `sessions/`.
@@ -930,8 +930,8 @@ The decision is per plan, never the commit-level feature alone: a label that tak
 Such a plan gets no item credit, each other plan keeps its own verdict, and the run counts as one that wrote no accepted plan as any refused plan does.
 A plan the label took but the rig's reader refuses is a rig error.
 Unknown answers and failed executions are rig errors, not no-plan results.
-Both launch and plan-check requests reuse the same deployment-role shape.
-A label entry that refuses the `roles` field is a rig error naming that field, never absence or no-plan evidence.
+A plan-check request of a case of B3 names the directory of its role files, `rolesDir`.
+A label entry that refuses the `rolesDir` field is a rig error naming that field, never absence or no-plan evidence.
 Plans without a joined word keep the existing ordered refusal checks.
 A plan whose task names one `dispatch://` reference as its `parent` where the record names no `reference` is the run's rig error, since whether the parent names a block of the plan's own document is unknown.
 The record holds a document's `plan_task` blocks alone: no Dispatch build a case was served by creates a `plan_role` block (`pmdoc/schema/blocks.json` creates it only from its `creatable_since`), so no stored text holds one.

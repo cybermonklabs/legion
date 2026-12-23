@@ -429,7 +429,7 @@ type goingActionsV2Query struct {
 	pageQuery
 }
 
-// listGoingActionsV2 answers GET /api/v2/going-actions: the /api/v2 catalogue (goingToolRoutesV2),
+// listGoingActionsV2 answers GET /api/v2/going-actions: the v2 catalogue,
 // as GET /api/v1/going/catalogue answers the /api/v1 one.
 func (s *server) listGoingActionsV2(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, pageOf(s.goingV2.actionsV2, v2Query[goingActionsV2Query](r).pageQuery))

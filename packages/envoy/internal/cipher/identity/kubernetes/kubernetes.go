@@ -91,6 +91,10 @@ type Config struct {
 	// exchange's subject token (TokenTypes) is not judged on it: the RFC 8693 exchange judges that
 	// token's lifetime itself. It is no setting.
 	Clock clock.Clock
+	// WaitArm is the wait arm of the provider's oidc.IssuerSet, which reads its issuers
+	// (oidc.WithWaitArm); identity/boot's Settings.WithWaitArm sets it through WithWaitArm. It is
+	// no setting.
+	WaitArm oidc.WaitArm
 	// BROKER_EXCHANGE_K8S_AUDIENCE: the audience a pod's projected service-account token must carry
 	// to be exchanged (RFC 8693) for a Dispatch access token. Its issuers are those of
 	// BROKER_K8S_OIDC_ISSUER's issuers that BROKER_EXCHANGE_K8S_ISSUER names, so this needs
@@ -250,7 +254,7 @@ func New(c Config) (*Provider, error) {
 		// The token login gives a token answered 503 its address's request back, so while an
 		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
 		// of the issuer's tokens to one read of its key set in 5 seconds.
-		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing), c.Issuers)
+		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing, oidc.WithWaitArm(c.WaitArm)), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
 		if !slices.Contains(c.Issuers, issuer) {

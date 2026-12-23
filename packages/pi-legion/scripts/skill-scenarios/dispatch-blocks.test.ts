@@ -359,6 +359,9 @@ test("the parser runs with PATH alone, and its build keeps only the configuratio
       if (name !== "PATH") process.env[name] = `planted-${name}`;
     }
     process.env.GOFLAGS = "-p=1";
+    // The build's run of go keeps go's standard error in a file under this process's TMPDIR
+    // (goSpawnSync), so TMPDIR names a directory that exists.
+    process.env.TMPDIR = directory;
     const names = path.join(directory, "names");
     const noting = `require("node:fs").appendFileSync(${JSON.stringify(names)}, JSON.stringify(Object.keys(process.env).sort()) + "\\n");`;
     const commit = "e".repeat(40);

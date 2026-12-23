@@ -659,7 +659,7 @@ func heldSuspensions(view pods.IdleView) (byOperator, byController []string) {
 // says the issue's Sandbox holds: its slot or its role, as the runtime reads them, each start
 // judged by the role of its step (the zero podPlanRoles: the release reads
 // no plan), so a start in a slot of another name than its role is marked as judged without asking
-// the plan of its role (podWaiter.unasked), and the notice does not say the deployment defined that
+// the plan of its role (podWaiter.unasked), and the notice does not say the issue's plan named that
 // role. Where the runtime reads nothing of a start, since it cannot say which pod the Sandbox
 // holds (pod is "") or reads no lack of the start, the start's lack stays zero, and the notice
 // names no cause the runtime did not read (podMadeList).

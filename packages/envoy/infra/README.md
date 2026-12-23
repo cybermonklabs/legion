@@ -1537,7 +1537,6 @@ The component renders the modes in `DISPATCH_MERGE_BOT_MODES` as `owner/name=<mo
 An empty map is the default: the component omits the variable and every repository's bot is off.
 Each name must be one of `mergeWindowRepos`, compared without case as Dispatch compares them, and named once; the component refuses any other name, any other mode, and the map with `clusterOnly`.
 Production stays in off or print mode until the owner's cutover approval.
-`DISPATCH_MERGE_BOT_RETRY_RECORD` has no separate component input and remains unset, so flaky-test retries stay off. The generated server configuration reference describes its activation and refusals.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
 Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.

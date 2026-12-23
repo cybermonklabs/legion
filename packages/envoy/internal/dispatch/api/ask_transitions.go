@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -56,7 +57,7 @@ type answerRevision struct {
 // Revision is the question revision the human reviewed (the answer route always sends one),
 // ReplacesAnswer the `at` of the current answer a change replaces, WriteBlock writes a block
 // ask's answer into its document, and NamedTargets are the routes of the agents and roles the
-// answer's text names (answerPartiesOf), which the ask.answered event records for the outbox to
+// answer's text names, which the ask.answered event records for the outbox to
 // send it to (model.AskAnsweredEventPayload.NamedTargets). Only recordAnswer sets them, for both
 // routes that answer (answerAsk and putAskStateV2) and for no answer an approve-only token makes:
 // the review route's answer of an approval request records none.
@@ -219,11 +220,12 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ask, ok := s.recordAnswer(w, r, actor, input, nil)
+	var people []string
+	ask, ok := s.recordAnswer(w, r, actor, input, nil, &people)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, newShapedAsk(ask, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusOK, askMentionResponse{shapedAsk: newShapedAsk(ask, wantsDisplayTrees(r)), People: people})
 }
 
 // recordAnswer answers the ask the path names as input says, for actor, once the route has read
@@ -232,7 +234,7 @@ func (s *server) answerAsk(w http.ResponseWriter, r *http.Request) {
 // (answerAsk) and PUT /api/v2/asks/{id}/state with state answered (putAskStateV2) each answer it
 // in their own shape, the /api/v2 route reading its own on the write's transaction (readBack). It
 // writes a refusal itself and answers false.
-func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack) (model.Ask, bool) {
+func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor model.Actor, input answerAskInput, readBack askReadBack, people *[]string) (model.Ask, bool) {
 	// An agent in the person's own pod acts for them, and an answer or an approval is the person's
 	// own decision, so it is refused (refusePersonPodDecision), as recordDecline refuses a decline
 	// and recordResolution the close of another session's approval request: here on /api/v2, where
@@ -284,14 +286,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		return model.Ask{}, false
 	}
 	approveOnly := credential.ApproveOnly
-	var named []string
+	var named commentParties
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(*input.Text, s.deps.Origins)
+		readBodyParties(&named, map[string]struct{}{}, pmdoc.ReadBodyReferences(*input.Text, s.deps.Origins))
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
-		NamedTargets:   named,
+		NamedTargets:   named.targets,
 		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
 			if ask.BlockID == nil {
 				return nil
@@ -335,7 +337,17 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		if err := approvalAnswerRefusal(ask, actor); err != nil {
 			return model.Ask{}, err
 		}
-		return applyAnswer(ctx, tx, ledger, ask, held)
+		written, err := applyAnswer(ctx, tx, ledger, ask, held)
+		if err != nil {
+			return model.Ask{}, err
+		}
+		if err := queuePersonMentions(ledger, inbox.MentionWrite{
+			ThreadID: written.ID, Kind: "ask", IssueKey: written.IssueKey, ArtifactID: written.ArtifactID,
+			ID: written.ID, At: written.Answer.At, Author: actor,
+		}, named.people, nil, people); err != nil {
+			return model.Ask{}, err
+		}
+		return written, nil
 	}
 	// An approval ask's answer is a review of every document it names, each pinned to the version
 	// its question named: that document's latest settled one, which every version write moves the
@@ -386,19 +398,6 @@ func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 			"this request's credential does not hold the approve scope, which answering an approval request requires")
 	}
 	return nil
-}
-
-// answerPartiesOf is the route of each agent and each role an answer's text names, each once and
-// in the order the text names them, read with the shared reader (text.ExtractAt) by the rules a
-// comment's body is read by (readBodyParties): a reference inside code names nobody and a named
-// person is not told. Unlike a comment, an answer is refused for nothing it names: a reference
-// whose route model.ParseRoute cannot read names nobody, and the routes take no cap, as an ask's
-// followers take none. Nil for a text that names no agent and no role. recordAnswer reads none
-// for an answer an approve-only token makes (approveOnlyRequest).
-func answerPartiesOf(answer string, origins text.Origins) []string {
-	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(answer, origins))
-	return parties.targets
 }
 
 // resolveAskInput is the body of POST /api/v1/asks/{id}/resolve.

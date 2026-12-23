@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -15,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:     s.stopMyGoingRun, Resource: "state", Kind: kindState,
 		Body:     requestBody{Kind: bodyStateUnion, Arms: map[string]any{"stopped": stopGoingRunStateInput{}}},
 		Scope:    scopeDeployment,
-		Shape:    routeShape{Status: http.StatusOK, Response: goingrun.Run{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: goingRunWithPlan{}},
 		IDs:      &idRoute{Reason: "the handler reads the exact UUID for the run's owner only"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal},
 	}

@@ -200,11 +200,12 @@ func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
 // position ($2 the time as the caller's own text, $3 the id), among the Reply rows and the Agent
 // roots both: an after above every mark is above the log's last written position, which R5
 // refuses (dismissedAfterWritten).
-const myDismissedReachesQuery = `
+var myDismissedReachesQuery = `
 	select exists (
 		select 1 from user_threads u
 		where u.login = $1 and u.dismissed_at is not null
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
+		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
 		select 1 from user_agent_thread_dismissed d
 		where d.login = $1 and (d.dismissed_at, d.message_id) >= ($2::text::timestamptz, $3::uuid)
@@ -480,6 +481,7 @@ type myRepliesRead struct {
 	// after is where a Dismissed page reads forward from, the rows above it, oldest dismissal
 	// first; nil for none. Only GET /api/v2/me/threads names one.
 	after    *myRepliesCursor
+	afterRaw string
 	issue    string
 	artifact *string
 	// trees is what the request asked for (wantsDisplayTrees): each row's subject_tree.
@@ -522,7 +524,7 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	// An Agent row has no issue and no document, so a read narrowed to one owner holds none.
 	wantReply, wantAgent := read.reply, read.agent && read.issue == "" && read.artifact == nil
 	var credential model.Actor
-	if wantReply {
+	if wantReply || after != nil {
 		var admitted bool
 		if credential, _, admitted = admittedCallerOf(r); !admitted {
 			return displaymodel.MyRepliesResponse{}, errNoAdmittedCaller
@@ -541,6 +543,20 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	defer tx.Rollback(ctx)
 	if err := tx.QueryRow(ctx, "select now()").Scan(&response.AsOf); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
+	}
+	var visibility []byte
+	if wantReply || after != nil {
+		// Use the same grants for the position check, page and total.
+		viewer, err := access.Resolve(ctx, tx, credential)
+		if err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
+		visibility = access.VisibilityArgument(viewer)
+	}
+	if after != nil {
+		if err := dismissedAfterWritten(ctx, tx, login, read.afterRaw, after, visibility); err != nil {
+			return displaymodel.MyRepliesResponse{}, err
+		}
 	}
 
 	rows := []displaymodel.MyReplyRow{}
@@ -565,16 +581,11 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
 	if wantReply {
-		// Resolve access in the read snapshot so that the page and the total use the same grants.
-		viewer, err := access.Resolve(ctx, tx, credential)
-		if err != nil {
-			return displaymodel.MyRepliesResponse{}, err
-		}
 		countQuery, pageQuery := myRepliesQueries(state, from)
 		if forward {
 			pageQuery = myRepliesDismissedForwardQuery(from)
 		}
-		args := []any{login, read.issue, read.artifact, access.VisibilityArgument(viewer)}
+		args := []any{login, read.issue, read.artifact, visibility}
 		if counted {
 			var total int
 			if err := tx.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {

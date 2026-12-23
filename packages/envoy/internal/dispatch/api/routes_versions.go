@@ -472,6 +472,18 @@ type routeRow struct {
 	// to on every method (holdToSight). A row that names none takes the object its pattern names
 	// (mountRow, projectPathOf).
 	ProjectOf projectPath
+	// AdminsReach marks a sightPath row an administrator (DISPATCH_ADMINS) who is a full member
+	// reaches whatever project its path names, seen or not, through their own sign-in or a
+	// credential whose list names that project (adminReaches): a project's access record (its
+	// owner, visibility and list), which is none of the project's content, so a private project
+	// whose owner left can still be given to another. Only adminsReachRows may set it
+	// (sightClassRefusals). False for every other row.
+	AdminsReach bool
+	// AccessAccountsReach marks a sightPath row a verified service account DISPATCH_ACCESS_ACCOUNTS
+	// names reaches whatever project its path names: the secrets broker's membership answer, which
+	// it reads of private projects its account's viewer does not see. Only accessAccountsReachRows
+	// may set it. False for every other row.
+	AccessAccountsReach bool
 	// SessionPath is the path value that names a session (`session_id`): set on every /api/v1
 	// route whose pattern holds {session_id} (v1Route) and on each /api/v2 row that states it, and
 	// empty where the path names none. On a scopeSession write (addressesOneSession) it names the

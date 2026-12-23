@@ -38,19 +38,13 @@ alias(
     visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
-# The inputs of postgres_server (defs.bzl) other than the public bin_postgres: this file, pg_isready
-# and the two scripts below. //tools/testservices/porttaker, whose port_hold_test starts a server
-# of its own, sees them too.
 alias(
     name = "locale_ctype",
     actual = select({
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:share/locale/C.utf8/LC_CTYPE",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:share/locale/C.utf8/LC_CTYPE",
     }),
-    visibility = [
-        "//packages/envoy/deploy/scripts:__pkg__",
-        "//tools/testservices/porttaker:__pkg__",
-    ],
+    visibility = ["//packages/envoy/deploy/scripts:__pkg__"],
 )
 
 alias(
@@ -59,7 +53,6 @@ alias(
         "@platforms//cpu:aarch64": "@postgresql_aarch64//:bin/pg_isready",
         "@platforms//cpu:x86_64": "@postgresql_x86_64//:bin/pg_isready",
     }),
-    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
 # PostgreSQL 16.16 for a test that starts its own server, with its postgres (initdb is beside it).
@@ -109,14 +102,12 @@ sh_binary(
         ":locale",
         ":postgres",
     ],
-    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
     data = [":postgres"],
-    visibility = ["//tools/testservices/porttaker:__pkg__"],
 )
 
 # The server of a target's services (bazel/go/services.bzl), with CI's job services' settings

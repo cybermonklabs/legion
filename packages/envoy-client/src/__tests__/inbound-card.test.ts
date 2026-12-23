@@ -7,8 +7,6 @@ import { readInboundCard } from "../inbound-card";
 const reader = "01a01111-2222-7333-4444-555555555555";
 const sender = "01a0cccc-dddd-7eee-ffff-0123456789ab";
 
-/** The brief a session launcher has its claimer publish to the new agent's role: the
- *  listener's publish, which names no session, and asks for no reply. */
 const BRIEF = [
   "alice started you with the session launcher; this is their request:",
   "",
@@ -32,7 +30,6 @@ function card(fields: Record<string, unknown>): string {
   ).content;
 }
 
-/** A person's direct message to the reader from Dispatch, as its delivery frame carries it. */
 function dispatchMessage(body: string): string {
   const actor = { id: "alice", kind: "user" };
   return card({
@@ -60,7 +57,6 @@ function dispatchMessage(body: string): string {
   });
 }
 
-/** The card's line `line`, so a row reads the words where the card holds them. */
 function lineOf(text: string, line: number | undefined): string | undefined {
   return line === undefined ? undefined : text.split("\n")[line];
 }
@@ -82,7 +78,6 @@ describe("readInboundCard", () => {
     expect(lineOf(text, read?.words?.line)).toStartWith("  message: ");
   });
 
-  // `renderInbound` writes a payload that says no more than its summary once, as the summary.
   test("reads a short message from its summary", () => {
     const text = card({ source_session: sender, payload_summary: "Status only." });
 
@@ -92,7 +87,6 @@ describe("readInboundCard", () => {
     expect(lineOf(text, read?.words?.line)).toBe("  summary: Status only.");
   });
 
-  // A sender that holds a role gets both reply hints, so its words sit past the twelfth line.
   test("finds the words below the reply hints of a sender that holds a role", () => {
     const text = card({
       source_session: sender,
@@ -108,8 +102,6 @@ describe("readInboundCard", () => {
     expect(lineOf(text, read?.words?.line)).toBe('  message: "The review is done: two findings."');
   });
 
-  // A structured message names no words, and the card hands back the object its sender sent, with
-  // the summary the card writes beside it, for a host that reads a notice's fields.
   test("reads no words from a structured message, and hands back its object", () => {
     const read = readInboundCard(
       card({ source_session: sender, payload: JSON.stringify({ step: 3, done: false }) })
@@ -126,8 +118,6 @@ describe("readInboundCard", () => {
     });
   });
 
-  // A sender that gave no summary reads back as the word the card writes for it, `unknown`, so a
-  // host that keys on the summary meets that word, not an empty field.
   test("reads the summary of a structured message whose sender gave none as unknown", () => {
     const read = readInboundCard(
       card({
@@ -141,7 +131,6 @@ describe("readInboundCard", () => {
     expect(read?.summary).toBe("unknown");
   });
 
-  // An empty `message` is no words: a host that drew it would draw a message with nothing in it.
   test("reads no words from an empty message", () => {
     const text = card({ source_session: sender, payload: "", payload_summary: "Nothing here." });
     expect(text).toContain('  message: ""');
@@ -149,7 +138,6 @@ describe("readInboundCard", () => {
     expect(readInboundCard(text)?.words).toBeUndefined();
   });
 
-  // `renderInbound` warns, beside the words, that a body names a session other than its sender.
   test("reads the note a card adds about its words", () => {
     const named = "01a0aaaa-bbbb-7ccc-dddd-eeeeeeeeeeee";
     const read = readInboundCard(
@@ -179,8 +167,6 @@ describe("readInboundCard", () => {
     );
   });
 
-  // The card's `dispatch` block records who wrote the event and the issue it is on, as the
-  // renderer took them off the event at delivery: a session by its id and the title it stamped.
   test("reads a Dispatch event's actor and the issue it is on", () => {
     const direct = readInboundCard(dispatchMessage("Hi."));
     expect(direct?.dispatchActor).toEqual({ id: "alice", kind: "user" });
@@ -268,8 +254,6 @@ describe("readInboundCard", () => {
     });
   });
 
-  // What follows the TOON block is no TOON: the line a card published while the session was away
-  // ends with, and a picture's placeholder as Oh My Pi's card shows it.
   test("reads a card that ends in lines of its own", () => {
     const text = `${storedText(card({ source_session: sender, payload_summary: "Hi." }), "2026-11-22T13:00:00Z")}\n[picture: image/png]`;
 

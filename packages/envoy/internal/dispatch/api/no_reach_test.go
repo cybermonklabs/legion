@@ -759,6 +759,16 @@ var routesNoSeedAnswers = map[string]string{
 	// Served at both versions by one row; every caller of the probe is a header identity.
 	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
+
+	// Served at both versions by one row each: an administrator's, or an access account's alone.
+	"GET /api/v1/members":                   "an administrator (DISPATCH_ADMINS), which the probe's person is not",
+	"GET /api/v2/members":                   "an administrator (DISPATCH_ADMINS), which the probe's person is not",
+	"GET /api/v1/access/person":             "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v2/access/person":             "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/projects/{key}/membership": "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v2/projects/{key}/membership": "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
+	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -1155,6 +1165,23 @@ func seedTwoProjects(t *testing.T, handler http.Handler, database *store.Store) 
 	if stopped := dispatchRequest(t, handler, http.MethodPut, commandBarRuns+"/"+owned.goingRun+"/state",
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
+	}
+	// Give the traversal probe a plan to read, without running a worker in
+	// this route-table fixture. Its proposed title is never applied.
+	tag, err := database.Pool.Exec(t.Context(), `
+		with saved as (
+			insert into going_plans (run_id, plan, step, state, summary, version, proposal)
+			values ($1::uuid, 1, 1, 'waiting', 'A traversal fixture', 'traversal-fixture', '{}')
+			returning run_id, plan
+		)
+		insert into going_plan_rows (run_id, plan, row, change, needs, state, shown)
+		select run_id, plan, 0,
+			json_build_object('tool', 'dispatch_issue_update', 'class', 'field',
+				'arguments', json_build_object('issue', $2::text, 'title', 'A proposed title')),
+			'{}', 'waiting', json_build_object('item', $2::text, 'issue', $2::text)
+		from saved`, owned.goingRun, owned.issue)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed one stored command plan row: %v (%v)", tag, err)
 	}
 	// Every create records the near-copy gate's answer (issue_create.go, recordNearCopyCheck), so
 	// the project's own creates above left records; one of them is the row the read of a record
