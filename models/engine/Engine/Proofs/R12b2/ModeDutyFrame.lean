@@ -68,7 +68,7 @@ theorem emptyWorkerNudgeInstall (fleet : TimedFleet.State) (issue fence epoch : 
       fun _ => none := by
     funext key
     obtain ⟨i, owed⟩ := key
-    unfold NativeDutyDrain.State.installWorkerNudges
+    change (if i ≠ issue then (none : Option NativeDutyDrain.InheritedWorkerNudge) else none) = none
     split <;> rfl
   exact congrArg (fun rows => ({ workerNudges := rows } : NativeDutyDrain.State)) blank
 

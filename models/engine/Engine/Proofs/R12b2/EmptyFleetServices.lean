@@ -381,7 +381,8 @@ theorem noNeededNativeWithProfile {rules} (profile : SettledProfile rules) (s : 
   | carriedWorkerNudge attempt owed =>
     subst e
     cases move
-    obtain ⟨record, found, _⟩ := (by assumption : s.carriedWorkerNudgeEnabled attempt owed _)
+    expose_names
+    obtain ⟨record, found, _⟩ := allowed
     rw [noCarry] at found
     cases found
   | session attempt seq =>

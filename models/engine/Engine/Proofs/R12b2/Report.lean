@@ -104,7 +104,9 @@ private theorem stepRecords {s t : RuleRunner.State} {p e}
     cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> exact unchanged rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchanged rfl
   case drain =>
-    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first | exact unchanged rfl | exact timedRecords (by assumption)
+    cases ‹NativeDrain.Step _ _ _ _ _ _› <;> try (first | exact unchanged rfl | exact timedRecords (by assumption))
+    case cancelWorkerReservation successor allowed =>
+      cases successor <;> exact unchanged rfl
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;>
       first | exact unchanged rfl | exact dutyRecords (by assumption)
