@@ -291,17 +291,6 @@
       "why_hosted": "The reader proof builds real Dispatch and daemon code, drives the real CLI and uses local Git, NATS and isolated PostgreSQL databases with pgvector. It needs Go, Bun after bun install, git, jj, jq, tar, awk, python3 and the runner's libpq. The default runs readers only and needs no pg_dump. Later unavailable cases fail. The previous producer is fetched into scratch if this checkout lacks it. Manual writer captures also need pg_dump. Its dispatch_only route runs it by workflow_dispatch on the exact branch head, and the nightly passes over it. No model, OMP process, live session database, cluster or external GitHub service is used."
     },
     {
-      "script": "owner-steps-client.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": false,
-      "evidence_variable": "OWNER_STEPS_CLIENT_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk, python3 and tar, as LEGION_TEST_PG_DSN=... bash scripts/e2e/owner-steps-client.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch and the daemon itself, and it builds the plugin of the release before from main, which it fetches from origin in a shallow checkout, with a bun install of its own; it reaches no other outside service, and one run on a loaded devbox took fifteen minutes, five of them building that plugin",
-      "jj": true
-    },
-    {
       "script": "merge-wait-readable.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -1050,6 +1039,10 @@
     }
   ],
   "elsewhere": [
+    {
+      "script": "owner-steps-client.sh",
+      "needs": "the declared client trees, daemon, Dispatch, PostgreSQL and NATS from bazel test //scripts:owner_steps_client_test"
+    },
     {
       "script": "trees-in-flight-judge.sh",
       "needs": "the JSON array that gcloud logging read --format=json prints for the daemon's per-minute tree lines, on its standard input, with its --revision, --from and --to, and jq"

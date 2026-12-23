@@ -98,8 +98,6 @@ func TestARecordWhoseStampAnotherHolderLocksWaitsForNothingAndWritesNothing(t *t
 	if err := os.Chtimes(stamp, dayOld, dayOld); err != nil {
 		t.Fatal(err)
 	}
-	// A lock of an open file description of the test's own, which a record's open of the stamp is
-	// not, so the record meets it as it meets another process's.
 	holder, err := os.OpenFile(stamp, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)

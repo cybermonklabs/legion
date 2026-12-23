@@ -30,17 +30,14 @@ const (
 	modelB = "stand-in/model-b"
 )
 
-// totalsOf is what a shim counted of one launch: its set model, and each model with its calls.
 func totalsOf(setModel string, counts ...shimwire.ModelCount) *shimwire.Totals {
 	return &shimwire.Totals{Read: 1, SetModel: setModel, Counts: counts}
 }
 
-// calls is model with n calls, in the shim's count list.
 func calls(model string, n uint64) shimwire.ModelCount {
 	return shimwire.ModelCount{Model: model, Calls: n}
 }
 
-// answered is the answers of a record, each a model and its calls.
 func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	if answers == nil {
 		answers = []record.ModelCalls{}
@@ -48,7 +45,6 @@ func answered(answers ...record.ModelCalls) *[]record.ModelCalls {
 	return &answers
 }
 
-// fromZero is the start of a launch that began during the step.
 var fromZero = &shimwire.Totals{}
 
 // Each case of a step's calls is a set of launch spans, and countStep gives its set model and its
@@ -169,8 +165,6 @@ func TestAFactOfAPullRequestNamesTheIssueItsHandlersApplyItTo(t *testing.T) {
 	})
 }
 
-// shownAnswers is answers as a test failure names them: unknown for nil, else each model and its
-// calls. So an empty list and nil read apart.
 func shownAnswers(answers *[]record.ModelCalls) string {
 	if answers == nil {
 		return "unknown"
@@ -206,8 +200,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 		reads    FactReads
 		want     []launchSpan
 		finals   []bool
-		// awaits is each launch the end awaits final totals of: ended, with none kept and no read.
-		awaits []record.AwaitedEnd
+		awaits   []record.AwaitedEnd
 	}{
 		{name: "a launch absent at the start counts from zero",
 			began:  record.StartTotals{Generation: 0, FromZero: 0},

@@ -319,6 +319,15 @@ exports_files(
 )
 
 filegroup(
+    name = "owner_client",
+    srcs = glob(
+        ["src/**"],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],

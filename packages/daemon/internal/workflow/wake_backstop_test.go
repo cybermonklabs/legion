@@ -45,8 +45,6 @@ func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			// At step the issue stands on its own plan `implementer checker`, at the checker's step,
-			// which the rig writes before any run of today's line starts (newWakeRigOn).
 			var ownPlan func(pool *pgxpool.Pool)
 			woken := claim.RoleImplementer
 			if tc.atStep {

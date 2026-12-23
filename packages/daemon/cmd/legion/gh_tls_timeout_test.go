@@ -19,17 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// tlsRecordLine is the start of the record line `legion gh` writes for a TLS handshake timeout to
-// host (tlstimeout.Recorder.RecordContext), naming event as the line does: handshake_timeout for
-// Go's `net/http: TLS handshake timeout`, guard_bound for the leak guard's own bound stopping its
-// gh read before GitHub sent any answer.
 func tlsRecordLine(host, event string) string {
 	return "legion-gh: tls handshake timeout recorded: host=" + host + " event=" + event + " "
 }
 
-// tlsRecordEnv is what a `legion` of these tests is handed to record a TLS handshake timeout: its
-// stamps in a directory of the test's own and a bound of a second (TestMain). A run handed
-// neither keeps no stamp, and so records nothing.
 func tlsRecordEnv(t *testing.T, env map[string]string) map[string]string {
 	t.Helper()
 	env[testTLSStampsEnv] = filepath.Join(t.TempDir(), "stamps")
@@ -37,12 +30,6 @@ func tlsRecordEnv(t *testing.T, env map[string]string) map[string]string {
 	return env
 }
 
-// tlsCurlStandIn is a stand-in curl (testCurlEnv) for both of the curls a `legion` of these tests
-// runs: the record's probe, which asks for its timings (-w), it answers as a curl whose handshake
-// did not finish, writing its arguments, one a line, to probe and its environment beside it; every
-// other run is the leak guard's read through curl, which it answers with answer after it reads the
-// token the guard hands it on its standard input. Each path is one literal shell word
-// (shellprefix.Literal), so a temporary directory holding a ' cannot end it.
 func tlsCurlStandIn(t *testing.T, answer string) (program, probe string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -55,7 +42,6 @@ func tlsCurlStandIn(t *testing.T, answer string) (program, probe string) {
 	return program, probe
 }
 
-// curlReadsPublic is the leak guard's read through curl answered by GitHub with public.
 const curlReadsPublic = "printf '%s\\r\\n' 'HTTP/2 200' ''\nprintf '%s\\n' '{\"visibility\":\"public\"}'\nexit 0\n"
 
 // The timeout must come from the relay's own transport, not a line a gh stand-in prints.
@@ -166,12 +152,6 @@ func TestLeakCheckPrePushRecordsTheGuardsGhTLSHandshakeTimeout(t *testing.T) {
 	}
 }
 
-// legionWithTheProductsBounds runs this test binary as `legion args…` as legionIn does, with none
-// of this binary's deadline and span (testDeadlineEnv, testSpanEnv), so the run keeps the product's
-// own bounds (boundByTheEnvironment): a row that reads one such bound's own stop, the leak guard's
-// ghReadBound of 8 s, would otherwise have to outlast the span or what is left of this binary's
-// deadline, which the bound would then be. Every other wait of the run has its product bound too,
-// which a stand-in answers well within.
 func legionWithTheProductsBounds(t *testing.T, env map[string]string, stdin string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	cmd := legionCommand(t, t.TempDir(), env, args...)
@@ -201,11 +181,7 @@ func TestTheGuardsOwnBoundOnItsGhReadIsRecordedAsItsOwnTLSEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		// args and stdin are the row's command; gh is its stand-in real gh, whose REST visibility
-		// read prints nothing and sleeps past the guard's bound; answer is the stand-in curl's
-		// answer to the guard's read through curl; code is the status the command exits with, and
-		// before what it prints ahead of the record line.
+		name   string
 		args   []string
 		stdin  string
 		gh     func(t *testing.T) string
@@ -293,11 +269,7 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 		return stub
 	}
 	for _, tc := range []struct {
-		name string
-		// args and stdin are the row's command; gh is its stand-in real gh, answer the stand-in
-		// curl's answer to the guard's read through curl, host the host the record names, and
-		// before what the command prints ahead of the record line. seconds is the sleep the
-		// record's curl probe becomes.
+		name                 string
 		args                 []string
 		stdin                string
 		gh                   func(t *testing.T) string
@@ -331,8 +303,6 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 			t.Parallel()
 			pidFile := filepath.Join(t.TempDir(), "curl.pid")
 			ghroutetest.KillRecordedHelper(t, pidFile, tc.seconds)
-			// The record's curl probe is the run that asks for its timings (-w); every other run is
-			// the guard's read through curl, which reads the token on its standard input first.
 			curl := filepath.Join(t.TempDir(), "curl")
 			script := "#!/bin/sh\ncase \" $* \" in\n*\" -w \"*)\n" + ghroutetest.HoldsStandIn(pidFile, tc.seconds) + ";;\nesac\ncat >/dev/null\n" + tc.answer
 			if err := execfile.Write(curl, []byte(script), 0o700); err != nil {
@@ -354,8 +324,6 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 				"GH_STANDIN_RELAY_SEEN":    filepath.Join(t.TempDir(), "relay-seen"),
 			}, tc.args...)
 			command.Stdin = strings.NewReader(tc.stdin)
-			// Standard output and standard error are a file rather than a pipe, so nothing of the
-			// stand-ins' can hold the wait open.
 			printed, err := os.Create(filepath.Join(t.TempDir(), "printed"))
 			if err != nil {
 				t.Fatal(err)
@@ -396,8 +364,6 @@ func TestASignalDuringATLSRecordEndsTheCommandWithTheSignalsStatus(t *testing.T)
 				t.Fatalf("legion %s = %v before its record's curl held the record: %s", tc.args[0], waited, readRecord(t, printed.Name()))
 			default:
 			}
-			// The signal must come while the curl holds the record: with no running pid recorded,
-			// the check of its end below would pass a signal that came before the record.
 			if pid <= 0 || !ghroutetest.HelperRunning(pid, tc.seconds) {
 				t.Fatalf("the record's curl had recorded no running pid (%d) in %s when the signal was to be sent", pid, pidFile)
 			}

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh listed <models> <leg id>... [ci|deep]'
+usage='usage: matrix-leg.sh run <models> <leg id> [ci|deep] | matrix-leg.sh validate <models> <tool rows>'
 mode=${1:?$usage}
 models=${2:?$usage}
 shift 2
@@ -38,21 +38,14 @@ case $mode in
     exec env "${variables[@]}" "$models" "${command[@]}" --depth "$depth" --jobs "$jobs" --enforce-limit \
       --report "$out/formal-models.jsonl" --summary "$out/formal-models-summary.md"
     ;;
-  listed)
-    depth=ci
-    if [[ $# -ge 2 && ${!#} =~ ^(ci|deep)$ ]]; then
-      depth=${!#}
-      set -- "${@:1:$#-1}"
-    fi
-    legs=$("$models" select --depth "$depth")
-    selected=$(jq -r '.[].id' <<<"$legs" | sort)
-    given=$(printf '%s\n' "$@" | sort)
-    if [[ $selected != "$given" ]]; then
-      echo "matrix-leg.sh: depth $depth selects the legs on the left; targets name the legs on the right:" >&2
-      diff <(printf '%s\n' "$selected") <(printf '%s\n' "$given") >&2 || true
-      exit 1
-    fi
-    echo "matrix-leg.sh: depth $depth has targets for $(tr '\n' ' ' <<<"$given")"
+  validate)
+    [[ $# -eq 1 ]] || {
+      echo "matrix-leg.sh: $usage" >&2
+      exit 2
+    }
+    mkdir -p .github
+    cp "$1" .github/ci-tools.yaml
+    exec "$models" validate
     ;;
   *)
     echo "matrix-leg.sh: $usage" >&2

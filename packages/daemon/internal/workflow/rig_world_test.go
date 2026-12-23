@@ -39,8 +39,6 @@ func TestRigWorld(t *testing.T) {
 		return
 	}
 
-	// A label the daemon writes (`Task: <id>.`) and a planted line of the task's text, which
-	// the implementer's start carries, and the working copy WorkspaceDir answers.
 	t.Run("the task", func(t *testing.T) {
 		const marker = "rig-marker-line-5d1e: the planted line of this task's text."
 		world := rigOwnWorld()
@@ -54,8 +52,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// The report line the engine writes for an earlier step, from the record and version its
-	// completion named.
 	t.Run("the reports", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.Plan = &rigWorldPlan{Task: "rig-reports", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
@@ -67,8 +63,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// An earlier reviewer step passes by the review App's approval, its Legion footer naming the
-	// pull request's head and the reviewer's session, and the reviewer's completion.
 	t.Run("the reviewer's approval", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.Plan = &rigWorldPlan{Task: "rig-approval", Steps: []string{"implementer", "reviewer", "tester"}, Text: "Build the rig's widget."}
@@ -83,8 +77,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// A root whose design gate is open, at its architect's launch: the start task its admission
-	// queues, and the catch-up its launch queues, which names the root and its backlog child.
 	t.Run("the owner", func(t *testing.T) {
 		world := rigOwnWorld()
 		backlog := "LEGION-2"
@@ -105,9 +97,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// A subject the daemon records at generation 2, as a real catch-up of an owner whose issue ran
-	// once before states it: the catch-up its launch queues states that generation, in its record
-	// and in its reason.
 	t.Run("the owner's generation", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.PullRequest = nil
@@ -123,11 +112,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// The outbox row id belongs to the envelope, not the notice payload. Every payload byte is
-	// compared: two independent builds from one owner request must give each arm the same task.
-	// Control: in rigWorld's seedAt, replace Title: issue.Title with
-	// Title: issue.Title + pool.Config().ConnConfig.Database. migratedPool clones a fresh
-	// database for each build, so TreeCatchUp's issue titles make the byte comparison fail.
 	t.Run("one owner request composes identical catch-up payloads", func(t *testing.T) {
 		world := rigOwnWorld()
 		world.PullRequest = nil
@@ -144,9 +128,6 @@ func TestRigWorld(t *testing.T) {
 		}
 	})
 
-	// Each row is reconstructed through the same store the daemon uses, then TreeCatchUp states
-	// it. Controls: omit seeded.ApprovedVersion, omit basis construction, or keep only spec in
-	// the gate seed loop, respectively.
 	t.Run("the owner's recorded gates", func(t *testing.T) {
 		for _, tc := range []struct {
 			name  string
@@ -199,13 +180,8 @@ func TestRigWorld(t *testing.T) {
 	})
 }
 
-// rigWorldHead is the head of the own cases' pull request, which a review App's footer names.
 const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
 
-// rigOwnWorld is the world each own case starts from: the root LEGION-1 at admitted, its design
-// gate open at version 1 of a planted spec document, and its open pull request #7. Its project is
-// LEGION, the one this package's fixtures spell their claims in (treeRoleToken), so a fixture's
-// record of this world reads as this world's own.
 func rigOwnWorld() rigWorldRequest {
 	root, admitted := "LEGION-1", string(phase.Admitted)
 	return rigWorldRequest{
@@ -219,7 +195,6 @@ func rigOwnWorld() rigWorldRequest {
 	}
 }
 
-// rigOneStart is the task of the one start of role the answer holds.
 func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
 	t.Helper()
 	var tasks []string
@@ -234,7 +209,6 @@ func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
 	return tasks[0]
 }
 
-// rigCatchUpPayload is the byte-for-byte payload of the one catch-up the answer holds.
 func rigCatchUpPayload(t *testing.T, answer rigWorldAnswer) json.RawMessage {
 	t.Helper()
 	var catchUps []rigWorldNotice
@@ -249,7 +223,6 @@ func rigCatchUpPayload(t *testing.T, answer rigWorldAnswer) json.RawMessage {
 	return catchUps[0].Payload
 }
 
-// rigOneCatchUp decodes the one catch-up's payload without its outbox envelope.
 func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
 	t.Helper()
 	payload := rigCatchUpPayload(t, answer)
@@ -260,9 +233,6 @@ func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
 	return notice
 }
 
-// rigWorldRequest is texts/world-request.json (WorldRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts). Generation is the subject's
-// generation, nil where the request names none (generationOfSubject).
 type rigWorldRequest struct {
 	Project       string               `json:"project"`
 	Repository    string               `json:"repository"`
@@ -279,8 +249,6 @@ type rigWorldRequest struct {
 	Generation    *uint64              `json:"generation"`
 }
 
-// generationOfSubject is the generation the request's subject is recorded at: the request's
-// generation, and 1 where it names none, as every other issue of the world stands.
 func (req rigWorldRequest) generationOfSubject() uint64 {
 	if req.Generation == nil {
 		return 1
@@ -294,9 +262,7 @@ type rigWorldIssue struct {
 	Parent *string `json:"parent"`
 	Tree   string  `json:"tree"`
 	Status string  `json:"status"`
-	// Phase is nil for an issue in no Legion phase, which this label records at admitted, where
-	// every issue it records stands before its first phase starts (Engine.enterChild).
-	Phase *string `json:"phase"`
+	Phase  *string `json:"phase"`
 }
 
 type rigWorldPlan struct {
@@ -318,7 +284,6 @@ type rigWorldPullRequest struct {
 	Head   string `json:"head"`
 }
 
-// rigWorldAnswer is texts/world-answer.json (WorldAnswer).
 type rigWorldAnswer struct {
 	Starts  []rigWorldStart  `json:"starts"`
 	Notices []rigWorldNotice `json:"notices"`
@@ -337,8 +302,6 @@ type rigWorldNotice struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-// rigWorldFiles is the request and the answer label-texts.sh names, both "" when it names
-// neither and the test runs its own cases.
 func rigWorldFiles(t *testing.T) (request, answer string) {
 	t.Helper()
 	request, answer = os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
@@ -348,8 +311,6 @@ func rigWorldFiles(t *testing.T) (request, answer string) {
 	return request, answer
 }
 
-// readRigWorldRequest reads the request at path, refusing a field this test does not handle by
-// its name, and a request that leaves out what the walk needs.
 func readRigWorldRequest(t *testing.T, path string) rigWorldRequest {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -379,22 +340,6 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 	}
 }
 
-// rigWorld walks req through this label's engine on a database of its own and answers every
-// start row and every notice row of the subject, oldest first:
-//
-//   - the engine is returnEngine's, for the request's project, its repository and workspace.
-//     Gate entries carry the deployment's gated steps; criteria beside spec also joins by its
-//     registration (record.TreeSteps). An empty list keeps the default spec deployment;
-//   - each issue is recorded standing at its phase (seedAt) with its status, the subject at its
-//     generation (generationOfSubject) and every other issue at 1, each root with its tree's
-//     lifecycle, then the gate and the subject's pull request;
-//   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
-//     is the request's id and text;
-//   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
-//     waiting line starts it (Engine.StartFirstPhase), and each earlier step passes by its facts;
-//   - at the owner's moment, a root at admission is started as admission starts it
-//     (Engine.StartArchitect), and the subject's catch-up is queued as its architect's launch
-//     queues it (QueueCatchUp).
 func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	t.Helper()
 	checkRigWorldRequest(t, req)
@@ -457,8 +402,6 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 			approved := gate.Approved
 			seeded.ApprovedVersion = &approved
 		}
-		// A catch-up's standing can differ from the version rule in hash mode. Preserve the
-		// standing the daemon stated, rather than approving a version no person approved.
 		if record.ToldStanding(seeded) != gate.Open {
 			open := gate.Open
 			seeded.Verdict = &record.GateVerdict{Version: gate.Version, Current: open}
@@ -500,7 +443,6 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	return answer
 }
 
-// checkRigWorldRequest refuses a request this test cannot walk, naming what it lacks.
 func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	t.Helper()
 	for name, value := range map[string]string{"project": req.Project, "repository": req.Repository, "defaultBranch": req.DefaultBranch,
@@ -552,7 +494,6 @@ func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	}
 }
 
-// rigWalk is one world's walk through the engine.
 type rigWalk struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
@@ -560,7 +501,6 @@ type rigWalk struct {
 	req    rigWorldRequest
 }
 
-// token is the claim token of role on issue in the request's project.
 func (w rigWalk) token(issue string, role claim.Role) claim.Token {
 	w.t.Helper()
 	project, err := claim.ProjectToken(w.req.Project)
@@ -574,7 +514,6 @@ func (w rigWalk) token(issue string, role claim.Role) claim.Token {
 	return ""
 }
 
-// apply applies fact as the daemon applies a fact (applyFacts), and fails on a refusal.
 func (w rigWalk) apply(id string, fact intake.Fact) {
 	w.t.Helper()
 	if result := applyFacts(w.t, w.pool, w.engine)(id, fact); result.Refusal != nil {
@@ -582,8 +521,6 @@ func (w rigWalk) apply(id string, fact intake.Fact) {
 	}
 }
 
-// givePlan gives the subject's plan as the register_plan route records it (intake.PlanGiven), from
-// the architect of its tree: version 2, one task with the request's id, steps and text.
 func (w rigWalk) givePlan(subject record.Issue) {
 	w.t.Helper()
 	steps, err := plan.ParseSteps(strings.Join(w.req.Plan.Steps, " "))
@@ -594,13 +531,6 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
-// pass passes earlier step position by its facts: every step's completion with its record, version
-// and commit, and a reviewer's then by the review App's approval of the pull request's head, which
-// the daemon recorded under the reviewer's claim and the entry of its round (the review submission
-// route's record). The reviewer's completion comes first, as a reviewer's agent completes once it
-// has posted its review: the completion records the reviewer's handoff and moves nothing, and the
-// review decides when it lands, so the next step's start names the reviewer's report. A review that
-// landed first would move the task on before any report of the reviewer's was recorded.
 func (w rigWalk) pass(position int, step rigWorldStep) {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -632,9 +562,6 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 	}
 }
 
-// owner brings the subject to its owner's moment: a tree root at admission gets the start its
-// admission queues (Engine.StartArchitect), and every subject the catch-up of its architect's
-// first launch (QueueCatchUp).
 func (w rigWalk) owner() {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
@@ -650,9 +577,6 @@ func (w rigWalk) owner() {
 	})
 }
 
-// rows reads every start row and every notice row of the subject, oldest first, in one read of
-// the outbox. A start that carries no task delivers nothing to its agent (it only launches the
-// claim), so it is no text and is left out.
 func (w rigWalk) rows() rigWorldAnswer {
 	w.t.Helper()
 	answer := rigWorldAnswer{Starts: []rigWorldStart{}, Notices: []rigWorldNotice{}}

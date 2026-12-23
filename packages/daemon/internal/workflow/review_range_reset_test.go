@@ -19,18 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// clockReads sets engine's clock to at for every fact it applies from here on. The test engine's
-// clock reads one moment (testEngine), where each fact of a live tree comes at a moment of its own,
-// and an entry is raised at the moment its start reads (record.Run.StartedAt, the run the start
-// opens from this clock). The review rule compares no such moment: a review moves the commit the
-// reviewer read by the entry its footer names.
 func clockReads(engine *Engine, at time.Time) {
 	engine.cfg.Clock = func() time.Time { return at }
 }
 
-// readmitsTheTree is the re-admission of LEGION-208's root LEGION-207 at at: the engine's clock
-// reads at from here on, and the tree's generation is cleared (Engine.ClearTreeGeneration), as
-// admission's re-admission clears it.
 func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.Time) {
 	t.Helper()
 	clockReads(engine, at)
@@ -39,8 +31,6 @@ func readmitsTheTree(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.T
 	})
 }
 
-// promotesTheReviewer is the promotion's start of LEGION-208's reviewer, mid-phase, at at
-// (StartPromotedWorker), which raises the reviewer's entry at that moment.
 func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at time.Time) {
 	t.Helper()
 	clockReads(engine, at)
@@ -50,11 +40,6 @@ func promotesTheReviewer(t *testing.T, pool *pgxpool.Pool, engine *Engine, at ti
 	})
 }
 
-// mergeStateUnknown records GitHub's answer `unknown` for headOne, LEGION-208's head, which GitHub
-// gives while it computes the merge state: an approval of that head waits on GitHub's next answer
-// rather than ending its round (classify.RoundWaitsOnMergeState), so the issue stays in reviewing.
-// A re-admission keeps it, as it keeps the pull request's mergeability beside it
-// (record.Store.ClearTreeGeneration).
 func mergeStateUnknown(t *testing.T, apply func(string, intake.Fact) intake.Result) {
 	t.Helper()
 	apply("merge-state-unknown", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
@@ -108,8 +93,7 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// promoted is whether the review was submitted at the promoted entry rather than the one before.
+		name      string
 		promoted  bool
 		submitted time.Duration
 		want      string
@@ -170,9 +154,7 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// names is the entry the review's record names: "before" the promotion, the "promoted"
-		// one, or the "first" of two promotions.
+		name      string
 		names     string
 		submitted time.Duration
 		want      string
@@ -191,10 +173,6 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			if before.ReviewedHead != headOne {
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", before.ReviewedHead, headOne)
 			}
-			// The carried orphan's re-admission raises its generation and keeps its phase and its
-			// rows, as the subtest "a carried hand-over's promotion" of
-			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in, round 2's start
-			// delivered to the reviewer before it (deliveredToCore).
 			deliveredToCore(t, pool, engine, "LEGION-208")
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++
@@ -203,7 +181,6 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			first := reviewerEntry(t, pool)
 			entry := map[string]int64{"before": beforeEntry.Entry.Entry, "promoted": first.Entry.Entry, "first": first.Entry.Entry}[tc.names]
 			if tc.names == "first" {
-				// The first promotion's start reached the reviewer before the second promotion.
 				deliveredToCore(t, pool, engine, "LEGION-208")
 				promotesTheReviewer(t, pool, engine, entered.Add(4*time.Hour))
 				second := reviewerEntry(t, pool)
@@ -238,18 +215,14 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	const why = "workflow: the reviewer's own review moves no reviewed commit: "
 	for _, tc := range []struct {
-		name  string
-		state string
-		// other is whether another claim than the reviewer's submitted the review; entry is the
-		// entry its record names: "standing", "first", or "none".
-		other bool
-		entry string
-		// taskless takes the entry's task off the reviewer's run before the review.
+		name     string
+		state    string
+		other    bool
+		entry    string
 		taskless bool
-		// decides is whether the review decides round 2.
-		decides bool
-		want    string
-		logged  func(first, standing int64) string
+		decides  bool
+		want     string
+		logged   func(first, standing int64) string
 	}{
 		{name: "an approval of the entry that stands", state: "approved", entry: "standing", decides: true, want: headTwo},
 		{name: "a request for changes of the entry that stands", state: "changes_requested", entry: "standing", decides: true, want: headTwo},

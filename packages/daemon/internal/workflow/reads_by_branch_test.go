@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedTwoOnTheBranch records #42 onto main and then #43 onto secondBase, both open on
-// LEGION-208's own branch at head.
 func seedTwoOnTheBranch(t *testing.T, pool *pgxpool.Pool, head string, with func(*record.PullRequest)) {
 	t.Helper()
 	for _, pr := range []record.PullRequest{

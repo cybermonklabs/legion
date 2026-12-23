@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// snapshotNames says whether issue's merge snapshot names pull request number of repo: the same
-// number in the same repository, compared under the configured renames and without case
-// (sameRepository), since one issue's set can hold that number in two repositories. A snapshot
-// that names no repository is a release before's, which kept the issue's own merge alone, so its
-// repository is the issue's own (record.Issue.GitHubRepo, else Repo); where the record names none
-// either, the number alone decides.
 func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool {
 	if !issue.Merge.Merged() || issue.Merge.Number != number {
 		return false
@@ -26,20 +20,6 @@ func (e *Engine) snapshotNames(issue record.Issue, repo string, number int) bool
 	return named == "" || e.sameRepository(named, repo)
 }
 
-// completeSnapshotFromRow fills the fields issue's merge snapshot lacks (record.Merge.Complete)
-// from pr, the merged row of its task that merges. A release before recorded a merge made outside
-// merging on the pull request's row alone and wrote no snapshot, so an entry into verifying on that
-// row (closeMerged, the door every entry into verifying from a merge takes), or an issue such a
-// release left in verifying (sweepMerged), would wait on a close whose reads of the merge never
-// count: the read at the merge head needs its head (record.CloseFacts.checkAtMergeHead), and the
-// basis on the merge's branch its commit, base and repository (record.CloseFacts.mergeBranchBasis).
-// It takes nothing from a row that records no merge of the issue (record.IssueMerged: nil, not
-// merged, or merged into another issue's branch) or that is of another pull request than the
-// snapshot names (snapshotNames: another number, or another repository), and nothing where the
-// snapshot is complete; the store replaces no field the snapshot names
-// (record.Store.CompleteMergeSnapshot). Where it wrote, it sets issue.Merge alone, to the snapshot
-// the store answers: the caller's copy carries changes of its own not written yet (closeMerged's
-// clear of a hold among them), which a whole copy read back would drop.
 func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *record.Issue, pr *record.PullRequest) error {
 	if !record.IssueMerged(pr) || issue.Merge.Complete() || (issue.Merge.Merged() && !e.snapshotNames(*issue, pr.Repo, pr.Number)) {
 		return nil
@@ -54,21 +34,6 @@ func (e *Engine) completeSnapshotFromRow(ctx context.Context, tx pgx.Tx, issue *
 	return nil
 }
 
-// mergeSnapshotRead applies GitHub's answer for the pull request an incomplete merge snapshot names
-// (intake.MergeSnapshotRead), which the close read carries just before it reads the checks
-// (daemon's closeRead): it fills the fields the snapshot lacks with GitHub's
-// (record.Store.CompleteMergeSnapshot), so that read of the checks, and the close judged on it,
-// read the merge at its head and its commit. It writes nothing for an issue with no record, of
-// another generation than the read began at, or whose snapshot is complete now. Nor does it write
-// where the snapshot names another pull request now (snapshotNames: another number, or another
-// repository), where GitHub does not answer the pull request merged, where the pull request is no
-// pull request of the issue's set, so the one read is another issue's: its head branch is no
-// branch of the issue (claim.BranchIssue, the rule the record keeps a pull request of the issue's
-// tasks by, issueForBranch) and the issue holds no link to it that the daemon took (linkOf, the
-// rule a linked pull request of any branch is the issue's by), or where its base is another
-// issue's branch (OtherIssueBase), a merge that is no merge of the issue; each of these is logged
-// with its reason, and the snapshot stays as it stands.
-// It queues nothing: the close read that carried the fact reads the checks right after it.
 func (e *Engine) mergeSnapshotRead(ctx context.Context, tx pgx.Tx, fact intake.MergeSnapshotRead) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil || issue.Generation != fact.Generation || issue.Merge.Complete() {

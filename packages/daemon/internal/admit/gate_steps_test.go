@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The documents of the steps these tests gate: artifact-root is the root's primary document,
-// which the spec step binds to, and criteriaDoc is its Verification document. register_gate
-// carries no step of its own yet, so a registration writes the row the document it names already
-// holds and records the spec step for a document no row holds: a step other than spec is given
-// its row once with PutGate, to bind the document to the step, and every fact after that is the
-// engine's own.
 const criteriaDoc = "artifact-criteria"
 
 // A step the deployment gates that nobody has registered holds the tree's work and asks nobody:
@@ -44,8 +38,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 		admission := newAdmissionWithSteps(t, 1, steps, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		runningRoot(t, pool)
 
-		// The spec step is registered with the approval its read of Dispatch found, so it is open
-		// and the work stands on the criteria step, which has no row at all.
 		applyFact(t, pool, admission, "register-spec", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root",
 			Version: 3, ApprovedVersion: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}})
 
@@ -55,7 +47,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 			t.Fatalf("the root's planner was started %d times with the criteria step unregistered, want none", starts)
 		}
 
-		// Registering and approving the criteria step is what starts the tree.
 		seedGate(t, pool, record.DesignGate{Issue: "LEGION-100", Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 1})
 		applyFact(t, pool, admission, "register-criteria", intake.GateRegistered{Issue: "LEGION-100", Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, Version: 2})
 		if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Admitted {
@@ -100,7 +91,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const root, child = "LEGION-208", "LEGION-209"
-	// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
 	until := fixedNow.Add(-time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -166,8 +156,6 @@ func TestUnregisteredStepDoesNotHideTheWaitARegisteredStepRaises(t *testing.T) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	runningRoot(t, pool)
 
-	// The spec step is registered, unapproved, and its approval request is with the person; the
-	// criteria step has no row at all.
 	applyFact(t, pool, admission, "register-spec", intake.GateRegistered{Issue: "LEGION-100", ArtifactID: "artifact-root",
 		Version: 3, RequestAsk: "ask-approval", Since: record.EventMark{Seq: 5}})
 
@@ -224,20 +212,15 @@ func TestGatedStepsKeepTheStaleApprovalOfItsOwnDocument(t *testing.T) {
 func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// catchUp is whether the boot holds the root for the catch-up of its event window.
+		name    string
 		catchUp bool
-		// boots is where the boot's own pass leaves the root.
-		boots phase.Phase
+		boots   phase.Phase
 	}{
 		{name: "the boot's catch-up holds the root", catchUp: true, boots: phase.Admitted},
 		{name: "nothing holds the root", boots: phase.Planning},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			// This boot gates the criteria step alone. The tree was admitted under the spec step
-			// as well, whose row it still holds closed and which this deployment no longer reads,
-			// so the criteria row the record shows open is all that holds its work now.
 			admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria},
 				slog.New(slog.NewTextHandler(io.Discard, nil)))
 			seedSlotted(t, pool, "LEGION-100", "A")
@@ -249,8 +232,6 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 				admission.HoldForCatchUp("LEGION-100")
 			}
 
-			// The boot's own pass, with the Dispatch consumer already at the position it
-			// measured, so the catch-up hold is the only hold in it.
 			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
 				{Key: "LEGION-100", ResolvedRepo: "acme/widgets", Title: "LEGION-100", Status: "in_progress",
 					Rank: "A", HandedOver: handed, LastSeq: 1},
@@ -262,10 +243,6 @@ func TestABootOnAShorterListHoldsARootItsCatchUpHasNotReached(t *testing.T) {
 				return
 			}
 
-			// The catch-up applies the window: version 5 of the Verification document, written
-			// while the daemon was down, closes the gate the boot's pass read as open. Then the
-			// hold goes and the pass intake.CatchUpApplied drives decides the tree on the record as
-			// it now stands.
 			applyFact(t, pool, admission, "criteria-v5", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: criteriaDoc,
 				Kind: intake.DispatchArtifactVersion, Version: 5, Mark: seqMark(7)})
 			admission.ReleaseCatchUp("LEGION-100")
