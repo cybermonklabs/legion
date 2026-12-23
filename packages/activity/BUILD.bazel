@@ -1,0 +1,32 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+_APP = glob(["server/**", "shared/**", "web/src/**", "web/index.html"]) + [
+    "package.json",
+    "tsconfig.json",
+    "vite.config.ts",
+    "//packages/design:srcs",
+]
+
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    data = _APP,
+)
+
+bun_script_test(
+    name = "typecheck",
+    data = _APP,
+)
+
+bun_script_test(
+    name = "build",
+    data = _APP,
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+all_files()

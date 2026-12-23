@@ -1,3 +1,11 @@
+WITH candidates AS (
+    SELECT DISTINCT issue_key
+    FROM events.dispatch_events_public
+    WHERE type IN ('issue.created', 'issue.updated')
+      AND (issue_key IN {roots:Array(String)}
+        OR JSONExtractString(payload, 'parent') IN {roots:Array(String)}
+        OR hasAny(JSONExtract(payload, 'ancestors', 'Array(String)'), {roots:Array(String)}))
+)
 SELECT
     issue_key AS key,
     JSONExtractString(snapshot, 'title') AS title,
@@ -6,7 +14,7 @@ SELECT
 FROM (
     SELECT issue_key, argMax(payload, tuple(issued_at, event_id)) AS snapshot
     FROM events.dispatch_events_public
-    WHERE project IN {projects:Array(String)}
+    WHERE issue_key IN (SELECT issue_key FROM candidates)
       AND type IN ('issue.created', 'issue.updated')
     GROUP BY issue_key
 )

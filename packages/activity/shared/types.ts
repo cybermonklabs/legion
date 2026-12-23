@@ -1,10 +1,4 @@
-import { z } from "zod";
-
-export const issueKey = z
-  .string()
-  .trim()
-  .toUpperCase()
-  .regex(/^[A-Z][A-Z0-9]{0,23}-[1-9][0-9]{0,11}$/);
+export const issueKeyPattern = /^[A-Z][A-Z0-9]{0,23}-[1-9][0-9]{0,11}$/;
 export const defaultRoot = "VLX-5003";
 export const defaultRelatedRoots = ["VLX-5011"];
 

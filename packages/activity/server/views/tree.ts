@@ -1,8 +1,10 @@
-import { defaultRelatedRoots, defaultRoot, issueKey } from "../../shared/types";
+import { z } from "zod";
+import { defaultRelatedRoots, defaultRoot, issueKeyPattern } from "../../shared/types";
 import { RequestError, type Route } from "../routes";
 import type { Store } from "../store";
 import { createTree, type IssueRecord } from "../tree";
 
+const issueKey = z.string().trim().toUpperCase().regex(issueKeyPattern);
 const scopeSql = await Bun.file(new URL("../sql/tree/scope.sql", import.meta.url)).text();
 
 export async function readTree(store: Store, params: URLSearchParams, signal?: AbortSignal) {
@@ -18,11 +20,10 @@ export async function readTree(store: Store, params: URLSearchParams, signal?: A
       : [];
   const roots = [...new Set([root, ...extras])];
   if (roots.length > 8) throw new RequestError(400, "Choose no more than eight issue roots.");
-  const projects = [...new Set(roots.map((key) => key.split("-")[0] ?? ""))];
   const rows = await store.query<IssueRecord>(
     "tree.scope",
     scopeSql,
-    { roots, projects },
+    { roots },
     { limit: 2001, signal }
   );
   if (rows.length > 2000)

@@ -1,9 +1,10 @@
 import { ZodError } from "zod";
 import { RequestError, type Route } from "./routes";
 import { createStore, type Store, StoreReadError } from "./store";
+import { timelineRoutes } from "./views/timeline";
 import { readTree, treeRoutes } from "./views/tree";
 
-const routes: Route[] = [...treeRoutes];
+const routes: Route[] = [...treeRoutes, ...timelineRoutes];
 const registered = new Map(routes.map((route) => [`${route.method} ${route.path}`, route]));
 const dist = new URL("../web/dist/", import.meta.url);
 
@@ -17,7 +18,7 @@ export function createHandler(store: Store) {
         if (
           request.method === "POST" &&
           request.headers.has("origin") &&
-          request.headers.get("origin") !== url.origin
+          request.headers.get("origin") !== (process.env.ACTIVITY_ORIGIN ?? url.origin)
         ) {
           throw new RequestError(403, "Use the same origin to send this request.");
         }
@@ -62,11 +63,15 @@ export function createHandler(store: Store) {
 }
 
 if (import.meta.main) {
+  const handle = createHandler(createStore());
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: Number(process.env.ACTIVITY_PORT ?? 8788),
     idleTimeout: 45,
-    fetch: createHandler(createStore()),
+    fetch(request, serving) {
+      if (new URL(request.url).pathname === "/api/ask") serving.timeout(request, 300);
+      return handle(request);
+    },
   });
   console.log(`Activity listening on ${server.url}`);
 }
