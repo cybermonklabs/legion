@@ -6,11 +6,15 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestBoardIssueListAcceptsBoardFilters(t *testing.T) {
+func TestIssueListQAcceptsBoardFilters(t *testing.T) {
 	t.Parallel()
 	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"} {
 		t.Run(pattern, func(t *testing.T) {
@@ -29,13 +33,15 @@ func TestBoardIssueListAcceptsBoardFilters(t *testing.T) {
 	}
 }
 
-func TestBoardIssueListFiltersBeforePaging(t *testing.T) {
+func TestIssueListQEscapesWildcards(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	createTestProject(t, handler, "BOARD")
 	other := createProjectIssue(t, handler, "BOARD", "Plan 20x updates", "")
 	root := createProjectIssue(t, handler, "BOARD", "Plan 20% updates", "")
 	child := createAtCutIssue(t, handler, "BOARD", "Plan 20% child", map[string]any{"parent": root})
+	underscore := createProjectIssue(t, handler, "BOARD", "Retain the under_score", "")
+	createProjectIssue(t, handler, "BOARD", "Do not match underXscore", "")
 
 	for _, test := range []struct {
 		name, path, params string
@@ -43,6 +49,7 @@ func TestBoardIssueListFiltersBeforePaging(t *testing.T) {
 		total              int
 	}{
 		{"literal wildcard and case", "/api/v2/issues", "project=BOARD&q=" + url.QueryEscape("PLAN 20%"), []string{root, child}, 2},
+		{"literal underscore", "/api/v2/issues", "project=BOARD&q=under_score", []string{underscore}, 1},
 		{"roots only and filtered total", "/api/v2/projects/BOARD/issues", "roots=true&q=" + url.QueryEscape("20%") + "&limit=1", []string{root}, 1},
 		{"key substring under rank sort", "/api/v2/issues", "project=BOARD&sort=-rank&q=" + url.QueryEscape(other), []string{other}, 1},
 	} {
@@ -65,7 +72,26 @@ func TestBoardIssueListFiltersBeforePaging(t *testing.T) {
 	}
 }
 
-func TestBoardIssueListMatchesOpenAsksAndTheCallersReadMark(t *testing.T) {
+func TestIssueListQMatchesKeyOrTitle(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "BOARD")
+	want := createProjectIssue(t, handler, "BOARD", "ΟΣ", "")
+	createProjectIssue(t, handler, "BOARD", "Ο", "")
+	for _, query := range []string{"ος", "ΟΣ", want} {
+		response := dispatchRequest(t, handler, http.MethodGet,
+			"/api/v2/issues?project=BOARD&q="+url.QueryEscape(query), nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("query %q: %d %s", query, response.Code, response.Body.String())
+		}
+		answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
+		if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != want {
+			t.Errorf("query %q: got %+v; want only %s", query, answer, want)
+		}
+	}
+}
+
+func TestIssueListUnreadComparesTheCallersReadMark(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	asked := tour.issue(t)
@@ -96,7 +122,7 @@ func TestBoardIssueListMatchesOpenAsksAndTheCallersReadMark(t *testing.T) {
 	}
 }
 
-func TestBoardIssueListPagesAfterFilteringClaims(t *testing.T) {
+func TestIssueListClaimTakeablePagesAfterFiltering(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
 	roster.set("active-session")
@@ -105,6 +131,8 @@ func TestBoardIssueListPagesAfterFilteringClaims(t *testing.T) {
 	active := createProjectIssue(t, handler, "BOARD", "An active claim", "")
 	gone := createProjectIssue(t, handler, "BOARD", "An ended claim", "")
 	free := createProjectIssue(t, handler, "BOARD", "No claim yet", "")
+	closed := createProjectIssue(t, handler, "BOARD", "Done without a claim", "")
+	closeIssue(t, handler, closed)
 	for _, test := range []struct{ issue, session string }{{active, "active-session"}, {gone, "ended-session"}} {
 		response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+test.issue+"/claim",
 			map[string]any{"actor": claimActorBody(test.session, "Implementer")})
@@ -114,18 +142,18 @@ func TestBoardIssueListPagesAfterFilteringClaims(t *testing.T) {
 	}
 	const path = "/api/v2/issues?project=BOARD&sort=rank&limit=1&claim=takeable"
 	var keys []string
-	for _, offset := range []string{"&offset=0", "&offset=1"} {
+	for _, offset := range []string{"&offset=0", "&offset=1", "&offset=2"} {
 		response := dispatchRequest(t, handler, http.MethodGet, path+offset, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("list takeable claims: %d %s", response.Code, response.Body.String())
 		}
 		answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
-		if answer.Total != 2 || len(answer.Items) != 1 {
-			t.Fatalf("page %s returned %d items, total %d; want one item, total two", offset, len(answer.Items), answer.Total)
+		if answer.Total != 3 || len(answer.Items) != 1 {
+			t.Fatalf("page %s returned %d items, total %d; want one item, total three", offset, len(answer.Items), answer.Total)
 		}
 		keys = append(keys, answer.Items[0].Key)
 	}
-	want := []string{gone, free}
+	want := []string{gone, free, closed}
 	slices.Sort(want)
 	slices.Sort(keys)
 	if !slices.Equal(keys, want) {
@@ -136,5 +164,51 @@ func TestBoardIssueListPagesAfterFilteringClaims(t *testing.T) {
 	response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
 	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "ENVOY_REFILLING" || response.Header().Get("Retry-After") != "7" {
 		t.Errorf("list claims while the roster refills: %d %s; want 503 ENVOY_REFILLING with a 7s retry", response.Code, response.Body.String())
+	}
+}
+
+func TestIssueListOpenAsksKeepsIssuesWithAnOpenAsk(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	asked := tour.issue(t)
+	project := tour.projectOf(t, asked)
+	tour.ask(t, asked)
+	createProjectIssue(t, tour.handler, project, "An issue without an ask", "")
+	response := dispatchRequest(t, tour.handler, http.MethodGet,
+		"/api/v2/projects/"+project+"/issues?open_asks=true", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("list open asks: %d %s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[page[displaymodel.IssueSummary]](t, response)
+	if answer.Total != 1 || len(answer.Items) != 1 || answer.Items[0].Key != asked.Key {
+		t.Errorf("got %+v; want only %s", answer, asked.Key)
+	}
+}
+
+func TestIssueListClaimTakeableFollowsTheTakeRule(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(100000, 0)
+	grace := contracts.IssueClaimUnresponsiveGrace
+	roster := buildRouteRoster([]envoy.Session{
+		{SessionID: "active", State: envoy.StateLive},
+		{SessionID: "at-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace).UnixMilli()},
+		{SessionID: "past-grace", State: envoy.StateUnresponsive, LastSeen: now.Add(-grace - time.Second).UnixMilli()},
+	})
+	claimed := func(kind, id string) displaymodel.IssueSummary {
+		return displaymodel.IssueSummary{Key: id, Claim: &model.IssueClaim{
+			Actor: model.Actor{Kind: kind, ID: id},
+		}}
+	}
+	got := filterTakeableIssues([]displaymodel.IssueSummary{
+		claimed("session", "active"), claimed("session", "at-grace"),
+		claimed("session", "past-grace"), claimed("session", "gone"),
+		claimed("user", "alice"), {Key: "unclaimed", Status: "done"},
+	}, roster, now)
+	keys := make([]string, 0, len(got))
+	for _, item := range got {
+		keys = append(keys, item.Key)
+	}
+	if want := []string{"past-grace", "gone", "unclaimed"}; !slices.Equal(keys, want) {
+		t.Errorf("takeable claims = %v; want %v", keys, want)
 	}
 }

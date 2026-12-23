@@ -161,7 +161,7 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; q is a case-insensitive literal substring of the issue key or title (up to 200 characters); "+
 	"roots=true keeps issues with no parent; open_asks=true keeps open issues with an open ask; unread=true compares "+
-	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps open "+
+	"the issue's last sequence with the caller's read mark and needs the person scope; claim=takeable keeps "+
 	"issues whose claims are empty or can be taken from their current session, with the same listener refusals. "+
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
@@ -531,7 +531,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
-	open := filters.Open || routeStatus != "" || takeable
+	open := filters.Open || routeStatus != ""
 	arguments := []any{projects, parseStatusFilter(filters.Status), strings.TrimSpace(filters.Parent),
 		store.MicrosecondCeiling(filters.UpdatedFrom), labels, open, priorities, unsetPriority,
 		store.MicrosecondCeiling(filters.ClosedFrom), store.MicrosecondCeiling(filters.ClosedTo), advances, noAdvances, anyAdvances,

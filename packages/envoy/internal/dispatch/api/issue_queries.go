@@ -304,7 +304,9 @@ const issueListFilterTerms = `
 const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
 		  and ($19::text[] is null or i.key = any($19::text[]))
-		  and ($20::text = '' or strpos(lower(i.key), lower($20)) > 0 or strpos(lower(i.title), lower($20)) > 0)
+		  and ($20::text = ''
+		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
 		  and (not $21::boolean or (i.closed_at is null and exists (
 		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
 		  )))

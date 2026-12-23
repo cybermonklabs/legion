@@ -115,13 +115,6 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		}, ""), model.ScopePerson, "pinned=true")
 	})
 
-	t.Run("the issues unread by me", func(t *testing.T) {
-		route := tour.requireMounted(t, http.MethodGet, "/issues")
-		assertGateRefused(t, "the session token reading unread=true", tour.send(t, route, tourRequest{
-			Query: url.Values{"unread": {"true"}, "session": {tourSession}}, As: scopeless,
-		}, ""), model.ScopePerson, "unread=true")
-	})
-
 	t.Run("a claim taken by force", func(t *testing.T) {
 		route := tour.requireMounted(t, http.MethodPut, "/issues/{key}/claim")
 		assertScopeRefused(t, "the session token forcing a claim", tour.send(t, route, tourRequest{
@@ -212,4 +205,14 @@ func TestV2DeclaredAuthority(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestIssueListUnreadNeedsPersonScope(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	route := tour.requireMounted(t, http.MethodGet, "/issues")
+	assertGateRefused(t, "the session token reading unread=true", tour.send(t, route, tourRequest{
+		Query: url.Values{"unread": {"true"}, "session": {tourSession}},
+		As:    tourBearer(tour.scopelessToken),
+	}, ""), model.ScopePerson, "unread=true")
 }
