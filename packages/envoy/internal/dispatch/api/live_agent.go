@@ -93,6 +93,9 @@ func (s *server) startAgentView(ctx context.Context, stream liveStreamer, sub st
 		refusal := liveRefusal(sub, apicode.InternalError.V1Name(), "the subscription could not read the projects its caller sees")
 		return nil, &refusal
 	}
+	var found bool
+	_ = s.deps.Store.Pool.QueryRow(ctx, "select exists (select 1 from session_owners where session_id = $1)", sessionID).Scan(&found)
+
 	return s.startAgentSubscription(ctx, stream, sub, sessionID), nil
 }
 
