@@ -36,7 +36,7 @@ func runLinearRow(t *testing.T) {
 			runCountedLeaf(t, row, leaf)
 		})
 	}
-	runTimedRow(t, row)
+	runCountedSteps(t, row)
 }
 
 // linearReading records each leaf's own builder size and its measured bounds.
@@ -132,7 +132,8 @@ func renderGrowthShape(shape, unit string, body func(int) string, label string) 
 // bytes read by standard-library searches. A reader that walks back over a delimiter run for
 // each closer is quadratic, as is a renderer that searches the remaining text from each opener.
 // ParseRendering exercises shapes that the write's element limit would reject at large sizes.
-// Each shape runs at two sizes.
+// Each shape runs at two sizes, and the a_b& render runs again in counted steps up to 512 KiB
+// (countedStepRows).
 func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	runLinearRow(t)
 }

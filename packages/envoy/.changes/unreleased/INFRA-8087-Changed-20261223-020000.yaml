@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  `pmdoc`'s counted test build (`pmdoc_counted_test`) now counts the bytes the standard library's
+  searches read. It compiles the Go SDK's `internal/bytealg` from `testdata/bytealgcount`: the
+  generic Go form of each search the SDK writes in assembly on amd64 and arm64, with a counter of
+  the bytes it read. Each counted leaf holds that count's growth as it holds its statements'. The
+  `a_b&` render of `TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText` is judged by these
+  counts at 2 KiB, 32 KiB and 512 KiB (its `a_b&/Render steps` leaf) instead of by its CPU time,
+  so no machine's speed or load decides it, and a search for `;` from each `&` over the rest of the
+  text fails it whether the standard library or pmdoc makes it. `go -C packages/envoy run
+  ./internal/dispatch/pmdoc/genbytealg`, run from the repository's root, writes the overlay from the
+  toolchain's GOROOT. The counted build refuses a GOROOT whose `internal/bytealg` differs from the
+  one the overlay was written from, and names that command.
+time: 2026-12-23T02:00:00Z
+custom:
+    Issue: INFRA-8087

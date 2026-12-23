@@ -131,14 +131,15 @@ var countedRows = map[string]func() []countedShape{
 	"TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly":                          nestedDirectiveShapes,
 }
 
-// countedStages keeps the four independent readings around the operation, not its preparation.
+// countedStages keeps the five independent readings around the operation, not its preparation.
+// Std, the bytes the standard library's searches read, is counted in the counted build alone.
 type countedStages struct {
-	Parse, Render, Update, Scan uint64
+	Parse, Render, Update, Scan, Std uint64
 }
 
 // readCountedStages reads the process counters in the isolated child.
 func readCountedStages() countedStages {
-	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork()}
+	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork(), Std: countedStdSearched()}
 }
 
 // countedMeasurement is what one child's operation reports apart from the coverage snapshots.
@@ -217,8 +218,9 @@ func countedCommand(t *testing.T, what string, env []string, dir, binary string,
 	return out, nil
 }
 
-// buildCounted instruments every non-standard dependency in count mode. The command-line
-// -race=false overrides GOFLAGS, including when cgo is disabled.
+// buildCounted instruments every non-standard dependency in count mode, and builds the standard
+// library's searches from bytealgCountDir (countedStdOverlay). The command-line -race=false
+// overrides GOFLAGS, including when cgo is disabled.
 func buildCounted(t *testing.T) error {
 	t.Helper()
 	// go runs in the checkout's copy of this package: under Bazel the test's working directory is
@@ -261,7 +263,11 @@ func buildCounted(t *testing.T) error {
 	}
 	countedBuild.dir = dir
 	countedBuild.binary = filepath.Join(dir, "pmdoc.test")
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false",
+	overlay, err := countedStdOverlay(t, checkout, dir)
+	if err != nil {
+		return err
+	}
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", nil, checkout, "go", "test", "-c", "-race=false", "-overlay="+overlay,
 		"-cover", "-covermode=count", "-coverpkg="+strings.Join(packages, ","), "-o", countedBuild.binary, "."); err != nil {
 		return err
 	}
@@ -442,7 +448,7 @@ func readCountedSample(t *testing.T, row string, leaf countedShape, size int, no
 	return countedSample{
 		units: measured.Units, characters: measured.Characters, operation: operation, withPreparation: withPreparation,
 		operationByModule: op.byModule, countedBytes: measured.Bytes, invokingBytes: plain.Bytes,
-		searchedBytes: measured.Stages.Parse + measured.Stages.Render, scanBytes: measured.Stages.Scan,
+		searchedBytes: measured.Stages.Parse + measured.Stages.Render, scanBytes: measured.Stages.Scan, stdBytes: measured.Stages.Std,
 		updateItems: measured.Stages.Update, busiest: op.busiest, busiestBlock: op.busiestBlock,
 	}
 }
@@ -465,13 +471,13 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 		printCountedMeasurement(t, countedMeasurement{})
 		return
 	}
-	if mode == timedMode {
-		runTimedRowChild(t)
+	if mode == stdCheckMode {
+		printCountedMeasurement(t, stdCheck(t))
 		return
 	}
 	walks := mode == "prepare-walks" || mode == "whole-walks"
 	if !walks && mode != "prepare" && mode != "whole" && mode != "plain" {
-		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, or timed", countedModeEnv, mode)
+		t.Fatalf("%s = %q, want prepare, whole, prepare-walks, whole-walks, plain, none, or %s", countedModeEnv, mode, stdCheckMode)
 	}
 	row, shape, operation := os.Getenv(countedRowEnv), os.Getenv(countedShapeEnv), os.Getenv(countedOpEnv)
 	shapes, ok := countedRows[row]
@@ -550,7 +556,7 @@ func measureCountedOperation(t *testing.T, measured countedMeasurement, run func
 	}
 	measured.Bytes = allocated - bookkeeping
 	measured.Stages = countedStages{Parse: end.Parse - start.Parse, Render: end.Render - start.Render,
-		Update: end.Update - start.Update, Scan: end.Scan - start.Scan}
+		Update: end.Update - start.Update, Scan: end.Scan - start.Scan, Std: end.Std - start.Std}
 	measured.Outcome = result.outcome(t)
 	return measured
 }

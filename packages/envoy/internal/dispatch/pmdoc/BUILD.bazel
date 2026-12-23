@@ -26,6 +26,7 @@ COUNTED = [
     "TestParseIsLinearInFootnoteReferences",
     "TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds",
     "TestSearchSnippetIsLinearInItsSource",
+    "TestTheCountedBuildCountsTheBytesStandardLibrarySearchesRead",
     "TestUnclosedRawHTMLShapesParseAndRenderLinearly",
     "TestUpdateIsLinearInTheBlockCount",
 ]
@@ -166,6 +167,8 @@ go_test(
         "core_attrs_inventory_test.go",
         "core_attrs_test.go",
         "core_number_bounds_test.go",
+        "counted_std_test.go",
+        "counted_steps_test.go",
         "counted_verdict_test.go",
         "counted_work_test.go",
         "decision_card_test.go",
@@ -269,7 +272,6 @@ go_test(
         "task_form_comments_test.go",
         "task_form_test.go",
         "tasks_test.go",
-        "timed_row_test.go",
         "token_test.go",
         "typed_block_parity_test.go",
         "typed_blocks_test.go",
@@ -320,7 +322,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
@@ -382,13 +383,15 @@ go_test_part(
 # test -c), with the declared Go SDK and module proxy, in the tree of its declared files
 # (source_tree, testcheckout): the counted packages' sources (counted_go_srcs), this package's test
 # files, the schema they embed and their testdata and fixture, and the workspace and module files
-# (the go tool's //:go_work). A file it does not declare is not in the tree, so it runs in the
-# sandbox and Bazel can reuse its result.
+# (the go tool's //:go_work). The build takes the SDK's internal/bytealg from testdata/bytealgcount,
+# an overlay that counts the bytes the standard library's searches read (counted_std_test.go). A
+# file it does not declare is not in the tree, so it runs in the sandbox and Bazel can reuse its
+# result.
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    # large, as pmdoc_test: it builds the counted binary, then runs each counted leaf and the timed
-    # row, each in a process of its own.
+    # large, as pmdoc_test: it builds the counted binary, then runs the children of each counted
+    # leaf and counted step, each in a process of its own.
     size = "large",
     of = "pmdoc_test",
     args = [
@@ -592,7 +595,6 @@ go_srcs(
     name = "counted_go_srcs",
     deps = [":pmdoc"] + [
         "//packages/envoy/internal/alonetest",
-        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
