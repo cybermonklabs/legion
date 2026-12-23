@@ -9,7 +9,9 @@ private abbrev failureRows (s : TimedFleet.State) := s.fleet.engine.failures
 private def FailureEdge (s t : TimedFleet.State) : Prop :=
   failureRows t = failureRows s ∨
     ∃ (id : SessionId) (ticket : StartClock) (cause : FailureCause), failureRows t = put (failureRows s) id (some cause) ∧
-      t.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ ∧
+      (∃ phase, s.fleet.engine.world.daemon.attempts id = some ⟨ticket.key, ticket.role, phase⟩) ∧
+      t.fleet.engine.world.daemon.attempts =
+        put s.fleet.engine.world.daemon.attempts id (some ⟨ticket.key, ticket.role, .ended⟩) ∧
       t.fleet.engine.retries = (s.afterFailure id ticket cause).engine.retries
 
 private theorem coreBaseFailureFrame {s t : Fleet.State} {p e} (move : Fleet.Step s p e t)
@@ -41,8 +43,8 @@ private theorem failureOnTimed {s t : TimedFleet.State} {p e} (step : TimedFleet
     cases ‹Fleet.Step _ _ _ _›
     cases ‹Engine.V7.Step _ _ _ _›
     exact Or.inl rfl
-  case timeout => exact Or.inr ⟨_, _, _, rfl, by simp [TimedFleet.State.afterFailure, put], rfl⟩
-  case runtimeRefused => exact Or.inr ⟨_, _, _, rfl, by simp [TimedFleet.State.afterFailure, put], rfl⟩
+  case timeout => expose_names; exact Or.inr ⟨_, _, _, rfl, ⟨.pending, pending.2.2⟩, rfl, rfl⟩
+  case runtimeRefused => expose_names; exact Or.inr ⟨_, _, _, rfl, ⟨.pending, pending.2.2⟩, rfl, rfl⟩
   case retire =>
     cases ‹Fleet.Step _ _ _ _›
     cases ‹Engine.V7.Step _ _ _ _›
@@ -80,11 +82,13 @@ private theorem failureOnNative {s t : RuleRunner.State} {p e} (step : RuleRunne
   case expireQueue =>
     expose_names
     change FailureEdge s.fleet (NativeTiming.expireQueue s.fleet id ticket)
-    exact Or.inr ⟨_, _, _, rfl, by simp [NativeTiming.expireQueue, TimedFleet.State.afterFailure, put], rfl⟩
+    exact Or.inr ⟨_, _, _, rfl, ⟨.pending, pending.2.2⟩, rfl, rfl⟩
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;>
     simp only [RuleRunner.Rules.afterWorkerClock] <;> exact Or.inl rfl
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact Or.inl rfl
-  case replaceSilent => exact Or.inr ⟨_, _, _, rfl, by simp [TimedFleet.State.afterFailure, put], rfl⟩
+  case replaceSilent =>
+    expose_names
+    exact Or.inr ⟨_, _, _, rfl, ⟨.running, architect.2⟩, rfl, rfl⟩
   case drain =>
     cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact Or.inl rfl
@@ -138,10 +142,13 @@ theorem storedFailureHasEndedAttempt (r : Runner Original) (boot : Boots r) (n :
         ∃ a, (world (r.state (n+1))).daemon.attempts id = some a ∧ a.phase = .ended := by
       obtain ⟨a, read, ended⟩ := old id why known
       exact ⟨a, endedAttemptPersists r n id a read ended (n+1) (Nat.le_succ _), ended⟩
-    rcases failureAt r n with same | ⟨other, ticket, cause, written, ended, _⟩
+    rcases failureAt r n with same | ⟨other, ticket, cause, written, _, ended, _⟩
     · exact previous (by rw [← same]; exact found)
     · by_cases exactId : id = other
-      · subst other; exact ⟨_, ended, rfl⟩
+      · subst other
+        refine ⟨⟨ticket.key, ticket.role, .ended⟩, ?_, rfl⟩
+        change (r.state (n+1)).fleet.fleet.engine.world.daemon.attempts id = _
+        exact (congrFun ended id).trans (by simp [put])
       · apply previous
         change failureRows (timed (r.state (n+1))) id = _ at found
         rw [written] at found
@@ -155,6 +162,41 @@ theorem pendingHasNoEarlierFailure (r : Runner Original) (boot : Boots r) (n id 
     obtain ⟨a, found, ended⟩ := storedFailureHasEndedAttempt r boot n id why actual
     cases Option.some.inj (found.symm.trans before.2.2)
     cases ended
+
+/-- A first failure of this pending architect changes only its attempt
+address and records exactly its capped retry. -/
+theorem architectFailureWritesRetry (r : Runner Original) (n id : Nat) (key : EscalationKey)
+    (fresh : (fleet (r.state n)).engine.failures id = none)
+    (recorded : ∃ why, (fleet (r.state (n+1))).engine.failures id = some why)
+    (pending : (world (r.state n)).daemon.attempts id = some ⟨key, .architect, .pending⟩) :
+    (world (r.state (n+1))).daemon.attempts =
+      put (world (r.state n)).daemon.attempts id (some ⟨key, .architect, .ended⟩) ∧
+    ∃ retry, (fleet (r.state (n+1))).engine.retries key = some retry ∧
+      retry.nextAt ≤ (timed (r.state n)).now + (timed (r.state n)).backoffCap := by
+  obtain ⟨why, found⟩ := recorded
+  have writes : failureRows (timed (r.state (n+1))) id = some why := found
+  rcases failureAt r n with same | ⟨target, ticket, cause, frame, ⟨phase, before⟩, ended, backs⟩
+  · rw [same] at writes
+    cases fresh.symm.trans writes
+  · have sameId : id = target := by
+      by_cases equal : id = target
+      · exact equal
+      · rw [frame] at writes
+        have old : (fleet (r.state n)).engine.failures id = some why := by simpa [put, equal] using writes
+        cases fresh.symm.trans old
+    subst target
+    have sameRow := Option.some.inj (before.symm.trans pending)
+    have atKey : ticket.key = key := congrArg Attempt.key sameRow
+    have isArchitect : ticket.role = .architect := congrArg Attempt.role sameRow
+    refine ⟨by simpa only [atKey, isArchitect] using ended, ?_⟩
+    let retry := ((fleet (r.state n)).engine.retries key |>.getD {}).failed
+      (timed (r.state n)).now (timed (r.state n)).backoffCap
+    exact ⟨retry, by
+      change (r.state (n+1)).fleet.fleet.engine.retries key = _
+      rw [backs]
+      simp [TimedFleet.State.afterFailure, put, atKey, isArchitect, retry], Engine.V7.backoffIsCapped _ _ _⟩
+
+#print axioms architectFailureWritesRetry
 
 #print axioms storedFailureHasEndedAttempt
 #print axioms pendingHasNoEarlierFailure

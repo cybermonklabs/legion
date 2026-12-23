@@ -105,13 +105,13 @@ private theorem admissionAnswerCurrent (s : Admission.State) (r : Admission.Rese
   | some x =>
     by_cases eligible : s.eligibility r.key.issue = some ⟨x.row.basis, true⟩
     · cases granted : V3.grantAdmission x.row r.basis true with
-      | none => simpa only [Admission.State.answer, found, if_pos eligible, granted] using (sameRows s.world.dispatch.issues)
+      | none => simpa only [Admission.State.answer, found, ite_eq_left eligible, granted] using (sameRows s.world.dispatch.issues)
       | some pair =>
         obtain ⟨row, grant⟩ := pair
-        rw [Admission.State.answer, found, if_pos eligible, granted]
+        simp only [Admission.State.answer, found, ite_eq_left eligible, granted]
         obtain ⟨epoch, active⟩ := grantedRowActive granted
         exact editRow (row := { x with row }) found epoch (Nat.le_refl _) (fun _ _ => active)
-    · simpa only [Admission.State.answer, found, if_neg eligible] using (sameRows s.world.dispatch.issues)
+    · simpa only [Admission.State.answer, found, ite_eq_right eligible] using (sameRows s.world.dispatch.issues)
 
 private theorem fleetCurrent {s t : Fleet.State} {p e} (move : Fleet.Step s p e t) :
     CurrentRows s.engine.world.dispatch.issues t.engine.world.dispatch.issues := by

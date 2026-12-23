@@ -94,14 +94,17 @@ private theorem failureRoute {s t : RuleRunner.State} {p event id why}
     rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, obs⟩
     · exact timedFailure label actual
     · cases label <;> cases obs
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem gapFailureRoute {s t : RuleRunner.State} {p event id why}
     (label : FailureLabel event id why) (edge : RuleRunner.Step Original s p (.gap (.fleet event)) t) :
     ∃ ticket, s.fleet.pending id ticket ∧ t.fleet.fleet.engine.failures id = some why ∧
       (world t).daemon.attempts id = some ⟨ticket.key, ticket.role, .ended⟩ := by
   cases edge
-  cases ‹GapControls.Step _ _ _ _ _› with
-  | native => exact timedFailure label (by assumption)
+  case gap =>
+    cases ‹GapControls.Step _ _ _ _ _› with
+    | native => exact timedFailure label (by assumption)
+  case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
 
 private theorem failureLabelRoute (e : RuleRunner.Event) {event : TimedFleet.Event} {id why}
     (failure : FailureLabel event id why) (seen : timedEvent e = some event) :
@@ -120,6 +123,33 @@ private theorem failureLabelRoute (e : RuleRunner.Event) {event : TimedFleet.Eve
     | _ => cases failure <;> cases seen
   case eligibility =>
     cases failure <;> simp [timedEvent, RuleRunner.Event.capturedFleet, RuleRunner.EligibilityVerdict.event] at seen
+
+theorem runtimeRefusalWasSent (r : Runner Original) (n id : Nat) (seen : Seen r n (.runtimeRefused id)) :
+    (timed (r.state n)).sent id = some () := by
+  have fromTimed {s t : TimedFleet.State} {p} (step : TimedFleet.Step s p (.runtimeRefused id) t) :
+      s.sent id = some () := by cases step; assumption
+  rcases failureLabelRoute (r.event n) (.refused id) seen with plain | tracked
+  · have edge := r.nativeStepAt n _ plain (by intro _ no; cases no)
+    have original : r.policy n = Original := by simp [Runner.policy]
+    rw [original] at edge
+    cases edge
+    case fleet => exact fromTimed (Audit.originalStep (by assumption))
+    case admission =>
+      cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first | exact fromTimed (by assumption) | contradiction
+      cases ‹AdmissionControls.DispatchObservation _ _ _›
+    case parent =>
+      rcases ParentCapacityControls.originalMoves ‹ParentCapacityControls.MoveWith _ _ _ _ _› with actual | ⟨_, obs⟩
+      · exact fromTimed actual
+      · cases obs
+    case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+  · have edge := r.nativeStepAt n _ tracked (by intro _ no; cases no)
+    have original : r.policy n = Original := by simp [Runner.policy]
+    rw [original] at edge
+    cases edge
+    case gap => cases ‹GapControls.Step _ _ _ _ _›; exact fromTimed (by assumption)
+    case gapDropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop Original _ _ _ _›).fault
+
+#print axioms runtimeRefusalWasSent
 
 private theorem failureAt (r : Runner Original) (n : Nat) {event id why}
     (failure : FailureLabel event id why) (seen : Seen r n event) :

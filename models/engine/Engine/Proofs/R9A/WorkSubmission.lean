@@ -30,18 +30,29 @@ private theorem noWorkMove {s t : Fleet.State} {p event} (move : Fleet.Step s p 
     cases ‹WorkStep _ _ _ _› <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
     case enqueue =>
       expose_names
-      refine ⟨?_, ?_⟩
+      constructor
       · intro k next written
         cases written
+        change put _ _ (some _) _ = _
         simp [put]
       · intro j other
-        simp only [workAddress, Option.some.injEq] at other
-        exact ⟨by simp [Fleet.State.applyWork, put, Ne.symm other], rfl⟩
+        have distinct : j ≠ id := fun eq => other (congrArg some eq.symm)
+        refine ⟨?_, rfl⟩
+        change put _ id (some duty) j = _
+        simpa only [put, ite_eq_right distinct]
     all_goals
       expose_names
-      refine ⟨fun _ _ impossible => by cases impossible, fun j other => ⟨rfl, ?_⟩⟩
-      simp only [workAddress, Option.some.injEq] at other
-      simp [Fleet.State.applyWork, WorkState.refuse, WorkState.rejectDecision, put, Ne.symm other]
+      constructor
+      · intro _ _ impossible
+        cases impossible
+      · intro j other
+        have distinct : j ≠ id := fun eq => other (congrArg some eq.symm)
+        first
+        | exact ⟨rfl, by change put _ id _ j = _; simp only [put, ite_eq_right distinct]⟩
+        | unfold WorkState.refuse
+          split <;> exact ⟨rfl, by change put _ id _ j = _; simp only [put, ite_eq_right distinct]⟩
+        | unfold WorkState.rejectDecision
+          exact ⟨rfl, by change put _ id _ j = _; simp only [put, ite_eq_right distinct]⟩
 
 private theorem timedWorkFrame {s t : TimedFleet.State} {p event} (step : TimedFleet.Step s p event t) :
     WorkFrame s.fleet t.fleet (some event) := by
@@ -75,7 +86,7 @@ private theorem nativeWorkFrame {s t : RuleRunner.State} {p event} (move : RuleR
     cases ‹GapControls.Step _ _ _ _ _› <;> first
     | exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
     | exact timedWorkFrame (by assumption)
-    | contradiction
+    | solve | contradiction
     case retire =>
       expose_names
       have frame := timedWorkFrame actual
@@ -103,8 +114,9 @@ private theorem nativeWorkFrame {s t : RuleRunner.State} {p event} (move : RuleR
     cases ‹NativeDuties.Step _ _ _ _ _ _ _ _› <;> try exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
     case delivery => contradiction
     case finalized =>
-      have frame := finalizationWorkFrame (‹NativeFinalization.Step _ _ _ _ _ _›) (label := none) (fun _ _ no => by cases no)
-      exact frame
+      expose_names
+      have frame := finalizationWorkFrame recorded (label := none) (fun _ _ no => by cases no)
+      exact ⟨fun _ _ no => by cases no, fun id _ => frame.unaddressed id (by intro no; cases no)⟩
   case finalization => exact finalizationWorkFrame (by assumption) (fun _ _ impossible => by cases impossible)
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩
@@ -144,6 +156,7 @@ private theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
         have later := Nat.le_trans (Nat.le_max_right _ _) after
         rw [exactId] at later
         simp at later
+        omega
       obtain ⟨requested, replied⟩ := (workFrameAt r n).unaddressed id distinct
       rw [requested, replied]
       exact absent id (Nat.le_trans (Nat.le_max_left _ _) after)

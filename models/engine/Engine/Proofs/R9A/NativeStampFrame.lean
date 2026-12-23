@@ -106,6 +106,12 @@ private theorem attachedKeepsAddress (s : RuleRunner.State) (issue : IssueId) (m
     split <;> exact sameAddress rfl
   · exact sameAddress rfl
 
+private theorem handoverControlKeepsAddress {s : NativeDrain.State} {f : TimedFleet.State} {j i : IssueId}
+    {target : OpaqueModeDrain.Mode} {generation : Nat} {control : NativeDrain.Control} {a : NativeDrain.Addr}
+    (ordinary : ∀ g, a.1 ≠ .admissionGrant g) :
+    KeepsAddress s ((s.handoverGrants f j target generation).setControl j control) i a :=
+  (handoverKeepsAddress s f j i target generation a ordinary).thenKeep (sameAddress rfl)
+
 private theorem drainKeepsAddress {s t : NativeDrain.State} {f g p e i a}
     (move : NativeDrain.Step s f p e t g) (cutover : e.cutoverIssue.isSome = true)
     (ordinary : ∀ n, a.1 ≠ .admissionGrant n) : KeepsAddress s t i a := by
@@ -122,14 +128,8 @@ private theorem drainKeepsAddress {s t : NativeDrain.State} {f g p e i a}
     · intro absent
       simp only [NativeDrain.Rows.dispose, put] at absent
       split at absent <;> first | exact absent | cases absent
-  case finishSwitch =>
-    refine KeepsAddress.thenKeep ?_ (sameAddress ?_)
-    · exact handoverKeepsAddress _ _ _ _ _ _ _ ordinary
-    · rfl
-  case abortSwitch =>
-    refine KeepsAddress.thenKeep ?_ (sameAddress ?_)
-    · exact handoverKeepsAddress _ _ _ _ _ _ _ ordinary
-    · rfl
+  case finishSwitch => exact handoverControlKeepsAddress ordinary
+  case abortSwitch => exact handoverControlKeepsAddress ordinary
 
 private theorem gapKeepsAddress {s t : RuleRunner.State} {p e i a}
     (step : RuleRunner.Step Original s p (.gap e) t) : KeepsAddress s.native.drain t.native.drain i a := by
