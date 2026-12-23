@@ -59,8 +59,8 @@ func (w searchIndexWorld) query(q, keywordsOnly string) string {
 
 func (w searchIndexWorld) requireAnswersFrom(t *testing.T, built map[string]bool, state string) {
 	t.Helper()
-	complete := len(built) == len(store.SearchIndexes())
-	for _, index := range store.SearchIndexes() {
+	complete := true
+	for _, index := range store.PresentSearchIndexes() {
 		complete = complete && built[index.Name]
 	}
 	mark := contracts.SearchDegradedIndexesBuilding
@@ -134,11 +134,12 @@ func buildSearchIndex(t *testing.T, database *store.Store, index store.SearchInd
 
 // A search of the present reads the bm25, GIN and btree indexes of search_items, which a boot on a
 // large table builds in the background while it serves (cmd/dispatch's buildSearchIndexesAtBoot).
-// The test drops every one of them and builds them
+// The test drops every index the build builds and builds them
 // one at a time in the build's own order (store.SearchIndexes), and before each build and after the
 // last a search of the present answers from the indexes built so far (requireAnswersFrom), marked
-// indexes_building until the last is built. A search at a past time reads none of them and answers
-// 200 throughout.
+// indexes_building until the last of the eleven it reads (store.PresentSearchIndexes) is built,
+// since the filtered count pass's indexes follow them. A search at a past time reads none of them
+// and answers 200 throughout.
 func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T) {
 	t.Parallel()
 	w := newSearchIndexWorld(t, "RIDXB")

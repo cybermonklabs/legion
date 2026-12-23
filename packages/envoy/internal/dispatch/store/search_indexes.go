@@ -15,8 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// The indexes a search of the present reads on search_items (api/search_bm25.go) are built here,
-// after the boot's migrations, and not by a migration. Built by the migration runner, they held
+// The indexes a search of the present reads on search_items (api/search_bm25.go), and those the
+// filtered count pass reads there (searchFilteredPassIndexes), are built here, after the boot's
+// migrations, and not by a migration. Built by the migration runner, they held
 // the boot: at production's volume (3.84 GB of text in 696,000 rows), through store.Migrate with
 // its 1 GB maintenance_work_mem and no parallel maintenance worker, the ten builds of the bm25 and
 // GIN indexes took 18 min 22 s on a fast host (the bm25 index over every kind 498.6 s, the
@@ -72,9 +73,10 @@ func (index SearchIndex) bm25() bool {
 	return strings.Contains(index.Definition, searchBM25ConfigMarker)
 }
 
-// searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them, which is the
-// order a search of the present gets them back in while they build: each step makes the search it
-// answers fuller (api's searchBM25ReadSQL reads each one only once it is valid), and the cheapest
+// searchIndexesOfThePresent are the eleven indexes a search of the present reads, in the order
+// BuildSearchIndexes builds them, which is the order a search of the present gets them back in
+// while they build: each step makes the search it answers fuller (api's searchBM25ReadSQL reads
+// each one only once it is valid), and the cheapest
 // steps come first. The btree index of each kind's newest items, seconds to build, so a query of
 // conditions alone answers at once; the three over the names, seconds, so the title list finds
 // issues and documents by their titles from the first minute; the five over one kind's text, the
@@ -157,7 +159,7 @@ func (index SearchIndex) bm25() bool {
 // runs. The pass builds in pgmigrate.IndexBuildMaintenanceWorkMem with no parallel maintenance
 // worker, the settings the migration runner gives a concurrent build, since BuildSearchIndexes
 // builds through the runner's own ExecNonTransactional.
-var searchIndexes = []SearchIndex{
+var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
 	searchIndexOf("search_items_name_bm25_document", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'document'::text) AND (name <> ''::text))`),
@@ -171,11 +173,52 @@ var searchIndexes = []SearchIndex{
 	searchIndexOf("search_items_bm25", `USING bm25 (((text || ''::text))) `+searchBM25ConfigOption),
 }
 
+// The filtered count pass's indexes: the three on search_items, and issues_project_status on
+// issues, which migration 20261223213700_issues_project_status builds, since the builder builds
+// indexes of search_items alone.
+const (
+	searchIndexProjectKindAuthor    = "search_items_project_kind_author"
+	searchIndexProjectKindWrittenAt = "search_items_project_kind_written_at"
+	searchIndexProjectKindIssueKey  = "search_items_project_kind_issue_key"
+	issuesProjectStatusIndex        = "issues_project_status"
+)
+
+// searchFilteredPassIndexes are the indexes on search_items through which the count pass of a
+// filtered document or comment search reads the items that pass its filter: by the author's id, by
+// the written time, and by the issue, whose items a status pass reads once it has read the issues
+// in that status through issues_project_status. Each leads with project_key, so a pass reads the
+// rows of the projects it searches alone, whatever the other projects hold. No search of the
+// present reads them, so they follow the eleven, each of which keeps its place and its bit in a
+// SearchIndexSet, and MissingSearchIndexes leaves them out.
+var searchFilteredPassIndexes = []SearchIndex{
+	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((author ->> 'id'::text)))`),
+	searchIndexOf(searchIndexProjectKindWrittenAt, `USING btree (project_key, kind, written_at)`),
+	searchIndexOf(searchIndexProjectKindIssueKey, `USING btree (project_key, kind, issue_key)`),
+}
+
+// searchIndexes are every index BuildSearchIndexes builds, in the order it builds them.
+var searchIndexes = slices.Concat(searchIndexesOfThePresent, searchFilteredPassIndexes)
+
+// FilteredPassIndexesCurrentSQL is a boolean SQL expression of the catalog alone: whether each of
+// the filtered count pass's four indexes is valid, ready and live (searchIndexReadable). The pass
+// reads it in its own statement, so it proves no count while one is missing or building, and no
+// search is marked indexes_building for one.
+const FilteredPassIndexesCurrentSQL = `((select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+	where ` + searchIndexReadable + `
+	  and (i.indrelid = to_regclass('search_items') and c.relname in ('` + searchIndexProjectKindAuthor + `', '` + searchIndexProjectKindWrittenAt + `', '` + searchIndexProjectKindIssueKey + `')
+	    or i.indrelid = to_regclass('issues') and c.relname = '` + issuesProjectStatusIndex + `')) = 4)`
+
 // SearchIndexes is every index BuildSearchIndexes builds, in the order it builds them, for a test
 // harness that names them (storetest's template, which a change to one of them must move) and a
 // test that drops them.
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
+}
+
+// PresentSearchIndexes is the eleven indexes a search of the present reads, each at the place of
+// its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
+func PresentSearchIndexes() []SearchIndex {
+	return slices.Clone(searchIndexesOfThePresent)
 }
 
 // CREATE INDEX reloptions accept literals, not expressions. The builder replaces this
@@ -842,33 +885,36 @@ func searchIndexCatalogOn(ctx context.Context, q Queryer, index SearchIndex) (se
 	return catalog, nil
 }
 
-// SearchIndexSet is a set of searchIndexes, one bit for each, at its place in searchIndexes: the
-// indexes MissingSearchIndexes reads missing or not valid, which a search of the present reads
-// around, and the zero set where every one is built.
+// SearchIndexSet is a set of searchIndexesOfThePresent, one bit for each, at its place in that
+// list: the indexes MissingSearchIndexes reads missing or not valid, which a search of the present
+// reads around, and the zero set where every one is built.
 type SearchIndexSet uint32
 
 // searchIndexBit is the bit of the index name in a SearchIndexSet, and 0 for a name that is none of
-// searchIndexes.
+// searchIndexesOfThePresent.
 func searchIndexBit(name string) SearchIndexSet {
-	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	at := slices.IndexFunc(searchIndexesOfThePresent, func(index SearchIndex) bool { return index.Name == name })
 	if at < 0 {
 		return 0
 	}
 	return 1 << at
 }
 
-// Has is whether the set holds the index name, one of searchIndexes; no set holds another name.
+// Has is whether the set holds the index name, one of searchIndexesOfThePresent; no set holds
+// another name.
 func (set SearchIndexSet) Has(name string) bool {
 	return set&searchIndexBit(name) != 0
 }
 
-// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexes are not on
-// search_items valid, ready and live, which is when a search of the present can read them: none
-// where every one is built (the zero set), and every one where search_items is not there. A
-// search of the present reads around the ones it answers (api's searchIndexesMissing).
+// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent
+// are not on search_items valid, ready and live, which is when a search of the present can read
+// them: none where every one is built (the zero set), and every one where search_items is not
+// there. A search of the present reads around the ones it answers (api's searchIndexesMissing). It
+// leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
+// one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	names := make([]string, len(searchIndexes))
-	for i, index := range searchIndexes {
+	names := make([]string, len(searchIndexesOfThePresent))
+	for i, index := range searchIndexesOfThePresent {
 		names[i] = index.Name
 	}
 	var valid []string
@@ -878,7 +924,7 @@ func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error
 		names).Scan(&valid); err != nil {
 		return 0, fmt.Errorf("read which search indexes are built: %w", err)
 	}
-	missing := SearchIndexSet(1)<<len(searchIndexes) - 1
+	missing := SearchIndexSet(1)<<len(searchIndexesOfThePresent) - 1
 	for _, name := range valid {
 		missing &^= searchIndexBit(name)
 	}

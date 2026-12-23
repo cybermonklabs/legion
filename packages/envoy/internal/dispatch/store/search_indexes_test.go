@@ -137,18 +137,118 @@ func TestMissingSearchIndexesNamesEachIndexThatIsNotBuilt(t *testing.T) {
 			t.Fatalf("%s: MissingSearchIndexes answered %b, which holds search_items_pkey, no search index", when, missing)
 		}
 	}
-	requireMissing(searchIndexNames(), "with every search index dropped")
+	present := make([]string, len(searchIndexesOfThePresent))
+	for i, index := range searchIndexesOfThePresent {
+		present[i] = index.Name
+	}
+	requireMissing(present, "with every search index dropped")
 	if _, err := store.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
 	requireMissing(nil, "once every search index is built")
-	dropped := []string{searchIndexes[1].Name, searchIndexes[len(searchIndexes)-1].Name}
+	const passIndex = "search_items_project_kind_author"
+	if _, err := store.Pool.Exec(ctx, "drop index "+passIndex); err != nil {
+		t.Fatalf("drop %s, an index of the filtered count pass: %v", passIndex, err)
+	}
+	requireMissing(nil, "with "+passIndex+" alone dropped")
+	requireSearchIndexesReady(t, store, false, "with "+passIndex+" alone dropped")
+	rebuilt, err := store.BuildSearchIndexes(ctx)
+	if want := []SearchIndexBuildResult{{Name: passIndex, Outcome: SearchIndexBuilt}}; err != nil || !slices.Equal(rebuilt, want) {
+		t.Fatalf("the build with %s alone dropped returned %+v, %v; want %+v", passIndex, rebuilt, err, want)
+	}
+	requireSearchIndexesReady(t, store, true, "once "+passIndex+" is built again")
+	dropped := []string{searchIndexesOfThePresent[1].Name, searchIndexesOfThePresent[len(searchIndexesOfThePresent)-1].Name}
 	for _, name := range dropped {
 		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
 			t.Fatalf("drop %s: %v", name, err)
 		}
 	}
 	requireMissing(dropped, "with "+strings.Join(dropped, " and ")+" dropped")
+}
+
+// FilteredPassIndexesCurrentSQL holds only while each of the filtered count pass's four indexes is
+// valid, ready and live: the three on search_items the builder builds, and issues_project_status,
+// which a migration builds. Which of the eleven present indexes are built does not change it.
+func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *testing.T) {
+	t.Parallel()
+	store := withoutSearchIndexes(t)
+	ctx := context.Background()
+	requireCurrent := func(want bool, when string) {
+		t.Helper()
+		var current bool
+		if err := store.Pool.QueryRow(ctx, "select "+FilteredPassIndexesCurrentSQL).Scan(&current); err != nil {
+			t.Fatalf("%s: read whether the filtered pass's indexes are current: %v", when, err)
+		}
+		if current != want {
+			t.Fatalf("%s: FilteredPassIndexesCurrentSQL answered %t, want %t", when, current, want)
+		}
+	}
+	build := func(when string) {
+		t.Helper()
+		if _, err := store.BuildSearchIndexes(ctx); err != nil {
+			t.Fatalf("%s: build the search indexes: %v", when, err)
+		}
+	}
+	drop := func(name string) {
+		t.Helper()
+		if _, err := store.Pool.Exec(ctx, "drop index "+name); err != nil {
+			t.Fatalf("drop %s: %v", name, err)
+		}
+	}
+	requireCurrent(false, "with every search index dropped")
+	build("with every search index dropped")
+	requireCurrent(true, "once every search index is built")
+	drop("search_items_bm25")
+	requireCurrent(true, "with search_items_bm25, an index of the present, dropped")
+	for _, name := range []string{"search_items_project_kind_author", "search_items_project_kind_written_at", "search_items_project_kind_issue_key"} {
+		drop(name)
+		requireCurrent(false, "with "+name+" dropped")
+		build("with " + name + " dropped")
+		requireCurrent(true, "once "+name+" is built again")
+	}
+
+	const invalid = "search_items_project_kind_written_at"
+	drop(invalid)
+	writer, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close(context.Background()) })
+	holding, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holding.Exec(ctx, "lock table search_items in row exclusive mode"); err != nil {
+		t.Fatalf("hold ROW EXCLUSIVE on search_items: %v", err)
+	}
+	builder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { builder.Close(context.Background()) })
+	if _, err := builder.Exec(ctx, "set statement_timeout = '200ms'"); err != nil {
+		t.Fatal(err)
+	}
+	// The build waits for the writer's transaction, so the timeout ends it with its index INVALID.
+	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)
+	}
+	if err := holding.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := withConn(t, store, func(conn *pgx.Conn) (searchIndexCondition, error) {
+		return searchIndexStateOn(ctx, conn, "search_items", invalid)
+	})
+	if err != nil || state != searchIndexLeftover {
+		t.Fatalf("the catalog reads %s as %d, %v; want an INVALID leftover (%d)", invalid, state, err, searchIndexLeftover)
+	}
+	requireCurrent(false, "with "+invalid+" INVALID")
+	build("with " + invalid + " INVALID")
+	requireCurrent(true, "once the INVALID "+invalid+" is built again")
+
+	drop("issues_project_status")
+	requireCurrent(false, "with issues_project_status dropped")
 }
 
 func TestBuildSearchIndexesDropsAnInvalidLeftoverAndBuildsItAgain(t *testing.T) {
