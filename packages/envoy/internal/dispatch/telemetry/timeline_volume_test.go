@@ -184,8 +184,11 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	// Only this control compares a compact pull-request read with the raw
 	// deliveries. Seed its unrelated deliveries after the other comparisons:
 	// issue_events joins the delivery store even when it reads one issue.
-	// The schema computes parsed fields on every delivery insert. Write the
-	// same rows in separate batches so one query does not hold them all.
+	// A wide part allocates a compression buffer per column. Bound those
+	// buffers for the raw fixture writes without changing what gets read.
+	if err := admin.Exec(t.Context(), "ALTER TABLE events.github_deliveries MODIFY SETTING max_compress_block_size = 65536"); err != nil {
+		t.Fatalf("bound the delivery fixture's write buffers: %v", err)
+	}
 	const deliveryBlock = 32768
 	for offset := 0; offset < 262144; offset += deliveryBlock {
 		fillTimelineVolume(t, admin, fmt.Sprintf(timelineRawDeliveryNoise, offset, deliveryBlock))
