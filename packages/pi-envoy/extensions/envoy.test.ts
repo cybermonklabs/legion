@@ -20901,50 +20901,71 @@ describe("envoy OMP extension", () => {
       return { append, branch };
     };
 
-    test("a history read's walk of the branch draws no line under a reply a person interrupted on a later page, after the release rewrote its errorId", async () => {
-      const { append, branch } = messageBranch();
-      let at = Date.now();
-      append({ role: "user", content: [{ type: "text", text: "Fix the build." }], timestamp: at });
-      const { context, fixture } = await bootDirectSession("stop-generator-walk", {
-        branch,
-        entries: branch,
-      });
-      await armedReplay();
-      const turns = async (count: number) => {
-        for (let index = 0; index < count; index += 1) {
-          at += 1;
-          const message = {
-            role: "user",
-            content: [{ type: "text", text: `Turn ${index}.` }],
-            timestamp: at,
-          };
-          append(message);
-          await fixture.handlers.get("message_end")?.({ message }, context);
+    for (const [walk, pagedBefore] of [
+      ["a history read's walk of the branch", false],
+      ["a history read's walk grown over the reply from a page read before its message_end", true],
+    ] as const) {
+      test(`${walk} draws no line under a reply a person interrupted on a later page, after the release rewrote its errorId`, async () => {
+        const { append, branch } = messageBranch();
+        let at = Date.now();
+        append({
+          role: "user",
+          content: [{ type: "text", text: "Fix the build." }],
+          timestamp: at,
+        });
+        const { context, fixture } = await bootDirectSession("stop-generator-walk", {
+          branch,
+          entries: branch,
+        });
+        await armedReplay();
+        const turns = async (count: number) => {
+          for (let index = 0; index < count; index += 1) {
+            at += 1;
+            const message = {
+              role: "user",
+              content: [{ type: "text", text: `Turn ${index}.` }],
+              timestamp: at,
+            };
+            append(message);
+            await fixture.handlers.get("message_end")?.({ message }, context);
+          }
+        };
+        await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
+        const evicted = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay");
+        if (pagedBefore) {
+          await controlAnswer(
+            { type: "history", v: 1, before: evicted.earlier },
+            "inbox-stop-walk-0"
+          );
         }
-      };
-      await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
-      const evicted = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay");
 
-      at += 1;
-      const reply = at;
-      const appended = { ...INTERRUPTED, timestamp: reply };
-      await fixture.handlers.get("message_end")?.({ message: structuredClone(appended) }, context);
-      append({ ...structuredClone(appended), errorId: ABORT_FLAG });
-      await controlAnswer({ type: "history", v: 1, before: evicted.earlier }, "inbox-stop-walk-1");
+        at += 1;
+        const reply = at;
+        const appended = { ...INTERRUPTED, timestamp: reply };
+        await fixture.handlers.get("message_end")?.(
+          { message: structuredClone(appended) },
+          context
+        );
+        append({ ...structuredClone(appended), errorId: ABORT_FLAG });
+        await controlAnswer(
+          { type: "history", v: 1, before: evicted.earlier },
+          "inbox-stop-walk-1"
+        );
 
-      await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
-      const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay-2");
-      const page = await controlAnswer(
-        { type: "history", v: 1, before: replay.earlier },
-        "inbox-stop-walk-2"
-      );
-      const paged = page.frames.flatMap((frame) =>
-        frame.kind === "message" ? [frame.message.id] : []
-      );
-      expect(paged).toContain(`a${reply}`);
-      expect(paged).not.toContain(`e:omp:failed:a${reply}`);
-      await fixture.handlers.get("session_shutdown")?.({}, context);
-    });
+        await turns(AGENT_STREAM_LIMITS.historyMessages + 10);
+        const replay = await controlAnswer({ type: "replay", v: 1 }, "inbox-stop-walk-replay-2");
+        const page = await controlAnswer(
+          { type: "history", v: 1, before: replay.earlier },
+          "inbox-stop-walk-2"
+        );
+        const paged = page.frames.flatMap((frame) =>
+          frame.kind === "message" ? [frame.message.id] : []
+        );
+        expect(paged).toContain(`a${reply}`);
+        expect(paged).not.toContain(`e:omp:failed:a${reply}`);
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      });
+    }
 
     test("the journal's first read of the branch draws no line under a reply a person interrupted, after the release rewrote its errorId", async () => {
       const { append, branch } = messageBranch();
