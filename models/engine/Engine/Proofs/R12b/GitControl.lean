@@ -30,8 +30,7 @@ private theorem oneGitFault : SingleFault (gitRules true) := by
   refine Or.inl ⟨by decide, ?_⟩
   intro q h
   simp [gitRules] at h
-  subst q
-  exact id
+  exact h
 
 private def ticket : TimedFleet.StartClock := ⟨startKey, .architect, 1⟩
 
