@@ -27,3 +27,10 @@ import Engine.Proofs.R9BSilent.OrdinaryCoverage
 import Engine.Proofs.R9BSilent.DrainReceiptFrame
 import Engine.Proofs.R9BSilent.FrozenMarker
 import Engine.Proofs.R9BSilent.SilentReaderWindow
+import Engine.Proofs.R9BSilent.TypedCoverage
+import Engine.Proofs.R9BSilent.TypedProvenance
+import Engine.Proofs.R9BSilent.WorkDutyCoverage
+import Engine.Proofs.R9BSilent.RefusalDutyCoverage
+import Engine.Proofs.R9BSilent.ParentDutyCoverage
+import Engine.Proofs.R9BSilent.AdmittedConclusion
+import Engine.Proofs.R9BSilent.DispositionWriter
