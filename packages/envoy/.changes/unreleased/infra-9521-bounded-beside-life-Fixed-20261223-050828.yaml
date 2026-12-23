@@ -1,10 +1,12 @@
 kind: Fixed
 body: |-
   A call that `bus.BoundedOn` or `bus.BoundedOnConnection` waits for is answered
-  `ErrRequestLostWithConnection` at a drop after its send, even when the goroutine beside the call
-  takes the connection's watch only after that drop. The wait now also follows the connection's
-  life taken on the caller's goroutine before the call starts, so such a call no longer waits until
-  its context ends.
+  `ErrRequestLostWithConnection`, unanswered, at a drop after its send, even when the goroutine
+  beside the call takes the connection's watch only after that drop: the wait follows the
+  connection's life taken on the caller's goroutine before the call starts, so such a call no
+  longer waits until its context ends. nats.go's answer for a close or a `ForceReconnect` that cut
+  such a call off is that loss too, where it was answered as nats.go's own error when the watch was
+  taken after the reconnect.
 time: 2026-12-23T05:08:28Z
 custom:
     Issue: INFRA-9521

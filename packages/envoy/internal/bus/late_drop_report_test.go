@@ -23,9 +23,10 @@ import (
 // cleanup calls too. before, when not nil, runs once the client is connected and before the drop,
 // so a row can take a life the drop cuts off. The client's windows run on a clock that never moves
 // (WithWindowClock), so a window's pin waits for its connection alone, however slow the machine.
-func lateDropReport(t *testing.T, before func(*Client)) (client *Client, old <-chan struct{}, letGo func()) {
+// opts are the client's further options.
+func lateDropReport(t *testing.T, before func(*Client), opts ...ConnectOption) (client *Client, old <-chan struct{}, letGo func()) {
 	t.Helper()
-	client, err := Connect([]string{testnats.URL(t)}, WithWindowClock(clocktest.Held()))
+	client, err := Connect([]string{testnats.URL(t)}, append([]ConnectOption{WithWindowClock(clocktest.Held())}, opts...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

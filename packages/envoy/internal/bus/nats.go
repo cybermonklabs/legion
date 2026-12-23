@@ -752,8 +752,9 @@ type Client struct {
 	lifeEndGate func()
 	// jetStreamWatchTaken runs as a call takes its connection's watch, before it reads it: through
 	// watchOwnedConnection (a watched call of a JetStream context or a bucket handle, watchedBy, and
-	// BoundedOn) or RequestOnConnectionWithoutWait. Nothing outside a test sets it: a test counts
-	// those watches, holds one until the connection has dropped, or reads one as a call admitted.
+	// BoundedOn), BoundedOnConnection or RequestOnConnectionWithoutWait. Nothing outside a test sets
+	// it: a test counts those watches, holds one until the connection has dropped, or reads one as a
+	// call admitted.
 	jetStreamWatchTaken func()
 	// watchRead, when not nil, is called with the read of the watch a call through a bucket handle
 	// or a JetStream context is waited for beside (watchedBy), on the goroutine that reads it, and

@@ -801,8 +801,7 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // keep call from starting until that client's held handshake ended, up to its connect timeout
 // (connectTimeout, 5 s), past the caller's bound: the listener's role lane reads a claim within
 // 2 s (TestAReadThroughBoundedOnWaitsForNoOtherClientsHeldHandshake). A drop after call sent its
-// request is seen however late that watch is taken, through the life of the owner's connection
-// taken before call starts, and the cost of that life is BoundedOnConnection's (boundedBeside).
+// request is seen however late that watch is taken (boundedBeside).
 func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) (T, bool, error) {
 	conn := kv.Conn()
 	if conn == nil {
@@ -817,8 +816,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 			return zero, false, endedUnsent(ctx, conn)
 		}
 	}
-	owner := clientOwning(conn)
-	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, owner, conn, func() connWatch {
+	value, answered, err := boundedBeside(ctx, func() *slog.Logger { return loggerOwning(conn) }, watchBefore(clientOwning(conn), conn), func() connWatch {
 		// A connection no client serves with gets the zero watch, which follows none.
 		watch, _ := watchOwnedConnection(conn)
 		return watch
@@ -872,16 +870,7 @@ func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
 // of whether the connection is lost at a connection event (connWatch.lostAtEvent) wait for
 // nats.go's connection lock. So the watch is taken on a goroutine of its own beside call and read
 // on another (connWatch.bound), and the wait ends at ctx's end however long nats.go holds that
-// lock. Before call starts, the caller's goroutine takes the connection's life (followedLife), and
-// the wait ends at its end too (boundedBeside), so a drop after call sent its request is seen
-// however late the watch is taken. A connection nothing follows yet gives no such life, and there
-// a drop or a reconnect after call sent its request and before the watch took the life and the
-// count is not seen, and the call is then waited for until ctx ends, as Bounded waits. That window
-// is the time from the send to the watch's read, which only nats.go's lock stretches. roles.Buckets
-// hands it within's ctx: readTimeout (2 s) from the read's start, or the caller's own deadline when
-// that is sooner (Dispatch's outbox resolving a role's holder, roles.ResolveHolder: one such read
-// of the claim and one of the holder's session). So a loss missed that way costs such a read at
-// most 2 s, where a loss seen costs it the wait for the connection to be back.
+// lock (boundedBeside).
 func BoundedOnConnection[T any](ctx context.Context, client *Client, call func() (T, error)) (T, bool, error) {
 	if ctx.Done() != nil && client.Connection() != nil {
 		if err := client.connForRequest(ctx); err != nil {
@@ -889,29 +878,43 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 			return zero, false, closedIfStopped(err)
 		}
 	}
-	return boundedBeside(ctx, client.log, client, client.Connection(), client.watchConnection, call)
+	return boundedBeside(ctx, client.log, watchBefore(client, client.Connection()), func() connWatch {
+		if client.jetStreamWatchTaken != nil {
+			client.jetStreamWatchTaken()
+		}
+		return client.watchConnection()
+	}, call)
 }
 
 // boundedBeside is the wait of BoundedOn and BoundedOnConnection: call starts at once on a
 // goroutine of its own, watch, which reads nats.go's state, runs on another, and the wait ends at
-// the first of call's answer, ctx's end, the loss of the connection the watch follows, which
-// connWatch.bound reads on a third, and the end of conn's life taken on the caller's goroutine
-// before call starts, as a watched call takes it (followedLife), when owner, the client that
-// serves with conn, is not nil. That life is what sees a drop after call sent its request when the
-// goroutine beside call is scheduled only after the drop's report: the life its watch takes then
-// began after the drop. A drop between that life and the send ends the wait too, as one before a
-// watched call's send does (watchedRequest): the cost is one call made again. A connection nothing
-// follows yet gives no such life. An answer ready when ctx ends or the loss is seen wins over
-// both, as one ready when ctx ends wins in Bounded: a select chooses at random among the cases
-// that are ready, so the answer is read once more before either ends the wait. ctx wins over a
-// loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
-// nats.go's answer for a close or a ForceReconnect of the followed connection once that connection
-// was lost (closedUnder), while ctx runs, is the loss too, unanswered: nats.go gives it in the
-// same hold of its connection lock in which it reports the event, so the answer and the life's end
-// come at about the same moment, in either order, and the server may have taken the call. Such an
-// answer can also come before the watch has read the connection, the watch's goroutine being
-// scheduled late, and a watch not taken yet follows nothing: so an answer of that kind
-// (closeAnswer) waits for the watch, within ctx, before it is read.
+// the first of call's answer, ctx's end and the loss of the connection the wait follows, which
+// connWatch.bound reads on a third. Until watch is taken, the wait follows first, the watch of the
+// life of call's connection taken on the caller's goroutine before call starts (watchBefore). That
+// life is what sees a drop after call sent its request when the goroutine beside call is
+// scheduled only after the drop's report: the life its watch takes then began after the drop. So
+// the watch taken on first's connection follows first's life (connWatch.takenOver), and one watch
+// decides the call's loss, for its bound and for the reading of a close answer (closedUnder). A
+// drop between that life and the send ends the wait too, as one before a watched call's send does
+// (watchedRequest): the cost is one call made again. A connection nothing follows yet gives no such
+// life, and there a drop or a reconnect after call sent its request and before the watch took its
+// life and count is not seen, and call is then waited for until ctx ends, as Bounded waits. That
+// window is the time from the send to the watch's read, which only nats.go's lock stretches:
+// roles.Buckets hands such a read within's ctx, readTimeout (2 s) from the read's start, so a loss
+// missed that way costs it at most 2 s, where a loss seen costs it the wait for the connection to
+// be back.
+//
+// An answer ready when ctx ends or the loss is seen wins over both, as one ready when ctx ends wins
+// in Bounded: a select chooses at random among the cases that are ready, so the answer is read once
+// more before either ends the wait. ctx wins over a loss seen at the same moment, and the abandoned
+// call runs on to its own end, as Bounded's does. nats.go's answer for a close or a ForceReconnect
+// of the followed connection once that connection was lost (closedUnder), while ctx runs, is the
+// loss too, unanswered: nats.go gives it in the same hold of its connection lock in which it
+// reports the event, so the answer and the life's end come at about the same moment, in either
+// order, and the server may have taken the call. Such an answer can also come before the watch has
+// read the connection, the watch's goroutine being scheduled late, and first reads no reconnect
+// count: so an answer of that kind (closeAnswer) waits for the watch, within ctx, before it is
+// read, unless first's life ends first, which is the loss.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
 //
 // A panic in call reaches the caller as a panic of its own while the caller still waits, so a
@@ -934,15 +937,10 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 //
 // call runs as Bounded's does (startBounded), so a panic in it reaches the caller as one in
 // Bounded's call does, its stack logged to log's logger.
-func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, owner *Client, conn *nats.Conn, watch func() connWatch, call func() (T, error)) (T, bool, error) {
+func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, first connWatch, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
 		return zero, false, err
-	}
-	// before stays nil, and so never ready, when no client serves with conn or nothing follows it.
-	var before <-chan struct{}
-	if owner != nil && conn != nil {
-		before = followedLife(conn)
 	}
 	watches := make(chan connWatch, 1)
 	go func() { watches <- watch() }()
@@ -950,18 +948,27 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, owner *C
 	// never ready.
 	pending := (<-chan connWatch)(watches)
 	run := startBounded(call)
-	// lost stays nil, and so never ready, until the watch is taken on a connection, which followed
-	// then holds.
-	var lost <-chan struct{}
+	// followed is the watch the wait follows, and lost the end of its bound: nil, and so never
+	// ready, while the wait follows no connection.
 	var followed connWatch
+	var lost <-chan struct{}
 	stop := func() {}
 	defer func() { stop() }()
+	follow := func(w connWatch) {
+		stop()
+		var bounded context.Context
+		bounded, stop = w.bound(ctx)
+		followed, lost = w, bounded.Done()
+	}
+	if first.conn != nil {
+		follow(first)
+	}
 	// answered is call's own answer, but for ctx's end alone once ctx has ended (endedOnly), which
 	// is ctx's end, and for nats.go's answer for a close of the followed connection once that
 	// connection was lost (closedUnder), which is the loss, unanswered: the server may have taken
-	// the call. A close answer that came before the watch was taken waits for it within ctx, so
-	// closedUnder reads the connection the call went out on. An inner call's loss is returned as it
-	// is. A panic of call's panics again in the caller (boundedAnswer.raise).
+	// the call. A close answer that came before the watch was taken waits for it, or for the end of
+	// first's life, within ctx. An inner call's loss is returned as it is. A panic of call's panics
+	// again in the caller (boundedAnswer.raise).
 	answered := func(got boundedAnswer[T]) (T, bool, error) {
 		got.raise(log)
 		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
@@ -973,7 +980,9 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, owner *C
 		}
 		if pending != nil && ctx.Err() == nil && closeAnswer(got.err) {
 			select {
-			case followed = <-pending:
+			case taken := <-pending:
+				followed, _ = followed.takenOver(taken)
+			case <-followed.life:
 			case <-ctx.Done():
 			}
 			pending = nil
@@ -986,18 +995,6 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, owner *C
 		}
 		return got.value, true, got.err
 	}
-	// lostAt ends the wait at the loss of the connection c serves with: an answer ready by then is
-	// read first, and ctx wins over a loss seen at the same moment, since bounded ends with ctx too.
-	lostAt := func(c *Client) (T, bool, error) {
-		if got, ok := run.ready(); ok {
-			return answered(got)
-		}
-		err := ctx.Err()
-		if err == nil {
-			err = jetStreamCallLost(c, nil)
-		}
-		return zero, false, run.leave(log, err)
-	}
 	for {
 		select {
 		case got := <-run.answers:
@@ -1009,18 +1006,55 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, owner *C
 			return zero, false, run.leave(log, ctx.Err())
 		case taken := <-pending:
 			pending = nil
-			if taken.conn == nil {
-				continue
+			if next, ok := followed.takenOver(taken); ok {
+				follow(next)
 			}
-			var bounded context.Context
-			bounded, stop = taken.bound(ctx)
-			followed, lost = taken, bounded.Done()
 		case <-lost:
-			return lostAt(followed.client)
-		case <-before:
-			return lostAt(owner)
+			if got, ok := run.ready(); ok {
+				return answered(got)
+			}
+			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
+			err := ctx.Err()
+			if err == nil {
+				err = jetStreamCallLost(followed.client, nil)
+			}
+			return zero, false, run.leave(log, err)
 		}
 	}
+}
+
+// watchBefore is the watch of conn's life taken on the caller's goroutine before a call on conn
+// starts (followedLife), which follows that life alone: it reads no state of nats.go's, so it waits
+// for no lock, and so it has no reconnect count and no connection-event channel, which the watch
+// taken beside the call reads (boundedBeside). It follows nothing when owner, the client that
+// serves with conn, is nil, or when nothing follows conn yet.
+func watchBefore(owner *Client, conn *nats.Conn) connWatch {
+	if owner == nil {
+		return connWatch{}
+	}
+	life := followedLife(conn)
+	if life == nil {
+		return connWatch{}
+	}
+	return connWatch{client: owner, conn: conn, life: life}
+}
+
+// takenOver is the watch a wait follows once the watch taken beside its call arrives, w being the
+// watch it followed until then (watchBefore), and whether that is taken: w when taken follows no
+// connection or another one, or when w's life has already ended, which is the loss whatever taken
+// reads; otherwise taken, following w's life when w has one, as a watched call's watch follows the
+// life taken before its send (watchedBy).
+func (w connWatch) takenOver(taken connWatch) (connWatch, bool) {
+	switch {
+	case taken.conn == nil:
+		return w, false
+	case w.conn == nil:
+		return taken, true
+	case taken.conn != w.conn || !lifeCurrent(w.life):
+		return w, false
+	}
+	taken.life = w.life
+	return taken, true
 }
 
 // wordsOnly is the type of fmt.Errorf's error for a format with one %w: an error that adds words

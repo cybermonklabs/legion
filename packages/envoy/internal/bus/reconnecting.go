@@ -256,7 +256,7 @@ func watchedBy[T any](j namedRequests, ctx context.Context, owner *Client, call 
 		watch = func() connWatch { return owner.watchRead(read) }
 	}
 	// The watch already follows the life taken before the send, so the wait takes no second one.
-	value, _, err := boundedBeside(ctx, owner.log, nil, nil, watch, send)
+	value, _, err := boundedBeside(ctx, owner.log, connWatch{}, watch, send)
 	// The outer wait can reach ctx's end before the inner named request does. Keep that
 	// request's reconnect name too, without renaming a server refusal read above it.
 	if ctx.Err() != nil && err == ctx.Err() {
