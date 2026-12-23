@@ -5838,6 +5838,10 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	}
 }
 
+// ErrStartStopped is the cause of a start that an explicit stop cut short. The launch wraps it,
+// so the outbox finishes the start row instead of retrying it.
+var ErrStartStopped = errors.New("a stop of the claim cut its start short")
+
 // stopStart cancels the start in flight, if any, and reports whether it did so. It takes startMu
 // alone: the launch holds mu throughout, and an end that waited for mu could not cut it short.
 // It records that it stopped the start for the end's own decision (stoppedAStart), which runs
