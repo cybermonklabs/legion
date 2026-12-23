@@ -1,0 +1,434 @@
+{
+  "description": "The message ids of the per-session lanes (brokerWakeMessageId, noticeKeptMessageId, noticeCatchupMessageId, parseLaneMessageId and laneMessageIdAllowed in src/envoy-native-lane-message-id.ts; BrokerWakeMessageID, NoticeKeptMessageID, NoticeCatchupMessageID, ParseLaneMessageID and LaneMessageIDAllowed in packages/envoy/listenerwire/native/lane_message_id.go). An id is its writer's form, a dot, and the nonce: brokerwake.<nonce>, the secrets broker's; notice.kept.<nonce>, the listener's; notice.catchup.<nonce>, catch-up's; the nonce is exactly 32 lowercase hexadecimal digits with nothing after it. builders: each builder's id for a nonce, which parses back to its form and nonce; builders_refused: each nonce a builder refuses. parse: each id's form and nonce, or its refusal. vectors: whether a message stored under lane_subject may carry msg_id as its Nats-Msg-Id. The broker's wake lane, notifications.envoy.brokerwake.<sid>, takes brokerwake.<nonce>; the notice lane, notifications.envoy.notice.<project>.<sid>, takes notice.kept.<nonce> and notice.catchup.<nonce>. Every other id is refused: another lane's form, a right prefix with a nonce of another form, and no id at all. Every lane_subject of vectors is a lane of session ses_a, and each vector has a nonce of its own, so fan-out's test of its lane rule runs each vector through its copy rule as one message. off_lane: every writer's id on a subject of neither lane, which none takes.",
+  "builders": [
+    {
+      "fn": "brokerWakeMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef",
+      "want": "brokerwake.0123456789abcdef0123456789abcdef",
+      "form": "brokerwake"
+    },
+    {
+      "fn": "noticeKeptMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef",
+      "want": "notice.kept.0123456789abcdef0123456789abcdef",
+      "form": "notice.kept"
+    },
+    {
+      "fn": "noticeCatchupMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef",
+      "want": "notice.catchup.0123456789abcdef0123456789abcdef",
+      "form": "notice.catchup"
+    },
+    {
+      "fn": "noticeCatchupMessageId",
+      "nonce": "ffffffffffffffffffffffffffffffff",
+      "want": "notice.catchup.ffffffffffffffffffffffffffffffff",
+      "form": "notice.catchup"
+    }
+  ],
+  "builders_refused": [
+    { "name": "an empty nonce", "fn": "brokerWakeMessageId", "nonce": "" },
+    {
+      "name": "an upper-case digit",
+      "fn": "brokerWakeMessageId",
+      "nonce": "0123456789abcdeF0123456789abcdef"
+    },
+    {
+      "name": "31 digits",
+      "fn": "brokerWakeMessageId",
+      "nonce": "0123456789abcdef0123456789abcde"
+    },
+    {
+      "name": "33 digits",
+      "fn": "brokerWakeMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef0"
+    },
+    {
+      "name": "a publication digest",
+      "fn": "brokerWakeMessageId",
+      "nonce": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "a trailing token",
+      "fn": "brokerWakeMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef.x"
+    },
+    { "name": "an empty nonce", "fn": "noticeKeptMessageId", "nonce": "" },
+    {
+      "name": "an upper-case digit",
+      "fn": "noticeKeptMessageId",
+      "nonce": "0123456789abcdeF0123456789abcdef"
+    },
+    {
+      "name": "31 digits",
+      "fn": "noticeKeptMessageId",
+      "nonce": "0123456789abcdef0123456789abcde"
+    },
+    {
+      "name": "33 digits",
+      "fn": "noticeKeptMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef0"
+    },
+    {
+      "name": "a publication digest",
+      "fn": "noticeKeptMessageId",
+      "nonce": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "a trailing token",
+      "fn": "noticeKeptMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef.x"
+    },
+    { "name": "an empty nonce", "fn": "noticeCatchupMessageId", "nonce": "" },
+    {
+      "name": "an upper-case digit",
+      "fn": "noticeCatchupMessageId",
+      "nonce": "0123456789abcdeF0123456789abcdef"
+    },
+    {
+      "name": "31 digits",
+      "fn": "noticeCatchupMessageId",
+      "nonce": "0123456789abcdef0123456789abcde"
+    },
+    {
+      "name": "33 digits",
+      "fn": "noticeCatchupMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef0"
+    },
+    {
+      "name": "a publication digest",
+      "fn": "noticeCatchupMessageId",
+      "nonce": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "a trailing token",
+      "fn": "noticeCatchupMessageId",
+      "nonce": "0123456789abcdef0123456789abcdef.x"
+    },
+    {
+      "name": "a letter past f",
+      "fn": "noticeCatchupMessageId",
+      "nonce": "0123456789abcdeg0123456789abcdef"
+    }
+  ],
+  "parse": [
+    {
+      "name": "the broker's wake",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef",
+      "form": "brokerwake",
+      "nonce": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "the listener's notice",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcdef",
+      "form": "notice.kept",
+      "nonce": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "catch-up's notice",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef",
+      "form": "notice.catchup",
+      "nonce": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "name": "the broker's wake with an upper-case digit",
+      "msg_id": "brokerwake.0123456789abcdeF0123456789abcdef",
+      "refused": true
+    },
+    {
+      "name": "the listener's notice with an upper-case digit",
+      "msg_id": "notice.kept.0123456789abcdeF0123456789abcdef",
+      "refused": true
+    },
+    {
+      "name": "catch-up's notice with an upper-case digit",
+      "msg_id": "notice.catchup.0123456789abcdeF0123456789abcdef",
+      "refused": true
+    },
+    {
+      "name": "the broker's wake with 31 digits",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcde",
+      "refused": true
+    },
+    {
+      "name": "the listener's notice with 31 digits",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcde",
+      "refused": true
+    },
+    {
+      "name": "catch-up's notice with 31 digits",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcde",
+      "refused": true
+    },
+    {
+      "name": "the broker's wake with 33 digits",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef0",
+      "refused": true
+    },
+    {
+      "name": "the listener's notice with 33 digits",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcdef0",
+      "refused": true
+    },
+    {
+      "name": "catch-up's notice with 33 digits",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef0",
+      "refused": true
+    },
+    {
+      "name": "a publication digest after the broker's prefix",
+      "msg_id": "brokerwake.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "refused": true
+    },
+    {
+      "name": "a publication digest after the listener's prefix",
+      "msg_id": "notice.kept.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "refused": true
+    },
+    {
+      "name": "a publication digest after catch-up's prefix",
+      "msg_id": "notice.catchup.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "refused": true
+    },
+    { "name": "the broker's prefix with no nonce", "msg_id": "brokerwake.", "refused": true },
+    { "name": "the broker's form with no dot", "msg_id": "brokerwake", "refused": true },
+    { "name": "the listener's prefix with no nonce", "msg_id": "notice.kept.", "refused": true },
+    { "name": "catch-up's prefix with no nonce", "msg_id": "notice.catchup.", "refused": true },
+    { "name": "catch-up's form with no dot", "msg_id": "notice.catchup", "refused": true },
+    {
+      "name": "the broker's wake with a trailing token",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef.x",
+      "refused": true
+    },
+    {
+      "name": "the listener's notice with a trailing token",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcdef.x",
+      "refused": true
+    },
+    {
+      "name": "catch-up's notice with a trailing token",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef.x",
+      "refused": true
+    },
+    {
+      "name": "catch-up's notice with a letter past f",
+      "msg_id": "notice.catchup.0123456789abcdeg0123456789abcdef",
+      "refused": true
+    },
+    { "name": "an empty id", "msg_id": "", "refused": true },
+    { "name": "a bare nonce", "msg_id": "0123456789abcdef0123456789abcdef", "refused": true },
+    {
+      "name": "a notice with no writer",
+      "msg_id": "notice.0123456789abcdef0123456789abcdef",
+      "refused": true
+    },
+    {
+      "name": "a notice of a writer no lane names",
+      "msg_id": "notice.relayed.0123456789abcdef0123456789abcdef",
+      "refused": true
+    },
+    {
+      "name": "a form in upper case",
+      "msg_id": "Notice.catchup.0123456789abcdef0123456789abcdef",
+      "refused": true
+    }
+  ],
+  "vectors": [
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcde0",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcde1",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcde",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef2",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdE3",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdg4",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcde5.retry",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "0123456789abcdef0123456789abcde6",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.ses_a",
+      "msg_id": "brokerwake.0c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbac",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.fedcba9876543210fedcba9876543210",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba9876543211",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "notice.kept.fedcba9876543210fedcba9876543212",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba9876543213",
+      "allowed": true
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "brokerwake.fedcba9876543210fedcba9876543214",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "brokerwake.fedcba9876543210fedcba9876543215",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.fedcba9876543210fedcba9876543216",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.relayed.fedcba9876543210fedcba9876543217",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.fedcba9876543210fedcba987654321",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba98765432188",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.Fedcba9876543210fedcba9876543219",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup.fedcba9876543210fedcba987654321a.1",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.kept.",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "notice.catchup",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice._.ses_a",
+      "msg_id": "",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "notice.catchup.1c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfba",
+      "allowed": false
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.INFRA.ses_a",
+      "msg_id": "fedcba9876543210fedcba987654321b",
+      "allowed": false
+    }
+  ],
+  "off_lane": [
+    {
+      "lane_subject": "notifications.agent._.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.agent._.ses_a",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.agent._.ses_a",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.agent.INFRA.ses_a",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.kept.session.INFRA.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.kept.session.INFRA.ses_a",
+      "msg_id": "notice.kept.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.kept.session.INFRA.ses_a",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.noticeboard.INFRA.ses_a",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwakeup.ses_a",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.notice.",
+      "msg_id": "notice.catchup.0123456789abcdef0123456789abcdef"
+    },
+    {
+      "lane_subject": "notifications.envoy.brokerwake.",
+      "msg_id": "brokerwake.0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
