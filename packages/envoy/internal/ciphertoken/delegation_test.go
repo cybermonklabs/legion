@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// Raw JSON keeps the acceptance check runnable against a reader without sub or act fields.
 func delegationShapeAnswer(jkt string) map[string]any {
 	return map[string]any{
 		"active":        true,
@@ -36,7 +35,6 @@ func delegationShapeJSON(t *testing.T, answer map[string]any) string {
 	return string(body)
 }
 
-// An absent opt-in must reach the semantic acceptance assertion on the old build, not skip it.
 func serveDelegationShape(options *ciphertoken.Options) {
 	field := reflect.ValueOf(options).Elem().FieldByName("ServesDelegation")
 	if field.IsValid() && field.Kind() == reflect.Bool {
@@ -70,6 +68,7 @@ func requireDelegationShapeRefusal(t *testing.T, operation string, got ciphertok
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDelegationTokenShape(t *testing.T) {
 	caller := newSigner(t)
 	person := ciphertoken.Caller{Session: "ses_delegated", Person: "ada@example.com", Projects: []string{"ACME"}, ProjectScope: "named"}

@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// windowUnreadWay is one way a read of the window reconcile leaves facts of acme/widgets#number
-// unread. prepare sets GitHub, the CI record and the store up for it, and runs any read it needs
-// first; read runs the read that leaves the facts unread, a complete pass where it is nil; facts is
-// each fact that read leaves unread with the whole answer that leaves it so, and stored, where it is
-// set, the answer as the facts row keeps it; answer has GitHub and the CI record answer every read.
-//
-// again has the way's read fail once more for another reason: it sets GitHub, the CI record and
-// the store up for that failure, GitHub's answer quoting request id id where an answer of that
-// failure quotes one, and answers each fact that read leaves unread with its whole answer.
-// againStored is that answer as the facts row keeps it, whatever the id, where it is not the whole
-// answer.
 type windowUnreadWay struct {
 	name        string
 	number      int
@@ -37,38 +26,29 @@ type windowUnreadWay struct {
 	answer      func(fake *windowTestGitHub, ci *windowTestCI)
 }
 
-// windowTestRequestID is the request id the fake's INTERNAL refusals quote where a way sets it.
 const windowTestRequestID = "C0C0:1A2B:3C4D5E:6F7A8B:65A1B2C3"
 
-// windowInternalAnswer is GitHub's INTERNAL message quoting request id id, as the fake answers it
-// (windowTestGitHub.internal).
 func windowInternalAnswer(id string) string {
 	return "Something went wrong while executing your query. Please include `" + id + "` when reporting this issue."
 }
 
-// windowInternalStored is GitHub's INTERNAL message as a facts row keeps it, with no request id.
 const windowInternalStored = "Something went wrong while executing your query."
 
-// windowUnapproved is windowTestPull with no review at all.
 func windowUnapproved(number int) map[string]any {
 	pull := windowTestPull(number, "main")
 	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
 	return pull
 }
 
-// withReviewPage is pull with page as the page info of the first page of its reviews.
 func withReviewPage(pull map[string]any, page map[string]any) map[string]any {
 	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = page
 	return pull
 }
 
-// windowMorePages is the page info of a first page of reviews that has a page after it.
 func windowMorePages() map[string]any {
 	return map[string]any{"hasNextPage": true, "endCursor": "page-0"}
 }
 
-// queueEntryOf is an entry of the merge queue at group naming pull request number at its head,
-// or naming no pull request where number is 0.
 func queueEntryOf(number int, group string) map[string]any {
 	if number == 0 {
 		return map[string]any{"headCommit": map[string]any{"oid": group}, "position": 1, "state": "AWAITING_CHECKS"}
@@ -76,15 +56,11 @@ func queueEntryOf(number int, group string) map[string]any {
 	return queueEntryAt(number, fmt.Sprintf("head-%d", number), group)
 }
 
-// queueEntryAt is an entry of the merge queue at group naming pull request number at head.
 func queueEntryAt(number int, head, group string) map[string]any {
 	return map[string]any{"headCommit": map[string]any{"oid": group}, "position": 1, "state": "AWAITING_CHECKS",
 		"pullRequest": map[string]any{"number": number, "headRefOid": head}}
 }
 
-// windowCheckOnlyPull is acme/widgets#number at head with no review, whose head branch's last
-// commit is commit, with a run of the approval check by its App there where run is not 0: in
-// check mode the run is its approval, which the list records no pull request by.
 func windowCheckOnlyPull(number int, head, commit string, run int64) map[string]any {
 	pull := windowUnapproved(number)
 	pull["headRefOid"] = head
@@ -96,8 +72,6 @@ func windowCheckOnlyPull(number int, head, commit string, run int64) map[string]
 	return pull
 }
 
-// windowApprovalCheckPull is #7 approved at head-7, whose head branch's last commit is commit, with
-// a run of the approval check by its App there where run is not 0.
 func windowApprovalCheckPull(commit string, run int64, conclusion string) map[string]any {
 	pull := windowTestPull(7, "main")
 	if run == 0 {
@@ -108,8 +82,6 @@ func windowApprovalCheckPull(commit string, run int64, conclusion string) map[st
 	return pull
 }
 
-// windowNodeRefusedAgain has GitHub refuse field of #number INTERNAL in every read, quoting id:
-// its state and reviews are left unread for that answer.
 func windowNodeRefusedAgain(number int, field string) func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
 	return func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
 		fake.nodeRefused, fake.refuseInternal, fake.requestID = map[int]string{number: field}, true, id
@@ -118,15 +90,11 @@ func windowNodeRefusedAgain(number int, field string) func(*testing.T, *WindowRe
 	}
 }
 
-// windowNodeRefusedStored is what a facts row keeps of windowNodeRefusedAgain's answer.
 var windowNodeRefusedStored = map[string]string{
 	mergewindow.UnreadState:   "GitHub answered INTERNAL: " + windowInternalStored,
 	mergewindow.UnreadReviews: "GitHub answered INTERNAL: " + windowInternalStored,
 }
 
-// windowListNodeRefusedWay is the way the list leaves #26's state and reviews unread where GitHub
-// refuses a part of its node, its reviews, and names its number: #26 is listed approved, and a
-// pass before the way's read records it.
 func windowListNodeRefusedWay() windowUnreadWay {
 	const refused = "GitHub answered FORBIDDEN: Resource not accessible by integration"
 	return windowUnreadWay{name: "a node of the list GitHub refuses a part of", number: 26,
@@ -147,8 +115,6 @@ func windowListNodeRefusedWay() windowUnreadWay {
 		answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.nodeRefused = nil }}
 }
 
-// windowStackRefusedWay is the way the list leaves #22's stack unread where GitHub refuses its
-// stack fields.
 func windowStackRefusedWay() windowUnreadWay {
 	return windowUnreadWay{name: "a stack GitHub refuses", number: 22,
 		prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
@@ -164,8 +130,6 @@ func windowStackRefusedWay() windowUnreadWay {
 		answer:      func(fake *windowTestGitHub, _ *windowTestCI) { fake.stackRefused = false }}
 }
 
-// windowDirectNotFoundWay is the way a direct read leaves #number's state and reviews unread
-// where GitHub answers it no pull request: #number holds an approval and is left out of the list.
 func windowDirectNotFoundWay(number int) windowUnreadWay {
 	notFound := fmt.Sprintf("GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of %d.", number)
 	return windowUnreadWay{name: "a direct read GitHub answers no pull request for", number: number,
@@ -181,9 +145,6 @@ func windowDirectNotFoundWay(number int) windowUnreadWay {
 		}}
 }
 
-// windowCIRecordWay is the way a read of #7's CI record leaves its checks unread: no record of
-// its head where readErr is nil, else the read failing with readErr, for a head with no checks row
-// or, where hasRow, one an earlier pass wrote.
 func windowCIRecordWay(hasRow bool, readErr error) windowUnreadWay {
 	rows := map[bool]string{false: "without a checks row", true: "with a checks row"}
 	way := windowUnreadWay{name: "no CI record of the head " + rows[hasRow], number: 7,
@@ -215,12 +176,8 @@ func windowCIRecordWay(hasRow bool, readErr error) windowUnreadWay {
 	return way
 }
 
-// windowCIRecordUnread is the failure of a read of #7's CI record that windowCIRecordWay's failing
-// ways meet.
 var windowCIRecordUnread = errors.New("the CI record could not be read")
 
-// windowRefreshStoppedWay is the way a refresh that stops before it reads #30's unconfirmed
-// approval leaves #30's reviews unread: cancelled, and again at its deadline.
 func windowRefreshStoppedWay() windowUnreadWay {
 	stopped := func(t *testing.T) context.Context {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -245,9 +202,6 @@ func windowRefreshStoppedWay() windowUnreadWay {
 		answer: func(fake *windowTestGitHub, _ *windowTestCI) { fake.direct[30] = windowTestPull(30, "main") }}
 }
 
-// windowAskedAgain has a settlement ask a read of #7's approval check again, for a run newer than
-// the last one asked, and the refresh's read of #7 meet GitHub's refusal of its mergeable field,
-// quoting id: its state, reviews and approval check are left unread for that answer.
 func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
 	run := uint64(702)
 	return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string {
@@ -260,15 +214,12 @@ func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *w
 	}
 }
 
-// windowAskedStored is what a facts row keeps of windowAskedAgain's answer.
 var windowAskedStored = map[string]string{
 	mergewindow.UnreadState:         "GitHub answered INTERNAL: " + windowInternalStored,
 	mergewindow.UnreadReviews:       "GitHub answered INTERNAL: " + windowInternalStored,
 	mergewindow.UnreadApprovalCheck: "the read of it failed: GitHub answered INTERNAL: " + windowInternalStored,
 }
 
-// windowQueuedPass is a pass that reads #25 queued, with no approval, in the merge queue's
-// group-25. The caller holds the fake's lock, which the pass releases while it reads.
 func windowQueuedPass(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 	t.Helper()
 	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 25, "main")
@@ -281,13 +232,10 @@ func windowQueuedPass(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) 
 	}
 }
 
-// windowDequeued has GitHub answer the merge queue with no entry.
 func windowDequeued(fake *windowTestGitHub, _ *windowTestCI) {
 	fake.queue, fake.queueRefused = nil, false
 }
 
-// windowQueueRefusedWay is the way a read of the merge queue that GitHub refuses leaves the queue
-// place of #25, queued, unread.
 func windowQueueRefusedWay() windowUnreadWay {
 	return windowUnreadWay{name: "a read of the merge queue GitHub refuses", number: 25,
 		prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
@@ -303,8 +251,6 @@ func windowQueueRefusedWay() windowUnreadWay {
 		answer: windowDequeued}
 }
 
-// windowApprovalCheckElsewhereWay is the way a read of #7, in check mode, whose approval check
-// GitHub answers at a commit other than its head leaves that check unread.
 func windowApprovalCheckElsewhereWay() windowUnreadWay {
 	return windowUnreadWay{name: "an approval check GitHub answers at another commit", number: 7, checkMode: true,
 		prepare: func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
@@ -322,9 +268,6 @@ func windowApprovalCheckElsewhereWay() windowUnreadWay {
 		}}
 }
 
-// windowUnreadWays is each way a read of the window reconcile leaves a fact of a pull request
-// unread: the pull request holds an approval or a queue place, and is left out of GitHub's list
-// where the way is a direct read's.
 func windowUnreadWays() []windowUnreadWay {
 	listed := func(pull map[string]any) func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 		return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
@@ -332,7 +275,6 @@ func windowUnreadWays() []windowUnreadWay {
 			fake.pulls = append(fake.pulls, pull)
 		}
 	}
-	// pageRefused has GitHub refuse the second page of #20's reviews INTERNAL, quoting id.
 	pageRefused := func(_ *testing.T, _ *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI, id string) map[string]string {
 		fake.reviewsPastBound, fake.reviewsGone = false, false
 		fake.reviewsRefused, fake.refuseInternal, fake.requestID = true, true, id
@@ -344,8 +286,6 @@ func windowUnreadWays() []windowUnreadWay {
 		fake.reviewsPastBound, fake.reviewsRefused, fake.reviewsGone = false, false, false
 		fake.pulls = []map[string]any{windowTestPull(7, "main"), windowTestPull(20, "main")}
 	}
-	// checkRead is a read of #7's approval check after a pass that read run 701 of it, at the
-	// refresh a settlement of run 702 asks for.
 	checkRead := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
 		fake.mu.Unlock()
@@ -479,8 +419,6 @@ func windowUnreadWays() []windowUnreadWay {
 				mergewindow.UnreadApprovalCheck: "the read of it failed: window GraphQL INTERNAL: " + windowInternalStored,
 			},
 			again: windowAskedAgain(), againStored: windowAskedStored, answer: checkAnswered},
-		// #7's read GitHub answers no pull request for, beside #19's, whose second page of reviews
-		// GitHub refuses: #7's approval check names #7's own answer.
 		{name: "a refresh's read of an approval check a settlement asked for, beside a pull request whose read fails", number: 7, checkMode: true,
 			prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, _ *windowTestCI) {
 				checkRead(t, r, fake)
@@ -499,7 +437,6 @@ func windowUnreadWays() []windowUnreadWay {
 	}
 }
 
-// start is the way's reconcile after prepare, with its log in logs from then on.
 func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHub, *windowTestCI, *logtest.Buffer) {
 	t.Helper()
 	var r *WindowReconcile
@@ -520,7 +457,6 @@ func (w windowUnreadWay) start(t *testing.T) (*WindowReconcile, *windowTestGitHu
 	return r, fake, ci, logs
 }
 
-// leave runs the way's read, which leaves its facts unread; a read that fails is one of the ways.
 func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	read := w.read
@@ -530,9 +466,6 @@ func (w windowUnreadWay) leave(t *testing.T, r *WindowReconcile) {
 	_ = read(t, r)
 }
 
-// windowOpenPullOf is open pull request #n of acme/widgets as the loader reads it, whether or not
-// it is a subject of the window: a dequeued pull request with no approval is read and answered,
-// and then is none.
 func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
 	all, err := readWindowPullRequests(t.Context(), r.pool, windowPullRequests, "acme/widgets")
@@ -548,13 +481,11 @@ func windowOpenPullOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest
 	return WindowPullRequest{}
 }
 
-// windowOpenFactsOf is the facts of windowOpenPullOf.
 func windowOpenFactsOf(t *testing.T, r *WindowReconcile, n int) *WindowFacts {
 	t.Helper()
 	return windowOpenPullOf(t, r, n).Facts
 }
 
-// windowGitHubFacts is every fact of a pull request a complete pass reads from GitHub.
 var windowGitHubFacts = []string{mergewindow.UnreadState, mergewindow.UnreadReviews, mergewindow.UnreadStack,
 	mergewindow.UnreadQueue, mergewindow.UnreadApprovalCheck}
 
@@ -573,11 +504,8 @@ func storedUnreadCause(t *testing.T, r *WindowReconcile, number int, key string)
 	return cause
 }
 
-// failedWindowChecksRead is the reason a read of head-7's CI record stores when the record could
-// not be read.
 const failedWindowChecksRead = "the read of its head's CI record failed: the CI record could not be read"
 
-// windowValue is *p, or "none" for nil, for a failure's message.
 func windowValue[T any](p *T) any {
 	if p == nil {
 		return "none"
@@ -585,8 +513,6 @@ func windowValue[T any](p *T) any {
 	return *p
 }
 
-// windowUnreadLines is the log's WARN lines for acme/widgets#number of facts a read left unread,
-// in the order they were written.
 func windowUnreadLines(t *testing.T, logs *logtest.Buffer, number int) []map[string]any {
 	t.Helper()
 	var lines []map[string]any

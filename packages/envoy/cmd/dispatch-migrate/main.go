@@ -1,12 +1,3 @@
-// Command dispatch-migrate applies Dispatch migrations without starting the server. It prints
-// newly recorded versions in order, one per line. It reads the embedded migrations unless
-// --migrations-dir names a directory containing migration files from another tree.
-// It applies all migrations in that set unless --versions-file lists specific versions.
-// The versions file takes one integer per line. Blank lines are ignored.
-//
-// Usage:
-//
-//	go run ./cmd/dispatch-migrate --database-url <url> [--migrations-dir <dir>] [--versions-file <path>]
 package main
 
 import (

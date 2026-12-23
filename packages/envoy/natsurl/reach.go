@@ -57,7 +57,6 @@ func LoopbackNATSServer(raw string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	// A host name is case-insensitive and its root dot is not part of the name.
 	host := strings.TrimSuffix(parsed.Hostname(), ".")
 	if ip := net.ParseIP(host); strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback()) {
 		return parsed.Host, true

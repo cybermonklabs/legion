@@ -1,56 +1,5 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329 # stop is invoked by the traps
-# packages/envoy/scripts/callout-check.sh
-#
-# Proves, on the whole local stack behind the NATS auth service (dev-stack.sh --callout: the real
-# brokers, listener, Dispatch and nats-server, each the process production runs), what the hub
-# lets a connection reach, and prints one line per property:
-#
-#   1. a session subscribes its own delivery channel;
-#   2. a session is refused another session's delivery channel, with nats-server's own
-#      "Permissions Violation for Subscription to ..." naming that channel;
-#   3. a connection with no credential is refused, with nats-server's own "Authorization
-#      Violation";
-#   4. a token neither of this stack's brokers issued is refused the same way: a stand-in token
-#      endpoint, which answers every trade with a token of its own, plays the other broker;
-#   5. the listener is connected by its own service token: the hub's connection list names a
-#      connection authorized as the listener's service user, listener/<its machine id>;
-#   6. with one of the two brokers killed, a new session is admitted within 2 s of the kill, three
-#      times over: the hub drops the killed replica's connection, and with it the replica's place in
-#      the auth service's queue group, so no request waits on it. A session opened before the hub
-#      has read that connection's close can be routed to the dead replica and is refused at the
-#      hub's authorization timeout (measured), so the check opens the first session only once the
-#      hub lists one envoy-broker-callout connection fewer (both replicas carry that name), inside
-#      the first session's 2 s. It reads the hub's connection list every CALLOUT_CHECK_POLL_SECONDS
-#      (default 0.02; 0 reads again at once) until it lists one fewer or 2 s have passed since the
-#      kill.
-#
-# Each probe is cmd/natsprobe, run with only the variables it needs: as a session, it trades the
-# pod's exchange token for a broker access token under the session the stack registered the pod
-# for (DEV_STACK_EXCHANGE_SESSION) and presents it with a proof of its key.
-#
-# It runs against a stack one of two ways. In a shell that exported a callout stack's banner
-# (DEV_STACK_CALLOUT=1), against that stack: assertion 6 kills that stack's second broker, which
-# the stack outlives. With nothing exported, it starts dev-stack.sh --callout itself, passing its
-# own arguments on (--database-url, --binaries; else LEGION_TEST_PG_DSN or DATABASE_URL, as
-# dev-stack.sh reads them), drives it, and stops it on exit, which drops its databases. A
-# --database-url reaches dev-stack.sh as LEGION_TEST_PG_DSN, set for that one command, never in
-# its arguments. Prefer LEGION_TEST_PG_DSN or DATABASE_URL to the option for a URL that holds a
-# password: the option stays in this script's own arguments, which are in the process list for any
-# user of the machine to read for the whole run, and the environment is not.
-#
-# Every line is PASS, FAIL or UNKNOWN; UNKNOWN is a probe that reported nothing it can read, and
-# counts as a failure, since a check that saw nothing has not passed. The last line is
-# `all <n> assertions passed`, exit 0, or `<k> of <n> assertions failed`, exit 1. A stack that
-# never comes up is exit 2.
-#
-#   LEGION_TEST_PG_DSN=... bash scripts/callout-check.sh       # starts and stops its own stack
-#   DATABASE_URL='postgres://...' bash scripts/callout-check.sh  # the same, from another server
-#   (with a callout stack's banner exported) bash scripts/callout-check.sh
-#
-# Where POSTGRES names bin/postgres of a PostgreSQL tree in the runfiles (the Bazel target's
-# declared tree, as bazel/postgres/server-auth.test.sh reads it), its bin/ goes first on PATH, so
-# the psql dev-stack.sh runs is that tree's and none of the machine's is read.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -93,11 +42,9 @@ trap 'stop "$?"' EXIT
 trap 'stop 130' INT
 trap 'stop 143' TERM
 
-# --- The stack: the caller's, when it exported one, else one of this run's own. ---
 if [ "${DEV_STACK_CALLOUT:-}" != 1 ]; then
   stack_log="$WORK_DIR/dev-stack.log"
   echo "callout-check: starting dev-stack.sh --callout (log $stack_log)..." >&2
-  # A --database-url with no URL after it is passed on as it is, for dev-stack.sh to refuse.
   stack_args=() database_url=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -125,11 +72,6 @@ if [ "${DEV_STACK_CALLOUT:-}" != 1 ]; then
     echo "callout-check: the stack never came up" >&2
     exit 2
   fi
-  # The banner's exports, from its own block of the log alone (lib/rig-banner.sh): the log holds the
-  # stack's processes' output too, and a line there that looks like an export runs nothing; a log
-  # that holds the banner's first line twice is refused, by name, and read not at all. Each value
-  # is decoded without eval, undoing the printf %q escapes dev-stack.sh prints on paths.
-  # scripts/e2e/nats-callout-sessions.sh reads the banner the same way.
   rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || exit 2
 fi
 for required in AGENT_SECRETS_URL NATS_URLS DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_EXCHANGE_SESSION \
@@ -145,14 +87,10 @@ command -v natsprobe >/dev/null || {
 }
 
 SESSION="$DEV_STACK_EXCHANGE_SESSION"
-# Another session's delivery channel: the session's own id with a suffix, which no session of
-# this stack holds.
 OTHER="${SESSION}-other"
 OWN_CHANNEL="notifications.envoy.deliver.$SESSION"
 OTHER_CHANNEL="notifications.envoy.deliver.$OTHER"
 
-# probe runs natsprobe against the hub as the session, with only the variables a trade reads, and
-# with broker naming the token endpoint it trades at; it sets probe_out and probe_rc.
 probe_out=""
 probe_rc=0
 probe() {
@@ -183,10 +121,8 @@ unknown() {
   failed=$((failed + 1))
   echo "UNKNOWN $1"
 }
-# first_line_with prints the first line of probe_out that starts with $1, without it.
 first_line_with() { printf '%s\n' "$probe_out" | sed -n "s/^$1//p" | head -n1; }
 
-# 1. The session's own channel.
 probe "$AGENT_SECRETS_URL" --subscribe "$OWN_CHANNEL" --wait 1s
 if [ "$probe_rc" -eq 0 ] && [ "$(first_line_with 'served ')" = "$OWN_CHANNEL" ]; then
   pass "a session subscribes its own delivery channel"
@@ -196,7 +132,6 @@ else
   fail "a session subscribes its own delivery channel: natsprobe exit $probe_rc: $probe_out"
 fi
 
-# 2. Another session's channel, refused by nats-server in its own words.
 probe "$AGENT_SECRETS_URL" --subscribe "$OTHER_CHANNEL" --wait 2s
 refusal="$(first_line_with 'refused: ')"
 want="Permissions Violation for Subscription to \"$OTHER_CHANNEL\""
@@ -210,8 +145,6 @@ else
   fail "a session is refused another session's delivery channel: natsprobe exit $probe_rc: $probe_out"
 fi
 
-# 3. No credential at all, refused by nats-server in its own words: natsprobe exits 4 only for the
-# hub's Authorization Violation, and this line holds it to those words too, as line 2 does.
 NOT_ADMITTED="Authorization Violation"
 probe "$AGENT_SECRETS_URL" --no-credential --subscribe "$OWN_CHANNEL" --wait 1s
 if [ "$probe_rc" -eq 4 ] && [ "$(first_line_with 'not admitted: ')" = "$NOT_ADMITTED" ]; then
@@ -222,8 +155,6 @@ else
   fail "a connection with no credential is refused: natsprobe exit $probe_rc: $probe_out"
 fi
 
-# 4. A token another broker issued: a stand-in token endpoint on loopback answers the trade with a
-# token of its own, which the stack's brokers never issued.
 foreign_port_file="$WORK_DIR/foreign-port"
 python3 - "$foreign_port_file" <<'PY' >"$WORK_DIR/foreign.log" 2>&1 &
 import http.server, json, secrets, sys
@@ -270,7 +201,6 @@ else
   fi
 fi
 
-# 5. The listener's own connection, as the hub lists it: authorized as listener/<machine id>.
 users="$(curl -sf --max-time 2 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" | jq -r '.connections[]?.authorized_user // empty' 2>/dev/null || true)"
 listener_user="$(printf '%s\n' "$users" | grep '^listener/' | head -n1 || true)"
 if [ -z "$users" ]; then
@@ -281,19 +211,11 @@ else
   fail "the listener is connected by its service token: the hub lists none authorized as listener/..., only: $(printf '%s' "$users" | tr '\n' ' ')"
 fi
 
-# callout_connections prints how many connections the hub's connection list names as the auth
-# service's (natscallout's connectionName, with the broker's build after it, internal/bus's
-# connectionName, when the binary names one), or nothing when the list cannot be read inside 2 s.
-# nats-server marks a connection closed, and so routes nothing more to its subscriptions
-# (client.go, deliverMsg), before it takes the connection off that list (closeConnection,
-# removeClient).
 callout_connections() {
   curl -sf --max-time 2 "$DEV_STACK_NATS_MONITOR_URL/connz?limit=1024" 2>/dev/null |
     jq -r '[.connections[]? | select((.name // "") | . == "envoy-broker-callout" or startswith("envoy-broker-callout "))] | length' 2>/dev/null || true
 }
 
-# 6. One of the two brokers killed, then three new sessions, each admitted within 2 s: the first
-# counted from the kill, so the wait for the hub to drop the killed replica is inside its 2 s.
 read -r _ second_broker <<<"$DEV_STACK_BROKER_PIDS"
 killed_property="one broker killed and a new session admitted within 2 s"
 if [ -z "${second_broker:-}" ] || ! kill -0 "$second_broker" 2>/dev/null; then
@@ -323,8 +245,6 @@ else
       [ "$waited" -ge 2000 ] && break
       [ "${CALLOUT_CHECK_POLL_SECONDS:-0.02}" = 0 ] || sleep "${CALLOUT_CHECK_POLL_SECONDS:-0.02}"
     done
-    # A list that could not be read at all after the kill says nothing; one read that still named
-    # both connections says the hub kept the killed broker, whatever the reads after it answered.
     if [ -z "$dropped" ] && [ -z "$listed" ]; then
       unknown "$killed_property: the hub's connection list ($DEV_STACK_NATS_MONITOR_URL/connz) could not be read after the kill"
     elif [ -z "$dropped" ]; then

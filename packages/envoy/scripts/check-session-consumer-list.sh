@@ -1,35 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329 # cleanup is trap-invoked
-# check-session-consumer-list.sh — Proves on a real listener and a NATS server of its own that the
-# listener's session consumer sweep reads the stream's whole consumer list when the server reports
-# list positions as missing or as an unnamed stand-in, deletes the consumer of a gone session it
-# reaches with the floor that consumer stood at, deletes nothing it was not handed, and deletes
-# nothing when the list is refused.
-#
-# fixturebuckets provisions the copied buckets on the run's server before the listener starts.
-#
-# Builds and starts natsd (internal/testnats/cmd/natsd, its file store under the work directory, on
-# a loopback address claimed for the run) and runs the listener under test against it through
-# refillrig's list proxy (internal/testnats/cmd/refillrig listproxy), the listener's only way to
-# the server: the proxy passes every byte on unchanged but the answers to the stream's consumer
-# list, which it rewrites by a rules file the script moves into place before each listener run.
-# The rewritten answers are controlled protocol input, shaped as nats-server v2.15.1 shapes them,
-# not a reproduced cluster outage.
-#
-# The stream holds 513 consumers, in the server's list order (by name): the listener's durable at
-# position 0, the consumers of 255 sessions registered through the listener at 1 to 255, and those
-# of 257 sessions with no record (refillrig stale) at 256 to 512. Each case snapshots the stream
-# (refillrig snapshot), checks that layout and writes its rules (refillrig listrules), starts the
-# listener, waits for its sweep's first line, stops it, snapshots again and judges (refillrig
-# listjudge). Each case prints one line:
-#
-#   verdict <case> PASS <what it saw>
-#   verdict <case> FAIL <reasons>
-#   verdict <case> INVALID <reason>   the run missed what it was to observe, or the layout differs
 set -euo pipefail
-# This rig's NATS is a throwaway server with no users. nats.go refuses an nkey when the server sends
-# no nonce ("nats: nkeys not supported by the server"), so no process here inherits an operator's
-# NATS_NKEY_SEED or NATS_NKEY_SEED_FILE.
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 usage() {
@@ -124,8 +95,6 @@ nats_port="${CHECK_SCL_NATS_PORT:-14242}"
 listener_port="${CHECK_SCL_PORT:-19040}"
 readonly nats_port listener_port
 readonly listener_url="http://127.0.0.1:${listener_port}"
-# NATS and the proxy listen on a loopback address of this run's own (lib/nats-host.sh), so no
-# client of another stack on this machine reaches them, and none of this run's reaches another's.
 # shellcheck source-path=SCRIPTDIR source=lib/nats-host.sh
 . "${script_dir}/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/listener-rig.sh
@@ -133,24 +102,12 @@ readonly listener_url="http://127.0.0.1:${listener_port}"
 nats_url=""
 proxy_url=""
 
-# The listener runs under machine, which every start gives it (start_listener_on_proxy) and the
-# snapshots and rules name, so its durable is listener-e2e-refill, first in the server's list
-# order. The live set fills the rest of the list's first page (nats-server v2.15.1 answers up to 256
-# consumers a page, JSApiListLimit); the stale set the second and one position of a third. The
-# stream holds pad_count messages, more than the stale set has, before the stale consumers are
-# created, so each stale consumer starts inside it at a sequence of its own (refillrig stale) and
-# has a floor no other stale consumer has.
 readonly machine=e2e-refill
 readonly live_count=255
 readonly stale_count=257
 readonly pad_count=$((stale_count + 7))
 readonly sets="live=${live_count},stale=${stale_count}"
-# The sweep's period for every listener run, so its first pass comes within 30 s of its start
-# (the pass falls at a phase of the period the host name decides, cmd/listener sweepPhase).
 readonly sweep_interval=30s
-# The grant probe (bus.SessionConsumers.ProbeConsumerCalls) asks the list at this offset. The
-# kept-role sweep probes at its first pass, inside its first 5 minutes, while no consumer call of
-# the listener has succeeded yet (cmd/listener holdsConsumerGrant).
 readonly probe_offset=2147483647
 readonly probe_wait_seconds=330
 
@@ -170,7 +127,6 @@ nats_pid=""
 nats_starts=0
 proxy_pid=""
 listener_pid=""
-# NATS's log is <work>/nats-1.log (start_nats); each listener run's directory is set before it starts.
 run_dir="$work_dir"
 listener_log=""
 listener_start_offset=0
@@ -180,8 +136,6 @@ verdicts=()
 
 say() { printf 'check-session-consumer-list: %s\n' "$*" >&2; }
 
-# cleanup stops what this run started and exits with rc, the status the trap that ran it passes
-# (cleanup_rig, lib/listener-rig.sh).
 cleanup() {
   cleanup_rig "$1" "$listener_pid" "$proxy_pid" "$nats_pid"
 }
@@ -193,7 +147,6 @@ for command in curl flock go setsid sha256sum; do
   }
 done
 
-# The work directory belongs to one run at a time, as e2e-refill.sh's output directory does.
 exec {lock_fd}>"$lock_file"
 flock -n "$lock_fd" || {
   printf 'ERR: another run of check-session-consumer-list.sh is using %s\n' "$work_dir" >&2
@@ -203,8 +156,6 @@ trap 'cleanup "$?"' EXIT
 trap 'cleanup 130' INT
 trap 'cleanup 143' TERM
 
-# command.txt records what ran: the command line, the checkout's revision, and the listener binary's
-# digest and Go build information (its module, VCS revision and whether its tree was modified).
 {
   printf 'command:'
   printf ' %q' "${command_line[@]}"
@@ -237,8 +188,6 @@ readonly natsd_binary listener_binary
 say "listener: ${listener_binary}"
 say "natsd: ${natsd_binary}"
 
-# start_proxy starts the list proxy on the run's address, on a port of its own, relaying to NATS,
-# with the setup rules, which rewrite nothing, and sets proxy_url once it prints where it listens.
 start_proxy() {
   printf '{"case":"setup"}\n' >"$rules_file"
   "$rig" listproxy -listen "${nats_host}:0" -target "$nats_url" -rules "$rules_file" \
@@ -269,27 +218,16 @@ stop_proxy() {
   proxy_pid=""
 }
 
-# start_listener_on_proxy starts the listener (start_listener, lib/listener-rig.sh) on the proxy
-# rather than on NATS itself, under the machine id the snapshots and rules name (machine), with the
-# run's sweep period, and records when it started.
 start_listener_on_proxy() {
   listener_started=$SECONDS
   start_listener NATS_URLS="$proxy_url" ENVOY_MACHINE_ID="$machine" \
     ENVOY_SESSION_CONSUMER_SWEEP_INTERVAL="$sweep_interval"
 }
 
-# await_line waits for the listener log line the arguments name, from this start's lines on
-# (refillrig await).
 await_line() {
   "$rig" await -log "$listener_log" -offset "$listener_start_offset" "$@" >/dev/null
 }
 
-# wait_probe waits for the proxy's log to hold the grant probe's request of the refusal case, up to
-# probe_wait_seconds from the listener's start. It reads only the log past the size it had when the
-# case's rules were moved into place (proxy_log_offset), and takes a line naming both the case and
-# the probe's offset, in any field order. The last grep reads the rest through a process
-# substitution, so its status alone is the answer: a match it stops reading at is never turned into
-# a miss by the commands feeding it ending on a closed pipe.
 wait_probe() {
   local deadline=$((listener_started + probe_wait_seconds))
   while ((SECONDS < deadline)); do
@@ -303,23 +241,18 @@ wait_probe() {
   return 1
 }
 
-# verdict prints the case's verdict line, records it in <work>/verdicts.txt and for the exit
-# status.
 verdict() {
   local name=$1 line=$2
   printf 'verdict %s %s\n' "$name" "$line" | tee -a "${work_dir}/verdicts.txt"
   verdicts+=("${line%% *}")
 }
 
-# rig_snapshot snapshots the stream into <run_dir>/<name>.json, straight from NATS.
 rig_snapshot() {
   local name=$1
   "$rig" snapshot -nats "$nats_url" -out "${run_dir}/${name}.json" -sets "$sets" -machine "$machine" \
     >&2 2>"${run_dir}/${name}.err"
 }
 
-# list_judge runs refillrig listjudge, turning a rig error into an INVALID line, never a pass. The
-# command is recorded in <run_dir>/judge.commands, so the evidence can be judged again.
 list_judge() {
   local name=$1
   local args=(listjudge -case "$name" -rules "${run_dir}/rules.json" -before "${run_dir}/before.json"
@@ -331,10 +264,6 @@ list_judge() {
     printf 'INVALID the rig could not judge: %s\n' "$(tr '\n' ' ' <"${run_dir}/judge.err")"
 }
 
-# run_setup registers the live set through a first listener, which creates the stream, the
-# listener's durable and each live session's consumer, stops it, and then creates the stale set's
-# consumers straight on NATS. A live session's record stays well inside the listener's one-hour gone
-# horizon for the whole run, so no sweep reads it gone. setup_problem names what failed.
 setup_problem=""
 run_setup() {
   run_dir="${work_dir}/setup"
@@ -357,12 +286,6 @@ run_setup() {
   fi
 }
 
-# run_case runs one case: the before snapshot and its rules (a layout that differs ends the case
-# INVALID), a listener on those rules until its sweep's first line (and, for refusal, the grant
-# probe), the after snapshot and the judgement. A new rules file is moved over the one the proxy
-# reads, so no request reads half of it, and the proxy log's size just before that move is where
-# the case's own entries begin (proxy_log_offset). A registration would create a consumer, and so
-# tell the listener the grant holds and spare it the probe, so none is made.
 run_case() {
   local name=$1 rules_out rc=0
   run_dir="${work_dir}/${name}"
