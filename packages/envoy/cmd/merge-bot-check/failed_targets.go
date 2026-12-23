@@ -149,7 +149,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	}
 	var reasons []string
 	legDefects := []string{}
-	reason := func(format string, args ...any) {
+	legDefect := func(format string, args ...any) {
 		text := fmt.Sprintf(format, args...)
 		reasons = append(reasons, text)
 		legDefects = append(legDefects, text)
@@ -157,30 +157,30 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 
 	var verdict legVerdict
 	if b, err := os.ReadFile(in.verdict); err != nil {
-		reason("the verdict is unreadable: %v", err)
+		legDefect("the verdict is unreadable: %v", err)
 	} else if err := json.Unmarshal(b, &verdict); err != nil {
-		reason("the verdict is not JSON: %v", err)
+		legDefect("the verdict is not JSON: %v", err)
 	} else if !verdict.Complete {
-		reason("the verdict is %s, complete false: %s", verdict.Outcome, strings.Join(verdict.Reasons, "; "))
+		legDefect("the verdict is %s, complete false: %s", verdict.Outcome, strings.Join(verdict.Reasons, "; "))
 	}
 	file.BazelOptions = verdict.Options
 	deleted := []string{}
 	if verdict.DeletedPackages == nil {
-		reason("the verdict names no deleted packages: the run's build events hold no canonical command line, so the packages are unknown")
+		legDefect("the verdict names no deleted packages: the run's build events hold no canonical command line, so the packages are unknown")
 	} else {
 		deleted = *verdict.DeletedPackages
 	}
 	queried, err := readQueryFiles(in.inputs)
 	if err != nil {
-		reason("%v", err)
+		legDefect("%v", err)
 	}
 	shared, sharedErr := executedInputs(in.executed, in.tools)
 	if sharedErr != nil {
-		reason("%v", sharedErr)
+		legDefect("%v", sharedErr)
 	}
 	rules, rulesErr := readRules(in.rules)
 	if rulesErr != nil {
-		reason("%v", rulesErr)
+		legDefect("%v", rulesErr)
 	}
 	wholeTree := readWholeTreeLabels(in.tree)
 	outputs := indexFailedTargetOutputs(in.outputs)
@@ -191,26 +191,26 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		}
 		failed++
 		if t.Outcome != "FAIL" || !t.Complete {
-			reason("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
+			legDefect("%s is %s, complete %t: %s", t.Label, t.Outcome, t.Complete, strings.Join(t.Reasons, "; "))
 		}
 		failedStatus := slices.Contains(mergebot.FailedStatuses, t.Status)
 		if !failedStatus {
-			reason("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
+			legDefect("%s has the status %q, none of %s", t.Label, t.Status, strings.Join(mergebot.FailedStatuses, ", "))
 		}
 		if t.Outcome != "FAIL" || !failedStatus {
-			reason("%s is left out, as it did not fail", t.Label)
+			legDefect("%s is left out, as it did not fail", t.Label)
 			continue
 		}
 		own, ok := queried[t.Label]
 		if !ok {
-			reason("no query names the inputs of %s", t.Label)
+			legDefect("no query names the inputs of %s", t.Label)
 		}
 		inputs, missing := checkoutFiles(in.workspace, append(own, shared...))
 		if len(missing) > 0 {
-			reason("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
+			legDefect("%s reads %s, which the checkout does not hold", t.Label, strings.Join(missing, ", "))
 		}
 		if !ok || len(missing) > 0 || sharedErr != nil {
-			reason("%s is left out, as the files it reads did not read whole", t.Label)
+			legDefect("%s is left out, as the files it reads did not read whole", t.Label)
 			continue
 		}
 		target := t.failedTarget(inputs)
@@ -236,16 +236,16 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	}
 	slices.SortFunc(file.Targets, func(a, b mergebot.FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	if failed == 0 {
-		reason("the verdict names no failed target")
+		legDefect("the verdict names no failed target")
 	}
 	packages, err := bazelPackages(in.workspace, deleted)
 	if err != nil {
-		reason("%v", err)
+		legDefect("%v", err)
 	}
 	file.Packages = packages
 	names, err := moduleFileNames(in.workspace)
 	if err != nil {
-		reason("%v", err)
+		legDefect("%v", err)
 	}
 	file.GlobalNames = append(slices.Clone(globalNames), names...)
 	slices.Sort(file.GlobalNames)
@@ -382,9 +382,7 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 	if err != nil || len(data)+len("\n") <= limit {
 		return data, file, err
 	}
-	// Extra evidence must not displace targets or change completeness. Try
-	// dropping the verbose output first, then fall back to the original
-	// version-2 fields before the existing target-size rule runs.
+	// Optional evidence must not displace targets or change completeness.
 	copied := false
 	if slices.ContainsFunc(file.Targets, func(t mergebot.FailedTarget) bool {
 		return len(t.Records) != 0 || len(t.NamedPaths) != 0

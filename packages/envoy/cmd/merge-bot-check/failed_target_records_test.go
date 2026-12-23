@@ -53,23 +53,28 @@ func recordFixture(t *testing.T, name string) string {
 	return string(b)
 }
 
-func writeRecordedLeg(t *testing.T, label, class, log string, marked, cut, defects bool) recordedLeg {
+type recordedLegInput struct {
+	label, class, log    string
+	marked, cut, defects bool
+}
+
+func writeRecordedLeg(t *testing.T, in recordedLegInput) recordedLeg {
 	t.Helper()
 	w := newLegWorkspace(t)
 	write := func(name, data string) { scriptWrite(t, name, data) }
-	rewrite(t, w.in.verdict, "//a:a_test", label)
+	rewrite(t, w.in.verdict, "//a:a_test", in.label)
 	rewrite(t, w.in.verdict, `"deleted_packages":`, `"options":["--cpu=k8","--test_env=X=y"],"deleted_packages":`)
-	rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test\n", label+"\n")
-	rewrite(t, w.in.rules, "//a:a_test", label)
-	rewrite(t, w.in.rules, "sh_test", class)
-	if defects {
+	rewrite(t, filepath.Join(w.in.inputs, "1.txt"), "//a:a_test\n", in.label+"\n")
+	rewrite(t, w.in.rules, "//a:a_test", in.label)
+	rewrite(t, w.in.rules, "sh_test", in.class)
+	if in.defects {
 		rewrite(t, w.in.rules, `"stringListValue":[]`, `"stringListValue":["external"]`)
 		rewrite(t, w.in.verdict, `"targets":[`, `"targets":[{"label":"//:unrun","outcome":"INCOMPLETE","complete":false,"reasons":["no result"]},`)
 	}
 	// A second target reads the exact same inputs, but is not in the tree query.
 	rewrite(t, w.in.verdict, `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`, `{"label":"//b:b_test","outcome":"FAIL","complete":true,"status":"FAILED"}`)
 	write(filepath.Join(w.in.inputs, "2.txt"), "//b:b_test\n//a:BUILD.bazel\n//a:a_test.sh\n//a:link.txt\n//a:data\n")
-	if !defects {
+	if !in.defects {
 		f, err := os.OpenFile(w.in.rules, os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
 			t.Fatal(err)
@@ -80,19 +85,19 @@ func writeRecordedLeg(t *testing.T, label, class, log string, marked, cut, defec
 		}
 	}
 	outputs := filepath.Join(w.dir, "outputs")
-	write(filepath.Join(outputs, "1.label"), label+"\n")
-	if log != "" {
-		write(filepath.Join(outputs, "1.log"), log)
+	write(filepath.Join(outputs, "1.label"), in.label+"\n")
+	if in.log != "" {
+		write(filepath.Join(outputs, "1.log"), in.log)
 	}
-	if cut {
+	if in.cut {
 		write(filepath.Join(outputs, "1.cut"), "")
 	}
 	write(filepath.Join(outputs, "2.label"), "//b:b_test\n")
 	write(filepath.Join(outputs, "2.log"), "other test's failure\n")
 	tree := filepath.Join(w.dir, "tree.txt")
 	treeLabels := ""
-	if marked {
-		treeLabels = label + "\n"
+	if in.marked {
+		treeLabels = in.label + "\n"
 	}
 	write(tree, treeLabels)
 	got := getRecordedLeg(t, w, "--outputs", outputs, "--tree", tree)
@@ -142,11 +147,11 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 	biome := recordFixture(t, "biome")
 	textcheck := recordFixture(t, "textcheck")
 	for _, tc := range []struct {
-		name, label, class, log string
-		marked, cut, defects    bool
-		check                   func(*testing.T, recordedLeg, recordedTarget)
+		name  string
+		input recordedLegInput
+		check func(*testing.T, recordedLeg, recordedTarget)
 	}{
-		{"gazelle_records", gazelleLabel, "sh_test", gazelle, true, false, false, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+		{"gazelle_records", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
 			want := []string{"packages/daemon/internal/launcher/BUILD.bazel", "packages/design/BUILD.bazel", "packages/dispatch/BUILD.bazel", "packages/envoy/internal/dispatch/api/BUILD.bazel", "packages/pi-legion/BUILD.bazel"}
 			if !slices.Equal(target.NamedPaths, want) || len(target.Records) != 17 {
 				t.Fatalf("got %d records and paths %q, want 17 records identifying their files and %q", len(target.Records), target.NamedPaths, want)
@@ -162,13 +167,13 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			}
 			assertRecordHeaders(t, target.Records, headers)
 			newFile := "--- /dev/null\t1970-01-01 00:00:00 +0000\n+++ packages/new/BUILD.bazel\t1970-01-01 00:00:00 +0000\n@@ -0,0 +1 @@\n+new rule\n"
-			newTarget := writeRecordedLeg(t, gazelleLabel, "sh_test", newFile, true, false, false).Targets[gazelleLabel]
+			newTarget := writeRecordedLeg(t, recordedLegInput{label: gazelleLabel, class: "sh_test", log: newFile, marked: true}).Targets[gazelleLabel]
 			if !slices.Equal(newTarget.NamedPaths, []string{"packages/new/BUILD.bazel"}) ||
 				!slices.Equal(newTarget.Records, []string{"packages/new/BUILD.bazel\n@@ -0,0 +1 @@\n+new rule"}) {
 				t.Fatalf("new BUILD file lost its path or record: %+v", newTarget)
 			}
 		}},
-		{"biome_records", biomeLabel, "sh_test", biome, true, false, false, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+		{"biome_records", recordedLegInput{label: biomeLabel, class: "sh_test", log: biome, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
 			var headers, paths []string
 			for line := range strings.Lines(biome) {
 				if line[0] == ' ' {
@@ -193,24 +198,24 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			}
 			assertRecordHeaders(t, target.Records, headers)
 		}},
-		{"go_test_records", textcheckLabel, "sh_test", textcheck, false, false, false, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+		{"go_test_records", recordedLegInput{label: textcheckLabel, class: "sh_test", log: textcheck}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
 			if len(target.Records) != 1 || !strings.HasPrefix(target.Records[0], "TestEveryProgramFileIsWrittenUnderTheForkLock\n") || !strings.Contains(target.Records[0], "internal/launcher/testpg_disk_test.go:86") || strings.Contains(target.Records[0], "4.72s") {
 				t.Fatalf("records %q, want only the failed case without its duration", target.Records)
 			}
 			noProgressInRecords(t, target.Records)
 		}},
-		{"same_count_unmarked", gazelleLabel, "sh_test", gazelle, true, false, false, func(t *testing.T, leg recordedLeg, target recordedTarget) {
+		{"same_count_unmarked", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true}, func(t *testing.T, leg recordedLeg, target recordedTarget) {
 			other := leg.Targets["//b:b_test"]
 			if !slices.Equal(other.Inputs, target.Inputs) || other.WholeTree || len(other.NamedPaths) != 0 || !slices.Equal(other.Records, []string{"other test's failure"}) {
 				t.Fatalf("identical inputs must not mark the other target or suppress its own record: %+v", other)
 			}
 		}},
-		{"unplaced_line_no_records", gazelleLabel, "sh_test", "tool error\n" + gazelle, true, false, false, noRecords},
-		{"records_normalized", gazelleLabel, "sh_test", gazelle, true, false, false, func(t *testing.T, _ recordedLeg, target recordedTarget) {
+		{"unplaced_line_no_records", recordedLegInput{label: gazelleLabel, class: "sh_test", log: "tool error\n" + gazelle, marked: true}, noRecords},
+		{"records_normalized", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true}, func(t *testing.T, _ recordedLeg, target recordedTarget) {
 			changed := strings.ReplaceAll(gazelle, "1970-01-01", "2026-12-23")
 			changed = "exec ${PAGER:-/usr/bin/less} \"$0\" || exit 1\nExecuting tests from //:gazelle_test\n-----------------------------------------------------------------------------\n" + changed
 			gazelleRecords := func(log string) []string {
-				return writeRecordedLeg(t, gazelleLabel, "sh_test", log, true, false, false).Targets[gazelleLabel].Records
+				return writeRecordedLeg(t, recordedLegInput{label: gazelleLabel, class: "sh_test", log: log, marked: true}).Targets[gazelleLabel].Records
 			}
 			if len(target.Records) != 17 || !slices.Equal(target.Records, gazelleRecords(changed)) {
 				t.Fatal("Gazelle dates or Bazel frame lines changed the records")
@@ -221,7 +226,7 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 				t.Fatal("changing one line in a Gazelle hunk must change that record alone")
 			}
 			biomeRecords := func(log string) []string {
-				return writeRecordedLeg(t, biomeLabel, "sh_test", log, true, false, false).Targets[biomeLabel].Records
+				return writeRecordedLeg(t, recordedLegInput{label: biomeLabel, class: "sh_test", log: log, marked: true}).Targets[biomeLabel].Records
 			}
 			biomeA, biomeB := biomeRecords(biome), biomeRecords(strings.Replace(biome, "in 28s.", "in 7ms.", 1))
 			if len(biomeA) != 586 || !slices.Equal(biomeA, biomeB) {
@@ -229,7 +234,7 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			}
 			noProgressInRecords(t, biomeA)
 			goRecords := func(log string) []string {
-				return writeRecordedLeg(t, textcheckLabel, "go_test", log, false, false, false).Targets[textcheckLabel].Records
+				return writeRecordedLeg(t, recordedLegInput{label: textcheckLabel, class: "go_test", log: log}).Targets[textcheckLabel].Records
 			}
 			goLog := func(user, root, duration string) string {
 				return "=== RUN   TestFail\n    test.go:7: /home/" + user + "/.cache/bazel/_bazel_" + user + "/" + root + "/execroot/_main/source.go:7 and /home/" + user + "/work/legion/legion/tools/file.go:2\n--- FAIL: TestFail (" + duration + "s)\nFAIL\n"
@@ -242,23 +247,22 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 			}
 			noProgressInRecords(t, a)
 		}},
-		{"cut_output_no_records", gazelleLabel, "sh_test", gazelle, true, true, false, noRecords},
-		{"missing_output_no_records", gazelleLabel, "sh_test", "", true, false, false, noRecords},
-		{"own_defects_and_leg_list", gazelleLabel, "sh_test", gazelle, true, false, true, func(t *testing.T, leg recordedLeg, target recordedTarget) {
+		{"cut_output_no_records", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true, cut: true}, noRecords},
+		{"missing_output_no_records", recordedLegInput{label: gazelleLabel, class: "sh_test", marked: true}, noRecords},
+		{"own_defects_and_leg_list", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true, defects: true}, func(t *testing.T, leg recordedLeg, target recordedTarget) {
 			if !slices.Equal(target.Defects, []string{"external"}) || !slices.Equal(leg.Targets["//b:b_test"].Defects, []string{"no rule read"}) || leg.LegDefects == nil || len(*leg.LegDefects) != 3 || !strings.HasPrefix((*leg.LegDefects)[0], "//:unrun is INCOMPLETE") {
 				t.Fatalf("wrong split between leg and target defects: leg %+v, Gazelle %q, other %q", leg.LegDefects, target.Defects, leg.Targets["//b:b_test"].Defects)
 			}
-		}},
-		{"complete_unchanged", gazelleLabel, "sh_test", gazelle, true, false, false, func(t *testing.T, leg recordedLeg, _ recordedTarget) {
-			if !leg.Complete || leg.Reason != "" || leg.LegDefects == nil || len(*leg.LegDefects) != 0 || !slices.Equal(leg.Options, []string{"--cpu=k8", "--test_env=X=y"}) {
-				t.Fatalf("leg complete=%t reason=%q defects=%v options=%q", leg.Complete, leg.Reason, leg.LegDefects, leg.Options)
-			}
-			broken := writeRecordedLeg(t, gazelleLabel, "sh_test", gazelle, true, false, true)
 			const want = `//:unrun is INCOMPLETE, complete false: no result; //:unrun has the status "", none of FAILED, FAILED_TO_BUILD, FLAKY, REMOTE_FAILURE, TIMEOUT; ` +
 				"//:unrun is left out, as it did not fail; no rule of //b:b_test was read, so whether it can read a state no input shows is unknown; " +
 				"//:gazelle_test can read a state no input shows (external)"
-			if broken.Complete || broken.Reason != want {
-				t.Errorf("defects leg: complete %t, reason %q; want incomplete, reason %q", broken.Complete, broken.Reason, want)
+			if leg.Complete || leg.Reason != want {
+				t.Errorf("defects leg: complete %t, reason %q; want incomplete, reason %q", leg.Complete, leg.Reason, want)
+			}
+		}},
+		{"complete_unchanged", recordedLegInput{label: gazelleLabel, class: "sh_test", log: gazelle, marked: true}, func(t *testing.T, leg recordedLeg, _ recordedTarget) {
+			if !leg.Complete || leg.Reason != "" || leg.LegDefects == nil || len(*leg.LegDefects) != 0 || !slices.Equal(leg.Options, []string{"--cpu=k8", "--test_env=X=y"}) {
+				t.Fatalf("leg complete=%t reason=%q defects=%v options=%q", leg.Complete, leg.Reason, leg.LegDefects, leg.Options)
 			}
 			w := newLegWorkspace(t)
 			rewrite(t, w.in.rules, `"stringListValue":[]`, `"stringListValue":["external"]`)
@@ -271,10 +275,10 @@ func TestFailedTargetsRecordsFailureRecordsAndWholeTreePaths(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			leg := writeRecordedLeg(t, tc.label, tc.class, tc.log, tc.marked, tc.cut, tc.defects)
-			target := leg.Targets[tc.label]
-			if target.WholeTree != tc.marked || (!tc.marked && len(target.NamedPaths) != 0) {
-				t.Fatalf("whole_tree=%t named_paths=%q; want mark %t", target.WholeTree, target.NamedPaths, tc.marked)
+			leg := writeRecordedLeg(t, tc.input)
+			target := leg.Targets[tc.input.label]
+			if target.WholeTree != tc.input.marked || (!tc.input.marked && len(target.NamedPaths) != 0) {
+				t.Fatalf("whole_tree=%t named_paths=%q; want mark %t", target.WholeTree, target.NamedPaths, tc.input.marked)
 			}
 			tc.check(t, leg, target)
 		})
@@ -300,7 +304,7 @@ func TestFailedTargetRecordsRejectIncompleteFraming(t *testing.T) {
 		{"go_duplicate_summary", textcheckLabel, "go_test", goFailure + "FAIL\tacme.example/pkg\t0.01s\nFAIL\tacme.example/pkg\t0.01s\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			leg := writeRecordedLeg(t, tt.label, tt.class, tt.log, true, false, false)
+			leg := writeRecordedLeg(t, recordedLegInput{label: tt.label, class: tt.class, log: tt.log, marked: true})
 			noRecords(t, leg, leg.Targets[tt.label])
 		})
 	}
@@ -310,7 +314,7 @@ func TestFailureRecordsKeepEachExecrootPathSuffix(t *testing.T) {
 	t.Parallel()
 	records := func(paths string) []string {
 		log := "=== RUN   TestFail\n    test.go:7: PATH=" + paths + "\n--- FAIL: TestFail (0.01s)\nFAIL\n"
-		return writeRecordedLeg(t, textcheckLabel, "go_test", log, false, false, false).Targets[textcheckLabel].Records
+		return writeRecordedLeg(t, recordedLegInput{label: textcheckLabel, class: "go_test", log: log}).Targets[textcheckLabel].Records
 	}
 	first := records("/a/execroot/_main/pkg/alpha:/b/execroot/_main/bin")
 	same := records("/c/execroot/_main/pkg/alpha:/d/execroot/_main/bin")
@@ -323,8 +327,8 @@ func TestFailureRecordsKeepEachExecrootPathSuffix(t *testing.T) {
 func TestFailureRecordsPreserveFallbackText(t *testing.T) {
 	t.Parallel()
 	const label = "//a:ordinary_test"
-	withIndent := writeRecordedLeg(t, label, "sh_test", "  mismatch \n", false, false, false).Targets[label].Records
-	plain := writeRecordedLeg(t, label, "sh_test", "mismatch\n", false, false, false).Targets[label].Records
+	withIndent := writeRecordedLeg(t, recordedLegInput{label: label, class: "sh_test", log: "  mismatch \n"}).Targets[label].Records
+	plain := writeRecordedLeg(t, recordedLegInput{label: label, class: "sh_test", log: "mismatch\n"}).Targets[label].Records
 	if !slices.Equal(withIndent, []string{"  mismatch "}) || !slices.Equal(plain, []string{"mismatch"}) {
 		t.Fatalf("whole log changed: got %q and %q", withIndent, plain)
 	}
@@ -338,7 +342,7 @@ func TestFailureRecordsPreserveBazelConsoleBody(t *testing.T) {
 		return "==================== Test output for " + label + ":\n" + body + strings.Repeat("=", 80) + "\n"
 	}
 	records := func(log string) []string {
-		return writeRecordedLeg(t, label, "sh_test", log, false, false, false).Targets[label].Records
+		return writeRecordedLeg(t, recordedLegInput{label: label, class: "sh_test", log: log}).Targets[label].Records
 	}
 	t.Run("omission_is_not_test_output", func(t *testing.T) {
 		if got := records(console(omission)); len(got) != 0 {

@@ -68,15 +68,9 @@ func TestNativeVerdictNamesTheStatusAndTheDeletedPackages(t *testing.T) {
 	if !slices.Equal(got.DeletedPackages, []string{"tools/a", "tools/b", "tools/c"}) {
 		t.Errorf("deleted packages %q, want every --deleted_packages in order: %s", got.DeletedPackages, out)
 	}
-	var options struct {
-		Options []string `json:"options"`
-	}
-	if err := json.Unmarshal([]byte(out), &options); err != nil {
-		t.Fatal(err)
-	}
 	for _, want := range []string{"--deleted_packages=tools/a,tools/b", "--deleted_packages=tools/c"} {
-		if !slices.Contains(options.Options, want) {
-			t.Errorf("canonical options %q omit %q", options.Options, want)
+		if !slices.Contains(got.Options, want) {
+			t.Errorf("canonical options %q omit %q", got.Options, want)
 		}
 	}
 	silent := alterNative(t, nativeFixture(t, "failure"), func(e map[string]any) bool {

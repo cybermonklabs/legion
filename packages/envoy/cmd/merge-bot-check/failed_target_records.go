@@ -269,7 +269,7 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 	start, total := -1, 0
 	var header string
 	var message, checked, footer, footerDone bool
-	counts := make(map[string]bool)
+	seenKinds := make(map[string]bool)
 	finish := func(end int) bool {
 		if start < 0 {
 			return true
@@ -311,10 +311,10 @@ func biomeFailureRecords(lines []string) (records, paths []string) {
 			}
 			kind := strings.TrimSuffix(fields[2], "s")
 			count, err := strconv.Atoi(fields[1])
-			if err != nil || count > len(lines)-total || counts[kind] {
+			if err != nil || count > len(lines)-total || seenKinds[kind] {
 				return nil, nil
 			}
-			counts[kind] = true
+			seenKinds[kind] = true
 			total += count
 		default:
 			match := biomeHeading.FindStringSubmatch(line)

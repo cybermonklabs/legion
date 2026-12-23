@@ -424,34 +424,34 @@ func TestFailedTargetsLimitedDiscardsRecordsBeforeTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Four logs at the handoff limit fill the entire reader budget before the JSON and inputs.
-	log := strings.Repeat("x", 8<<20)
+	// Four maximum-size logs fill the reader budget before the JSON and inputs.
+	log := strings.Repeat("x", failedTargetLogLimit)
 	for i := range file.Targets {
 		file.Targets[i].Records = []string{log}
 		file.Targets[i].NamedPaths = file.Targets[i].Inputs
 	}
 	data, got, err := limited(file, mergebotgithub.FailedTargetsLimit)
 	if err != nil || len(data)+1 > mergebotgithub.FailedTargetsLimit || !bytes.Equal(data, want) {
-		t.Fatalf("optional evidence displaced original target fields: complete %t, %d targets, reason %q, %d bytes, error %v", got.Complete, len(got.Targets), got.Reason, len(data), err)
+		t.Fatalf("optional evidence displaced target fields: complete %t, %d targets, reason %q, %d bytes, error %v", got.Complete, len(got.Targets), got.Reason, len(data), err)
 	}
 	if len(file.Targets[0].Records) != 1 || len(file.Targets[0].NamedPaths) != 1 {
 		t.Fatal("limiting the written file changed its input")
 	}
 }
 
-func TestFailedTargetsLimitedKeepsTargetsWhenNewMetadataDoesNotFit(t *testing.T) {
+func TestFailedTargetsLimitedDropsOptionalEvidenceBeforeTargets(t *testing.T) {
 	t.Parallel()
-	old := mergebot.FailedTargetsFile{
+	plain := mergebot.FailedTargetsFile{
 		Version: 2, Complete: false, Reason: "//a:test can read a state no input shows (external)",
 		GlobalNames: []string{"MODULE.bazel"}, Packages: []string{"", "a"},
 		Targets: []mergebot.FailedTarget{{Label: "//a:test", Status: "FAILED", Inputs: []string{"a/BUILD.bazel"}}},
 	}
-	want, err := json.Marshal(old)
+	want, err := json.Marshal(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file := old
-	file.Targets = slices.Clone(old.Targets)
+	file := plain
+	file.Targets = slices.Clone(plain.Targets)
 	noLegDefects := []string{}
 	file.LegDefects = &noLegDefects
 	file.BazelOptions = []string{"--cpu=k8"}
@@ -459,7 +459,7 @@ func TestFailedTargetsLimitedKeepsTargetsWhenNewMetadataDoesNotFit(t *testing.T)
 	file.Targets[0].Defects = []string{"external"}
 	data, got, err := limited(file, len(want)+1)
 	if err != nil || !bytes.Equal(data, want) {
-		t.Fatalf("the version-2 file without optional evidence would fit: got %d targets, complete %t, reason %q, error %v", len(got.Targets), got.Complete, got.Reason, err)
+		t.Fatalf("the file without optional evidence fits: got %d targets, complete %t, reason %q, error %v", len(got.Targets), got.Complete, got.Reason, err)
 	}
 }
 
