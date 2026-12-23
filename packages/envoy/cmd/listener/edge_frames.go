@@ -48,9 +48,8 @@ const withheldPrototypeKey = "prototype_key"
 // frame under that the edge cannot place in a project: no payload, or a payload the session's
 // plugin reads as no event (dispatchFrameEvent, contracts.DispatchPayloadIsEvent), an event that
 // names no project and no issue and is no person's message in the session's own conversation
-// (dispatchDirectMessage), or two projects that disagree (dispatchEventProject). The frame cannot
-// be shown to be of a project the token lists, so it is withheld; the log line names its subject
-// and this reason, never its content.
+// (dispatchDirectMessage), or an event whose owner or child cannot be placed in a project
+// (dispatchEventProjects). The log line names the subject and reason, never the frame's content.
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 // frameKeyWithheld is the verdict on a frame whose read of a field the edge judges by answered err
@@ -121,8 +120,8 @@ func frameGivesBack() frameVerdict { return frameVerdict{action: frameGiveBack} 
 // frame with a top-level "__proto__" key is withheld too, on every branch: the plugin reads that
 // key's fields as the envelope's own (errPrototypeFrameKey). A Dispatch frame (source "dispatch")
 // is never a task-subagent frame. On other subjects it is withheld unless its payload is an
-// event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
-// (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
+// event the session's plugin shows (contracts.DispatchPayloadIsEvent) only of projects the token lists
+// (dispatchFrameWithheld, dispatchEventProjects), or a person's message in the session's own
 // conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
 // project is withheld under dispatch_project_unread.
 //
@@ -357,17 +356,17 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 
 // dispatchFrameWithheld is the edge's verdict on a Dispatch frame (an envelope whose exact "source"
 // key holds "dispatch", as the plugin tells one, packages/envoy-client/src/delivery.ts) and true
-// when it withholds it: under withheldProjectNotHeld when the project of the event it carries
-// (dispatchFrameEvent, dispatchEventProject) is not one of projects, under
+// when it withholds it: under withheldProjectNotHeld when an owner or child project it carries
+// (dispatchFrameEvent, dispatchEventProjects) is not one of projects, under
 // withheldDispatchProjectUnread when the edge cannot place the event in a project and it is no
 // person's message to the session on its own agent subject (dispatchDirectMessage), and under
 // ambiguous_key or prototype_key when the source, the payload or a field of the event is a key
-// readers disagree on. It answers false for any other frame, for a Dispatch frame of one of
-// projects, and for such a direct message, each of which the rest of the rule then judges; the
+// readers disagree on. It answers false for any other source, for a Dispatch frame of only
+// projects it holds, and for such a direct message, each of which the rest of the rule then judges; the
 // verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
 // token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
 // edge alone (sessionRelays.edgeWithholds, relaySocket.forward); a listener that is no edge one
-// reads a Dispatch frame's event project with the same readers for the private rule alone
+// reads a Dispatch frame's event projects with the same readers for the private rule alone
 // (privateFrameProjects).
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
@@ -384,9 +383,12 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 	if event == nil {
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
-	project, named := dispatchEventProject(event)
+	project, child, named, err := dispatchEventProjects(event)
+	if err != nil {
+		return frameKeyWithheld(err), true
+	}
 	switch {
-	case project != "" && slices.Contains(projects, project):
+	case project != "" && slices.Contains(projects, project) && (child == "" || slices.Contains(projects, child)):
 		return frameDrops(withheldProjectNotHeld), false
 	case project != "":
 		return frameDrops(withheldProjectNotHeld), true
@@ -440,22 +442,32 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-// dispatchEventProject is the project of event, a Dispatch event dispatchFrameEvent read: its
-// "project", or, where that is empty, the project its "issue_key" names (contracts.IssueProject),
-// since Dispatch's mention and targeted-message frames carry an issue's event with an empty
-// project; both named must agree. It answers "" for an event it cannot place in one project (an
-// issue key that is none, or a project and an issue key that disagree), and named false for an
-// event that names neither field.
-func dispatchEventProject(event map[string]json.RawMessage) (project string, named bool) {
-	project, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
-	if issueKey == "" {
-		return project, project != ""
+// dispatchEventProjects reads the owner and, for a child event, the project of the child whose
+// details it carries. The outbox publishes those details under the parent's topic, which only
+// proves the project of the owner. An unplaceable event has an empty owner and named true.
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, named bool, err error) {
+	owner, issueKey := jsonText(event["project"]), jsonText(event["issue_key"])
+	if issueKey != "" {
+		issueProject, ok := contracts.IssueProject(issueKey)
+		if !ok || (owner != "" && owner != issueProject) {
+			return "", "", true, nil
+		}
+		owner = issueProject
 	}
-	issueProject, ok := contracts.IssueProject(issueKey)
-	if !ok || (project != "" && project != issueProject) {
-		return "", true
+	if contracts.IsDispatchChildEvent(jsonText(event["type"])) {
+		fields, err := exactJSONObject(event["payload"])
+		if err != nil {
+			return "", "", true, err
+		}
+		childProject, ok := contracts.IssueProject(jsonText(fields[contracts.DispatchChildKeyField]))
+		if !ok || issueKey == "" {
+			return "", "", true, nil
+		}
+		if childProject != owner {
+			child = childProject
+		}
 	}
-	return issueProject, true
+	return owner, child, owner != "", nil
 }
 
 // directMessageEventKeys and directMessageKeys are the keys a direct message's delivery frame may
@@ -473,7 +485,7 @@ var (
 )
 
 // dispatchDirectMessage reports whether event, the event of a targeted Dispatch payload whose
-// delivery is delivery and that names no project and no issue (dispatchEventProject), is a direct
+// delivery is delivery and that names no project and no issue (dispatchEventProjects), is a direct
 // message to sessionID: a person's message in the session's own conversation (POST
 // /api/v1/agents/{session_id}/messages, the dashboard's conversation send, a broadcast's copy to
 // the session), which belongs to no issue. Such a message is the session's own, as a send to it
