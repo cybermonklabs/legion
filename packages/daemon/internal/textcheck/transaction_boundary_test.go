@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
+	"go/version"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -167,37 +170,15 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 	if len(expected) == 0 {
 		return nil, errors.New("UNKNOWN: go list named no package of the module")
 	}
-	// loadSpan bounds the load: it type-checks the whole of ./cmd/legion, past 300 s on 2 busy CPUs
-	// (the textcheck_go_list_test target in BUILD.bazel, which takes a long timeout for it), longer
-	// than testwait.DefaultSpan. Its context stops the load's go list; the type-check reads no
-	// context, so the wait for Load is bounded by the same span itself.
+	// Bound even a type check that stalls inside a package.
 	loadSpan := testwait.Span(15 * time.Minute)
-	cfg := &packages.Config{
-		Context: testwait.Context(t, loadSpan),
-		Mode:    packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:     dir,
-	}
+	ctx := testwait.Context(t, loadSpan)
 	var loaded []*packages.Package
-	testwait.Returns(t, "go/packages to load and type-check the daemon's linked packages", func() {
-		loaded, err = packages.Load(cfg, expected...)
+	testwait.Returns(t, "load and type-check the daemon's linked packages", func() {
+		loaded, err = loadBoundaryPackages(ctx, dir, expected)
 	}, loadSpan)
-	errored := 0
-	for _, pkg := range loaded {
-		if len(pkg.Errors) > 0 {
-			errored++
-		}
-	}
-	if err != nil || errored > 0 || len(loaded) < len(expected) {
-		summary := fmt.Sprintf("UNKNOWN: loaded %d of %d packages, %d with errors", len(loaded), len(expected), errored)
-		if err != nil {
-			summary += ": " + err.Error()
-		}
-		for _, pkg := range loaded {
-			for _, loadErr := range pkg.Errors {
-				summary += "\n  " + loadErr.Error()
-			}
-		}
-		return nil, errors.New(summary)
+	if err != nil {
+		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
 
 	tx, err := pgxTx(loaded)
@@ -268,6 +249,100 @@ func boundaryLines(t *testing.T, dir string) ([]string, error) {
 	}
 	slices.Sort(lines)
 	return lines, nil
+}
+
+type boundaryImporter func(string) (*types.Package, error)
+
+func (f boundaryImporter) Import(path string) (*types.Package, error) { return f(path) }
+
+// Load file lists and imports from go list, without asking for compiler exports.
+// Check each package once, after its imports, so type identities agree across
+// packages. Keep syntax and expression types only for the packages we scan.
+func loadBoundaryPackages(ctx context.Context, dir string, expected []string) ([]*packages.Package, error) {
+	roots, err := packages.Load(&packages.Config{
+		Context: ctx,
+		Mode:    packages.NeedName | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedModule | packages.NeedTypesSizes,
+		Dir:     dir,
+	}, expected...)
+	if err != nil {
+		return nil, err
+	}
+	missing := make(map[string]bool, len(expected))
+	for _, path := range expected {
+		missing[path] = true
+	}
+	scanned := make(map[*packages.Package]bool, len(roots))
+	for _, pkg := range roots {
+		if !missing[pkg.PkgPath] {
+			return nil, fmt.Errorf("unexpected or duplicate package %s", pkg.PkgPath)
+		}
+		delete(missing, pkg.PkgPath)
+		scanned[pkg] = true
+	}
+	for _, path := range expected {
+		if missing[path] {
+			return nil, fmt.Errorf("linked package %s was not loaded", path)
+		}
+	}
+	fset := token.NewFileSet()
+	packages.Visit(roots, func(_ *packages.Package) bool { return err == nil }, func(pkg *packages.Package) {
+		if err == nil {
+			err = checkBoundaryPackage(ctx, pkg, fset, scanned[pkg])
+		}
+	})
+	return roots, err
+}
+
+func checkBoundaryPackage(ctx context.Context, pkg *packages.Package, fset *token.FileSet, scan bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(pkg.Errors) != 0 {
+		return fmt.Errorf("load %s: %v", pkg.PkgPath, pkg.Errors)
+	}
+	if pkg.PkgPath == "unsafe" {
+		pkg.Types = types.Unsafe
+		return nil
+	}
+	if len(pkg.CompiledGoFiles) == 0 || pkg.TypesSizes == nil {
+		return fmt.Errorf("load %s: no compiled Go files or target type sizes", pkg.PkgPath)
+	}
+	files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
+	for _, name := range pkg.CompiledGoFiles {
+		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution|parser.ParseComments|parser.AllErrors)
+		if err != nil {
+			return err
+		}
+		files = append(files, file)
+	}
+	goVersion := version.Lang(runtime.Version())
+	if pkg.Module != nil && pkg.Module.GoVersion != "" {
+		goVersion = "go" + pkg.Module.GoVersion
+	}
+	tc := types.Config{
+		GoVersion: goVersion,
+		Sizes:     pkg.TypesSizes,
+		Importer: boundaryImporter(func(path string) (*types.Package, error) {
+			imported := pkg.Imports[path]
+			if imported == nil || imported.Types == nil {
+				return nil, fmt.Errorf("no type information for import %s of %s", path, pkg.PkgPath)
+			}
+			return imported.Types, nil
+		}),
+	}
+	var info *types.Info
+	if scan {
+		info = &types.Info{
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+		}
+		pkg.Syntax, pkg.TypesInfo, pkg.Fset = files, info, fset
+	}
+	checked, err := tc.Check(pkg.PkgPath, fset, files, info)
+	pkg.Types = checked
+	return err
 }
 
 // allowanceKey is a checked call's package within the module, function and rule.
