@@ -19,6 +19,12 @@ import "time"
 // given back and handed over again, asks again at no cost but the round trip.
 const receiptHandoff = "handoff"
 
+// receiptHandoffRefused is the word of the ack a client sends in place of a handoff line's ack
+// where Dispatch refused that Send's handoff record for good, as only Dispatch's own 404
+// MESSAGE_NOT_FOUND or 403 ACCEPT_FORBIDDEN does:
+// {"kind":"ack","id":"<delivery id>","uuid":"<attempt uuid>","of":"handoff_refused"}, with no count.
+const receiptHandoffRefused = "handoff_refused"
+
 // handoffWait is the request for the handoff record of the line at the queue's head: the attempt
 // it names, each receipts connection it went out on, and when the bridge asked.
 type handoffWait struct {
