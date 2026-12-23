@@ -122,7 +122,8 @@ theorem grantAndStopEdges (rules : Rules) (s : RuleRunner.State) (grant : ReplyP
 theorem grantAndStopClear (grant : ReplyPayload) (req : RequestRef) :
     (grantAndStop grant 6).offered req = none ∧
     (grantAndStop grant 6).arrived req = none ∧ (grantAndStop grant 6).expired req = none := by
-  simp [grantAndStop, replySettled, replyArrived, replyOffered, put]
+  by_cases stop : req = .terminal 2 <;> by_cases grantReq : req = .grant 3 <;>
+    simp [grantAndStop, replySettled, replyArrived, replyOffered, put, stop, grantReq]
 
 #print axioms grantAndStopEdges
 #print axioms grantAndStopClear

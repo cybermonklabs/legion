@@ -563,9 +563,65 @@ def parentServiceScript : Nat → Option Input
   | 23 => some (.dispatch (.base (.admission (.stopWaiting 2))))
   | 26 => some (.senderAccepted (.grant 3))
   | 29 => some (.senderAccepted (.terminal 2))
+  | 32 => some (.senderAccepted (.parent duty))
   | n => parentControlInput n
 
 #print axioms parentServicePrefix
+
+private def parentPairDone : RuleRunner.SenderState := grantAndStop parentGrantReply 6
+private def parentPayload : RuleRunner.ReplyPayload := .parentCommitted record
+
+private def parentAllSender (n : Nat) : RuleRunner.SenderState :=
+  if n ≤ 31 then grantAndStop parentGrantReply (n - 25) else
+  match n with
+  | 32 => replyOffered parentPairDone (.parent duty)
+  | 33 => replyArrived parentPairDone (.parent duty)
+  | _ => replySettled parentPairDone (.parent duty) parentPayload
+
+private def parentAllTag (n : Nat) : Option RuleRunner.SenderAction :=
+  if n < 31 then parentServiceTag n else
+  match n with
+  | 31 => some (.offer (.parent duty))
+  | 32 => some (.arrive (.parent duty))
+  | 33 => some (.receive (.parent duty))
+  | _ => none
+
+private def parentAllEvent (bad : Bool) (n : Nat) : RuleRunner.Event :=
+  if n < 31 then parentServiceEvent bad n else (parentAllTag n).elim (.fleet .tick) .sender
+
+private def parentAllOwner (n : Nat) : Part :=
+  if n < 31 then parentServiceOwner n else if n = 31 then .dispatch else .daemon
+
+private theorem parentAllStep (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (before : n < 34) :
+    ComposedStep (profile bad) (parentServiceState merge bad n) (parentAllSender n) (parentAllOwner n)
+      (parentAllEvent bad n) (parentAllTag n) (parentServiceState merge bad (n + 1)) (parentAllSender (n + 1)) := by
+  by_cases early : n < 31
+  · simpa only [parentAllSender, parentAllOwner, parentAllEvent, parentAllTag, early, show n ≤ 31 by omega,
+      show n + 1 ≤ 31 by omega, ite_true] using parentServiceStep merge bad n early
+  · let s := parentReleased merge bad
+    have frame : parentServiceState merge bad n = s := parentReleaseFrame merge bad n (by omega)
+    have next : parentServiceState merge bad (n + 1) = s := parentReleaseFrame merge bad (n + 1) (by omega)
+    rw [frame, next]
+    obtain ⟨offer, arrive, receive⟩ :=
+      settleNativeReplyEdges (profile bad) s parentPairDone (.parent duty) parentPayload
+        (by cases bad <;> rfl) (by intro _ contra; cases contra)
+        (by cases bad <;> intro absent; cases absent) (by cases bad <;> rfl) rfl rfl rfl
+    have sample : n = 31 ∨ n = 32 ∨ n = 33 := by omega
+    rcases sample with same | same | same <;> subst n
+    · exact offer
+    · exact arrive
+    · exact receive
+
+noncomputable def parentSettledPrefix (merge : OpaqueMerge.State) (bad : Bool) :
+    FairContinuation.Prefix (profile bad) 34 where
+  state := parentServiceState merge bad
+  sender := parentAllSender
+  owner := parentAllOwner
+  event := parentAllEvent bad
+  senderEvent := parentAllTag
+  valid := parentAllStep merge bad
+
+#print axioms parentSettledPrefix
 
 theorem parentReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : SessionId) :
     (world (parentReleased merge bad)).daemon.attempts id =
@@ -589,7 +645,7 @@ theorem parentReleasedAttempts (merge : OpaqueMerge.State) (bad : Bool) (id : Se
 
 noncomputable def parentTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (profile bad) where
   state n := StopContinuation.clockSample (parentReleased merge bad) (1 + n)
-  sender _ := grantAndStop parentGrantReply 6
+  sender _ := parentAllSender 34
   owner _ := .daemon
   event _ := .fleet .tick
   senderEvent _ := none
@@ -603,12 +659,154 @@ noncomputable def parentTail (merge : OpaqueMerge.State) (bad : Bool) : Runner (
     simpa only [Nat.not_lt_zero, ite_false, Nat.add_assoc] using StopContinuation.unstampedClockTick (profile bad)
       (parentReleased merge bad) (1 + n) (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl)
       {} (by cases bad <;> rfl) (by cases bad <;> rfl) (by cases bad <;> rfl) (fun _ _ => noWorker)
-      (grantAndStop parentGrantReply 6)
+      (parentAllSender 34)
 
 noncomputable def parentRun (merge : OpaqueMerge.State) (bad : Bool) : Runner (profile bad) :=
-  (parentServicePrefix merge bad).join (parentTail merge bad) rfl (by cases bad <;> rfl) rfl
+  (parentSettledPrefix merge bad).join (parentTail merge bad) rfl (by cases bad <;> rfl) rfl
 
 #print axioms parentReleasedAttempts
 #print axioms parentRun
+
+private def ParentPoint (bad : Bool) (n : Nat) : Prop :=
+  FiniteInputs.WirePoint parentServiceScript n (parentServiceOwner n)
+    (parentServiceEvent bad n) (parentServiceTag n)
+
+local macro "normalize_parent_wire" : tactic =>
+  `(tactic| simp [ParentPoint, parentServiceOwner, parentServiceEvent, parentServiceTag, parentControlOwner,
+    parentControlEvent, parentForkOwner, parentForkEvent, parentServiceScript, parentControlInput,
+    architectTapeOwner, architectTapeEvent, RuleRunner.grantLaunchOwner, FiniteInputs.launchEventEq,
+    grantAndStopTag, grantAndStopOwner, grantAndStopEvent, edge])
+
+local macro "check_parent_fields" : tactic =>
+  `(tactic| simp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent,
+    FiniteInputs.launchVerdictLabel, nativeInputAt, Input.isNativeIntake, DispatchCommand])
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem parentWireLaunch (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals normalize_parent_wire; constructor <;> check_parent_fields
+  all_goals first | exact ⟨6, by decide, rfl⟩ | (rintro entry typed rfl; exact typed)
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem parentWireDecision (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 8) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals normalize_parent_wire; constructor <;> check_parent_fields
+  all_goals rintro entry typed rfl; exact typed
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem parentWireStop (bad : Bool) (n : Nat) (early : n < 8) : ParentPoint bad (n + 16) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals cases bad <;> normalize_parent_wire <;> constructor <;> check_parent_fields
+  all_goals rintro entry typed rfl; exact typed
+
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 450000 in
+private theorem parentWireSettle (bad : Bool) (n : Nat) (early : n < 7) : ParentPoint bad (n + 24) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | n
+  all_goals try omega
+  all_goals normalize_parent_wire; constructor <;> check_parent_fields
+  all_goals rintro entry typed rfl; exact typed
+
+private theorem parentWirePrefix (bad : Bool) (n : Nat) (early : n < 31) : ParentPoint bad n := by
+  if one : n < 8 then exact parentWireLaunch bad n one
+  else if two : n < 16 then
+    have same : n - 8 + 8 = n := by omega
+    rw [← same]
+    exact parentWireDecision bad (n - 8) (by omega)
+  else if three : n < 24 then
+    have same : n - 16 + 16 = n := by omega
+    rw [← same]
+    exact parentWireStop bad (n - 16) (by omega)
+  else
+    have same : n - 24 + 24 = n := by omega
+    rw [← same]
+    exact parentWireSettle bad (n - 24) (by omega)
+
+private theorem parentWireRun (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (early : n < 34) :
+    (parentRun merge bad).owner n = parentAllOwner n ∧
+    (parentRun merge bad).event n = parentAllEvent bad n ∧
+    (parentRun merge bad).senderEvent n = parentAllTag n :=
+  ((parentSettledPrefix merge bad).joinBefore (parentTail merge bad) rfl (by cases bad <;> rfl) rfl).2 n early
+
+private theorem parentWireTail (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (after : 34 ≤ n) :
+    (parentRun merge bad).owner n = .daemon ∧ (parentRun merge bad).event n = .fleet .tick ∧
+    (parentRun merge bad).senderEvent n = none := by
+  have sample : n = 34 + (n - 34) := by omega
+  rw [sample]
+  simp [parentRun, parentTail]
+
+private theorem parentQuietScript (n : Nat) (after : 34 ≤ n) : parentServiceScript n = none := by
+  have sample : n = (n - 34) + 34 := by omega
+  rw [sample]
+  rfl
+
+def parentServiceInput : InputTrace := FiniteInputs.input parentServiceScript {}
+
+private theorem parentServiceFits (merge : OpaqueMerge.State) (bad : Bool) :
+    FitsInputs (parentRun merge bad) parentServiceInput := by
+  apply FiniteInputs.wireFits _ _ _ (by cases bad <;> rfl)
+  intro n
+  by_cases early : n < 34
+  · obtain ⟨p, e, tag⟩ := parentWireRun merge bad n early
+    rw [p, e, tag]
+    by_cases previous : n < 31
+    · simpa only [parentAllOwner, parentAllEvent, parentAllTag, previous, ite_true]
+        using parentWirePrefix bad n previous
+    · have sample : n = 31 ∨ n = 32 ∨ n = 33 := by omega
+      rcases sample with same | same | same <;> subst n <;> constructor <;>
+        simp [parentServiceScript, parentControlInput, parentAllOwner, parentAllEvent, parentAllTag,
+          timedEvent, RuleRunner.Event.capturedFleet, nativeInputAt, Input.isNativeIntake]
+  · obtain ⟨p, e, tag⟩ := parentWireTail merge bad n (by omega)
+    rw [p, e, tag]
+    exact FiniteInputs.tickPoint _ (parentQuietScript n (by omega))
+
+private theorem parentReadyIndex {n id : Nat} (listed : parentServiceScript n = some (.ready id)) : n = 6 ∧ id = 3 := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem parentStopIndex {n : Nat} {stop : StopReceipt} (listed : parentServiceScript n = some (.stopFeed stop)) :
+    n = 21 ∧ stop = parentStopReceipt := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;> cases listed <;> exact ⟨rfl, rfl⟩
+
+private theorem parentSenderIndex {n : Nat} {req : RuleRunner.RequestRef}
+    (listed : parentServiceScript n = some (.senderAccepted req)) :
+    (n = 26 ∧ req = .grant 3) ∨ (n = 29 ∧ req = .terminal 2) ∨ (n = 32 ∧ req = .parent duty) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+    cases listed <;> first | exact Or.inl ⟨rfl, rfl⟩ | exact Or.inr (Or.inl ⟨rfl, rfl⟩) | exact Or.inr (Or.inr ⟨rfl, rfl⟩)
+
+theorem parentCausal (merge : OpaqueMerge.State) (bad : Bool) : CausalInputs (parentRun merge bad) parentServiceInput := by
+  have fitted := parentServiceFits merge bad
+  refine ⟨fitted, ?_, ?_, ?_⟩
+  · intro n id received
+    have listed := (fitted.2.1 n id).mpr received
+    change (FiniteInputs.input parentServiceScript {}).at n = _ at listed
+    rw [FiniteInputs.atInput] at listed
+    obtain ⟨rfl, rfl⟩ := parentReadyIndex listed
+    exact ⟨5, by decide, root, by cases bad <;> exact ⟨rfl, rfl, rfl⟩⟩
+  · intro n stop received
+    have listed := (fitted.2.2.1 n stop).mpr received
+    change (FiniteInputs.input parentServiceScript {}).at n = _ at listed
+    rw [FiniteInputs.atInput] at listed
+    obtain ⟨rfl, rfl⟩ := parentStopIndex listed
+    refine ⟨20, by decide, ?_⟩
+    cases bad <;> exact ⟨rfl, rootRow, rootRow.withStop root (.person 0), rfl, rfl, rfl,
+      (by intro impossible; cases impossible), rfl, rfl⟩
+  · intro n req received
+    change (FiniteInputs.input parentServiceScript {}).at n = _ at received
+    rw [FiniteInputs.atInput] at received
+    rcases parentSenderIndex received with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+    · exact ⟨4, by decide, by cases bad <;> intro absent; cases absent⟩
+    · exact ⟨21, by decide, by cases bad <;> intro absent; cases absent⟩
+    · exact ⟨15, by decide, by cases bad <;> intro absent; cases absent⟩
+
+#print axioms parentCausal
 
 end Engine.V7.Contracts.Proofs.R12a

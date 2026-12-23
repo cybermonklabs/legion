@@ -31,7 +31,7 @@ private theorem releaseMove {s t : RuleRunner.State} {p label e}
     rcases ParentCapacityControls.originalMoves (by assumption) with step | ⟨_, observation⟩
     · exact step
     · cases observation <;> contradiction
-  case acceptReady =>
+  case acceptReady | recoverReady =>
     subst e
     exact relevant.elim
   case dutyInput =>

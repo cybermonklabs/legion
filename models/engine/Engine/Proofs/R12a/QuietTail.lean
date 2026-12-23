@@ -172,7 +172,7 @@ private theorem noDrainingPhase (s : Frame) (i : IssueId) {old target}
   change (((s.issues i).map fun x =>
     ({ phase := .active (NativeDrain.issueMode x), epoch := x.modeEpoch } : NativeDrain.Control)).getD {}).phase =
     .draining old target at draining
-  cases s.issues i <;> cases draining
+  cases found : s.issues i <;> rw [found] at draining <;> cases draining
 
 private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
     (move : RuleRunner.Step variant.rules s.state p e t) (demand : DemandedNative e) : False := by
@@ -182,6 +182,8 @@ private theorem noNativeService {variant : Variant} {s : Frame} {p e t}
   case retireOlder => cases ‹(world s.state).daemon.attempts _ = some _›
   case gap => cases ‹s.state.gap = some _›
   case request => cases ‹s.state.request = some _›
+  case recoverReady => cases ‹s.state.native.savedReady _ = some _›
+  case retireReady => cases ‹s.state.native.savedReady _ = some _›
   case replaceSilent => cases ‹(world s.state).dispatch.obligations _ = some _›
   case expireQueue => cases (‹TimedFleet.State.pending _ _ _›).1
   case workerClock =>
