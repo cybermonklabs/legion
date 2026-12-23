@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -12,37 +13,71 @@ const listening = "dispatch: listening"
 
 // Each spelling of a raw read of one of the server's messages is reported: quoted, escaped, bare,
 // a pattern's optional quote or its boundary, a message of a package the server links, a Cloud
-// Logging filter on textPayload, and a value composed of constants or formatted from them.
+// Logging filter on textPayload, and a value composed of constants, quoted from one or formatted
+// from them, by an indexed verb too.
 func TestRawReadsOfTheServersMessages(t *testing.T) {
 	var out strings.Builder
-	_ = strings.Contains(out.String(), `msg="dispatch: request"`)               // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), "msg=\"dispatch: request\"")             // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), "msg=dispatch:")                         // want `reads the server's text form raw`
-	_ = regexp.MustCompile(`msg=\\?"dispatch: listening`)                       // want `reads the server's text form raw`
-	_ = regexp.MustCompile(`\bmsg="dispatch: listening"`)                       // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), `level=INFO msg="envoy nats connected"`) // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), "msg=\"ci reconcile pass\"")             // want `reads the server's text form raw`
-	_ = `textPayload:"msg=\"webhook redelivered\""`                             // want `reads the server's text form raw`
-	_ = fmt.Sprintf(`level=WARN msg="dispatch: step %d"`, 1)                    // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), " route=/api/v1/issues ")                // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), "path=/ws/doc/")                         // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), "route=/auth/start")                     // want `reads the server's text form raw`
-	_ = `[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second]`               // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), "dispatch: request status=500")          // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), `msg="`+listening+`"`)                   // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
-	_ = strings.Contains(out.String(), fmt.Sprintf("msg=%q", listening))        // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), `msg="dispatch: request"`)                               // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "msg=\"dispatch: request\"")                             // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "msg=dispatch:")                                         // want `reads the server's text form raw`
+	_ = regexp.MustCompile(`msg=\\?"dispatch: listening`)                                       // want `reads the server's text form raw`
+	_ = regexp.MustCompile(`\bmsg="dispatch: listening"`)                                       // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), `level=INFO msg="envoy nats connected"`)                 // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "msg=\"ci reconcile pass\"")                             // want `reads the server's text form raw`
+	_ = `textPayload:"msg=\"webhook redelivered\""`                                             // want `reads the server's text form raw`
+	_ = fmt.Sprintf(`level=WARN msg="dispatch: step %d"`, 1)                                    // want `reads the server's text form raw`
+	_ = `[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second]`                               // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), `msg="`+listening+`"`)                                   // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), fmt.Sprintf("msg=%q", listening))                        // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), "msg="+strconv.Quote(listening))                         // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), fmt.Sprintf("msg=%[1]q", listening))                     // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), fmt.Sprintf("%[2]s msg=%[1]q", listening, "level=INFO")) // want `reads the server's text form raw \("level=INFO msg=\\"dispatch: listening\\""\)`
+	_ = strings.Contains(out.String(), fmt.Sprintf("msg=%s", strconv.Quote(listening)))         // want `reads the server's text form raw \("msg=\\"dispatch: listening\\""\)`
 	_ = strings.Contains(out.String(), listening)
+	_ = strings.Contains(out.String(), strconv.Quote(listening))
 }
 
-// The access line's method= and status= alone, which the daemon's own lines hold too, a flag, a
-// metric's labels, a listener path, a JSON member and a shell's declaration read no access line.
+// The access line read by route= or path= under each of the server's own roots, by / alone, with
+// an escaped slash, or by the router's own route values, is reported, and so is status= beside the
+// access line's message.
+func TestReadsOfTheAccessLine(t *testing.T) {
+	var out strings.Builder
+	_ = strings.Contains(out.String(), " route=/api/v1/issues ")           // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "path=/ws/doc/")                    // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "route=/auth/start")                // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "path=/healthz")                    // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "path=/readyz status=503")          // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "route=/livez ")                    // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "path=/metrics")                    // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "route=/debug/pprof/")              // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "path=/ status=200")                // want `reads the server's text form raw`
+	_ = strings.HasSuffix(out.String(), " path=/")                         // want `reads the server's text form raw`
+	_ = `textPayload:"route=/"`                                            // want `reads the server's text form raw`
+	_ = regexp.MustCompile(`route=\/api\/v1\/issues`)                      // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "route=unmatched")                  // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "route=refused status=403")         // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), fmt.Sprintf("route=%s", "refused")) // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), "dispatch: request status=500")     // want `reads the server's text form raw`
+}
+
+// The access line's method= and status= alone, which the daemon's own lines hold too, a daemon's
+// path under /v1/, a flag, a metric's labels, a JSON member, a shell's declaration and its
+// status=$?, a route that names no path, a query's status, a format of a status and a path that
+// only starts like a probe's read no access line.
 func TestReadsOfOtherKeys(t *testing.T) {
 	var out strings.Builder
 	_ = strings.Contains(out.String(), "method=GET status=500 path=/v1/legion/agents")
 	_ = []string{"api", "--method=GET", "repos/acme/widgets/pulls"}
 	_ = `_count{method="GET",route="/api/v1/issues",code="2xx"} 1`
+	_ = `_count{method="GET",route="unmatched",code="4xx"} 1`
 	_ = `jsonPayload.route="/api/v1/issues"`
 	_ = "set -e\nreadonly route=/api/v1/issues\n"
+	_ = "run || echo status=$?"
+	_ = `route="group"`
+	_ = "https://dispatch.example/api/v1/issues?status=open"
+	t.Errorf("status=%d", 500)
+	_ = strings.Contains(out.String(), "path=/metricsd")
+	_ = strings.Contains(out.String(), "route=unmatchedness")
 }
 
 // A level alone, a message that no line of messages.txt names (the daemon's own), and a member
@@ -55,26 +90,15 @@ func TestReadsOfOtherLines(t *testing.T) {
 }
 
 // A captured line the test feeds a reader, by its whole stamp, or by a verb fmt.Sprintf writes a
-// stamp into, is a line, and a read on a line that names the Cloud form reads both forms. A bare
-// literal whose stamp is a verb, filled by whatever the code passes, is a read.
+// stamp into, is a line. A bare literal whose stamp is a verb, filled by whatever the code passes,
+// is a read, and so is a read of the text form beside a read of the Cloud form.
 func TestLinesAndReadsOfBothForms(t *testing.T) {
 	var out strings.Builder
 	captured := `time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: request" status=200`
 	stepped := fmt.Sprintf(`time=%s level=INFO msg="dispatch: step %d"`, "2026-12-20T19:41:43.223Z", 1)
 	stamped := fmt.Sprintf(`time=%s level=INFO msg="dispatch: listening"`, out.String())
-	unfilled := `time=%s level=INFO msg="dispatch: listening"` // want `reads the server's text form raw`
-	_ = strings.Contains(out.String(), `msg="dispatch: listening"`) || strings.Contains(out.String(), `"message":"dispatch: listening"`)
-	_ = `textPayload:"msg=\"dispatch: listening\"" OR jsonPayload.message="dispatch: listening"`
+	unfilled := `time=%s level=INFO msg="dispatch: listening"`                                                                           // want `reads the server's text form raw`
+	_ = strings.Contains(out.String(), `msg="dispatch: listening"`) || strings.Contains(out.String(), `"message":"dispatch: listening"`) // want `reads the server's text form raw`
+	_ = `textPayload:"msg=\"dispatch: listening\"" OR jsonPayload.message="dispatch: listening"`                                         // want `reads the server's text form raw`
 	_, _, _, _ = captured, stepped, stamped, unfilled
-}
-
-// A table's rows are read line by line: a text row on a line of its own is reported though the row
-// below names the Cloud form.
-func TestATableOfBothForms(t *testing.T) {
-	for _, form := range []string{
-		`msg="dispatch: listening"`, // want `reads the server's text form raw`
-		`"message":"dispatch: listening"`,
-	} {
-		_ = form
-	}
 }

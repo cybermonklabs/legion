@@ -134,6 +134,29 @@ host.test("line_fields and fields read no text line that does not open as slog's
   expect(jq(JSON.stringify(entries), "fromjson | map(fields)")).toEqual([]);
 });
 
+// Lines that open as slog's do but hold a field Go's dispatchlog.TextLine refuses, so it refuses the
+// whole line: a quoted value that runs on past its closing quote, in the message or a later field
+// and after an escaped quote, and a value that opens with a quote it never closes. `quoted` holds
+// an escaped quote inside its quoted message, which TextLine takes and unquotes.
+const fieldNearMisses = [
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening"x addr=127.0.0.1:1',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr="127.0.0.1:1"x',
+  'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\""x path=/x',
+  'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening addr=127.0.0.1:1',
+];
+const quoted = 'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x';
+
+host.test("line_fields and fields read no text line with a field slog does not write", () => {
+  expect(jq(fieldNearMisses.join("\n"), 'split("\\n") | map(line_fields)')).toEqual([]);
+  const entries = fieldNearMisses.map((textPayload) => ({ severity: "ERROR", textPayload }));
+  expect(jq(JSON.stringify(entries), "fromjson | map(fields)")).toEqual([]);
+  expect(jq(quoted, "line_fields | {message, severity, path}")).toEqual({
+    message: 'a "quoted" word',
+    path: "/x",
+    severity: "WARNING",
+  });
+});
+
 // Logging stores a JSON line as its entry's jsonPayload, a Cloud line with its severity moved onto
 // the entry, and a text line as its textPayload. The text and slog entries here are at ERROR, as
 // Logging stores a text line, so a read of the entry's severity in place of the line's own level

@@ -113,6 +113,7 @@ filegroup(
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
+        "//packages/dispatch:e2e/acceptance/dispatch-lines.jq",
     ],
     visibility = ["//scripts:__pkg__"],
 )

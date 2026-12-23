@@ -364,7 +364,7 @@ GitHub's compare (`identical` or `ahead`).
 probe.
 The server writes a line once, when every live server process serves one build
 (`packages/envoy/internal/dispatch/startup/started.go`):
-`msg="dispatch: every live server process serves one build; announced it"`, or in a JSON line `"message":"dispatch: every live server process serves one build; announced it"`.
+its message is `dispatch: every live server process serves one build; announced it`, in slog's text line or in a JSON line.
 The look reads the newest such line, in either form, of the deployment's container logs over the 7 days before now.
 Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 moment the fleet began to serve it: `FLEET_SINCE` is the time of that log entry, a fraction of a
@@ -531,7 +531,7 @@ DISPATCH_URL=https://dispatch.internal.example DISPATCH_TOKEN_FILE=<file holding
 ```
 
 `e2e/acceptance/model-aid-timing.sh` reads in production how soon Rewrite and Define showed people their words, by build, for each aid a file of `e2e/acceptance/model-aid-timing.d/` names (`<aid>.env`: the aid's value in the page's RUM action and in the server's run record, the run record's outcome of a run whose words were stored, and how many shown presses make an after window ready, 10 for Rewrite and 5 for Define).
-Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the `dispatch: model aid run` lines of Dispatch's container logs in either form (`msg="dispatch: model aid run"`, or `"message":"dispatch: model aid run"` in a JSON line), with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
+Its mode `visible` reads the page's RUM action `dispatch.model-aid` with `pup rum events` in the RUM environment `RUM_ENV`, split by its `web_build`; its mode `server` reads the run records, the lines of Dispatch's container logs whose message is `dispatch: model aid run`, in either form, slog's text line or a JSON line, with `gcloud logging read` in `LOGGING_PROJECT`, split by their `build`.
 `AFTER_BUILD` names the after window's builds and `BEFORE_BUILD` the before window's, each one build or several split by commas, and `BEFORE_BUILD` may be `none`; each read covers the last `DAYS` days (30 unless set), and `AID` reads one aid alone.
 For each aid and window it prints one line with the count of each outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank ceil(0.9 n), the largest where there are fewer than 10 values, and the line says so; a failed or abandoned press enters no time.
 It exits 0 when every after window it read is ready, 3 when one is not, with when to read again, and 2 with `UNKNOWN` and what it could not read when an input is unset, a read fails or the RUM answer is cut short.

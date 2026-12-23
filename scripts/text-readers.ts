@@ -5,35 +5,42 @@
 // the documents, the JSON and YAML files (workflows' run scripts, manifests, the records of a
 // query) and each script without an extension that starts with #!.
 //
-// A raw read is a line that holds msg= (not as a member of another name, so jsonPayload.msg= is
+// A raw read is a match on a line of msg= (not as a member of another name, so jsonPayload.msg= is
 // none, though a pattern's \b, \B or \A before it is a boundary), any run of quotes, backslashes and
 // question marks, and one of the server's messages, each a line of the analyzer's messages.txt; or
-// that reads the access line by its text attributes (route=, path=, method=, status=, below): slog's
-// text form, which the server writes, read by hand. A CloudWatch filter that splits a text line into
-// words (m=%^msg=.envoy$%, w2=nats, ...) reads the message its words make. A bare level=WARN is none,
+// of the access line's text attributes (route=, path=, method=, status=, below): slog's text form,
+// which the server writes, read by hand. A CloudWatch filter that splits a text line into words
+// (m=%^msg=.envoy$%, w2=nats, ...) reads the message its words make. A bare level=WARN is none,
 // since the daemon's own lines hold it too. The shared readers take every form the server and its
-// writers write, so a reader that goes through them, or that names the Cloud form beside the text
-// form, reads whatever form a build writes. Each case of the analyzer's testdata/cases.txt is judged
-// by both halves of the rule, so the two cannot part.
+// writers write, so a reader that goes through them reads whatever form a build writes; a read of
+// the text form beside a read of the Cloud form is a read all the same, and a census entry. Each
+// case of the analyzer's testdata/cases.txt is judged by both halves of the rule, so the two cannot
+// part.
 //
 // Three kinds of line read no build's output, and the rule passes over them as it does fixtures: a
-// captured line, a string that starts with a whole time= stamp (a date and a time to the second, or
-// a template literal's placeholder, which a writer fills) and holds none of a regular expression's
-// own syntax, which a test feeds a reader as its input; a shell's assignment of a request path,
-// which names no line; and history (docs/plans, docs/solutions, docs/superpowers, the changelogs and
-// their fragments), which says what was true when it was written and which no role rewrites.
+// captured line inside a test file, a string that starts with a whole time= stamp (a date and a time
+// to the second, or a placeholder of a template literal, which the test fills) and holds none of a
+// regular expression's own syntax, which the test feeds a reader as its input; a shell's assignment
+// of a request path, which names no line; and history (docs/plans, docs/solutions,
+// docs/superpowers, the changelogs and their fragments), which says what was true when it was
+// written and which no role rewrites.
 //
 // The rule fails on a raw read that no entry of TEXT_READERS admits, a read beyond its entry's count
-// among them, and on nothing else. An entry that admits fewer reads than its count, or none (a stale
-// entry: no read of its file holds its text, or its file is gone), fails nothing, so a change that
-// deletes a read, or the file that holds it, fails no check because the read's entry is left. The
-// stale mode reports each stale entry, and the test fails on one; whoever merges main runs it as two
-// commands, this test's from the repository root:
+// among them, and on nothing else. Its default mode is this test's run, from the repository root:
+//
+//   bazel test //scripts:bun_test_text_readers
+//
+// (bun test scripts/text-readers.test.ts outside Bazel). An entry that admits fewer reads than its
+// count, or none (a stale entry: no read of its file holds its text, or its file is gone), fails
+// nothing, so a change that deletes a read, or the file that holds it, fails no check because the
+// read's entry is left. The stale mode reports each stale entry, and the test fails on one; whoever
+// merges main runs it as two commands, this test's from the repository root:
 //
 //   bazel test //scripts:bun_test_text_readers --test_env=TEXT_READERS_STALE=1
 //
 // (TEXT_READERS_STALE=1 bun test scripts/text-readers.test.ts outside Bazel), and the analyzer's flag
-// stale over the Go files of packages/envoy in a build Job, whose command its package comment gives.
+// stale over the Go files of packages/envoy in a build Job, whose command its package comment gives
+// with that of its default mode.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -89,6 +96,29 @@ function isHistory(path: string): boolean {
   );
 }
 
+/**
+ * Whether the rule passes over the file at `path` by its path alone: history, the shared readers and
+ * this rule's own files, so that the tree's walk reads none of them.
+ */
+function passedOver(path: string): boolean {
+  return isHistory(path) || SHARED_READERS.includes(path) || OWN_FILES.includes(path);
+}
+
+/**
+ * Whether the file at `path` is a test, whose captured lines are the lines it feeds a reader: by its
+ * name (a .test. or .spec. file, a Go _test.go file, a Python test_ or _test file, a shell _test.sh
+ * file) or a __tests__ directory.
+ */
+export function isTestFile(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return (
+    /\.(?:test|spec)\.[^.]+$/.test(name) ||
+    /_test\.(?:go|py|sh)$/.test(name) ||
+    /^test_.*\.py$/.test(name) ||
+    path.split("/").includes("__tests__")
+  );
+}
+
 /** The kinds of entry of the census, by why a raw read stays. */
 export const CLASSES = {
   /**
@@ -105,7 +135,7 @@ export const CLASSES = {
 
 /**
  * Why the raw reads of one text stay in one file: their class, the evidence of it, which is prose
- * nothing reads, and their count, the number of lines of the file that hold the text, which the
+ * nothing reads, and their count, the number of raw reads of the file that hold the text, which the
  * entry admits and no more.
  */
 export interface Entry {
@@ -135,12 +165,20 @@ const MAIN_WORKFLOW_PRODUCTION_READS: Entry = {
   reads: 1,
 };
 
+const ROLE_HOLDER_FIXTURE: Entry = {
+  class: CLASSES.ownLogger,
+  evidence:
+    "fragments of a row of the role-holder proof's reader over its captured fixtures, testdata/scratch-dispatch-lines/text.stderr and json.stderr, which the test changes into a line the reader refuses, and whose JSON row follows it: the parser's text fixture",
+  reads: 1,
+};
+
 /**
  * The census of the raw reads the rule admits: each file, by its path from the repository root, and
  * the text of the reads it admits there, with their class, evidence and count. A read is admitted
- * where its line holds the text, up to the entry's count of lines of the file. An entry that admits
- * fewer reads than its count fails no check, and the stale mode reports it (this file's header):
- * whoever converts a read takes its entry out, or whoever merges main next.
+ * where its text stands on the read's line over the read's key, up to the entry's count of the
+ * places it stands so in the file (judge). An entry that admits fewer reads than its count fails no
+ * check, and the stale mode reports it (this file's header): whoever converts a read takes its entry
+ * out, or whoever merges main next.
  */
 export const TEXT_READERS: Record<string, Record<string, Entry>> = {
   "packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go": {
@@ -148,18 +186,47 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
     'msg="dispatch: request"': OUTBOX_SCRATCH_DISPATCH,
   },
   "packages/daemon/internal/daemon/role_holders_real_sessions_live_test.go": {
-    'msg="dispatch: request"': {
-      class: CLASSES.ownLogger,
-      evidence:
-        "a row of the role-holder proof's reader over its captured fixtures, testdata/scratch-dispatch-lines/text.stderr and json.stderr, whose JSON row follows it: the parser's text fixture",
-      reads: 1,
-    },
+    'msg="dispatch: request"': ROLE_HOLDER_FIXTURE,
+    'msg="dispatch: requested"': ROLE_HOLDER_FIXTURE,
+    "status=200": ROLE_HOLDER_FIXTURE,
   },
   "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh": {
     'msg="ci reconcile pass"': MAIN_CI_RECONCILE_READS,
     'msg="ci reconcile reads a head again later': MAIN_CI_RECONCILE_READS,
     'msg=\\"ci reconcile repaired a head\'s CI record\\"': MAIN_CI_RECONCILE_READS,
     'msg="ci reconcile stamped a head from its read"': { ...MAIN_CI_RECONCILE_READS, reads: 3 },
+  },
+  "packages/dispatch/e2e/acceptance/lib.sh": {
+    'textPayload:"msg=\\"dispatch: request\\""': {
+      class: CLASSES.olderBuilds,
+      evidence:
+        "access_term, the Logging filter term of the production acceptance drivers' reads of Dispatch's access log in production's container logs, whose older builds wrote text lines; it names the Cloud form beside the text form",
+      reads: 1,
+    },
+  },
+  "packages/dispatch/e2e/acceptance/model-aid-timing.sh": {
+    'textPayload:"msg=\\"dispatch: model aid run\\""': {
+      class: CLASSES.olderBuilds,
+      evidence:
+        "record_read's Logging filter of the model aid's run records in production's container logs, whose older builds wrote text lines; it names the Cloud form beside the text form",
+      reads: 1,
+    },
+  },
+  "packages/dispatch/e2e/acceptance/writes-production.test.sh": {
+    'textPayload:"msg=\\"dispatch: request\\""': {
+      class: CLASSES.olderBuilds,
+      evidence:
+        "read_back asserts that the acceptance driver's read of the access log names access_term (lib.sh, this class), the filter of both forms over production's container logs",
+      reads: 1,
+    },
+  },
+  "packages/dispatch/scripts/expert-path/expert-path-sources.ts": {
+    'textPayload:"msg=\\\\"dispatch: request\\\\""': {
+      class: CLASSES.olderBuilds,
+      evidence:
+        "accessFilter, the Logging filter of the expert path's read of the request lines in production's container logs, whose older builds wrote text lines; it names the Cloud form beside the text form",
+      reads: 1,
+    },
   },
   "packages/dispatch/e2e/tools/reference/prof.py": {
     'msg="dispatch: request" method=(\\S+) route=(\\S+)': {
@@ -199,6 +266,14 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
       reads: 1,
     },
   },
+  "scripts/e2e/docs/c-server-production-route-p90.md": {
+    'textPayload:"msg=\\"dispatch: request\\""': {
+      class: CLASSES.olderBuilds,
+      evidence:
+        "the guide gives the terms of c-server-production-route-p90.py's gcloud logging read over production's container logs, whose older builds wrote text lines: a read command over production's logs that names both forms",
+      reads: 1,
+    },
+  },
   "scripts/e2e/workflow-production-judge.ts": {
     "method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/": MAIN_WORKFLOW_PRODUCTION_READS,
   },
@@ -207,20 +282,15 @@ export const TEXT_READERS: Record<string, Record<string, Entry>> = {
   },
 };
 
-/**
- * The Cloud form, named beside the text form by a read of both forms or a document of both: its
- * message member, in a log entry or a line, or one of the access line's members in a log entry.
- */
-const CLOUD_FORM = /jsonPayload\.(?:message|method|route|path|status)\b|\\*"message\\*"\s*:/;
 /** A whole stamp's time: a date and a time to the second, with an optional fraction and its zone. */
 const FULL_TIME = String.raw`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`;
 /**
  * The start of a captured line: at the start of a line, after the quote that opens a string or
- * after a string's escaped newline, a whole time= stamp, or a template literal's placeholder in its
- * place (a line a writer builds, which a pattern never holds), then white space.
+ * after a string's escaped newline, a whole time= stamp, or a placeholder in its place, then white
+ * space. A placeholder stands for a stamp only in a template literal, which the test fills.
  */
 const CAPTURED_STAMP = new RegExp(
-  String.raw`(^\s*|['"\x60]|\\n)(time=(?:${FULL_TIME}|\$\{[^}]*\}))(?=\s|$)`,
+  String.raw`(^\s*|['"\x60]|\\n)(time=(?:${FULL_TIME}|(\$\{[^}]*\})))(?=\s|$)`,
   "g"
 );
 /**
@@ -261,10 +331,15 @@ export const READ_KINDS = [
 ];
 export const READ_GO_ROOTS = ["packages/daemon/", "packages/envoy/infra/"];
 
+/**
+ * Whether the walk reads the file at `path`: one of READ_KINDS or the Go of READ_GO_ROOTS, and none
+ * the rule passes over by its path alone.
+ */
 function reads(path: string): boolean {
   return (
-    READ_KINDS.some((kind) => path.endsWith(kind)) ||
-    (path.endsWith(".go") && READ_GO_ROOTS.some((root) => path.startsWith(root)))
+    !passedOver(path) &&
+    (READ_KINDS.some((kind) => path.endsWith(kind)) ||
+      (path.endsWith(".go") && READ_GO_ROOTS.some((root) => path.startsWith(root))))
   );
 }
 
@@ -279,14 +354,18 @@ const SKIPPED_DIRECTORIES = [
   "node_modules",
 ];
 
-/** One line that reads the server's text form raw. */
+/**
+ * One raw read of the server's text form: its file, its line, the line's text, and where on it the
+ * read's key (msg=, route=, path=, method= or status=) starts.
+ */
 export interface TextRead {
   path: string;
   line: number;
+  at: number;
   text: string;
 }
 
-/** An entry of a census that admits fewer reads than its count: the lines of its file that hold its text. */
+/** An entry of a census that admits fewer reads than its count: the reads of its file that hold its text. */
 export interface StaleEntry {
   path: string;
   text: string;
@@ -322,18 +401,22 @@ function rawReadOf(messages: readonly string[]): RegExp {
  */
 const ATTRIBUTE_START = String.raw`(?:^|[^-.\w{,\[+])`;
 /**
- * The roots of the paths that only Dispatch serves: the roots its router reserves for itself
- * (serverRoots, packages/envoy/internal/dispatch/routes/router.go) less /v1, under which the daemon
- * and the listener serve too, and /healthz, which the listener serves too. Each route the server
- * logs is under one of them, as the analyzer's dispatchRoots says.
+ * The start of a route= or path= value that only the server's access line holds: one under a root
+ * of the server's own routes (/api/, /ws/, /auth/, /debug/), one of its probes and its metrics
+ * (/healthz, /readyz, /livez, /metrics), or / alone, never a prefix of another path, since the
+ * daemon's and the listener's lines hold paths under /v1/; each slash may be escaped. The
+ * analyzer's accessRoot is the same.
  */
-const DISPATCH_ROOTS = "api|auth|ws";
+const ACCESS_ROOT = String.raw`\\*/(?:(?:api|ws|auth|debug)\\*/|(?:healthz|readyz|livez|metrics)(?![-\w])|(?=\\*['"\x60]|\s|\$(?![{(\w])|$))`;
 /**
- * The access line's route= and path= with a path under one of Dispatch's own roots: no other line
- * holds one, since the daemon's and the listener's are under /v1/, so either alone is a read of the
- * request line by its text attributes.
+ * The access line's route= and path= with a value that ACCESS_ROOT starts, and route= with the
+ * router's own route values, unmatched and refused: either alone is a read of the request line by
+ * its text attributes.
  */
-const ACCESS_ROUTE = new RegExp(`${ATTRIBUTE_START}(?:route|path)=/(?:${DISPATCH_ROOTS})/`, "g");
+const ACCESS_ROUTE = new RegExp(
+  `${ATTRIBUTE_START}(?:(?:route|path)=${ACCESS_ROOT}|route=(?:unmatched|refused)(?![-\\w]))`,
+  "g"
+);
 /**
  * The access line's method= with an HTTP method and status= with a code: the daemon's own lines
  * hold such keys too, so they read the request line only on a line that names it (ACCESS_LINE).
@@ -353,14 +436,16 @@ function backslashesBefore(line: string, at: number): number {
 }
 
 /**
- * The spans of `line`, as [start, end), that are captured lines: each from a captured stamp to the
- * end of the string its quote opens (the next like quote with as many backslashes before it), or to
- * the end of the line, that holds no pattern's syntax after its stamp.
+ * The spans of `line`, a line of a test file, as [start, end), that are captured lines: each from a
+ * captured stamp (a placeholder only after a template literal's backquote) to the end of the string
+ * its quote opens (the next like quote with as many backslashes before it), or to the end of the
+ * line, that holds no pattern's syntax after its stamp.
  */
 function capturedSpans(line: string): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   for (const match of line.matchAll(CAPTURED_STAMP)) {
     const opener = match[1] ?? "";
+    if (match[3] !== undefined && opener !== "`") continue;
     const start = match.index + opener.length;
     let end = line.length;
     if (opener === "'" || opener === "`" || opener === '"') {
@@ -379,13 +464,14 @@ function capturedSpans(line: string): Array<[number, number]> {
 }
 
 /**
- * Every line of `files`, keyed by path from the repository root, that reads the server's text form
- * raw: by one of `messages` after msg=, or by the access line's text attributes. It passes over the
- * Go files of packages/envoy's module, which are the analyzer's (packages/envoy/infra is a module of
- * its own, which the analyzer's vet does not reach, so its files are this rule's), this rule's own
- * files, the shared readers, history, fixtures (testdata/, fixtures/, *.fixture/, captured .stderr files),
- * captured lines, which are lines rather than reads, a shell's assignment of a route or a path, and
- * a line that names the Cloud form beside the text form.
+ * Every raw read of the server's text form in `files`, keyed by path from the repository root, in
+ * their files' and lines' order: each match on a line of one of `messages` after msg=, or of the
+ * access line's text attributes, by where its key starts, so that a line with two reads holds two.
+ * It passes over the Go files of packages/envoy's module, which are the analyzer's
+ * (packages/envoy/infra is a module of its own, which the analyzer's vet does not reach, so its
+ * files are this rule's), this rule's own files, the shared readers, history, fixtures (testdata/,
+ * fixtures/, *.fixture/, captured .stderr files), a test file's captured lines, which are lines
+ * rather than reads, and a shell's assignment of a route or a path.
  */
 export function rawTextReads(
   files: ReadonlyMap<string, string>,
@@ -400,28 +486,32 @@ export function rawTextReads(
       path.startsWith("packages/envoy/") &&
       !path.startsWith("packages/envoy/infra/") &&
       path.endsWith(".go");
-    if (fixture || analyzers || isHistory(path)) continue;
-    if (SHARED_READERS.includes(path) || OWN_FILES.includes(path)) continue;
+    if (fixture || analyzers || passedOver(path)) continue;
     // One substring pass skips a file that holds no key a read needs before any pattern runs.
     if (!PREFILTER_KEYS.some((key) => text.includes(key))) continue;
+    const test = isTestFile(path);
     text.split("\n").forEach((line, index) => {
-      if (!PREFILTER_KEYS.some((key) => line.includes(key)) || CLOUD_FORM.test(line)) return;
-      const spans = capturedSpans(line);
+      if (!PREFILTER_KEYS.some((key) => line.includes(key))) return;
+      const spans = test ? capturedSpans(line) : [];
       const uncaptured = (at: number) => !spans.some(([start, end]) => start <= at && at < end);
-      const matched = (pattern: RegExp) =>
-        [...line.matchAll(pattern)].some((match) => uncaptured(match.index));
-      const accessRoute = [...line.matchAll(ACCESS_ROUTE)].some((match) => {
-        const key = match.index + match[0].search(/route|path/);
-        return uncaptured(key) && !SHELL_ASSIGNMENT.test(line.slice(0, key));
-      });
-      if (
-        matched(rawRead) ||
-        cloudWatchReads(line).some((read) => [...read.matchAll(rawRead)].length > 0) ||
-        accessRoute ||
-        (line.includes(ACCESS_LINE) && matched(ACCESS_ATTRIBUTE))
-      ) {
-        reads.push({ path, line: index + 1, text: line.trim() });
-      }
+      const keys = new Set<number>();
+      const take = (
+        pattern: RegExp,
+        key: RegExp,
+        holds: (match: RegExpExecArray, at: number) => boolean = () => true
+      ) => {
+        for (const match of line.matchAll(pattern)) {
+          const at = match.index + match[0].search(key);
+          if (uncaptured(at) && holds(match, at)) keys.add(at);
+        }
+      };
+      take(rawRead, /msg=/);
+      take(CLOUDWATCH_WORDS, /msg=/, (match) => cloudWatchRead(match).search(rawRead) >= 0);
+      take(ACCESS_ROUTE, /route|path/, (_, at) => !SHELL_ASSIGNMENT.test(line.slice(0, at)));
+      if (line.includes(ACCESS_LINE)) take(ACCESS_ATTRIBUTE, /method|status/);
+      const indent = line.length - line.trimStart().length;
+      for (const at of [...keys].sort((a, b) => a - b))
+        reads.push({ path, line: index + 1, at: at - indent, text: line.trim() });
     });
   }
   return reads;
@@ -434,19 +524,18 @@ export function rawTextReads(
 const CLOUDWATCH_WORDS = /=%\^msg=([^$%]*)\$%((?:,\s*w\d+=[^,\]\s]+)*)/g;
 
 /**
- * The read of each CloudWatch filter of `line` that splits a text line into words, as msg= and its
- * words joined by spaces: the first word's leading dot, the pattern's stand-in for the quote,
- * stripped, and a final *, which makes the last word a prefix, dropped. So a filter that reads one
- * of the server's messages by its words is read as the message it splits.
+ * The read of `filter`, a match of CLOUDWATCH_WORDS, a CloudWatch filter that splits a text line
+ * into words, as msg= and its words joined by spaces: the first word's leading dot, the pattern's
+ * stand-in for the quote, stripped, and a final *, which makes the last word a prefix, dropped. So
+ * a filter that reads one of the server's messages by its words is read as the message it splits.
  */
-function cloudWatchReads(line: string): string[] {
-  return [...line.matchAll(CLOUDWATCH_WORDS)].map(([, first = "", rest = ""]) => {
-    const words = rest
-      .split(",")
-      .map((word) => word.trim().replace(/^w\d+=/, ""))
-      .filter((word) => word !== "");
-    return `msg=${[first.replace(/^\./, ""), ...words].join(" ").replace(/\*$/, "")}`;
-  });
+function cloudWatchRead(filter: RegExpExecArray): string {
+  const [, first = "", rest = ""] = filter;
+  const words = rest
+    .split(",")
+    .map((word) => word.trim().replace(/^w\d+=/, ""))
+    .filter((word) => word !== "");
+  return `msg=${[first.replace(/^\./, ""), ...words].join(" ").replace(/\*$/, "")}`;
 }
 
 /**
@@ -465,7 +554,10 @@ export function staleMode(value: string | undefined): boolean {
 /**
  * The reads `census` admits none of, a read beyond the count of each entry whose text it holds
  * among them, and in the stale mode each entry of `census` that admits fewer reads than its count:
- * the two things the rule reports. `reads` are in their files' order.
+ * the two things the rule reports. An entry admits a read where its text stands on the read's line
+ * over the read's key, and counts each place its text stands there once, so one text that holds
+ * two keys of one read (route= and path=) is one read, and a second read of the text on the line is
+ * another. `reads` are in their files' order.
  */
 export function judge(
   reads: readonly TextRead[],
@@ -473,15 +565,27 @@ export function judge(
   stale: boolean
 ): { unadmitted: TextRead[]; stale: StaleEntry[] } {
   const held = new Map<string, number>();
+  const places = new Map<string, boolean>();
   const unadmitted = reads.filter((read) => {
     const entries = census[read.path] ?? {};
     let admitted = false;
     for (const [text, entry] of Object.entries(entries)) {
-      if (!read.text.includes(text)) continue;
-      const key = `${read.path}\0${text}`;
-      const count = (held.get(key) ?? 0) + 1;
-      held.set(key, count);
-      if (count <= entry.reads) admitted = true;
+      for (
+        let start = read.text.lastIndexOf(text, read.at);
+        start >= 0 && read.at < start + text.length;
+        start = start > 0 ? read.text.lastIndexOf(text, start - 1) : -1
+      ) {
+        const place = `${read.path}\0${read.line}\0${start}\0${text}`;
+        let within = places.get(place);
+        if (within === undefined) {
+          const key = `${read.path}\0${text}`;
+          const count = (held.get(key) ?? 0) + 1;
+          held.set(key, count);
+          within = count <= entry.reads;
+          places.set(place, within);
+        }
+        admitted ||= within;
+      }
     }
     return !admitted;
   });
@@ -499,9 +603,9 @@ export function judge(
 
 /**
  * Every text file under `root` that the rule reads, keyed by its path from `root`, but those of a
- * fixture directory, which it passes over. A file that holds a NUL byte is not text, and a file
- * without an extension is read only where it starts with #!. A symlink is followed, as Bazel's
- * runfiles are symlinks to the files.
+ * fixture directory and those it passes over by their paths, which it reads none of. A file that
+ * holds a NUL byte is not text, and a file without an extension is read only where it starts with
+ * #!. A symlink is followed, as Bazel's runfiles are symlinks to the files.
  */
 export function treeFiles(root: string): Map<string, string> {
   const files = new Map<string, string>();
@@ -517,7 +621,7 @@ export function treeFiles(root: string): Map<string, string> {
         continue;
       }
       const script = !entry.name.includes(".");
-      if (!status?.isFile() || !(script || reads(path))) continue;
+      if (!status?.isFile() || !(script ? !passedOver(path) : reads(path))) continue;
       const bytes = readFileSync(join(root, path));
       if (bytes.includes(0) || (script && !bytes.subarray(0, 2).equals(Buffer.from("#!"))))
         continue;

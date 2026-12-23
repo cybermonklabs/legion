@@ -904,7 +904,7 @@ request line.
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
-(`dispatch: request`, `internal/dispatch/accesslog`) in either form, the text line `msg="dispatch: request"`, as the server writes it, or the JSON line `"message":"dispatch: request"`, whose time is in `[--from, --to]`
+(`dispatch: request`, `internal/dispatch/accesslog`) in either form, slog's text line, as the server writes it, or a JSON line, each with that message, whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
 the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
@@ -3965,12 +3965,9 @@ a letter or digit), naming the variable. With none of the three set (a person ru
 `cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
 carries the label.
 
-The copy passes `http://dispatch-metrics.<namespace>.svc:6062` as `-metrics` to its `loadgen`
-commands. Nothing listens there: Dispatch serves `/metrics` on its HTTP port, and the manifest sets
-no `DISPATCH_METRICS_ADDR`, the address #2402's server change served it on, because no settings
-row reads it and `envoy-dispatch config check` refuses it. The harness records each scrape as a
-failed read, so the per-pool and admission columns (admitted units in flight, queues, and the
-request pool's in-use and waiting connections) stay empty.
+The copy passes `http://dispatch.<namespace>.svc:8766` as `-metrics` to its `loadgen` commands:
+Dispatch serves `/metrics` on its HTTP port, and the manifest sets no `DISPATCH_METRICS_ADDR`,
+which no settings row reads and `envoy-dispatch config check` refuses.
 
 ### Prerequisites
 

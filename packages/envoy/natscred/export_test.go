@@ -74,6 +74,3 @@ func HoldsSeedWork(text string) (found bool, work uint64) {
 	found = holdsSeed(text, &work)
 	return found, work
 }
-
-// EnvironmentCredential is the Credential lookup's credential variables name, as FromEnvironment
-// reads it, with the seed file's path it holds unexported.

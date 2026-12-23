@@ -1,8 +1,8 @@
 # The cases both halves of the rule judge alike, so the two cannot part: "read" or "none", a tab,
-# and a value, which the analyzer (textreaders_test.go) judges as a Go string's value and
-# scripts/text-readers.test.ts as a line of a script. What one half alone can judge, from the code
-# around a value (a shell's bare assignment at a line's start, a stamp that is a verb or a
-# placeholder), is a row of that half's own test.
+# and a value, which the analyzer (textreaders_test.go) judges as a Go string's value in a test
+# file and scripts/text-readers.test.ts as a line of a test's script. What one half alone can
+# judge, from the code around a value (a shell's bare assignment at a line's start, a stamp that is
+# a verb or a placeholder, a captured line outside a test), is a row of that half's own test.
 #
 # The server's messages after msg=, in each spelling a read writes them.
 read	msg="dispatch: request"
@@ -17,20 +17,42 @@ read	[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second]
 none	level=WARN
 none	level=ERROR msg="outbox row failed"
 none	jsonPayload.msg="checks settlement published"
-# The access line by its attributes: a path under one of Dispatch's own roots, and method= or
-# status= on a line that names its message; the daemon's and the listener's paths, a flag, a
-# metric's labels and a JSON member are none.
+# The access line by its attributes: route= or path= under each of the server's own roots, at a
+# probe's or the metrics' path, or of / alone, a slash escaped too, route= of the router's own
+# values, and method= or status= on a line that names its message.
 read	grep ' route=/api/v1/issues ' "$log"
 read	grep -F 'path=/ws/doc/' "$log"
 read	grep 'route=/auth/start' "$log"
 read	grep -F 'path=/auth/github/callback' "$log"
+read	grep -c 'path=/healthz' "$log"
+read	grep -c 'path=/readyz status=503' "$log"
+read	grep -c 'route=/livez ' "$log"
+read	grep -F 'path=/metrics' "$log"
+read	grep 'route=/debug/pprof/' "$log"
+read	grep -c ' path=/ ' "$log"
+read	grep -c 'path=/$' "$log"
+read	grep -c 'route=\/api\/v1\/issues' "$1"
+read	grep -c 'path=\\/ws\\/doc\\/' "$1"
+read	grep -c 'route=unmatched' "$1"
+read	grep 'route=refused status=403' "$log"
 read	dispatch: request status=500
 read	msg="dispatch: request" method=POST
+# The daemon's and the listener's paths under /v1/, a flag, a metric's labels, a JSON member, a
+# shell's status=$?, a route that names no path, a query's status, a format of a status, and a
+# value that only starts like a probe's path or a route of the router's are none.
 none	method=GET status=500 path=/v1/legion/agents
-none	path=/healthz status=200
+none	grep -c 'path=/v1/legion/agents status=200' "$log"
 none	gh api --method=GET repos/acme/widgets/pulls
 none	_count{method="GET",route="/api/v1/issues",code="2xx"} 1
+none	_count{method="GET",route="unmatched",code="4xx"} 1
 none	jsonPayload.route="/api/v1/issues"
+none	run || echo "status=$?"
+none	ci_route route="group"
+none	curl 'https://dispatch.example/api/v1/issues?status=open'
+none	t.Fatalf("status=%d", got)
+none	grep -c 'path=/metricsd' "$log"
+none	grep -c 'route=unmatchedness' "$log"
+none	*/*) path=/${path#*/} ;;
 # A shell's declaration of a request path, quoted or after its keyword, names no line.
 none	path="/api/v1/issues"
 none	readonly route="/api/v1/issues"
@@ -48,5 +70,7 @@ read	time=2\S* level=INFO msg="dispatch: listening"
 read	time=2026-12-20T19:41:43.223Z level=INFO msg="dispatch: listening".*
 read	level=INFO time=2026-12-20T19:41:43Z msg="dispatch: request"
 read	'time=2026-12-20T19:41:43Z level=INFO' && grep 'msg="dispatch: request"' "$log"
-# A line that names the Cloud form beside the text form reads both forms.
-none	textPayload:"msg=\"dispatch: listening\"" OR jsonPayload.message="dispatch: listening"
+# A read of the text form beside a read of the Cloud form reads the text form all the same.
+read	textPayload:"msg=\"dispatch: listening\"" OR jsonPayload.message="dispatch: listening"
+read	grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"
+read	grep -F 'msg="dispatch: listening"' "$1" # jsonPayload.message

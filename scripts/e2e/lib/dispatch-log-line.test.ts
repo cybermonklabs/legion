@@ -219,6 +219,14 @@ describe("packages/dispatch's copy of the reader", () => {
     'go: downloading example.com/m v1.0.0 level=ERROR msg="dispatch: request"',
     'level=INFO time=2026-12-18T17:51:17Z msg="dispatch: request"',
     'time=2026-12-18T17:51:17Z msg="dispatch: request" level=INFO',
+    // Lines that open as slog's do but hold a field Go's dispatchlog.TextLine refuses, so it
+    // refuses the whole line: a quoted value that runs on past its closing quote, in the message
+    // or a later field and after an escaped quote, and a value that opens with a quote it never
+    // closes.
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening"x addr=127.0.0.1:1',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening" addr="127.0.0.1:1"x',
+    'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\""x path=/x',
+    'time=2026-12-18T17:51:17Z level=INFO msg="dispatch: listening addr=127.0.0.1:1',
     "",
   ];
   const asFields = (line: DispatchLogLine | undefined) =>

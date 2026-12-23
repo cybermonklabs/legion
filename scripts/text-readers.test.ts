@@ -34,7 +34,7 @@ function described(reads: readonly TextRead[]): string[] {
   return reads.map(({ path, line, text }) => `${path}:${line}: ${text}`);
 }
 
-test("a raw read of the server's lines in a script, a document, a README, a TypeScript test, a daemon Go test, packages/envoy/infra's Go, a JSON or YAML file and a script without an extension is reported, in each spelling", () => {
+test("a raw read of the server's lines in a script, a document, a README, a TypeScript test, a daemon Go test, packages/envoy/infra's Go, a JSON or YAML file and a script without an extension is reported, in each spelling, beside a read of the Cloud form too", () => {
   expect(
     readsOf({
       "scripts/e2e/probe.sh": `addr=$(grep -o 'msg="dispatch: listening" addr=[^ ]*' "$log")\n`,
@@ -45,7 +45,14 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
       "scripts/e2e/routes.sh": `grep -c 'method=GET route=/api/v1/issues' "$log"\n`,
       "scripts/e2e/refused.sh": `grep 'dispatch: request' "$log" | grep -c ' status=5'\n`,
       "scripts/e2e/sign-in.sh": `grep -c 'route=/auth/start' "$log"\n`,
+      "scripts/e2e/healthz.sh": `grep -c 'path=/healthz' "$log"\n`,
+      "scripts/e2e/unmatched.sh": `grep -c 'route=unmatched' "$1"\n`,
+      "scripts/e2e/escaped-slash.sh": `grep -c 'route=\\/api\\/v1\\/issues' "$1"\n`,
       "scripts/e2e/stamped.sh": `grep -c -E 'time=2[^ ]* level=INFO msg="dispatch: listening"' "$1"\n`,
+      "scripts/e2e/both.sh": `grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"\n`,
+      "scripts/e2e/cloud-comment.sh": `grep -F 'msg="dispatch: listening"' "$1" # jsonPayload.message\n`,
+      "docs/both.md":
+        'The filter is `textPayload:"msg=\\"dispatch: listening\\"" OR jsonPayload.message="dispatch: listening"`.\n',
       "scripts/e2e/bin/probe": `#!/bin/sh\ngrep -q 'msg="dispatch: listening"' "$1"\n`,
       "docs/reading.md": 'Its pass is the line `msg="ci reconcile pass"`.\n',
       "packages/daemon/README.md":
@@ -65,6 +72,7 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
     })
   ).toEqual([
     ".github/workflows/probe.yaml:1",
+    "docs/both.md:1",
     "docs/reading.md:1",
     "packages/daemon/README.md:1",
     "packages/daemon/internal/daemon/scratch_dispatch_test.go:1",
@@ -75,18 +83,47 @@ test("a raw read of the server's lines in a script, a document, a README, a Type
     "packages/envoy/loadtest/open-docs.json:1",
     "scripts/e2e/bare.py:1",
     "scripts/e2e/bin/probe:2",
+    "scripts/e2e/both.sh:1",
     "scripts/e2e/bus.sh:1",
+    "scripts/e2e/cloud-comment.sh:1",
+    "scripts/e2e/escaped-slash.sh:1",
     "scripts/e2e/escaped.sh:1",
     "scripts/e2e/filter.sh:1",
+    "scripts/e2e/healthz.sh:1",
     "scripts/e2e/probe.sh:1",
     "scripts/e2e/refused.sh:1",
     "scripts/e2e/routes.sh:1",
     "scripts/e2e/sign-in.sh:1",
     "scripts/e2e/stamped.sh:1",
+    "scripts/e2e/unmatched.sh:1",
   ]);
 });
 
-test("a level alone, the daemon's own lines and keys, a flag, a metric's labels, a shell's assignment, a JSON member and a CloudWatch filter whose words make none of the server's messages are no read of the server's text form", () => {
+test("a captured line is passed over inside a test file alone, and a placeholder stamp in a test's template literal alone: in a script, a document or a test's other string it is a read", () => {
+  const captured =
+    "const line = 'time=2026-12-18T17:50:21.603Z level=INFO msg=\"dispatch: request\" status=200';\n";
+  expect(
+    readsOf({
+      "scripts/e2e/captured.ts": captured,
+      "docs/captured.md":
+        'It logs `time=2026-12-18T17:50:21Z level=INFO msg="dispatch: listening" addr=127.0.0.1:8080`.\n',
+      "scripts/e2e/stamp-placeholder.sh": `stamp=2026\ngrep "time=\${stamp} level=INFO msg=\\"dispatch: listening\\"" "$1"\n`,
+      "scripts/e2e/stamp_test.sh": `grep "time=\${stamp} level=INFO msg=\\"dispatch: listening\\"" "$1"\n`,
+      "scripts/e2e/captured.test.ts":
+        captured +
+        `const later = \`time=\${stamp} level=WARN msg="dispatch: request used the previous shared token" route=\${route}\`;\n` +
+        `const entry = '{"textPayload":"time=2026-12-18T17:50:21Z level=INFO msg=\\\\"dispatch: listening\\\\""}';\n`,
+    })
+  ).toEqual([
+    "docs/captured.md:1",
+    "scripts/e2e/captured.ts:1",
+    "scripts/e2e/captured.ts:1",
+    "scripts/e2e/stamp-placeholder.sh:2",
+    "scripts/e2e/stamp_test.sh:1",
+  ]);
+});
+
+test("a level alone, the daemon's own lines and keys, a flag, a metric's labels, a shell's assignment and its status, a route that names no path, a query's status, a format of a status, a JSON member and a CloudWatch filter whose words make none of the server's messages are no read of the server's text form", () => {
   expect(
     readsOf({
       "packages/daemon/internal/intake/giveup_test.go":
@@ -102,11 +139,15 @@ test("a level alone, the daemon's own lines and keys, a flag, a metric's labels,
         "filters = [base + ' AND jsonPayload.msg=\"checks settlement published\"']\n",
       "packages/envoy/infra/aws/listener_alarm.go":
         '{"listener-filter", "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=listener, w3=stopped*, ...]"},\n',
+      ".github/scripts/ci-route.test.sh": `assert_eq "$(ci_route)" 'route="group"'\nrun || echo "status=$?"\n`,
+      "docs/queries.md": "Open `https://dispatch.example/api/v1/issues?status=open`.\n",
+      "packages/daemon/cmd/legion/gh_reads_test.go":
+        't.Fatalf("status=%d", got)\nwant := "GET path=/v1/repos/acme/widgets status=200"\n',
     })
   ).toEqual([]);
 });
 
-test("the shared readers, fixtures, captured lines, a line beside the Cloud form, history, packages/envoy's Go files and this rule's files are passed over", () => {
+test("the shared readers, fixtures, a test's captured lines, history, packages/envoy's Go files and this rule's files are passed over", () => {
   const read = 'grep \'msg="dispatch: listening"\' "$log"\n';
   expect(
     readsOf({
@@ -116,13 +157,12 @@ test("the shared readers, fixtures, captured lines, a line beside the Cloud form
       "packages/dispatch/e2e/acceptance/model-aid-timing.fixture/run.sh": read,
       "packages/dispatch/e2e/__tests__/fixtures/lines.json": `{"textPayload": "level=INFO msg=\\"dispatch: request\\""}\n`,
       "packages/daemon/request.stderr": 'level=INFO msg="dispatch: request" status=200\n',
-      "scripts/e2e/captured.ts":
+      "scripts/e2e/captured.test.ts":
         "const line = 'time=2026-12-18T17:50:21.603Z level=INFO msg=\"dispatch: request\" status=200';\n" +
         `const later = \`time=\${stamp} level=WARN msg="dispatch: request used the previous shared token" route=\${route}\`;\n` +
         `const entry = '{"textPayload":"time=2026-12-18T17:50:21Z level=INFO msg=\\\\"dispatch: listening\\\\""}';\n`,
-      "scripts/e2e/both.sh": `grep -E 'msg="dispatch: listening"|"message":"dispatch: listening"' "$log"\n`,
-      "docs/both.md":
-        'The filter is `textPayload:"msg=\\"dispatch: listening\\"" OR jsonPayload.message="dispatch: listening"`.\n',
+      "packages/daemon/internal/daemon/lines_test.go":
+        'line := "time=2026-12-18T17:50:21Z level=INFO msg=\\"dispatch: listening\\" addr=127.0.0.1:1"\n',
       "docs/solutions/testing/listening.md": read,
       "docs/plans/listening.md": read,
       "packages/envoy/CHANGELOG.md": read,
@@ -133,13 +173,19 @@ test("the shared readers, fixtures, captured lines, a line beside the Cloud form
   ).toEqual([]);
 });
 
-test("the tree's walk reads a script, a JSON and a YAML file and a script without an extension that starts with #!, and neither a file without an extension that does not nor a fixture directory", () => {
+test("the tree's walk reads a script, a JSON and a YAML file and a script without an extension that starts with #!, and neither a file without an extension that does not, a fixture directory, history, a shared reader nor this rule's own files", () => {
   const root = mkdtempSync(join(tmpdir(), "text-readers-"));
   try {
     const read = 'grep -q \'msg="dispatch: listening"\' "$1"\n';
-    mkdirSync(join(root, "bin"));
-    mkdirSync(join(root, "testdata"));
-    mkdirSync(join(root, "timing.fixture"));
+    for (const directory of [
+      "bin",
+      "testdata",
+      "timing.fixture",
+      "docs/plans",
+      "packages/envoy/.changes",
+      "scripts/e2e/lib",
+    ])
+      mkdirSync(join(root, directory), { recursive: true });
     writeFileSync(join(root, "probe.sh"), read);
     writeFileSync(join(root, "record.json"), read);
     writeFileSync(join(root, "workflow.yml"), read);
@@ -147,6 +193,12 @@ test("the tree's walk reads a script, a JSON and a YAML file and a script withou
     writeFileSync(join(root, "bin/NOTES"), read);
     writeFileSync(join(root, "testdata/probe.sh"), read);
     writeFileSync(join(root, "timing.fixture/probe.sh"), read);
+    writeFileSync(join(root, "docs/plans/listening.md"), read);
+    writeFileSync(join(root, "docs/plans/probe"), `#!/bin/sh\n${read}`);
+    writeFileSync(join(root, "packages/envoy/CHANGELOG.md"), read);
+    writeFileSync(join(root, "packages/envoy/.changes/added.yaml"), read);
+    writeFileSync(join(root, "scripts/e2e/lib/dispatch-log-line.ts"), read);
+    writeFileSync(join(root, "scripts/text-readers.ts"), read);
     expect([...treeFiles(root).keys()].sort()).toEqual([
       "bin/probe",
       "probe.sh",
@@ -193,6 +245,34 @@ test("a read the census admits is not reported, a read beyond its entry's count 
   ]);
 });
 
+test("an entry counts reads, not lines: a second read of its text on a line it admits a read of is reported, and its text over two keys of one read is one read", () => {
+  const reads = rawTextReads(
+    new Map([
+      [
+        "scripts/e2e/probe.sh",
+        'grep -q \'msg="dispatch: listening"\' "$a" && grep -q \'msg="dispatch: listening"\' "$b"\n' +
+          "grep -c 'method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/' \"$log\"\n",
+      ],
+    ]),
+    SERVER_MESSAGES
+  );
+  const census: Record<string, Record<string, Entry>> = {
+    "scripts/e2e/probe.sh": {
+      'msg="dispatch: listening"': { class: 3, evidence: "the evidence", reads: 1 },
+      "route=/api/v1/issues/{key} path=/api/v1/issues/": {
+        class: 3,
+        evidence: "the evidence",
+        reads: 1,
+      },
+    },
+  };
+  const { unadmitted, stale } = judge(reads, census, true);
+  expect(unadmitted.map(({ path, line, at }) => `${path}:${line}:${at}`)).toEqual([
+    "scripts/e2e/probe.sh:1:53",
+  ]);
+  expect(stale).toEqual([]);
+});
+
 test("TEXT_READERS_STALE=1 turns the stale mode on, unset or empty leaves it off, and any other value is refused", () => {
   expect(staleMode(undefined)).toBe(false);
   expect(staleMode("")).toBe(false);
@@ -200,7 +280,7 @@ test("TEXT_READERS_STALE=1 turns the stale mode on, unset or empty leaves it off
   expect(() => staleMode("true")).toThrow();
 });
 
-test("each case of the analyzer's testdata/cases.txt is a raw read or none as it says, judged as a line of a script", () => {
+test("each case of the analyzer's testdata/cases.txt is a raw read or none as it says, judged as a line of a test's script", () => {
   const cases = readFileSync(resolve(REPO_ROOT, CASES), "utf8")
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("#"));
@@ -210,7 +290,7 @@ test("each case of the analyzer's testdata/cases.txt is a raw read or none as it
     const kind = line.slice(0, tab);
     if (tab < 0 || (kind !== "read" && kind !== "none"))
       throw new Error(`${CASES}: no "read" or "none", a tab and a value: ${line}`);
-    const read = readsOf({ "scripts/case.sh": line.slice(tab + 1) }).length > 0;
+    const read = readsOf({ "scripts/case_test.sh": line.slice(tab + 1) }).length > 0;
     return read === (kind === "read") ? [] : [line];
   });
   expect(misjudged).toEqual([]);
@@ -236,8 +316,8 @@ test("text_reader_files.bzl, the test's data under Bazel, takes the kinds, the G
 const KIND_WITNESSES: Record<string, string | null> = {
   ".sh": "packages/dispatch/e2e/acceptance/ci-reconcile-reads.sh",
   ".bash": null,
-  ".py": "scripts/e2e/lib/dispatch_log_line.py",
-  ".ts": "scripts/text-readers.ts",
+  ".py": "scripts/e2e/github_mix.py",
+  ".ts": "scripts/bundled-dependencies.ts",
   ".tsx": "packages/design/consumer/main.tsx",
   ".mts": null,
   ".cts": null,
@@ -247,7 +327,7 @@ const KIND_WITNESSES: Record<string, string | null> = {
   ".cjs": "packages/dispatch/e2e/tools/module-timing-preload.cjs",
   ".md": "AGENTS.md",
   ".mdx": "docs/site/src/content/docs/index.mdx",
-  ".jq": "packages/dispatch/e2e/acceptance/dispatch-lines.jq",
+  ".jq": ".github/scripts/workflow-run-pages.jq",
   ".json": "packages/envoy/loadtest/open-docs-2026-11-30.json",
   ".yaml": ".github/workflows/ci.yaml",
   ".yml": ".github/actions/architecture-check/action.yml",
@@ -277,5 +357,6 @@ test("the repository reads the server's lines through the shared readers, but fo
   );
   expect(described(unadmitted)).toEqual([]);
   expect(stale).toEqual([]);
-  // The walk reads every file of the repository, which outlasts Bun's 5 s default on a loaded runner.
-}, 600_000);
+  // The walk reads every file of the tree, which outlasts Bun's 5 s default; under Bazel the
+  // target's short timeout, 60 s, bounds the whole run, so this one stays below it.
+}, 50_000);

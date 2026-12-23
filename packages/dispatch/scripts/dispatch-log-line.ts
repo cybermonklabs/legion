@@ -31,8 +31,9 @@ export function jsonLogFields(line: string): Readonly<Record<string, unknown>> |
  *  of a line of slog's forms, a slog JSON object's members or the `key=value` fields of a text line
  *  that opens with `time=`, `level=` and `msg=`, each value a string, with its `msg` as `message`
  *  and its `level` as `severity`, named as Cloud Logging names it (slog's WARN is WARNING).
- *  Undefined for a line of no form, another program's line that holds a `key=value` and a line of
- *  slog's forms without a string level or message among them. */
+ *  Undefined for a line of no form, another program's line that holds a `key=value`, a text line
+ *  with a field slog does not write and a line of slog's forms without a string level or message
+ *  among them. */
 export function logFields(line: string): Readonly<Record<string, unknown>> | undefined {
   if (line.startsWith("{")) {
     const fields = jsonObject(line);
@@ -41,16 +42,24 @@ export function logFields(line: string): Readonly<Record<string, unknown>> | und
       ? fields
       : slogFields(fields);
   }
-  if (!SLOG_TEXT_OPENING.test(line)) return undefined;
+  if (!SLOG_TEXT_LINE.test(line)) return undefined;
   const fields: Record<string, string> = {};
-  for (const [, key, value] of line.matchAll(/(?:^| )([A-Za-z_][\w.]*)=("(?:[^"\\]|\\.)*"|\S*)/g)) {
+  for (const [, key, value] of line.matchAll(SLOG_TEXT_FIELD)) {
     if (key === undefined || value === undefined) continue;
     fields[key] = value.startsWith('"') ? goQuoted(value) : value;
   }
   return slogFields(fields);
 }
 
-const SLOG_TEXT_OPENING = /^time=\S+ level=\S+ msg=(?:"(?:[^"\\]|\\.)*"|\S*)(?: |$)/;
+// A text line's fields as Go's dispatchlog.TextLine reads them: a key holds no space, quote or
+// equals sign, and a value is a quoted Go string that ends at a space or the line's end, or a word
+// that does not open with a quote. TextLine refuses a line with any other field whole, so this
+// reader does too rather than read the fields around it.
+const TEXT_VALUE = String.raw`(?:"(?:[^"\\]|\\.)*"|[^" ][^ ]*)?`;
+const SLOG_TEXT_LINE = new RegExp(
+  `^time=${TEXT_VALUE} level=${TEXT_VALUE} msg=${TEXT_VALUE}(?: [^ "=]+=${TEXT_VALUE})* ?$`
+);
+const SLOG_TEXT_FIELD = new RegExp(`(?:^| )([^ "=]+)=(${TEXT_VALUE})`, "g");
 
 function jsonObject(line: string): Readonly<Record<string, unknown>> | undefined {
   if (!line.startsWith("{")) return undefined;
