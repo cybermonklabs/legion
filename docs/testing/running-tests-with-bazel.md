@@ -306,7 +306,7 @@ go_export_data(
 )
 ```
 
-`packages/daemon/internal/testtypes` reads it: `CompiledDependencies(importPath)` and `CompiledDependenciesOf(importPaths...)` give a `go/importer` lookup over it, `Dependencies(importPath)` the import paths it holds, and under `go test`, where the variable is unset, the same functions ask the go command.
-`CheckPackage` and `CheckPackages` type-check source against that lookup (`CheckPackages` a set of packages, each the others' own, with an overlay, as `go/packages` loads them), and `ModulePackages` lists a module's packages as `go list ./...` does.
+`packages/daemon/internal/testtypes` reads it: `CompiledDependencies(importPaths...)` gives a `go/importer` lookup over it, and under `go test`, where the variable is unset, asks the go command.
+`CheckPackage` type-checks a package's source against that lookup, and `ModulePackages` lists a module's packages as `go list ./...` does.
 The deps name the packages the test type-checks against; a package its source imports that no dep reaches fails the test, naming it.
 The source itself is read from the checkout (`packages/envoy/testcheckout`), so the target's `data` also names it (the package's `all_files`, a `go_srcs`, a tree).
