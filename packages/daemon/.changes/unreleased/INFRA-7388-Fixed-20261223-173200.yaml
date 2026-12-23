@@ -1,9 +1,0 @@
-kind: Fixed
-body: >-
-  The live check-state proof's listener enables per-message TTL on its own notification stream
-  when it publishes GitHub CI copies. The copies and their receipts can then be stored with
-  their required lifetimes instead of the webhook returning a retryable failure from a stream
-  that refuses TTL headers.
-time: 2026-12-23T17:32:00Z
-custom:
-  Issue: INFRA-7388

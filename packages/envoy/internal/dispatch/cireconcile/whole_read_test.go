@@ -357,6 +357,60 @@ func TestAWholeReadKeepsItsRequestUntilItsMarkLands(t *testing.T) {
 	}
 }
 
+// A whole read a settle asked for of a stamped head keeps the request where the look into the
+// bucket after its writes fails (carriesHead): the head waits out that failure's retry, and the
+// pass after the retry reads it whole again, marks its issue and clears the request. The control
+// is a pass that clears the request before that look: the request is gone after the failed look,
+// so no later pass reads the stamped head whole.
+func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	advance := h.clockAt(h.ciClock.Now())
+	pull := head(69)
+	h.listHeads(pull)
+	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-69")
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	writer := h.bindAnswerWriter()
+	h.pass()
+	if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+		t.Fatalf("the head its webhooks carry is stamped at %q, want %.7s", read, pull.sha)
+	}
+	issue := h.issueInRepository(gitHubRepository, pull.number)
+
+	h.askWholeRead(pull)
+	writer.failLookAfterWrite = true
+	sent := h.github.count()
+	h.pass()
+	if writer.failLookAfterWrite || writer.failNextLook {
+		t.Fatalf("the pass made no look into the bucket after a whole read's writes (writes %t, look pending %t)", !writer.failLookAfterWrite, writer.failNextLook)
+	}
+	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+		t.Fatalf("the pass read the check runs of the head a settle asked a whole read of %d times, want once", len(asked))
+	}
+	if asked := h.wholeReadAsked(pull); asked != pull.sha {
+		t.Fatalf("after a whole read whose look after its writes failed the request names %q, want %.7s", asked, pull.sha)
+	}
+
+	sent = h.github.count()
+	h.pass()
+	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 0 {
+		t.Fatalf("a pass inside the failed look's retry read the head's check runs %d times, want none", len(asked))
+	}
+
+	advance(verifyRetry)
+	after := h.lastMark()
+	sent = h.github.count()
+	h.pass()
+	if asked := h.github.sincePath(sent, runsOf(pull)); len(asked) != 1 {
+		t.Fatalf("the pass after the failed look's retry read the head's check runs %d times, want once", len(asked))
+	}
+	h.requireMarks(after, map[string]int{issue: 1}, "the whole read after the one whose look failed")
+	if asked := h.wholeReadAsked(pull); asked != "" {
+		t.Fatalf("after the whole read whose look answered the request names %.7s, want it cleared", asked)
+	}
+}
+
 // A whole read of a head whose record holds no run of a GitHub Actions suite that the head's
 // listing of workflow runs does not give, as a first read holds none, leaves that suite held as
 // listed with no facts, so the read after it, asked for again, lists nothing for it. The control

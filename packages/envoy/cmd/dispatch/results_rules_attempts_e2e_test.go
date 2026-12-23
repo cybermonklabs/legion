@@ -114,7 +114,14 @@ func (s *rulesServer) attemptsIssue(t *testing.T, title, verification string) st
 // where the bucket holds none.
 func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
 	t.Helper()
-	key := cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head)
+	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
+}
+
+// attemptsRecordOf is the listener's CI record of pull request number of owner/name, spelled so, at
+// head, and false where the bucket holds none.
+func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cistore.State, bool) {
+	t.Helper()
+	key := cistore.Key(owner, name, strconv.Itoa(number), head)
 	entry, err := records.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
 		return cistore.State{}, false
@@ -157,6 +164,10 @@ func attemptsRecordedRun(state cistore.State, name string, id int64) (cistore.Ch
 	}
 	return cistore.Check{}, false
 }
+
+// attemptsSetRunID sets field, a check run id of a cistore record, whose type cistore does not
+// export, to id.
+func attemptsSetRunID[T ~uint64](field *T, id int64) { *field = T(id) }
 
 // attemptsSettled waits until the listener has published its settlement of the record of pull
 // request number at head, Dispatch's delivery intake has taken every envelope, and issue holds no
@@ -782,16 +793,11 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 			repository["owner"].(map[string]any)["login"] = aliasOwner
 			server.listener.postGitHubWebhook(t, delivery.event, delivery.payload)
 		}
-		aliasKey := cistore.Key(aliasOwner, aliasName, strconv.Itoa(number), head)
 		readAlias := func() cistore.State {
 			t.Helper()
-			entry, err := records.Get(aliasKey)
-			if err != nil {
-				t.Fatalf("read the CI record %s: %v", aliasKey, err)
-			}
-			var state cistore.State
-			if err := json.Unmarshal(entry.Value(), &state); err != nil {
-				t.Fatalf("decode the CI record %s: %v: %s", aliasKey, err, entry.Value())
+			state, found := attemptsRecordOf(t, records, aliasOwner, aliasName, number, head)
+			if !found {
+				t.Fatalf("the bucket holds no CI record of #%d at %s under %s/%s", number, head, aliasOwner, aliasName)
 			}
 			return state
 		}
@@ -802,16 +808,14 @@ func TestResultsRulesRecordEachWorkflowRunAttempt(t *testing.T) {
 		if check, held := attemptsRecordedRun(aliasBefore, attemptsBuild, attemptsCheckRunID(number, 1)); !aliasBefore.Webhook || aliasBefore.WebhookAt == 0 || !held || check.Status != "completed" {
 			t.Fatalf("the alias before repair is %+v, want a webhook-marked record of the completed run", aliasBefore)
 		}
-		unmarked := encodedBody(t, map[string]any{
-			"owner": rulesOwner, "repo": rulesName, "number": strconv.Itoa(number), "sha": head,
-			"schema": 1, "generation": 1, "last_event_at": time.Now().UnixMilli(),
-			"suites": map[string]any{},
-			"checks": map[string]any{contracts.CheckNameKey(attemptsBuild): map[string]any{
-				"name": attemptsBuild, "check_run_id": attemptsCheckRunID(number, 2), "url": running["html_url"],
-				"status": "in_progress", "conclusion": "", "observed_at": attemptsAt("09:11:00"),
-				"started_at": attemptsAt("09:11:00"), "app_id": strconv.Itoa(rulesActionsApp),
-				"suite_id": strconv.FormatInt(attemptsSuite(number, 2), 10),
-			}},
+		unmarkedRun := cistore.Check{Name: attemptsBuild, URL: running["html_url"].(string), Status: "in_progress",
+			ObservedAt: attemptsAt("09:11:00"), StartedAt: attemptsAt("09:11:00"), AppID: strconv.Itoa(rulesActionsApp),
+			SuiteID: strconv.FormatInt(attemptsSuite(number, 2), 10)}
+		attemptsSetRunID(&unmarkedRun.CheckRunID, attemptsCheckRunID(number, 2))
+		unmarked := encodedBody(t, cistore.State{
+			Owner: rulesOwner, Repo: rulesName, Number: strconv.Itoa(number), SHA: head,
+			Schema: 1, Generation: 1, LastEventAt: time.Now().UnixMilli(),
+			Suites: map[string]cistore.Suite{}, Checks: map[string]cistore.Check{contracts.CheckNameKey(attemptsBuild): unmarkedRun},
 		})
 		if _, err := records.Put(cistore.Key(rulesOwner, rulesName, strconv.Itoa(number), head), []byte(unmarked)); err != nil {
 			t.Fatalf("seed the canonical unmarked running record: %v", err)

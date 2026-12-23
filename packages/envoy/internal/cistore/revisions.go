@@ -2,9 +2,14 @@ package cistore
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // RevisionKey folds the spellings whose records one head read merges, so each spelling's write
@@ -27,17 +33,23 @@ const (
 	revisionsProbeEvery  = 2 * time.Second
 )
 
-// RecordRevisions watches record metadata so cache validation reads no bucket. Its per-head
-// tokens are local and monotonic: a reattached watch cannot reuse a token from an older stream.
+// RecordRevisions watches record metadata so cache validation reads no bucket. Its version is
+// computed from the records alone, so every process that watches the same stream answers the same
+// version for the same records; its generation is local to this process.
 type RecordRevisions struct {
-	client     *bus.Client
-	mu         sync.Mutex
-	revisions  map[string]*recordRevision
+	client *bus.Client
+	clock  clock.Clock
+	mu     sync.Mutex
+	// revisions holds, by folded key, each exact spelling the bucket keeps.
+	revisions  map[string]map[string]revisionAt
+	created    time.Time
 	generation uint64
 	watched    bool
 	changed    <-chan struct{}
 	maxAge     time.Duration
-	now        func() time.Time
+	// attaching runs once a scan has read every record, before the watch confirms its stream and
+	// attaches, so a test can hold the scan there; it is nil outside tests.
+	attaching func()
 }
 
 type revisionAt struct {
@@ -45,20 +57,18 @@ type revisionAt struct {
 	put      time.Time
 }
 
-type recordRevision struct {
-	revision uint64
-	keys     map[string]revisionAt
+// NewRecordRevisions is a RecordRevisions over client's connection that reads the time on c.
+func NewRecordRevisions(client *bus.Client, c clock.Clock) *RecordRevisions {
+	return &RecordRevisions{client: client, clock: c}
 }
 
-// NewRecordRevisions is a RecordRevisions over client's connection.
-func NewRecordRevisions(client *bus.Client) *RecordRevisions {
-	return &RecordRevisions{client: client}
-}
-
-// Revisions samples keys and the watch generation under one lock, so a reader can fence a record
-// read with generation-only samples (no keys). The generation changes on each effective update,
-// attach, detach or expiration; watched is false until the watch has read every record.
-func (r *RecordRevisions) Revisions(keys []string) (revisions map[string]uint64, generation uint64, watched bool) {
+// Revisions samples the version of keys and the watch generation under one lock, so a reader can
+// fence a record read with generation-only samples (no keys, whose version is empty). The version
+// digests the bucket stream's creation time and, for each folded key, the revision of each of its
+// spellings that has not outlived the bucket's MaxAge (pastMaxAge), a key with none included. The
+// generation changes on each effective update, attach, detach or expiration; watched is false
+// until the watch has read every record.
+func (r *RecordRevisions) Revisions(keys []string) (version string, generation uint64, watched bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	select {
@@ -67,24 +77,24 @@ func (r *RecordRevisions) Revisions(keys []string) (revisions map[string]uint64,
 	default:
 	}
 	if !r.watched {
-		return nil, r.generation, false
+		return "", r.generation, false
 	}
-	if len(keys) > 0 {
-		now := time.Now()
-		if r.now != nil {
-			now = r.now()
-		}
-		revisions = make(map[string]uint64, len(keys))
-		for _, key := range keys {
-			r.forgetKey(key, now, r.maxAge)
-			if held := r.revisions[key]; held != nil {
-				revisions[key] = held.revision
-			} else {
-				revisions[key] = 0
-			}
-		}
+	if len(keys) == 0 {
+		return "", r.generation, true
 	}
-	return revisions, r.generation, true
+	now := r.clock.Now()
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%d\n", r.created.UnixNano())
+	for _, key := range slices.Sorted(slices.Values(keys)) {
+		r.forgetKey(key, now)
+		held := r.revisions[key]
+		_, _ = io.WriteString(h, key)
+		for _, spelling := range slices.Sorted(maps.Keys(held)) {
+			_, _ = fmt.Fprintf(h, " %s=%d", spelling, held[spelling].revision)
+		}
+		_, _ = io.WriteString(h, "\n")
+	}
+	return hex.EncodeToString(h.Sum(nil)), r.generation, true
 }
 
 // Run watches the bucket until ctx ends, and watches it again after its connection changes, its
@@ -104,13 +114,13 @@ func (r *RecordRevisions) Run(ctx context.Context) {
 			wait = revisionsFirstRetry
 			continue
 		}
-		timer := time.NewTimer(wait)
+		timer := r.clock.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-changed:
-		case <-timer.C:
+		case <-timer.C():
 		}
 		timer.Stop()
 		wait = min(2*wait, revisionsLastRetry)
@@ -132,7 +142,7 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	}
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
-		return fmt.Errorf("cistore: read the age limit of the CI bucket: %w", err)
+		return fmt.Errorf("cistore: read the CI record stream: %w", err)
 	}
 	watching, stop := context.WithCancel(ctx)
 	defer stop()
@@ -146,9 +156,9 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	}()
 	defer r.detach()
 	read := map[string]revisionAt{}
-	forget := time.NewTicker(revisionsForgetEvery)
+	forget := r.clock.NewTimer(revisionsForgetEvery)
 	defer forget.Stop()
-	probe := time.NewTicker(revisionsProbeEvery)
+	probe := r.clock.NewTimer(revisionsProbeEvery)
 	defer probe.Stop()
 	for {
 		select {
@@ -156,30 +166,27 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 			return nil
 		case <-changed:
 			return nil
-		case <-probe.C:
-			current, err := kv.ReadStreamState(ctx)
-			if err != nil {
-				return fmt.Errorf("cistore: confirm the CI record stream: %w", err)
+		case <-probe.C():
+			if err := sameStream(ctx, kv, state); err != nil {
+				return err
 			}
-			if !current.Created.Equal(state.Created) {
-				return errors.New("cistore: the CI record bucket was recreated")
-			}
-		case <-forget.C:
-			r.forget(time.Now(), state.MaxAge)
+			probe.Reset(revisionsProbeEvery)
+		case <-forget.C():
+			r.forget(r.clock.Now())
+			forget.Reset(revisionsForgetEvery)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
 			}
 			if entry == nil {
 				if read != nil {
-					current, err := kv.ReadStreamState(ctx)
-					if err != nil {
-						return fmt.Errorf("cistore: confirm the CI record stream before attachment: %w", err)
+					if r.attaching != nil {
+						r.attaching()
 					}
-					if !current.Created.Equal(state.Created) {
-						return errors.New("cistore: the CI record bucket was recreated before attachment")
+					if err := sameStream(ctx, kv, state); err != nil {
+						return err
 					}
-					r.attach(read, state.MaxAge, changed)
+					r.attach(read, state, changed)
 					read = nil
 				}
 				continue
@@ -197,6 +204,20 @@ func (r *RecordRevisions) watch(ctx context.Context, changed <-chan struct{}) er
 	}
 }
 
+// sameStream is nil while the bucket's stream is the one the watch began on (began): a bucket
+// deleted and created again starts its revisions over, and the watch's consumer can carry on in
+// the new stream without telling.
+func sameStream(ctx context.Context, kv bus.KeyValue, began bus.StreamState) error {
+	current, err := kv.ReadStreamState(ctx)
+	if err != nil {
+		return fmt.Errorf("cistore: confirm the CI record stream: %w", err)
+	}
+	if !current.Created.Equal(began.Created) {
+		return errors.New("cistore: the CI record bucket was recreated")
+	}
+	return nil
+}
+
 func see(revisions map[string]revisionAt, entry jetstream.KeyValueEntry) bool {
 	key := entry.Key()
 	if held := revisions[key]; entry.Revision() > held.revision {
@@ -206,21 +227,19 @@ func see(revisions map[string]revisionAt, entry jetstream.KeyValueEntry) bool {
 	return false
 }
 
-func (r *RecordRevisions) attach(read map[string]revisionAt, maxAge time.Duration, changed <-chan struct{}) {
+func (r *RecordRevisions) attach(read map[string]revisionAt, state bus.StreamState, changed <-chan struct{}) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.generation++
-	r.revisions = make(map[string]*recordRevision, len(read))
+	r.revisions = make(map[string]map[string]revisionAt, len(read))
 	for key, at := range read {
 		folded := strings.ToLower(key)
-		held := r.revisions[folded]
-		if held == nil {
-			held = &recordRevision{revision: r.generation, keys: map[string]revisionAt{}}
-			r.revisions[folded] = held
+		if r.revisions[folded] == nil {
+			r.revisions[folded] = map[string]revisionAt{}
 		}
-		held.keys[key] = at
+		r.revisions[folded][key] = at
 	}
-	r.maxAge, r.changed, r.watched = maxAge, changed, true
+	r.created, r.maxAge, r.changed, r.watched = state.Created, state.MaxAge, changed, true
 }
 
 func (r *RecordRevisions) detach() {
@@ -231,18 +250,15 @@ func (r *RecordRevisions) detach() {
 
 func (r *RecordRevisions) detachLocked() {
 	r.revisions, r.watched = nil, false
-	r.changed = nil
+	r.created, r.changed = time.Time{}, nil
 	r.generation++
 }
 
-func (r *RecordRevisions) forget(now time.Time, maxAge time.Duration) {
-	if maxAge <= 0 {
-		return
-	}
+func (r *RecordRevisions) forget(now time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key := range r.revisions {
-		r.forgetKey(key, now, maxAge)
+		r.forgetKey(key, now)
 	}
 }
 
@@ -250,31 +266,30 @@ func (r *RecordRevisions) see(entry jetstream.KeyValueEntry) {
 	key := strings.ToLower(entry.Key())
 	held := r.revisions[key]
 	if held == nil {
-		held = &recordRevision{keys: map[string]revisionAt{}}
+		held = map[string]revisionAt{}
 		r.revisions[key] = held
 	}
-	if see(held.keys, entry) {
+	if see(held, entry) {
 		r.generation++
-		held.revision = r.generation
 	}
 }
 
-func (r *RecordRevisions) forgetKey(key string, now time.Time, maxAge time.Duration) {
-	if maxAge <= 0 {
-		return
-	}
+func (r *RecordRevisions) forgetKey(key string, now time.Time) {
 	held := r.revisions[key]
-	if held == nil {
-		return
-	}
-	for spelling, at := range held.keys {
-		if !at.put.Add(maxAge).After(now) {
-			delete(held.keys, spelling)
+	for spelling, at := range held {
+		if pastMaxAge(at.put, r.maxAge, now) {
+			delete(held, spelling)
 			r.generation++
-			held.revision = r.generation
 		}
 	}
-	if len(held.keys) == 0 {
+	if len(held) == 0 {
 		delete(r.revisions, key)
 	}
+}
+
+// pastMaxAge is whether a key put at put has outlived the bucket's maxAge (0 keeps keys for good)
+// at now. The server removes such a key at a moment of its own, so the watch and the settler's
+// read leave it out from this moment on, and agree with no read of the bucket.
+func pastMaxAge(put time.Time, maxAge time.Duration, now time.Time) bool {
+	return maxAge > 0 && !put.Add(maxAge).After(now)
 }

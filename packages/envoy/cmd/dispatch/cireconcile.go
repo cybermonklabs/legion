@@ -97,7 +97,7 @@ func ciRecordReaders(client *bus.Client) (window, settler *cistore.ClientReader)
 }
 
 func startCIRecordRevisions(ctx context.Context, client *bus.Client) *cistore.RecordRevisions {
-	revisions := cistore.NewRecordRevisions(client)
+	revisions := cistore.NewRecordRevisions(client, clock.Real())
 	go revisions.Run(ctx)
 	return revisions
 }

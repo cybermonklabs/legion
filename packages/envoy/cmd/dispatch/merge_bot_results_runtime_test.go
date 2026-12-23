@@ -99,7 +99,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 
 func runtimeResultsReads(t *testing.T) {
 	t.Parallel()
-	requireResultsRuntime(t, "results")
+	requireResultsRuntime(t, "results", "records")
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
 	unfolded := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", Unfolded: true}}
 	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true,
@@ -142,33 +142,20 @@ func runtimeResultsReads(t *testing.T) {
 		}
 		return lines
 	}
-	type headWatches struct{ Consumers, Reads, Watches int }
-	watchesOf := func(log string) map[string]headWatches {
-		at := map[string]headWatches{}
-		for _, line := range gateLines(log) {
-			named, _ := strconv.Atoi(line["watches"])
-			w := at[line["head"]]
-			w.Reads, w.Watches = w.Reads+1, w.Watches+named
-			at[line["head"]] = w
-		}
-		return at
+	watched := map[int]string{}
+	for _, issueHead := range issueHeads {
+		watched[slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead })+1] = issueHead
 	}
-	// Consumer creation precedes its log line. Equal log counts around the NATS read
-	// exclude completed gate reads crossing the count; equality with consumers also
-	// excludes an in-flight read whose line has not arrived.
-	watches := map[string]headWatches{}
+	// Equality with the consumers also excludes an in-flight read whose line has not arrived.
+	watches := map[string]runtimeHeadWatches{}
 	var crossed, short []string
 	for count := 1; len(watches) < len(issueHeads) && len(short) == 0 && count <= runtimeQuietCounts; count++ {
-		before := watchesOf(h.process.Output.String())
-		created := creates.read(t)
-		after := watchesOf(h.process.Output.String())
+		counted := creates.watches(t, h.process.Output, gateLines, watched)
 		for _, issueHead := range issueHeads {
-			if _, counted := watches[issueHead]; counted || before[issueHead] != after[issueHead] {
+			at := counted[issueHead]
+			if _, done := watches[issueHead]; done || at.Crossed {
 				continue
 			}
-			number := slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead }) + 1
-			at := before[issueHead]
-			at.Consumers = created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, issueHead)]
 			switch {
 			case at.Consumers == at.Watches:
 				watches[issueHead] = at
@@ -310,7 +297,7 @@ func runtimeResultsReads(t *testing.T) {
 
 func runtimeResultsWarmRecord(t *testing.T) {
 	t.Parallel()
-	requireResultsRuntime(t, "results-warm-record")
+	requireResultsRuntime(t, "results", "warm-record")
 	const check = "c-gate-surface"
 	var creates *runtimeConsumerCreates
 	scenario := runtimeScenario{Name: "results-warm-record", Pulls: 3, CreateStaged: true,
@@ -380,17 +367,30 @@ func runtimeResultsWarmRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	judgingPasses := func() int {
-		return len(groupCancelLines(h.process.Output.String(), "dispatch: merge window pass"))
+	passLines := func() []map[string]string {
+		return groupCancelLines(h.process.Output.String(), "dispatch: merge window pass")
 	}
-	botRecordsPass := func(what string) {
+	// botRecordsPasses waits until the bot's marker holds the judgement of each of the first lines
+	// window passes, and answers the marker. The window draws judgements under its lease, so the
+	// greatest of them is the newest pass's.
+	botRecordsPasses := func(what string, lines int) int64 {
 		t.Helper()
-		after := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
+		var drawn int64
+		for _, line := range passLines()[:lines] {
+			judgement, err := strconv.ParseInt(line["judgement"], 10, 64)
+			if err != nil {
+				t.Fatalf("a window pass line names no judgement: %v", line)
+			}
+			drawn = max(drawn, judgement)
+		}
+		var marker int64
 		testwait.Until(t, "the bot to record the judgement of "+what, func() (withOutput[string], bool) {
 			alive()
-			readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
-			return readWith(fmt.Sprintf("steps=%d want more than %d", readSteps, after), h.process.Output), readSteps > after
+			var err error
+			marker, err = records.LatestJudgement(t.Context(), runtimeRepo)
+			return readWith(fmt.Sprintf("marker=%d want at least %d error=%v", marker, drawn, err), h.process.Output), err == nil && marker >= drawn
 		})
+		return marker
 	}
 	passes := windowPasses()
 	steps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
@@ -401,25 +401,18 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		readSteps := runtimeResultsStepsAfterFirstGroup(h.process.Output.String())
 		return readWith(fmt.Sprintf("passes=%d steps=%d", count, readSteps), h.process.Output), count > passes && readSteps >= steps+2
 	})
-	botRecordsPass("the pass that learned the record dependencies")
-	var err error
-	before, err = records.LatestJudgement(t.Context(), runtimeRepo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	passes, judged := windowPasses(), judgingPasses()
+	judged := len(passLines())
+	before = botRecordsPasses("the pass that learned the record dependencies", judged)
+	passes = windowPasses()
 	wake()
 	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
 		alive()
 		count := windowPasses()
 		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
 	})
-	botRecordsPass("the quiet pass")
-	stable, err := records.LatestJudgement(t.Context(), runtimeRepo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	quiet := judgingPasses() - judged
+	quietLines := len(passLines())
+	stable := botRecordsPasses("the quiet pass", quietLines)
+	quiet := quietLines - judged
 	h.assert("warm-record-quiet-answer", check, nil, stable == before && quiet == 0,
 		fmt.Sprintf("judgement before=%d after a quiet pass=%d; judging passes during it=%d", before, stable, quiet))
 
@@ -453,35 +446,21 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		fmt.Sprintf("judgement %d -> %d; lower=%v", before, after, planAt(h.process.Output.String(), lower)))
 
 	heads := map[int]string{1: head, 2: lower, 3: head}
-	counted := func(output string) map[string]int {
-		at := map[string]int{}
-		for _, line := range groupCancelLines(output, runtimeGateCountLine) {
-			watches, err := strconv.Atoi(line["watches"])
-			if err != nil {
-				t.Fatalf("gate watch count: %v", line)
-			}
-			at[line["head"]] += watches
-		}
-		return at
-	}
+	gateCounts := func(output string) []map[string]string { return groupCancelLines(output, runtimeGateCountLine) }
 	var consumers, logged map[string]int
 	var crossed bool
 	for range runtimeQuietCounts {
-		before := counted(h.process.Output.String())
-		created := creates.read(t)
-		logged = counted(h.process.Output.String())
-		crossed = !maps.Equal(before, logged)
-		if crossed {
-			continue
-		}
-		consumers = map[string]int{}
-		for number, head := range heads {
-			consumers[head] += created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, head)]
-			if consumers[head] == 0 {
-				delete(consumers, head)
+		consumers, logged, crossed = map[string]int{}, map[string]int{}, false
+		for at, watches := range creates.watches(t, h.process.Output, gateCounts, heads) {
+			crossed = crossed || watches.Crossed
+			if watches.Consumers > 0 {
+				consumers[at] = watches.Consumers
+			}
+			if watches.Reads > 0 {
+				logged[at] = watches.Watches
 			}
 		}
-		if maps.Equal(consumers, logged) {
+		if !crossed && maps.Equal(consumers, logged) {
 			break
 		}
 	}
@@ -495,7 +474,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 
 func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	t.Parallel()
-	requireResultsRuntime(t, "results-branches")
+	requireResultsRuntime(t, "results-branches", "")
 	const pulls = 12
 	scenario := runtimeScenario{Name: "results-branches", Pulls: pulls, CreateStaged: true, Issues: map[int]int{},
 		Verifications: map[int]string{1: runtimeResultsVerification}, CIRuns: map[int][]runtimeCIRun{}}
@@ -579,16 +558,10 @@ func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
 	h.expect("no-other-left-out-for-results", check, nil, len(others) == 0, others)
 }
 
-func requireResultsRuntime(t *testing.T, sub string) {
+func requireResultsRuntime(t *testing.T, subtest, scenario string) {
 	t.Helper()
-	if control := *mergeBotRuntimeControl; control != "" {
-		c, ok := runtimeControls[control]
-		if !ok {
-			t.Fatalf("unknown control %q", control)
-		}
-		if c.Subtest != sub && (sub != "results-warm-record" || control != "results-watch-uncounted") {
-			t.Skipf("control %s plants no fault in this test", control)
-		}
+	if !runtimeSelect(t, subtest, scenario) {
+		t.Skipf("control %s plants no fault in this test", *mergeBotRuntimeControl)
 	}
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		if os.Getenv("GITHUB_ACTIONS") == "true" {
@@ -724,4 +697,44 @@ func (c *runtimeConsumerCreates) read(t *testing.T) map[string]int {
 		}
 	}
 	return maps.Clone(c.byFilter)
+}
+
+// runtimeHeadWatches is what the gate's count lines logged at one head, as lines (Reads) and the
+// watches they name (Watches), beside the consumers the bucket created with that head's filters.
+// Crossed says the lines changed across the read of the creates.
+type runtimeHeadWatches struct {
+	Consumers, Reads, Watches int
+	Crossed                   bool
+}
+
+// watches counts, at each head of heads (each pull request's number to its head), the consumers
+// created with the filter of each pull request at it, and the count lines picks from output. A
+// consumer's creation precedes its gate read's line, so a head whose lines changed across the read
+// of the creates had a gate read complete during it, and its count proves nothing.
+func (c *runtimeConsumerCreates) watches(t *testing.T, output fmt.Stringer, lines func(string) []map[string]string, heads map[int]string) map[string]runtimeHeadWatches {
+	t.Helper()
+	logged := func() map[string]runtimeHeadWatches {
+		at := map[string]runtimeHeadWatches{}
+		for _, line := range lines(output.String()) {
+			watches, err := strconv.Atoi(line["watches"])
+			if err != nil {
+				t.Fatalf("gate watch count: %v", line)
+			}
+			w := at[line["head"]]
+			w.Reads, w.Watches = w.Reads+1, w.Watches+watches
+			at[line["head"]] = w
+		}
+		return at
+	}
+	before := logged()
+	created := c.read(t)
+	after := logged()
+	counted := map[string]runtimeHeadWatches{}
+	for number, head := range heads {
+		w := after[head]
+		w.Consumers = counted[head].Consumers + created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, head)]
+		w.Crossed = before[head] != after[head]
+		counted[head] = w
+	}
+	return counted
 }

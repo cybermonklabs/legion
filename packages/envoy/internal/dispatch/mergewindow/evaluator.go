@@ -291,6 +291,7 @@ type member struct {
 	mintGiveWaySince time.Time
 	undecided        []int64
 	fill             bool
+	judgement        int64
 }
 
 func (m *member) logPass() {
@@ -300,7 +301,7 @@ func (m *member) logPass() {
 		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
-		"github_unread", m.unread, "requests", cost.requests.Counts())
+		"github_unread", m.unread, "requests", cost.requests.Counts(), "judgement", m.judgement)
 }
 
 func (m *member) logIfCalled() {
@@ -552,6 +553,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
 			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
 		}
+		m.judgement = evaluation.Judgement
 	}
 	if e.OnEvaluation != nil {
 		e.OnEvaluation(ctx, m.repo, s, evaluation)

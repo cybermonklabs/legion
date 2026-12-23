@@ -65,13 +65,15 @@ body: |-
   the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
   read, so a lower pull request that conflicts is judged. The merge bot keeps no window answer that
   such a check decided, so the window reads the issue's results again until the record decides it.
-  A kept answer ends once a CI record its read folded is written or one spelling expires, the
-  record of a merged or body-claimed pull request at the commit included: each process that runs
-  the merge window watches the CI bucket's record keys, reading no record. Local change tokens
-  make the window judge again even when a newer spelling remains or bucket revisions restart.
-  An answer is kept only while the initialized watch's generation stayed unchanged across its
-  results read. A connection gap or detected bucket replacement leaves revisions unread until
-  the watch catches up; the window certifies no completed input meanwhile.
+  A kept answer ends once a CI record its read folded is written or one spelling reaches the
+  bucket's MaxAge, the record of a merged or body-claimed pull request at the commit included: each
+  process that runs the merge window watches the CI bucket's record keys, reading no record, and
+  versions the folded records by the bucket stream's creation time and each spelling's revision, so
+  every process gives one version for the same records. The settler's read of a head leaves a
+  spelling past the bucket's MaxAge out of its fold from the same moment, before the server
+  removes it. An answer is kept only while the watch's local generation stayed unchanged across its
+  results read. Before the watch has read every record, after a start, a connection gap or a
+  detected bucket replacement, the window certifies no completed input.
   A record gap is never `read_failed` at the gate; a failed read of the record stays
   `read_failed`. The gate reads the record at the judged pull request's head alone, the one subject
   it takes. It logs each check the record cannot decide at INFO, and each `ambiguous` one whose
@@ -82,6 +84,8 @@ body: |-
   head, the watches of a head's keys and gets of a key that the record's reader sent
   (`dispatch: merge gate: read the listener's CI record at a head`). The window's snapshot no
   longer carries `StatusContexts`, and `Bot.Results` and `GateReader.ResultsAt` take no checks.
+  The merge window's pass line (`dispatch: merge window pass`) carries `judgement`, the merge bot
+  judgement the pass drew, 0 where it drew none.
   While a release rolls, a process of the build before this one decides as before.
 time: 2026-12-19T01:30:00Z
 custom:

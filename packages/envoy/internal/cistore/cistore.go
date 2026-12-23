@@ -892,7 +892,10 @@ func (s *Store) marked(source writeSource, mutate func(*State) bool) func(*State
 
 // Carriage is what the bucket's records of one head say to a reader deciding whether to read the
 // head from GitHub again: of every record of the head together (Writer.CarriesHead), or of one
-// record alone (HeadRecord, Writer.ReadHead).
+// record alone (HeadRecord, Writer.ReadHead). AskedWaits is CarriesHead's alone: where the records
+// carry the head, it says the record under the spelling CarriesHead was asked is stopped
+// (stoppedAt), or waits on an end (waitsOnAnEnd) and does not carry the head by itself (carries),
+// so only a record under another spelling carries it.
 type Carriage struct {
 	Carried    bool
 	Overflowed bool
@@ -900,6 +903,7 @@ type Carriage struct {
 	Stopped    bool
 	Stop       VerifyStop
 	Stream     int64
+	AskedWaits bool
 }
 
 // CarriesHead answers what the bucket's records of one head say (Carriage). A record carries the
@@ -963,7 +967,7 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 	if len(scanned) > 1 {
 		states = make([]State, 0, len(scanned))
 	}
-	listenerReads := false
+	listenerReads, askedWaits := false, false
 	now := w.store.clock.Now().UnixMilli()
 	for _, found := range scanned {
 		var stream int64
@@ -977,6 +981,9 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 			return Carriage{}, err
 		}
 		stopped := held && stoppedAt(st, now)
+		if found.Key() == asked {
+			askedWaits = stopped || (waitsOnAnEnd(st) && !carries(st))
+		}
 		if stopped && found.Key() == asked {
 			carriage.Stopped, carriage.Stop, carriage.Stream = true, stopOf(st, revision), stream
 			carriage.Overflowed = carriage.Overflowed || st.Overflowed
@@ -999,11 +1006,12 @@ func (w *Writer) CarriesHead(owner, repo, number, sha string) (Carriage, error) 
 		}
 		listenerReads = listenerReads || (waitsOnAnEnd(st) && st.Webhook)
 	}
+	carriage.AskedWaits = askedWaits && carriage.Carried
 	if !carriage.Carried || carriage.Overflowed || listenerReads {
 		return carriage, nil
 	}
 	if len(states) > 1 && waitsOnAnEnd(MergeStates(states...)) {
-		carriage.Carried, carriage.Created = false, time.Time{}
+		carriage.Carried, carriage.Created, carriage.AskedWaits = false, time.Time{}, false
 	}
 	return carriage, nil
 }

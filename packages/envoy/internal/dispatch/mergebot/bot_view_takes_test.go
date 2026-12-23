@@ -2,6 +2,9 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,12 +27,7 @@ import (
 func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
-	w := newBotWindow(t, mergebot.ModePrint)
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-	}
+	w, _ := takesWindow(t)
 	asked := func() int {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -63,13 +61,8 @@ func TestMergeBotViewReadsAPullRequestsResultsOnlyWhenTheirInputsMove(t *testing
 
 func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T) {
 	t.Parallel()
-	w := newBotWindow(t, mergebot.ModePrint)
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
+	w, _ := takesWindow(t)
 	pool := w.h.Store.Pool
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, pool, repo, now)
-	}
 	ctx := t.Context()
 	step := workflowstore.StepWrite{
 		ID: uuid.NewString(), Issue: "ACME-1", Task: new("build"), Place: new(1),
@@ -122,13 +115,8 @@ func TestMergeBotViewRereadsWhenADaemonStepFirstNamesThePullRequest(t *testing.T
 // results again.
 func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
 	t.Parallel()
-	w := newBotWindow(t, mergebot.ModePrint)
+	w, _ := takesWindow(t)
 	w.undecided = true
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
-	attributor := delivery.NewAttributor()
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-	}
 	w.h.Pass()
 	w.requireHooked(t, "the first pass", 1)
 	w.h.Evaluator.Build = "another release"
@@ -142,17 +130,12 @@ func TestMergeBotViewKeepsNoAnswerARecordGapDecided(t *testing.T) {
 	}
 }
 
+// foldedRecord is the key of the CI record every results read of #1 folds.
+const foldedRecord = "acme.widgets.pr2.0000000000000000000000000000000000000002"
+
 func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	t.Parallel()
-	w := newBotWindow(t, mergebot.ModePrint)
-	const merged = "acme.widgets.pr2.0000000000000000000000000000000000000002"
-	w.records = []string{merged}
-	revisions := &fakeRevisions{revisions: map[string]uint64{merged: 5}}
-	w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache), Records: revisions}
-	attributor := delivery.NewAttributor()
-	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-	}
+	w, revisions := takesWindow(t, foldedRecord)
 	asked := func() int {
 		w.mu.Lock()
 		defer w.mu.Unlock()
@@ -175,7 +158,7 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	}
 	judged := w.hooked.Load()
 
-	revisions.set(merged, 9)
+	revisions.set(foldedRecord, 9)
 	w.h.Pass()
 	if w.hooked.Load() != judged+1 {
 		t.Fatalf("the pass after the record's write judged the repository %d times; want once", w.hooked.Load()-judged)
@@ -185,14 +168,7 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	}
 
 	t.Run("write-during-read", func(t *testing.T) {
-		w := newBotWindow(t, mergebot.ModePrint)
-		w.records = []string{merged}
-		revisions := &fakeRevisions{revisions: map[string]uint64{merged: 5}}
-		w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache), Records: revisions}
-		attributor := delivery.NewAttributor()
-		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-		}
+		w, revisions := takesWindow(t, foldedRecord)
 		lower := w.h.Commit(w.h.Origin.SHA("main"), "the lower pull request edits p", map[string]string{"p.txt": "lower\n"})
 		w.h.Issue("ACME-3", "ACME", 3, "N")
 		w.h.OpenLinked(3, "ACME-3", lower, "b3", "main")
@@ -213,7 +189,7 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 			}
 			w.mu.Unlock()
 			if first {
-				revisions.set(merged, 9)
+				revisions.set(foldedRecord, 9)
 			}
 			return result, err
 		}
@@ -246,29 +222,11 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	})
 
 	t.Run("watch-gap", func(t *testing.T) {
-		w := newBotWindow(t, mergebot.ModePrint)
-		w.records = []string{merged}
-		revisions := &fakeRevisions{revisions: map[string]uint64{merged: 5}}
-		w.h.Evaluator.Bot = mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache), Records: revisions}
-		attributor := delivery.NewAttributor()
-		w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
-		}
+		w, revisions := takesWindow(t, foldedRecord)
 		w.h.Pass()
-		revisions.mu.Lock()
-		revisions.unwatched = true
-		revisions.generation++
-		revisions.mu.Unlock()
+		revisions.watch(false)
 		w.h.Pass()
-		var completed string
-		var retryAt *time.Time
-		if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retryAt); err != nil {
-			t.Fatal(err)
-		}
-		if completed != "" || retryAt == nil {
-			t.Fatalf("the unwatched record revisions certified a completed input: completed %q, retry at %v; want pending with a retry until the watch catches up", completed, retryAt)
-		}
-		retry := *retryAt
+		retry := requirePending(t, w, "the unwatched record revisions certified a completed input")
 		judged := w.hooked.Load()
 		w.h.Pass()
 		if w.hooked.Load() != judged || !retry.After(w.h.Clock.Now()) {
@@ -277,17 +235,14 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 		w.mu.Lock()
 		w.failing = true
 		w.mu.Unlock()
-		revisions.set(merged, 9)
+		revisions.set(foldedRecord, 9)
 		w.h.Pass()
 		w.h.Clock.Advance(retry.Sub(w.h.Clock.Now()))
 		w.h.Pass()
 		if w.hooked.Load() != judged+1 {
 			t.Errorf("the unwatched input was not judged again at its retry bound: %d -> %d", judged, w.hooked.Load())
 		}
-		revisions.mu.Lock()
-		revisions.unwatched = false
-		revisions.generation++
-		revisions.mu.Unlock()
+		revisions.watch(true)
 		w.h.Pass()
 		w.mu.Lock()
 		reads := w.asked
@@ -298,7 +253,58 @@ func TestMergeBotViewReadsAgainOnceARecordItsReadFoldedIsWritten(t *testing.T) {
 	})
 }
 
-// fakeRevisions is a watch of CI record revisions (mergebot.RecordRevisions) that a test sets.
+// A view whose CI record watch has not attached completes no pass, though it has learned no record
+// a read folded yet: the first read of #1 cannot tell which records it would fold, so the pass
+// waits for the watch and retries.
+func TestMergeBotViewCompletesNoPassBeforeItsRecordWatchAttaches(t *testing.T) {
+	t.Parallel()
+	w, revisions := takesWindow(t, foldedRecord)
+	revisions.watch(false)
+	w.h.Pass()
+	requirePending(t, w, "a view whose record watch had not attached completed a pass with no record learned")
+}
+
+// takesWindow is a bot window whose view keeps its answers (mergebot.TakeCache) over snapshots
+// loaded as Dispatch loads them. Where records are given, each results read folds them and the view
+// reads their version from the returned watch, which holds each at revision 5.
+func takesWindow(t *testing.T, records ...string) (*botWindow, *fakeRevisions) {
+	t.Helper()
+	w := newBotWindow(t, mergebot.ModePrint)
+	view := mergebot.View{Bot: w.bot, Store: w.store, Takes: new(mergebot.TakeCache)}
+	var revisions *fakeRevisions
+	if len(records) > 0 {
+		w.records = records
+		revisions = &fakeRevisions{revisions: map[string]uint64{}}
+		for _, record := range records {
+			revisions.revisions[record] = 5
+		}
+		view.Records = revisions
+	}
+	w.h.Evaluator.Bot = view
+	attributor := delivery.NewAttributor()
+	w.h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return attributor.LoadEveryWindowSnapshot(ctx, w.h.Store.Pool, repo, now)
+	}
+	return w, revisions
+}
+
+// requirePending fails t, saying what, unless the window's last pass of the repository completed no
+// input and set when it retries, which it returns.
+func requirePending(t *testing.T, w *botWindow, what string) time.Time {
+	t.Helper()
+	var completed string
+	var retryAt *time.Time
+	if err := w.h.Store.Pool.QueryRow(t.Context(), `select completed, retry_at from merge_window_passes where repo=$1`, mergewindowtest.Repo).Scan(&completed, &retryAt); err != nil {
+		t.Fatal(err)
+	}
+	if completed != "" || retryAt == nil {
+		t.Fatalf("%s: completed %q, retry at %v; want pending with a retry until the watch catches up", what, completed, retryAt)
+	}
+	return *retryAt
+}
+
+// fakeRevisions is a watch of CI record revisions (mergebot.RecordRevisions) that a test sets. Its
+// version of keys names each key with the revision it holds.
 type fakeRevisions struct {
 	mu         sync.Mutex
 	revisions  map[string]uint64
@@ -306,20 +312,17 @@ type fakeRevisions struct {
 	unwatched  bool
 }
 
-func (f *fakeRevisions) Revisions(keys []string) (map[string]uint64, uint64, bool) {
+func (f *fakeRevisions) Revisions(keys []string) (string, uint64, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.unwatched {
-		return nil, f.generation, false
+		return "", f.generation, false
 	}
-	if len(keys) == 0 {
-		return nil, f.generation, true
+	var version strings.Builder
+	for _, key := range slices.Sorted(slices.Values(keys)) {
+		_, _ = fmt.Fprintf(&version, "%s=%d\n", key, f.revisions[key])
 	}
-	got := make(map[string]uint64, len(keys))
-	for _, key := range keys {
-		got[key] = f.revisions[key]
-	}
-	return got, f.generation, true
+	return version.String(), f.generation, true
 }
 
 func (f *fakeRevisions) set(key string, revision uint64) {
@@ -329,6 +332,14 @@ func (f *fakeRevisions) set(key string, revision uint64) {
 		f.revisions[key] = revision
 		f.generation++
 	}
+}
+
+// watch attaches the watch, or detaches it, moving its generation either way.
+func (f *fakeRevisions) watch(attached bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unwatched = !attached
+	f.generation++
 }
 
 // appendEvent appends an event of kind to issue's events, as a write of it does.

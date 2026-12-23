@@ -21,11 +21,13 @@ import (
 type Reader struct {
 	bucket  bus.KeyValue
 	settler bool
+	clock   clock.Clock
 	maxAge  atomic.Int64
 }
 
 type readerOpts struct {
 	settler bool
+	clock   clock.Clock
 }
 
 type ReaderOption func(*readerOpts)
@@ -36,8 +38,19 @@ func WithSettlerLookup() ReaderOption {
 	}
 }
 
+// WithReaderClock sets the clock a settler's reader reads the time on, clock.Real() by default and
+// when c is nil: the moment past which it leaves a key out of its fold (pastMaxAge), and its wait
+// for a head's keys.
+func WithReaderClock(c clock.Clock) ReaderOption {
+	return func(o *readerOpts) {
+		if c != nil {
+			o.clock = c
+		}
+	}
+}
+
 func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption) (*Reader, error) {
-	var o readerOpts
+	o := readerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
@@ -45,7 +58,7 @@ func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...ReaderOption)
 	if err != nil {
 		return nil, err
 	}
-	return &Reader{bucket: bucket, settler: o.settler}, nil
+	return &Reader{bucket: bucket, settler: o.settler, clock: o.clock}, nil
 }
 
 type ClientReader struct {
@@ -129,14 +142,15 @@ func (r *Reader) Head(ctx context.Context, owner, repo, number, sha string) (Sta
 }
 
 func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	scanned, err := headKeys(ctx, clock.Real(), r.bucket, number, sha, Key(owner, repo, number, sha))
+	scanned, err := headKeys(ctx, r.clock, r.bucket, number, sha, Key(owner, repo, number, sha))
 	if err != nil || len(scanned) == 0 {
 		return State{}, false, err
 	}
-	maxAge, err := r.bucketMaxAge()
+	maxAge, err := r.bucketMaxAge(ctx)
 	if err != nil {
 		return State{}, false, err
 	}
+	now := r.clock.Now()
 	var states []State
 	var earliest, latest time.Time
 	overflowed := false
@@ -148,6 +162,9 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 		}
 		if err != nil {
 			return State{}, false, err
+		}
+		if pastMaxAge(entry.Created(), maxAge, now) {
+			continue
 		}
 		var state State
 		if err := json.Unmarshal(entry.Value(), &state); err != nil {
@@ -212,17 +229,17 @@ func countRead(ctx context.Context, watches, gets int64) {
 	}
 }
 
-func (r *Reader) bucketMaxAge() (time.Duration, error) {
+func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
 	if age := r.maxAge.Load(); age != 0 {
 		return max(time.Duration(age), 0), nil
 	}
-	status, err := r.bucket.Status()
+	state, err := r.bucket.ReadStreamState(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("read the CI bucket's MaxAge: %w", err)
 	}
 	age := time.Duration(maxAgeNone)
-	if ttl := status.TTL(); ttl > 0 {
-		age = ttl
+	if state.MaxAge > 0 {
+		age = state.MaxAge
 	}
 	r.maxAge.Store(int64(age))
 	return max(age, 0), nil

@@ -119,6 +119,9 @@ type runtimeCheck struct {
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
+	// Number is the pull request whose CI record the harness wrote the run into; GitHub's check
+	// run names none.
+	Number int `json:"-"`
 }
 
 type runtimeScenario struct {

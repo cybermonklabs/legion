@@ -639,16 +639,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head, false)
 		return nil
 	}
-	if head.wholeAsked {
-		// Making runs whole does not wake the record watch. Mark even unchanged writes so a
-		// repeated whole read cannot clear its request before the settler is woken.
-		if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
-			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
-				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		} else {
-			r.clearWholeRead(ctx, head)
-		}
-	}
 	var clearRefused bool
 	if first.Stopped {
 		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
@@ -663,6 +653,16 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	last, carried, ok := r.carriesHead(writer, pull.owner, pull.repo, number, head, c)
 	if !ok {
 		return nil
+	}
+	if head.wholeAsked {
+		// Making runs whole does not wake the record watch. Mark even unchanged writes so a
+		// repeated whole read cannot clear its request before the settler is woken.
+		if err := r.markPullRequest(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
+			r.Logger.Warn("ci reconcile did not mark the issues that hold a pull request whose head it read whole",
+				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+		} else {
+			r.clearWholeRead(ctx, head)
+		}
 	}
 	candidate := !carried && c.marks && !first.Stopped
 	var how string
@@ -918,19 +918,15 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 
 func (r *Reconciler) carriesHead(writer Writer, owner, repo, number string, head unreadHead, c *counts) (carriage headCarriage, carried, ok bool) {
 	carriage, err := writer.CarriesHead(owner, repo, number, head.sha)
-	// Whole reads update aliases too; their webhook marks do not mark this record.
-	if err == nil && c.marks && carriage.Carried && !carriage.Overflowed {
-		var record headRecord
-		record, err = writer.ReadHeadFromLeader(owner, repo, number, head.sha)
-		if err == nil && (record.Stopped || (record.WaitsOnAnEnd() && !record.Carried)) {
-			carriage.Carried, carriage.Created = false, time.Time{}
-		}
-	}
 	if err != nil {
 		c.failed++
 		r.headFailed(head, r.clock())
 		r.Logger.Warn("ci reconcile did not read whether a head's CI record carries it", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return headCarriage{}, false, false
+	}
+	// Whole reads update aliases too; their webhook marks do not mark this record.
+	if c.marks && !carriage.Overflowed && carriage.AskedWaits {
+		carriage.Carried, carriage.Created = false, time.Time{}
 	}
 	if c.marks {
 		return carriage, carriage.Carried, true

@@ -264,6 +264,58 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 	}
 }
 
+// A head that a marked record of a finished run carries under one spelling of its repository's
+// name is answered carried with AskedWaits where the record under the asked spelling holds an older
+// run of the check still running and no webhook marked it, as a read written under that spelling
+// leaves it: only the other spelling's record carries the head, and the listener asks no read of
+// this one. Where a webhook marked the asked record, which then carries the head itself, it is
+// answered carried without AskedWaits. The control is a CarriesHead that never sets AskedWaits.
+func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testing.T) {
+	ctx := context.Background()
+	_, uri := testnats.Start(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("bus connect: %v", err)
+	}
+	defer client.Close()
+	store := openListener(t, client.Conn)
+	writer, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+	if err != nil {
+		t.Fatalf("open the writer: %v", err)
+	}
+	const owner, repo = "example-org", "example-repo"
+	build := func(owner, repo, number string, id uint64, status, conclusion string) contracts.CIObservation {
+		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: fmt.Sprintf("%040s", number), CheckName: "build",
+			CheckRunID: id, Status: status, Conclusion: conclusion, ObservedAt: "2026-12-01T09:00:00Z"}
+	}
+	for _, c := range []struct {
+		name   string
+		number string
+		marked bool
+		want   bool
+	}{
+		{"an asked record no webhook marked", "60", false, true},
+		{"an asked record a webhook marked", "61", true, false},
+	} {
+		if err := store.Record(ctx, build("Example-Org", "Example-Repo", c.number, 8, "completed", "success")); err != nil {
+			t.Fatalf("%s: record the other spelling's finished run as a webhook: %v", c.name, err)
+		}
+		running := build(owner, repo, c.number, 7, "in_progress", "")
+		if c.marked {
+			err = store.Record(ctx, running)
+		} else {
+			_, err = writer.RecordRuns(ctx, []contracts.CIObservation{running})
+		}
+		if err != nil {
+			t.Fatalf("%s: record the asked spelling's running run: %v", c.name, err)
+		}
+		carriage, err := writer.CarriesHead(owner, repo, c.number, running.SHA)
+		if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, carriage, err, c.want)
+		}
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
 	_, uri := testnats.Start(t)

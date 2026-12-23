@@ -87,7 +87,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 					t.Fatal(err)
 				}
 			}
-			check := runtimeCheck{ID: id, Name: run.Name, Head: p.Head, Status: "completed", Conclusion: run.Conclusion, Suite: &runtimeSuite{ID: suite}}
+			check := runtimeCheck{ID: id, Name: run.Name, Head: p.Head, Status: "completed", Conclusion: run.Conclusion, Suite: &runtimeSuite{ID: suite}, Number: p.Number}
 			check.App.ID = app
 			h.checks = append(h.checks, check)
 		}
@@ -131,7 +131,7 @@ func (h *mergeBotRuntime) failRecordedRun(number int, name string) contracts.CIO
 	h.mu.Lock()
 	var run runtimeCheck
 	for i := range h.checks {
-		if h.checks[i].Head == h.pulls[number-1].Head && h.checks[i].Name == name && h.checks[i].ID/10 == int64(number) {
+		if h.checks[i].Number == number && h.checks[i].Name == name {
 			run = h.checks[i]
 			break
 		}
