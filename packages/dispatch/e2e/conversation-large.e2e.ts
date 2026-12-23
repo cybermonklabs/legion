@@ -122,6 +122,7 @@ function pressConversation(page: Page, expected: readonly string[] = []): Promis
       const pressed = Promise.withResolvers<number>();
       setTimeout(() => {
         const at = performance.now();
+        performance.mark("conversation-press");
         if (expected.length > 0) {
           const want = new Set(expected);
           const record: NonNullable<Window["__conversationDraw"]> = {};
@@ -299,6 +300,17 @@ async function drawsEveryCardInBounds(
     const page = await context.newPage();
     const watch = await watchPage(page, seed.key);
     await openIssue(page, seed);
+    const profile = await context.newCDPSession(page);
+    const events: unknown[] = [];
+    const complete = Promise.withResolvers<void>();
+    profile.on("Tracing.dataCollected", ({ value }) => {
+      for (const entry of value) events.push(entry);
+    });
+    profile.once("Tracing.tracingComplete", () => complete.resolve());
+    await profile.send("Tracing.start", {
+      categories:
+        "devtools.timeline,blink.user_timing,toplevel,v8,disabled-by-default-v8.cpu_profiler",
+    });
     const pressedWall = Date.now();
     const pressedAt = await pressConversation(page, [...expected]);
     await expect(
@@ -307,6 +319,12 @@ async function drawsEveryCardInBounds(
     await loadAllOlder(page, Math.ceil(seed.roots.length / 25) + Math.ceil(seed.asks.length / 25));
     const drawn = await drawnInPage(page);
     const tasks = await longTasksFrom(page, pressedAt);
+    await profile.send("Tracing.end");
+    await complete.promise;
+    await test.info().attach("conversation-performance.json", {
+      body: JSON.stringify({ events, tasks, pressedAt }),
+      contentType: "application/json",
+    });
     const pages = await watch.pages();
 
     const { extra, missing } = differ(drawn.last, expected);

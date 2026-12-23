@@ -65,18 +65,28 @@ func TestConversationOrderPagesFullQuestionTimestamps(t *testing.T) {
 	handler, database := newTestHandlerWithStore(t)
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
-	at := time.Now().UTC().Truncate(time.Microsecond).Add(time.Microsecond)
+	at := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
 	first := createReferenceAPIAsk(t, handler, issue.Key, "The question answered nine hundred nanoseconds later").ID
 	second := createReferenceAPIAsk(t, handler, issue.Key, "The question answered one hundred nanoseconds later").ID
 	for _, item := range []struct{ id, stamp string }{
 		{first, at.Add(900 * time.Nanosecond).Format(time.RFC3339Nano)},
 		{second, at.Add(100 * time.Nanosecond).Format(time.RFC3339Nano)},
 	} {
-		if _, err := database.Pool.Exec(t.Context(), `
-			update asks set state = 'answered', created_at = $3,
-			      answer = jsonb_build_object('at', $2::text, 'user', 'alice', 'selected', '[]'::jsonb)
-			where id = $1`, item.id, item.stamp, at.Add(-time.Second)); err != nil {
+		answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+item.id+"/answer", map[string]any{
+			"selected": []string{"Yes"},
+		}, "alice")
+		if answer.Code != http.StatusOK {
+			t.Fatalf("answer ask: %d %s", answer.Code, answer.Body)
+		}
+		tag, err := database.Pool.Exec(t.Context(), `
+			update graph_tuples set to_id = $2
+			where from_kind = 'ask' and from_id = $1 and kind = 'answered_at'
+			  and to_kind = 'value' and asserted`, item.id, item.stamp)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("pinned %d answer timestamps for %s, want one", tag.RowsAffected(), item.id)
 		}
 	}
 	path := "/api/v1/issues/" + issue.Key + "/asks?order=conversation&limit=1&thread=1"
