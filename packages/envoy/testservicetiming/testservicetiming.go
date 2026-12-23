@@ -72,17 +72,11 @@ func Template(took time.Duration, server string) error {
 	return appendParts("postgres", os.Getpid(), []Option{Server(server)}, span{"template", took})
 }
 
-// span is one part of a server's start and the time it took.
 type span struct {
 	part string
 	took time.Duration
 }
 
-// appendParts appends one line for each of spans, of service's server whose command is pid, to
-// the timing file in one write, and answers why it could not. It writes nothing when Bazel set no
-// outputs directory. One write to a file opened to append lands whole after what the file held,
-// against every other writer of the file, in this process or another, so no lock is needed to
-// keep the lines of one call together.
 func appendParts(service string, pid int, opts []Option, spans ...span) error {
 	dir := os.Getenv(outputsVariable)
 	if dir == "" {
@@ -95,7 +89,6 @@ func appendParts(service string, pid int, opts []Option, spans ...span) error {
 	var lines bytes.Buffer
 	encoder := json.NewEncoder(&lines)
 	for _, s := range spans {
-		// The keys in the order every writer of the file gives them; Encode ends the line.
 		line.Part, line.Seconds = s.part, s.took.Seconds()
 		if err := encoder.Encode(line); err != nil {
 			return fmt.Errorf("encode the %s server's %s timing line: %w", service, s.part, err)

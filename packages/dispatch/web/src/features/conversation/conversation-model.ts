@@ -18,36 +18,20 @@ import {
   rowAnsweredWithError,
 } from "./delivery";
 
-/** Stored delivery rows include `pending`; `answeredWithError` is read off the row the same way
- *  a receipt's is (`DeliveryOutcome`). The route table carries the mode and the state as plain
- *  strings, and a row reads them as the closed lists every surface draws them from. */
 export type CommentDeliveryAttempt = Omit<CommentDelivery, "delivery" | "state"> & {
   readonly answeredWithError: boolean;
   readonly delivery: MessageDeliveryMode;
   readonly state: DeliveryOutcome["state"];
 };
 
-/** Which conversations the reader asked for. Closed is an answered or resolved ask, a comment
- *  thread somebody resolved or whose suggestion was accepted or rejected, or a phase handoff,
- *  which is a finished record from the moment it is written; a message thread is never closed,
- *  so it is listed under All and under Open. */
 export type ConversationFilter = "all" | "closed" | "open";
 
 interface ConversationBase {
-  /** `ask:<id>`, `comment:<id>`, `message:<id>` or `handoff:<id>`: the card's `data-turn`, the
-   *  id its pin is stored under (`features/issue/pins.ts`), and the tie-break that makes the
-   *  order total. */
   readonly id: string;
-  /** The conversation's newest activity: its root, its newest reply, and for an ask its answer
-   *  and its resolution. An edit is not activity and never moves a card. */
   readonly at: string;
   readonly closed: boolean;
 }
 
-/** One card of the Conversation: an ask with its replies and its answer, a comment thread with
- *  its replies, a message thread, targeted or not, or one version of a phase handoff. Each is
- *  built from the issue's own entity list, so a conversation older than any window of the event
- *  log is listed like every other. */
 export type Conversation =
   | (ConversationBase & { readonly kind: "ask"; readonly ask: IssueAskThreadRow })
   | (ConversationBase & {
@@ -64,24 +48,19 @@ export type Conversation =
       readonly kind: "targeted-message";
       readonly root: MessageWithTrees;
       readonly replies: readonly MessageWithTrees[];
-      /** The first reply a session sent: the card reads "Answered by" that session. */
       readonly answer?: MessageWithTrees;
     })
   | (ConversationBase & {
       readonly kind: "handoff";
-      /** The record without its body: the card fetches the body when the reader expands it. */
       readonly handoff: HandoffSummary;
     });
 
-/** A message thread's card: the two kinds that render a root message, its deliveries and its
- *  replies. */
 export type MessageConversation = Extract<Conversation, { kind: "message" | "targeted-message" }>;
 
 export interface ConversationInput {
   readonly asks: readonly IssueAskThreadRow[];
   readonly comments: readonly CommentWithTrees[];
   readonly messages: readonly MessageRead[];
-  /** Every phase handoff of the issue, each version its own entry. */
   readonly handoffs: readonly HandoffSummary[];
 }
 
@@ -91,19 +70,15 @@ export function commentDeliveries(
   return deliveries.map((row) => ({
     ...row,
     answeredWithError: rowAnsweredWithError(row),
-    // The card's own default for a mode it is handed none of is Send; Dispatch writes no mode
-    // outside the closed list.
     delivery: deliveryMode(row.delivery) ?? "steer",
     state: deliveryOutcomeState(row.state),
   }));
 }
 
-/** Whether a comment thread is done with: resolved, or its suggestion accepted or rejected. */
 function isClosedComment(comment: CommentWithTrees): boolean {
   return comment.resolved || (comment.suggestion !== null && comment.suggestion.accepted !== null);
 }
 
-/** The later of two moments, ignoring a moment the record does not carry. */
 function newest(at: string, candidate: string | null | undefined): string {
   if (candidate === null || candidate === undefined || candidate === "") {
     return at;
@@ -111,14 +86,10 @@ function newest(at: string, candidate: string | null | undefined): string {
   return compareTimestamps(candidate, at) > 0 ? candidate : at;
 }
 
-/** Whether a conversation whose newest activity is `at` is unread: that activity is at or after
- *  `unreadFrom`, the moment of the first event the reader has not read. */
 export function isUnread(at: string, unreadFrom: string | undefined): boolean {
   return unreadFrom !== undefined && compareTimestamps(at, unreadFrom) >= 0;
 }
 
-/** The comment at the top of `comment`'s reply chain: the first with no `reply_to`, or the last
- *  one present when a parent is missing. A cyclic chain stops at the first repeated comment. */
 export function rootOf(
   byId: ReadonlyMap<string, CommentWithTrees>,
   comment: CommentWithTrees
@@ -153,10 +124,6 @@ function askConversation(ask: IssueAskThreadRow): Conversation {
   };
 }
 
-/** The comment threads among `comments`, in the order `comments` first names each: one per root
- *  comment, including a root nobody has replied to, with every comment whose chain of `reply_to`
- *  leads to it, oldest first, and the newest of their creation times (`at`). A comment under an
- *  ask is in no thread, and neither is a chain that reaches no root. */
 export function commentThreads(
   comments: readonly CommentWithTrees[]
 ): { at: string; replies: CommentWithTrees[]; root: CommentWithTrees }[] {
@@ -189,8 +156,6 @@ export function commentThreads(
   });
 }
 
-/** One card per comment thread (`commentThreads`). A comment under an ask belongs to that ask's
- *  card, which renders the exchange itself. */
 function commentConversations(comments: readonly CommentWithTrees[]): Conversation[] {
   return commentThreads(comments).map(({ at, replies, root }) => ({
     at,
@@ -202,8 +167,6 @@ function commentConversations(comments: readonly CommentWithTrees[]): Conversati
   }));
 }
 
-/** One card per root message, targeted or not: a targeted root keeps its delivery card, with
- *  its replies beneath it, rather than becoming a second turn. */
 function messageConversation(read: MessageRead): Conversation {
   const replies = [...(read.replies ?? [])].sort(
     (left, right) =>
@@ -227,8 +190,6 @@ function messageConversation(read: MessageRead): Conversation {
   return { ...base, kind: "targeted-message", ...(answer === undefined ? {} : { answer }) };
 }
 
-/** One card per handoff version. Nobody replies to a handoff and no later write changes it, so
- *  its activity is its own `created_at` and it is closed from the start. */
 function handoffConversation(handoff: HandoffSummary): Conversation {
   return {
     at: handoff.created_at,
@@ -239,26 +200,14 @@ function handoffConversation(handoff: HandoffSummary): Conversation {
   };
 }
 
-/** One labelled row of an expanded handoff: a top-level field of its body, or one entry of its
- *  `proof` list. */
 export interface HandoffField {
-  /** The top-level field the row comes from: its own name, or `proof` for a proof entry. */
   readonly field: string;
-  /** The field's name, or `proof <n>` for the nth proof entry, counted from 1. */
   readonly label: string;
-  /** Where the server keeps the reading of this row's text in the handoff's `field_trees`: the
-   *  JSON Pointer (RFC 6901) of the text in the body - `/summary` for a field, `/proof/0` for the
-   *  first proof entry - so a field named `proof.0` and that entry never share a key. */
   readonly path: string;
   readonly text: string;
-  /** What `text` is: words the session wrote (`prose`), which the renderer draws; indented JSON
-   *  (`json`, an array or an object); or a number, a boolean or null as its JSON text
-   *  (`value`). */
   readonly shape: "json" | "prose" | "value";
 }
 
-/** A value as a row shows it: a string as itself, an array or an object as indented JSON, and a
- *  number, a boolean or null as its JSON text. */
 function handoffValue(value: unknown): Pick<HandoffField, "shape" | "text"> {
   if (typeof value === "string") {
     return { shape: "prose", text: value };
@@ -269,15 +218,10 @@ function handoffValue(value: unknown): Pick<HandoffField, "shape" | "text"> {
   return { shape: "value", text: JSON.stringify(value) };
 }
 
-/** The JSON Pointer (RFC 6901) token of an object's key: `~` written `~0` and `/` written `~1`,
- *  the escapes the server's pointer to the same key uses (`handoffRead`). */
 function pointerToken(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-/** The rows a handoff's body expands to, in the order its session wrote the fields, with a
- *  `proof` list split into one row per entry. Undefined when the body is not a JSON object,
- *  which the card then shows as the raw text it is. */
 export function handoffFields(body: string): HandoffField[] | undefined {
   let parsed: unknown;
   try {
@@ -300,11 +244,6 @@ export function handoffFields(body: string): HandoffField[] | undefined {
   );
 }
 
-/**
- * The issue's conversations, newest activity first. Each of the four reads returns the issue's
- * whole set, so the list is complete however old a conversation is; ties break on the card's own
- * id, so the order is total and nothing shuffles between renders.
- */
 export function buildConversations({
   asks,
   comments,
@@ -322,22 +261,12 @@ export function buildConversations({
   );
 }
 
-/** Whether two lists hold the same objects in the same places; two nulls do. */
 export function sameObjects<T>(left: readonly T[] | null, right: readonly T[] | null): boolean {
   if (left === right) return true;
   if (left === null || right === null || left.length !== right.length) return false;
   return left.every((item, index) => item === right[index]);
 }
 
-/**
- * Whether a card drawn from `left` draws the same as one drawn from `right`: the same object, or
- * the same kind, id, activity and bucket, over the same records - each the object its read holds,
- * which the reads keep while a record stays as it was (TanStack's structural sharing, and the
- * Conversation's comment pages' by id, `shareCommentsById`). `buildConversations` builds a new
- * conversation for every card each time any read changes; this lets a card over unchanged records
- * skip drawing again. A card's unread mark reads the tab's boundary itself (`useUnread`), so a
- * moved read mark draws the marks again and no card.
- */
 export function sameConversation(left: Conversation, right: Conversation): boolean {
   if (left === right) return true;
   if (
@@ -375,10 +304,6 @@ export function sameConversation(left: Conversation, right: Conversation): boole
   }
 }
 
-/** Every message `messages` holds, replies with their roots, and every comment of `comments`, by
- *  id, each as it stands - deleted by its author, or standing: the replies a composer's host lists
- *  (`ListedReplies`), whatever a filter, a fold or a Clear shows of them, since the host's own
- *  controls reach the Reply of each. */
 export function listedReplies(
   messages: readonly MessageRead[],
   comments: readonly ({ readonly id: string } & DeletablePost)[] = []
@@ -394,29 +319,15 @@ export function listedReplies(
   return listed;
 }
 
-/** Whether `conversation` belongs in the bucket `filter` names: an ask is closed once it is
- *  answered, resolved or retracted, a comment thread once it is resolved or its suggestion is
- *  decided, a handoff always is, and a message thread never is. A predicate rather than a list
- *  pass, so a caller that also keeps conversations of its own (the Conversation's threads held
- *  in hand) walks the list once and keeps its order. */
 export function matchesFilter(conversation: Conversation, filter: ConversationFilter): boolean {
   return filter === "all" || conversation.closed === (filter === "closed");
 }
 
-/** Where a deep link lands: the conversation that holds the item, and the reply inside it when
- *  the link names a reply rather than the root. */
 export interface ConversationFocus {
   readonly id: string;
   readonly replyId?: string;
 }
 
-/**
- * The conversation an item id belongs to. A reply under an ask resolves to that ask - found among
- * the ask's own replies, which the asks read carries and the Conversation's paged comments read
- * does not, or among `comments` where a flat list holds it - a reply in a thread to its root, and
- * a handoff id to that version's card, read off the issue's own lists, so no per-item fetch can
- * tell the tab anything these do not.
- */
 export function focusConversation(
   itemId: string | undefined,
   { asks, comments, handoffs, messages }: ConversationInput

@@ -50,20 +50,8 @@ func CreateSessionBucket(ctx context.Context, conn *nats.Conn, request Requester
 	return createBucket(ctx, conn, request, SessionBucketConfig(replicas), state)
 }
 
-// createBucketWait bounds a create's wait for its new stream to answer when ctx carries no
-// deadline.
 const createBucketWait = 30 * time.Second
 
-// createBucket is CreateSessionBucket of the bucket config describes. On a cluster the new stream
-// answers nobody for a moment after its create: until it has a leader, and its interest has
-// reached the member conn is on, that member answers a read that the stream does not exist
-// (ErrNoStore), or finds no responder for a read or a write (nats.ErrNoResponders); and a meta
-// leader that has not yet applied the create answers a read "stream not found" for a moment even
-// after the stream answered one. For a bucket just created each means only "not yet", so the
-// sentinel's leader read is tried again until the stream answers it (no record, the key never
-// written), and the sentinel's write until a responder takes it. Past the bound the create fails
-// naming the bucket; the bucket stays, with no sentinel, which every call refuses (ErrNoSentinel)
-// until a create-bucket run writes one.
 func createBucket(ctx context.Context, conn *nats.Conn, request Requester, config jetstream.KeyValueConfig, state StoreState) (*KVStore, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
@@ -92,8 +80,6 @@ func createBucket(ctx context.Context, conn *nats.Conn, request Requester, confi
 	return store, nil
 }
 
-// untilAnswered runs attempt until it answers anything but ErrNoStore or nats.ErrNoResponders, and
-// answers that; once ctx ends it answers the last of those, naming the bucket.
 func untilAnswered(ctx context.Context, bucket string, attempt func() ([]byte, uint64, error)) ([]byte, uint64, error) {
 	for {
 		data, revision, err := attempt()
@@ -128,7 +114,6 @@ type Requester interface {
 type KVStore struct {
 	bucket  string
 	request Requester
-	// timeout bounds a request whose ctx carries no deadline.
 	timeout time.Duration
 }
 
@@ -137,8 +122,6 @@ func NewKVStore(request Requester) *KVStore {
 	return newKVStore(SessionBucket, request)
 }
 
-// newKVStore is NewKVStore over bucket: createBucket's, which a test runs on the session bucket's
-// configuration under other names.
 func newKVStore(bucket string, request Requester) *KVStore {
 	return &KVStore{bucket: bucket, request: request, timeout: 5 * time.Second}
 }
@@ -146,7 +129,6 @@ func newKVStore(bucket string, request Requester) *KVStore {
 // Bucket is the bucket the store reads.
 func (s *KVStore) Bucket() string { return s.bucket }
 
-// kvOperationHeader marks a KV delete or purge marker (nats.go kv.go).
 const kvOperationHeader = "KV-Operation"
 
 // State implements Store: it reads the sentinel.
@@ -155,11 +137,6 @@ func (s *KVStore) State(ctx context.Context) (StoreState, error) {
 	return state, err
 }
 
-// sentinel reads the sentinel and its revision. A key never written, or whose last message is a
-// delete or purge marker, is a missing sentinel (ErrNoSentinel); a value under SentinelKey that is
-// not the session family's sentinel (DecodeKVValue) is ErrMalformedSentinel, naming the key and
-// the value's sequence: a sentinel naming Dispatch's or a daemon's store under the session bucket's
-// key is none of its own.
 func (s *KVStore) sentinel(ctx context.Context) (StoreState, uint64, error) {
 	data, revision, err := s.last(ctx, SentinelKey)
 	if errors.Is(err, ErrNoRecord) || errors.Is(err, ErrRecordDeleted) {
@@ -208,9 +185,6 @@ func (s *KVStore) Write(ctx context.Context, logical string, record Record, revi
 	return s.put(ctx, logical, data, revision)
 }
 
-// recordKey refuses, as ErrInvalidKey, the sentinel's key (SentinelKey) as the key of a record: a
-// record read there is the sentinel decoded as no record, and one written there replaces the
-// sentinel, after which every State is ErrMalformedSentinel.
 func recordKey(logical string) error {
 	if logical == SentinelKey {
 		return fmt.Errorf("%w: %q is the sentinel's key, no record's", ErrInvalidKey, logical)
@@ -265,9 +239,6 @@ func (s *KVStore) bound(ctx context.Context) (context.Context, context.CancelFun
 	return context.WithTimeout(ctx, s.timeout)
 }
 
-// last reads key's last message from the leader of the bucket's stream. Only the server's answer
-// that the stream does not exist (10059) is ErrNoStore: a read no server answered (no responders)
-// tells nothing of the bucket, and is a failed read like a timeout.
 func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -314,11 +285,6 @@ func (s *KVStore) last(ctx context.Context, key string) ([]byte, uint64, error) 
 	return response.Message.Data, response.Message.Seq, nil
 }
 
-// put publishes data on key if the key's last sequence is revision. A write no server answers (no
-// responders: no stream captures the key's subject yet, or no JetStream answers at all) tells
-// nothing of the bucket, as a read that meets none (last), so it is a failed write wrapping
-// nats.ErrNoResponders, never ErrNoStore: only a read's stream-not-found answer is the missing
-// store.
 func (s *KVStore) put(ctx context.Context, key string, data []byte, revision uint64) (uint64, error) {
 	ctx, cancel := s.bound(ctx)
 	defer cancel()
@@ -336,8 +302,6 @@ func (s *KVStore) put(ctx context.Context, key string, data []byte, revision uin
 		return 0, fmt.Errorf("consumer names: read the acknowledgement of %s's write to %s: %w", key, s.bucket, err)
 	}
 	switch {
-	// A replicated stream answers a write that meets another in flight on the same key with 10164,
-	// one copy a stale write with 10071: either is the record changed under the write.
 	case ack.Error != nil && (ack.Error.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
 		ack.Error.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
 		return 0, fmt.Errorf("%w: %s in %s is past revision %d (%w)", ErrConflict, key, s.bucket, revision, ack.Error)

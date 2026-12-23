@@ -47,35 +47,19 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"admission":{"cap":2,"active":[],"waiting":[]},"pendingStatusWrites":[],"strandedClaims":[]`
-	// LEGION-208's implementer, LEGION-210's reviewer and LEGION-212's checker, the role of its
-	// running step, are behind the entry their rows name, LEGION-209's tester holds the work its
-	// row names, and LEGION-211 and LEGION-213, held from step, are held, a phase that names no
-	// role and carries neither number.
 	workers := `"LEGION-208":{"key":"LEGION-208","generation":1,"phase":"implementing","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":2,"phaseEntryRole":"implementer"},` +
 		`"LEGION-209":{"key":"LEGION-209","generation":1,"phase":"testing","status":"testing","workers":{},"phaseEntry":2,"givenEntry":2,"phaseEntryRole":"tester"},` +
 		`"LEGION-210":{"key":"LEGION-210","generation":2,"phase":"reviewing","status":"needs_review","workers":{},"phaseEntry":5,"givenEntry":4,"phaseEntryRole":"reviewer"},` +
 		`"LEGION-211":{"key":"LEGION-211","generation":1,"phase":"held","status":"in_progress","workers":{}},` +
 		`"LEGION-212":{"key":"LEGION-212","generation":1,"phase":"step","stepRole":"checker","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":1,"phaseEntryRole":"checker"},` +
 		`"LEGION-213":{"key":"LEGION-213","generation":1,"phase":"held","heldFrom":"step","stepRole":"checker","status":"in_progress","workers":{}}`
-	// The acceptance issue stands in accepting on a plan whose acceptance step is no owner's, so its task's
-	// numbers are its acceptance worker's, which the line names; a reader of the phase alone would
-	// read the architect there and name nothing.
 	acceptance := `"LEGION-214":{"key":"LEGION-214","generation":1,"phase":"accepting","status":"in_progress","workers":{},"phaseEntry":4,"givenEntry":3,` +
 		`"tasks":[{"id":"a","state":"running","needs":[],"phase":"accepting","role":"acceptance","phaseEntry":4,"givenEntry":3,"phaseEntryRole":"acceptance","counts":{"pass":0,"rounds":0}}]}`
-	// One issue's plan runs four tasks at once: a's implementer and c's are behind the entries
-	// their runs raised, b's reviewer holds its work, and d is held, with no numbers. The issue's
-	// own two numbers are a's, with no role: the line names a and c, each by its task, and never
-	// the issue alone.
 	tasks := `"LEGION-600":{"key":"LEGION-600","generation":1,"phase":"implementing","status":"in_progress","workers":{},"phaseEntry":3,"givenEntry":2,"tasks":[` +
 		`{"id":"a","state":"running","needs":[],"phase":"implementing","role":"implementer","phaseEntry":3,"givenEntry":2,"phaseEntryRole":"implementer","counts":{"pass":0,"rounds":0}},` +
 		`{"id":"b","state":"running","needs":[],"phase":"reviewing","role":"reviewer","phaseEntry":5,"givenEntry":5,"phaseEntryRole":"reviewer","counts":{"pass":0,"rounds":0}},` +
 		`{"id":"c","state":"running","needs":[],"phase":"implementing","role":"implementer","phaseEntry":4,"givenEntry":1,"phaseEntryRole":"implementer","counts":{"pass":0,"rounds":0}},` +
 		`{"id":"d","state":"held","needs":[],"phase":"implementing","role":"implementer","holdReason":"escalated","counts":{"pass":0,"rounds":0}}]}`
-	// A root whose transition raised an entry the daemon has still to deliver, which reads as
-	// behind and is no failure. Beside it three roots whose fields alone look like each arm — a
-	// task queued twenty minutes ago that no turn confirmed, a failed architect claim, two hours at
-	// admitted with no design gate registered — and for which the state names no arm: the daemon's
-	// reading is what names a root, so the line names none of the four.
 	unnamed := fmt.Sprintf(`"LEGION-300":{"key":"LEGION-300","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-300",`+
 		`"workers":{},"architect":{"session":"ses_architect_300","state":"working","pluginContract":81},`+
 		`"phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","slot":{"index":0,"admittedAt":%q},`+
@@ -93,11 +77,6 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		`"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","entryQueuedAt":%q,"entryConfirmedAt":%q,"slot":{"index":3,"admittedAt":%q}}`,
 		at(-time.Minute), at(-20*time.Minute), at(-25*time.Minute), at(-30*time.Minute),
 		at(-115*time.Minute), at(-114*time.Minute), at(-2*time.Hour))
-	// One root for each arm the state names, a root it names two arms for, a root in implementing
-	// whose architect's claim cannot be reached while its implementer is behind the entry its row
-	// names: its architect is named with the arm and no numbers, and its implementer is not named,
-	// since a root is named for its arms alone. The accepting root's architect works its owner's acceptance
-	// step of task a, so it is named with the numbers that task carries.
 	named := `"LEGION-400":{"key":"LEGION-400","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-400",` +
 		`"workers":{},"phaseEntry":1,"givenEntry":1,"phaseEntryRole":"architect","architectStalls":["took-nothing"]},` +
 		`"LEGION-401":{"key":"LEGION-401","generation":1,"phase":"admitted","status":"in_progress","tree":"LEGION-401",` +
@@ -111,9 +90,6 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 		`"LEGION-405":{"key":"LEGION-405","generation":1,"phase":"accepting","status":"in_progress","tree":"LEGION-405",` +
 		`"workers":{},"architectStalls":["claim-unreachable"],"tasks":[` +
 		`{"id":"a","state":"running","needs":[],"phase":"accepting","role":"architect","phaseEntry":2,"givenEntry":1,"phaseEntryRole":"architect","counts":{"pass":0,"rounds":0}}]}`
-	// A root in planning whose planner is behind the entry its row names and for which the state
-	// names no arm, beside a child of its tree in implementing whose implementer is behind its
-	// own: the child is named for its numbers, and the root for nothing.
 	rootAndChild := `"LEGION-500":{"key":"LEGION-500","generation":1,"phase":"planning","status":"in_progress","tree":"LEGION-500",` +
 		`"workers":{},"phaseEntry":3,"givenEntry":2,"phaseEntryRole":"planner"},` +
 		`"LEGION-501":{"key":"LEGION-501","generation":1,"phase":"implementing","status":"in_progress","tree":"LEGION-500",` +

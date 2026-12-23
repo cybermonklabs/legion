@@ -26,8 +26,7 @@ func TestAnApprovalStandsWhileTheGateStillRecordsItsVersionApproved(t *testing.T
 		artifact string
 		to       int
 		stands   bool
-		// by is the version the answer names in the approval's place, 0 for none.
-		by int
+		by       int
 	}{
 		{name: "the approval of the version the gate holds approved", gate: approved, to: 4, stands: true},
 		{name: "a new version closed the gate since", gate: closed, to: 4, stands: true},

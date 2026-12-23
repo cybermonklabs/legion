@@ -20,23 +20,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The words this file reads are written out, not taken from the record, so the same file runs
-// against a daemon before the hold, whose record has no such names, and fails there on what that
-// daemon does: the reason a held issue's copy carries (record.HoldPlanSinks), the code its refusal
-// of a completion carries (record.PlanSinksHeldCode), the line the hold's beginning logs and the line
-// each refused completion logs.
 const (
-	sinksHoldReason  = "plan-sinks"
-	sinksHeldCode    = "PLAN_SINKS_HELD"
-	sinksHeldLine    = "workflow: this release holds an issue whose plan of two or more tasks records no needs"
-	sinksRefusedLine = "workflow: a completion of an issue held for its plan's unrecorded needs is refused"
-	// sinksVersionWords is the part of the hold's words (record.PlanSinksWords) that names what
-	// ends it, which the architect's notice, the refusal of a completion and the status write of a
-	// person's todo on the held root all carry.
+	sinksHoldReason   = "plan-sinks"
+	sinksHeldCode     = "PLAN_SINKS_HELD"
+	sinksHeldLine     = "workflow: this release holds an issue whose plan of two or more tasks records no needs"
+	sinksRefusedLine  = "workflow: a completion of an issue held for its plan's unrecorded needs is refused"
 	sinksVersionWords = "registers a new version of the plan (register_plan)"
 )
 
-// lockedLog is a log a test reads back, written by the engine at each commit.
 type lockedLog struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -48,18 +39,12 @@ func (l *lockedLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
-// lines is how many lines of the log hold msg.
 func (l *lockedLog) lines(msg string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return strings.Count(l.buf.String(), msg)
 }
 
-// sinksCase is a plan the tests below seed on LEGION-208 at implementing: each task one
-// implementer's step of an agent of its own, a done (or passed, on a run of task attestation)
-// at it, and b running there with its implementer's run open at entry 1, each with its own pull
-// request at head-<task>. With no needs, a and b are two tasks that no task needs; with b needing
-// a, b alone is one.
 type sinksCase struct {
 	pool    func(*testing.T) *pgxpool.Pool
 	attests bool
@@ -67,9 +52,6 @@ type sinksCase struct {
 	bNeeds  []string
 }
 
-// seedSinks seeds tc's plan, and writes the issue's copy at implementing, where the plan's rows
-// stood before the release that holds such a plan, so the hold is the load's to write. It answers
-// the engine, logging to the answered log, and b's implementer's completion.
 func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *lockedLog, record.Issue, intake.HandoffComplete) {
 	t.Helper()
 	engine := returnEngine()
@@ -107,9 +89,6 @@ func seedSinks(t *testing.T, pool *pgxpool.Pool, tc sinksCase) (*Engine, *locked
 	return engine, logged, root, implemented
 }
 
-// sinksSeen is what the tests below read of key once a fact applied, for a failure's message: where
-// it stands, its linger, each task, the starts of the merger and of the implementer's retro, and the
-// held notices.
 func sinksSeen(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) string {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -361,8 +340,6 @@ func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskDone, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: tc.b,
 					place: record.TaskPlace{Kind: record.PlaceMerge}})
-			// No boot pass runs first (factTx, not applyInTx): b at its merge has no merger's run,
-			// whose claim the boot's open of uncounted runs would need.
 			var held bool
 			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
 				issue, err := engine.store.Issue(ctx, tx, root.Key)
@@ -379,7 +356,6 @@ func TestAnIssuePastItsMergeIsNotHeldForItsPlansSinks(t *testing.T) {
 				_, held, err = engine.HoldForSinks(ctx, tx, *issue)
 				return err
 			})
-			// Read as the store holds it, with no boot pass either (issueOf runs one).
 			var stands record.Issue
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				issue, err := record.NewStore().Issue(t.Context(), tx, root.Key)
@@ -429,19 +405,11 @@ func TestTheMergeOfTheOneTaskAtItsMergeMovesItsIssueOn(t *testing.T) {
 	}
 }
 
-// mergeShape is a plan the merge tests below seed on LEGION-208 at merging: each task one
-// implementer's step, each standing as the shape gives it, and each task at its merge with its own
-// open pull request (seedTaskPRs, numbered from 44 in the order of tasks) and its merger's run open
-// at the merge under a claim of its own. The issue's copy is written at merging with no hold, where
-// the release before the hold left it, so the hold is the boot's to begin; the boot then holds the
-// issue where the plan gives no one task the merge.
 type mergeShape struct {
 	attests bool
 	tasks   []planTask
 }
 
-// seedMergeShape seeds shape and boots over it, and answers the engine, the issue and the merger
-// claim of each task at its merge, by task.
 func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, record.Issue, map[string]claim.Token) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -487,19 +455,15 @@ func seedMergeShape(t *testing.T, shape mergeShape) (*pgxpool.Pool, *Engine, rec
 	return pool, engine, root, mergers
 }
 
-// atMerge is task id, one implementer's step of an agent of its own, standing at its merge in state.
 func atMerge(id string, state record.TaskState, needs ...string) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, needs: needs,
 		state: state, place: record.TaskPlace{Kind: record.PlaceMerge}}
 }
 
-// atStep is task id at its first step in state.
 func atStep(id string, state record.TaskState) planTask {
 	return planTask{id: id, steps: []string{"implementer"}, agents: []claim.Agent{claim.Agent("implementer-" + id)}, state: state, place: stepPlace(1)}
 }
 
-// heldForSinks fails the test unless key stands held for its plan's tasks that no task needs, from
-// from where from names a phase, its architect told once, and no merger started.
 func heldForSinks(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, when string, from phase.Phase) {
 	t.Helper()
 	seen := sinksSeen(t, pool, engine, key)
@@ -769,8 +733,6 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
 			t.Fatalf("the tester's starts of the held %s = %+v, want none until the version that ends the hold", root.Key, starts)
 		}
-		// A boot during the hold opens no run of d's step (OpenUncountedRuns): an open run there
-		// would read as d's start made, and the version below would start nothing.
 		rebooted(t, pool)
 		joinFactSpent(t, "a boot during the hold", apply("boot-held", intake.DaemonBooted{Boot: 2}))
 		var dRuns int
@@ -837,9 +799,6 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 		architectFirst = "the issue's architect registers the version of the plan that ends the hold first (register_plan)"
 		completionOnly = "send this same completion again"
 	)
-	// callRead is what a call's route read before its fact: the open run of the worker that calls
-	// (run), and for an architect's request the owning architect's claim (by) and the open run of
-	// the step the issue stands in (entry).
 	type callRead struct {
 		run   record.StepRef
 		by    claim.Token
@@ -933,8 +892,6 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 	}
 }
 
-// startsWritten is how many step starts the record holds of key, of every generation: a start the
-// engine made writes one (record.Store.StartStep).
 func startsWritten(t *testing.T, pool *pgxpool.Pool, key string) int {
 	t.Helper()
 	var starts int
@@ -944,7 +901,6 @@ func startsWritten(t *testing.T, pool *pgxpool.Pool, key string) int {
 	return starts
 }
 
-// taskBranch is the branch the record gave task of key at generation 1 (seedTaskPRs).
 func taskBranch(t *testing.T, pool *pgxpool.Pool, key, task string) string {
 	t.Helper()
 	var branch string

@@ -32,8 +32,6 @@ func RunIndexRetirement(ctx context.Context, database *store.Store, retry time.D
 	runIndexRetirementOn(ctx, clock.Real(), database.RetireIndexes, retry, serving)
 }
 
-// runIndexRetirementOn is RunIndexRetirement with its wait between tries on c and its try retire,
-// so a test moves a fake to the next try and answers each try as it chooses.
 func runIndexRetirementOn(ctx context.Context, c clock.Clock, retire func(context.Context) ([]string, error), retry time.Duration, serving <-chan struct{}) {
 	select {
 	case <-ctx.Done():
@@ -64,8 +62,6 @@ func runIndexRetirementOn(ctx context.Context, c clock.Clock, retire func(contex
 	}
 }
 
-// The lines RunIndexRetirement writes: the removal it completed, a try another process held off, a
-// try it deferred and a try that failed.
 const (
 	indexesRetiredLine          = "dispatch: retired the indexes this release no longer reads"
 	indexRetirementHeldLine     = "dispatch: another session holds the index retirement's advisory lock (another process retiring the indexes); trying again later"
