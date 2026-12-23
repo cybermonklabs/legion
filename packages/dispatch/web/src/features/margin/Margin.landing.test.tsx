@@ -1497,6 +1497,7 @@ for (const cause of ["comments read", "visible document", "block filter"] as con
             []
           );
         } else if (cause === "visible document") {
+          fixture.client.setQueryData(issueMarginCommentsKey(issue.key, "replacement-spec"), []);
           fixture.client.setQueryData(["issue", issue.key], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],

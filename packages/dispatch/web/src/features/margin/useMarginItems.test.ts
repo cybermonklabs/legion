@@ -231,10 +231,9 @@ test("a reply does not change the chronological order of threads on one mark", a
   });
   const margin = renderIssueMargin(artifact, new Map([["same-mark", { pos: 12, top: 72 }]]));
   try {
-    await waitFor(() => expect(margin.result.current.threads.map(({ key }) => key)).toEqual([
-      earlier.id,
-      later.id,
-    ]));
+    await waitFor(() =>
+      expect(margin.result.current.threads.map(({ key }) => key)).toEqual([earlier.id, later.id])
+    );
   } finally {
     margin.unmount();
     reads.mockRestore();
