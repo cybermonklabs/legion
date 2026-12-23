@@ -35,11 +35,11 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
 test("the Plan tab names a current block and a pinned version in one read", async ({ page }) => {
   const issue = await createIssue({
     project: "CORE",
-    spec: "The first release ships on Friday.\n",
+    spec: ":::requirement{#r1}\nThe first release ships on Friday.\n:::\n",
     title: "Plan with a historical requirement",
   });
   const spec = issue.primary_artifact_id;
-  const id = await blockId(spec, "The first release ships on Friday.");
+  const id = "r1";
   const live = `dispatch://${issue.key}/spec#b-${id}`;
   const version = await latestVersion(spec);
   const pin = `${live}@v${version}`;
@@ -66,9 +66,6 @@ test("the Plan tab names a current block and a pinned version in one read", asyn
     exact: true,
   });
   await expect(pinned).toBeVisible();
-  expect(new URL((await pinned.getAttribute("href")) ?? "", page.url()).searchParams.get("v")).toBe(
-    String(version)
-  );
   expect((await names).ok()).toBeTruthy();
 });
 

@@ -194,6 +194,7 @@ var storedTextRegistry = []storedTextField{
 	{lensKindSourceRead{}, "Standard", treeSibling, nil, "the block schema reads", nil},
 	{lensKindSourceRead{}, "Reference", treeSibling, nil, "the block schema reads", nil},
 	{displaymodel.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
+	{displaymodel.ReferenceTargetPin{}, "Text", treeSibling, nil, "a document block's historical text in the reference targets reads", nil},
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
 }
 
@@ -442,9 +443,9 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
 	"GET /api/v2/lenses": {also: []string{"/api/v2/lenses?on=$specRef", "/api/v2/lenses?on=$lensRef", "/api/v2/lenses?on=$premortemRef", "/api/v2/lenses?chain=$lensRef"},
 		why: "the drive reads the lenses on the issue, and the seed's stand on the spec"},
-	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+	"GET /api/v1/reference-targets": {also: []string{"/api/v1/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
-	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef"},
+	"GET /api/v2/reference-targets": {also: []string{"/api/v2/reference-targets?ref=$lensRef&ref=$riskRef&ref=$constraintRef&ref=$specRef%23b-r1%40v1"},
 		why: "the drive names an issue and a document, whose names carry no tree"},
 }
 

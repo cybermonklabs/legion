@@ -30,8 +30,13 @@ function BlockLink({
   target: ReferenceTarget | undefined;
 }): ReactNode {
   const route = parseNodeReference(reference);
+  const pinned = route !== undefined && "block" in route && route.block?.pin !== undefined;
   const present = target?.gone ? undefined : target;
-  const headline = useReferenceHeadline(route, present?.text_tree, present?.name);
+  const headline = useReferenceHeadline(
+    route,
+    pinned ? target?.pin?.text_tree : present?.text_tree,
+    pinned ? target?.pin?.text : present?.name
+  );
   const { text } = useReferenceLabel(
     route,
     {

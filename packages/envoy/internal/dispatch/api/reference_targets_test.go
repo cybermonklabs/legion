@@ -44,10 +44,11 @@ func TestReferenceTargetsNamesPinnedDocumentVersions(t *testing.T) {
 	response := listRead(t, handler, referenceTargetsOf(wanted...), listReadOptions{trees: true})
 	wantStatus(t, "read pin names", response, http.StatusOK)
 	targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
-	if len(targets) != len(wanted) || targets[0].Gone || !strings.Contains(targets[0].Name, "Ship it now.") ||
-		targets[1].Gone || !strings.Contains(targets[1].Name, "Ship it.") || strings.Contains(targets[1].Name, "Ship it now.") ||
-		!strings.Contains(string(targets[1].TextTree), "Ship it.") || !targets[2].Gone || targets[2].Name != "" {
-		t.Fatalf("want current text, pinned text, and no text for a missing version; got %+v", targets)
+	if len(targets) != len(wanted) || targets[0].Gone || !strings.Contains(targets[0].Name, "Ship it now.") || targets[0].Pin != nil ||
+		targets[1].Gone || !strings.Contains(string(targets[1].TextTree), "Ship it now.") || targets[1].Pin == nil ||
+		!strings.Contains(targets[1].Pin.Text, "Ship it.") || !strings.Contains(string(targets[1].Pin.TextTree), "Ship it.") ||
+		targets[2].Pin != nil {
+		t.Fatalf("want current text on the original fields, a historical text for @v1, and no historical text for a missing version; got %+v", targets)
 	}
 }
 

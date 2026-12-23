@@ -106,12 +106,8 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
 				return nil, err
 			}
-			// The historical tree has its own version's placement and footnotes.
-			named[index] = refs.Target{}
-			if !answers[index].Gone {
-				continue
-			}
-		} else if name, found := names[target]; found {
+		}
+		if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
@@ -131,6 +127,7 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	for index, mark := range deleted {
 		answer := &answers[unresolvedAnswers[index]]
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
+		answer.Pin = nil
 	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
@@ -150,7 +147,7 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 		}
 		return err
 	}
-	answer.Name, answer.Gone, answer.EditedAt = node.Pin.Text, false, node.EditedAt
+	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
 	if trees == nil {
 		return nil
 	}
@@ -160,7 +157,7 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 		return err
 	}
 	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
-	registerGraphText(trees, node, "", &answer.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
+	registerGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }
 
@@ -242,7 +239,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for index, target := range named {
-		if target.Kind == "" || answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
+		if answers[index].Kind != "block" || answers[index].Gone || answers[index].DeletedAt != nil {
 			continue
 		}
 		if _, duplicate := seen[target]; !duplicate {
@@ -301,7 +298,7 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		contents[target] = blockTextContent(whole, target.Kind == "block", prefixes[target])
 	}
 	for index, target := range named {
-		if target.Kind != "" && answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
+		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			source := called[target]
 			source.piece = blockTextIsAPiece(target)
 			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, contents[target], source)
@@ -460,6 +457,9 @@ func hashReferenceTargets(hash io.Writer, targets []displaymodel.ReferenceTarget
 			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
 			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree,
 			len(target.NameTree), target.NameTree)
+		if target.Pin != nil {
+			_, _ = fmt.Fprintf(hash, "pin %d %s %d %s\n", len(target.Pin.Text), target.Pin.Text, len(target.Pin.TextTree), target.Pin.TextTree)
+		}
 	}
 }
 

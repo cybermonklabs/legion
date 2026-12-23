@@ -147,7 +147,7 @@ test("a Plan pointer to a deleted document names its deletion", async () => {
   const task = within(await screen.findByTestId("plan-task"));
   const needs = within(task.getByTestId("plan-task-needs"));
   expect(
-    (await needs.findByRole("link", { name: "Deleted by alice", exact: true })).getAttribute("href")
+    (await needs.findByRole("link", { name: /^Deleted by alice$/ })).getAttribute("href")
   ).toBe("/issues/CORE-1/artifacts/notes-md#b-r1");
 });
 

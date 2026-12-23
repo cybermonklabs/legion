@@ -909,8 +909,8 @@ func TestTheReferenceReadsMarkADeletedDocument(t *testing.T) {
 							block.DeletedBy.Kind != document.DeletedBy.Kind || block.DeletedBy.ID != document.DeletedBy.ID {
 							t.Errorf("%s answers %s without the document's delete mark", what, block.Ref)
 						}
-						if block.Name != "" || len(block.TextTree) != 0 {
-							t.Errorf("%s gives deleted block text for %s: name=%q tree=%s", what, block.Ref, block.Name, block.TextTree)
+						if block.Name != "" || len(block.TextTree) != 0 || block.Pin != nil {
+							t.Errorf("%s gives deleted block text for %s: name=%q tree=%s pin=%+v", what, block.Ref, block.Name, block.TextTree, block.Pin)
 						}
 					} else if block.DeletedAt != nil || block.DeletedBy != nil || block.Name == "" ||
 						trees != strings.Contains(string(block.TextTree), "Which store keeps the records") {
