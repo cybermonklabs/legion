@@ -56,7 +56,6 @@ func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	if err := os.Remove(prepushRepositoriesFile); err != nil {
 		t.Fatal(err)
 	}
-	// The kubelet projects a Secret's key at the volume's top as a link into `..data`.
 	write(t, filepath.Join(gh, "..data", ghconfig.PrepushRepositoriesFile), "https://github.com/cybermonklabs/legion.git\n\ngit@git.example.test:acme/widgets.git\n")
 	if err := os.Symlink(filepath.Join("..data", ghconfig.PrepushRepositoriesFile), prepushRepositoriesFile); err != nil {
 		t.Fatal(err)

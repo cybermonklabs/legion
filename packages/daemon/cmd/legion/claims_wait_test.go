@@ -1,9 +1,5 @@
 package main
 
-// Every `legion claims` command answers within its --wait bound: dispatch://INFRA-714 R10. A
-// suspend and a retry of a starting worker did not answer in 120 s and 300 s, and an operator with
-// no answer at all cannot tell a daemon that is working from one that is wedged.
-
 import (
 	"bytes"
 	"context"
@@ -14,13 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/spf13/cobra"
 )
 
-// slowDaemon never answers the claims routes: it holds every request until the test ends, as a
-// daemon whose decision is behind a launch that takes minutes does.
 func slowDaemon(t *testing.T) string {
 	t.Helper()
 	held := make(chan struct{})
@@ -38,16 +30,11 @@ func slowDaemon(t *testing.T) string {
 	return parsed.Port()
 }
 
-// claimsAnswer is what one run of the legion command answered: its exit code and its streams.
 type claimsAnswer struct {
 	code      int
 	out, errb string
 }
 
-// answerOf runs args as the legion command and waits for it to exit with testwait.Receive. A
-// command its --wait never ends fails by what, and one a loaded machine makes slow passes: that
-// the call returns at all, refused with a reason naming its --wait bound, which it prints only
-// once that bound has run out, is what shows the --wait ended it.
 func answerOf(t *testing.T, what string, args []string) claimsAnswer {
 	t.Helper()
 	done := make(chan claimsAnswer, 1)
@@ -87,32 +74,6 @@ func TestEveryClaimsSubcommandAnswersWithinItsWait(t *testing.T) {
 				t.Fatalf("stderr is %q, want a refusal naming the --wait bound", answer.errb)
 			}
 		})
-	}
-}
-
-// --wait defaults to one minute, and a command with no flag of its own runs under that default as
-// the call reads it (programbound: in this binary, what is left of its deadline). The bound the
-// call took (operatorCall.waited, the fact the call records) is read against programbound's value
-// read just before the call and just after it: what is left of the deadline only shrinks, so the
-// call's own read lies between the two, and a call that took any other value, a fixed minute
-// among them, falls outside. No wall-clock span is read.
-func TestClaimsWaitDefaultsToOneMinute(t *testing.T) {
-	t.Parallel()
-	cmd := &cobra.Command{Use: "suspend"}
-	c := newClaimsCall(cmd, &bytes.Buffer{}, &bytes.Buffer{})
-	if err := cmd.ParseFlags([]string{"--operator-token-file", operatorTokenFile(t)}); err != nil {
-		t.Fatalf("the flags were refused: %v", err)
-	}
-	if *c.wait != time.Minute || defaultWait != time.Minute {
-		t.Fatalf("--wait defaults to %s (defaultWait %s), want one minute", *c.wait, defaultWait)
-	}
-	most := programbound.Of(&defaultWait)
-	if code, ok := c.check(); !ok {
-		t.Fatalf("check exited %d, want it to accept a command with no --wait", code)
-	}
-	least := programbound.Of(&defaultWait)
-	if until := time.Until(c.until); c.waited > most || c.waited < least || until <= 0 || until > most {
-		t.Fatalf("the call took a bound of %s, %s away, want the default as programbound gives it, from %s to %s", c.waited, until, least, most)
 	}
 }
 

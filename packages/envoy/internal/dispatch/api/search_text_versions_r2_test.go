@@ -18,16 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postKeywordVersion is one row of the keyword table as these tests read it, with the type of the
-// event that started it and whether its vector is the one its body makes
-// (search_vector over search_text, 0087).
 type postKeywordVersion struct {
 	eventType, body, bodyFrom string
 	startedAt                 time.Time
 	vectorOfBody              bool
 }
 
-// keywordVersions is each row of the keyword table of item (kind, id), in its owner's seq order.
 func keywordVersions(t *testing.T, database *store.Store, kind, id string) []postKeywordVersion {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
@@ -53,8 +49,6 @@ func keywordVersions(t *testing.T, database *store.Store, kind, id string) []pos
 	return versions
 }
 
-// versionAt is the version of item (kind, id) that the relation gives at at, its body and its
-// deleted_at, and false where it gives none.
 func versionAt(t *testing.T, database *store.Store, kind, id string, at time.Time) (string, *time.Time, bool) {
 	t.Helper()
 	var body string
@@ -70,8 +64,6 @@ func versionAt(t *testing.T, database *store.Store, kind, id string, at time.Tim
 	return body, deletedAt, true
 }
 
-// requireVersions holds the keyword versions of item (kind, id) to the event types and bodies of
-// want, in order, each with the vector its body makes.
 func requireVersions(t *testing.T, got []postKeywordVersion, kind, id string, want ...[2]string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -207,7 +199,6 @@ func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing
 	}
 }
 
-// presentDeletedAt is the deleted_at the row of post id of kind holds, which must be set.
 func presentDeletedAt(t *testing.T, database *store.Store, kind, id string) time.Time {
 	t.Helper()
 	var deletedAt *time.Time

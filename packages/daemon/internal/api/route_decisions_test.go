@@ -107,8 +107,6 @@ func TestAClaimStaysHeldWhileAnyRouteDecidesIt(t *testing.T) {
 	}
 }
 
-// heldAtRelease is the fake runtime, recording at each release which of the watched claims the
-// API's route set holds then.
 type heldAtRelease struct {
 	*fake.Runtime
 	decisions *RouteDecisions

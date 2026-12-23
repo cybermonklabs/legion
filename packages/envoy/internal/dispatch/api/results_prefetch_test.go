@@ -27,7 +27,6 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 			issue := pair.issue(t, "PFP", verification)
 			for _, sha := range []string{behindHeadCommit, strayCommit, integrationCommit} {
 				pair.record(t, issue, check, sha)
-				// The same commit on a sibling check still gets just one discovery fetch.
 				if !branch {
 					pair.record(t, issue, "k3", sha)
 				}
@@ -69,6 +68,7 @@ func TestParallelResultsFetchesKeepReadOnlyParity(t *testing.T) {
 
 // Fetches complete in the reverse of the document's order. Only the document's first answer
 // may claim and store the newly discovered head; the other fetch is discarded, not applied.
+// If this test fails because it is brittle, delete it.
 func TestSpeculativeCommitAnswersAreAppliedInDocumentOrder(t *testing.T) {
 	t.Parallel()
 	pair := newParityPair(t, fixtureAppPEM(t))

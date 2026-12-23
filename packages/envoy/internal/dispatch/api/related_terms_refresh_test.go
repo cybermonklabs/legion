@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// refreshTermStatsPass runs one refresh of the project and answers what it did: whether it
-// applied the queue or counted every item again, and how many items it applied.
 func refreshTermStatsPass(t *testing.T, database *store.Store, project string) searchTermRefresh {
 	t.Helper()
 	result, err := refreshSearchTermStats(context.Background(), database.Pool, project)
@@ -30,8 +28,6 @@ func refreshTermStatsPass(t *testing.T, database *store.Store, project string) s
 	return result
 }
 
-// storedTermCounts is what a project's rows hold: each lexeme's ndoc and the project's item
-// count, which together are the df and the N the picker reads.
 type storedTermCounts struct {
 	ndoc  map[string]int
 	items int
@@ -65,8 +61,6 @@ func readStoredTermCounts(t *testing.T, database *store.Store, project string) s
 	return counts
 }
 
-// termCountDifference names the lexemes two readings disagree on. A project holds hundreds of
-// lexemes, so printing both whole maps says nothing about which count is wrong.
 func termCountDifference(applied, rebuilt map[string]int) []string {
 	lexemes := map[string]bool{}
 	for lexeme := range applied {
@@ -84,10 +78,6 @@ func termCountDifference(applied, rebuilt map[string]int) []string {
 	return out
 }
 
-// assertCountsEqualAFullRebuild holds what the project's rows hold now against what counting
-// every item of the project again writes. Clearing the snapshot is how the test asks for that
-// count: a project with a null snapshot is one no pass of this build has counted, which
-// searchTermTotalsMode answers with a full build.
 func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project string) {
 	t.Helper()
 	applied := readStoredTermCounts(t, database, project)
@@ -110,10 +100,6 @@ func assertCountsEqualAFullRebuild(t *testing.T, database *store.Store, project 
 	}
 }
 
-// termFixture is a project written straight into the tables, one item of each kind, with its
-// counts built by one pass. No server runs over it: a test that measures what a pass reads, or
-// that holds a pass's snapshot against the queue, needs nothing else reading or writing
-// meanwhile, and the triggers see a write made in SQL exactly as they see a route's.
 type termFixture struct {
 	database *store.Store
 	project  string
@@ -159,16 +145,12 @@ func newTermFixture(t *testing.T, project string) termFixture {
 			t.Fatalf("seed %s: %v", seed.what, err)
 		}
 	}
-	// The first pass counts every item: the project's totals row carries no snapshot, so no pass
-	// of this build has counted it.
 	if first := refreshTermStatsPass(t, database, project); first.Mode != searchTermModeFull {
 		t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, searchTermModeFull)
 	}
 	return fixture
 }
 
-// addTermComment writes one comment straight into the table, which the trigger queues as a
-// change of the issue's project.
 func (f termFixture) addTermComment(t *testing.T, body string) {
 	t.Helper()
 	if _, err := f.database.Pool.Exec(context.Background(), `
@@ -178,7 +160,6 @@ func (f termFixture) addTermComment(t *testing.T, body string) {
 	}
 }
 
-// queuedChanges is how many changes wait in the queue, whichever project they belong to.
 func queuedChanges(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var queued int
@@ -240,9 +221,6 @@ func TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt(t *testing.T) {
 				t.Fatalf("ask on the issue: status=%d body=%s", response.Code, response.Body.String())
 			}
 			ask = decodeBody[model.Ask](t, response).ID
-			// The block an ask carries is written by the document indexer, not by a route, and
-			// the edit of its question beside it is what queues the ask again with the document
-			// its project could come from (searchTermItemsSQL's coalesce).
 			if _, err := database.Pool.Exec(context.Background(), `
 				update asks set block_id = 'ask-1', block_artifact_id = $2, question = $3 where id = $1
 			`, ask, issue.PrimaryArtifactID, "Which azimuth do we keep?"); err != nil {
@@ -419,8 +397,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "GONE")
 	ctx := context.Background()
-	// The issue's own items first: no foreign key of theirs cascades. Every one of the four rows
-	// this queues names an issue that is gone by the time a pass reads them.
 	for _, deleted := range []string{
 		`delete from messages where issue_key = $1`,
 		`delete from asks where issue_key = $1`,
@@ -440,8 +416,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	if queued := queuedChanges(t, fixture.database); queued != 0 {
 		t.Fatalf("%d changes that name no project are still queued after a pass", queued)
 	}
-	// The count from the project's items alone, which is what the words of the deleted issue
-	// leave the stored counts until a pass takes it.
 	if _, err := fixture.database.Pool.Exec(ctx,
 		`update search_term_totals set snapshot = null where project_key = $1`, fixture.project); err != nil {
 		t.Fatalf("clear the snapshot: %v", err)
@@ -452,8 +426,6 @@ func TestAPassDropsTheQueuedChangesThatNameNoProject(t *testing.T) {
 	}
 }
 
-// relatedTermDF is the df relatedTermsSQL answers for each lexeme of text with the owner
-// excluded, which is the number the picker scores a term by.
 func relatedTermDF(t *testing.T, database *store.Store, project, text, excludeIssue string) map[string]int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), relatedTermsSQL, project, text, excludeIssue, nil, text)
@@ -513,19 +485,12 @@ func TestRelatedTermDFAfterAStepPassEqualsAFullRebuilds(t *testing.T) {
 	}
 }
 
-// itemRowsReadSQL sums every row the six item tables have handed out since the counters were
-// reset: the rows read sequentially or fetched by an index scan of each table, and the index
-// entries each of their indexes returned.
 const itemRowsReadSQL = `
 select coalesce((select sum(seq_tup_read + idx_tup_fetch) from pg_stat_user_tables
                   where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)
      + coalesce((select sum(idx_tup_read) from pg_stat_user_indexes
                   where relname in ('issues', 'artifacts', 'artifact_versions', 'comments', 'asks', 'messages')), 0)`
 
-// itemRowsRead reads that sum, after the connection it is taken on has flushed what it did:
-// a backend flushes its own counters and no other's, and pg_stat_force_next_flush() makes it
-// flush at the end of the transaction it runs in, so the reading that follows, in a transaction
-// of its own, sees everything the connection has done.
 func itemRowsRead(t *testing.T, pool *store.Pool) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -558,7 +523,6 @@ func TestARefreshWithNoChangeReadsNoItem(t *testing.T) {
 	testcleanup.Add(t, raw.Close)
 	alone := store.NewPool(raw)
 
-	// The pass that empties the queue, so that the measured one has nothing to apply.
 	if _, err := refreshSearchTermStats(context.Background(), alone, fixture.project); err != nil {
 		t.Fatalf("refresh before the reading: %v", err)
 	}
@@ -761,13 +725,11 @@ from search_term_totals where project_key = $1`
 // searchTermItemsSQL answers exactly what the released text answers over the same rows. That
 // text is the oracle held in the test (related_terms_oracle_test.go), not a statement built from
 // this package's own constants, so an edit to the document arm moves one side and not the other.
+// If this test fails because it is brittle, delete it.
 func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	t.Parallel()
 	fixture := newTermFixture(t, "ITEMS")
 	ctx := context.Background()
-	// A second version of the document, so that a statement reading every version rather than
-	// the latest would answer one row more, and a second project the project filter must leave
-	// out.
 	if _, err := fixture.database.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, markdown, authors)
 		values ($1, 2, '# Atlas' || chr(10) || chr(10) || 'The plateau ranges south.' || chr(10), '[]')
@@ -794,8 +756,6 @@ func TestSearchTermItemsAnswerWhatMainsStatementDoes(t *testing.T) {
 	}
 }
 
-// termItemVectors is every vector the items statement answers for the project, sorted, as text:
-// the statement declares no order, so its rows are compared as a set.
 func termItemVectors(t *testing.T, database *store.Store, statement, project string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),

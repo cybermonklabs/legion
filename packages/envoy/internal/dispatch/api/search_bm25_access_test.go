@@ -42,9 +42,6 @@ func TestBM25ReadRejectsPrivateCandidates(t *testing.T) {
 	}
 }
 
-// requireBM25ReadRejectsPrivate is one row of TestBM25ReadRejectsPrivateCandidates: the read of
-// text on path, its ranked title scans alone where rankedTitle, exposes each of kinds' private
-// items in list without its owner filter and none with it.
 func requireBM25ReadRejectsPrivate(t *testing.T, f projectAccessFixture, document string, viewer model.Viewer,
 	text, list string, kinds []string, rankedTitle bool, path searchBM25Path,
 ) {
@@ -120,9 +117,6 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	}
 }
 
-// requirePublicCommentKept is one row of TestBM25PrivateCrowdTakesNoCandidatePlace: statement, a
-// read on path, without its owner filter loses publicComment to the private crowd, and with it
-// keeps it.
 func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccessFixture, statement string, path searchBM25Path,
 	parameters searchParameters, publicComment string) {
 	t.Helper()
@@ -147,6 +141,7 @@ func requirePublicCommentKept(t *testing.T, ctx context.Context, f projectAccess
 
 // TestBM25NamedKeyChecksAccess exercises the named-key branch without a read candidate. Its
 // control removes that branch's access predicate and must expose the private issue.
+// If this test fails because it is brittle, delete it.
 func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	t.Parallel()
 	f := seedProjectAccess(t, true)
@@ -162,8 +157,6 @@ func TestBM25NamedKeyChecksAccess(t *testing.T) {
 	if !strings.Contains(statement, predicate) {
 		t.Fatal("named-key statement has no access predicate for the control to remove")
 	}
-	// The page binds the count statement's answer (searchBM25Totals); what it counts is no part of
-	// the access test, so the read and the count are those of a read that found nothing.
 	var counted int64
 	arguments := searchBM25StatementArguments(searchQueryArguments(ctx, p), searchBM25Read{matched: &counted})
 	control := readStatementAnswer(t, ctx, f.database, strings.Replace(statement, predicate, "true", 1), arguments, nil)

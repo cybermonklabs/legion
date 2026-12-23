@@ -61,7 +61,6 @@ func TestALingeringMembersCheckThatClosesInVerifyingSuspendsItsPod(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
-			// Past every bound a look or the check comes to here, so the tree lingers at each close.
 			until := rig.now.Add(30 * 24 * time.Hour)
 			seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 				Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LingerUntil: &until, LastDispatchSeq: 1}, phase.Done)

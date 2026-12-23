@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// issueGatedStepsStatement reads the steps in the first issue-detail batch. At a cut,
-// unqualified projects and issues resolve to their shadows.
 const issueGatedStepsStatement = `
 	select ` + inboxsql.IssueGateSteps + ` from issues i join projects p on p.key = i.project_key where i.key = $1
 `
@@ -31,8 +29,6 @@ type approvalGateDocuments struct {
 	primary, verification displaymodel.ApprovalGateLine
 }
 
-// approvalGate builds the same lines for an issue and its Inbox rows. Missing documents
-// leave their lines in place; an ungated issue has just its primary document and no step name.
 func approvalGate(steps []string, documents approvalGateDocuments) []displaymodel.ApprovalGateLine {
 	if len(steps) == 0 {
 		return []displaymodel.ApprovalGateLine{documents.primary}
@@ -50,7 +46,6 @@ func approvalGate(steps []string, documents approvalGateDocuments) []displaymode
 	return lines
 }
 
-// issueApprovalGate uses the documents and approvals already loaded by the issue read.
 func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Artifact) []displaymodel.ApprovalGateLine {
 	line := func(id string) displaymodel.ApprovalGateLine {
 		for index := range artifacts {
@@ -67,8 +62,6 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 	return approvalGate(steps, documents)
 }
 
-// queueApprovalGates fills gates for the issues on the answered page. The batch's last
-// callback uses the review and request facts read by its first two statements.
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
 	if len(keys) == 0 {
 		return nil
@@ -94,14 +87,11 @@ func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[st
 	return gates
 }
 
-// gateInput is what one issue's approval gate is built from: its steps and its gate documents.
 type gateInput struct {
 	steps     []string
 	documents approvalGateDocuments
 }
 
-// addGateVersion reads one row of inboxsql.GateVersions into inputs, each document's approval by
-// the state rule every gate read applies (applyApprovals) over facts.
 func addGateVersion(row pgx.Row, facts approvalFacts, inputs map[string]*gateInput) error {
 	var key string
 	var steps []string
@@ -129,7 +119,6 @@ func addGateVersion(row pgx.Row, facts approvalFacts, inputs map[string]*gateInp
 	return nil
 }
 
-// fillGates puts each issue's lines into gates, by approvalGate.
 func fillGates(gates map[string][]displaymodel.ApprovalGateLine, inputs map[string]*gateInput) {
 	for key, input := range inputs {
 		gates[key] = approvalGate(input.steps, input.documents)
@@ -145,9 +134,6 @@ func approvalGateAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateL
 	}
 }
 
-// registerApprovalGateTrees registers the reason of each approval of gate with reader. The rows of
-// one issue share its gate and the approvals it points at, so a page registers each gate once and
-// resolve fills every row.
 func registerApprovalGateTrees(reader *displayTreeReader, gate []displaymodel.ApprovalGateLine) {
 	for _, line := range gate {
 		if line.Approval != nil {

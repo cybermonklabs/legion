@@ -624,14 +624,14 @@ inheritors() {
 # tests and their direct Go inputs; a failed query fails the leg.
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
-  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
+  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))" > "$file"
   rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
     --noproto:locations --proto:output_rule_attrs=data,tags) || fail "the query of the part's Go tests failed"
   jq -rn '
     def listed($name): [.attribute[]? | select(.name == $name) | .stringListValue[]?];
     def inner: listed("tags") | any(.[]; . == "ci-inner");
     [inputs | select(.type == "RULE") | .rule] as $rules
-    | [$rules[] | select(.ruleClass == "go_test" and inner) | .name] as $inners
+  | [$rules[] | select((.ruleClass == "go_test" or .ruleClass == "go_test_binary") and inner) | .name] as $inners
     | $rules[] | select(inner | not)
     | select(.ruleClass == "go_test" or any(listed("data")[]; . as $item | any($inners[]; . == $item)))
     | .name' <<<"$rules"

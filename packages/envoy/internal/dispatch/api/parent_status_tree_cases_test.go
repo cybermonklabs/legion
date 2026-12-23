@@ -17,14 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// treeRow is an issue as the fixtures load it: its key, status and parent.
 type treeRow struct {
 	key, status, parent string
 }
 
-// treeToday is the tree before repair: 1 done; 2 todo under 1; 3 backlog; 4 in_progress under 3; 5
-// done (p2); 6 todo under 5 (p2); 8 done; 9 done under 8 (p2); 10 todo under 9; 11 done under 12;
-// 12 done; 13 done; 14 done under 13 (p2); 15 done under 14; 20 todo (p2); 21 todo under 20 (p2).
 var treeToday = []treeRow{
 	{"ACME-1", "done", ""},
 	{"ACME-2", "todo", "ACME-1"},
@@ -44,10 +40,8 @@ var treeToday = []treeRow{
 	{"OTHR-21", "todo", "OTHR-20"},
 }
 
-// treeGood is the expected tree after repair: 1 and 8 in_progress, every other row unchanged.
 var treeGood = treeWith(treeToday, map[string]string{"ACME-1": "in_progress", "ACME-8": "in_progress"})
 
-// treeWith is rows with each status of moved written over its issue's.
 func treeWith(rows []treeRow, moved map[string]string) []treeRow {
 	out := slices.Clone(rows)
 	for index, row := range out {
@@ -58,9 +52,6 @@ func treeWith(rows []treeRow, moved map[string]string) []treeRow {
 	return out
 }
 
-// treeRig is a server whose DISPATCH_PARENT_STATUS_RULE_PROJECTS lists ruleProject alone, with
-// rows loaded straight into its database, a parent before its children, each with its key,
-// number, status, parent and a closed one's closed_at.
 func treeRig(t *testing.T, rows []treeRow) ruleRig {
 	t.Helper()
 	rig := newListedRuleRig(t)
@@ -97,8 +88,6 @@ func treeRig(t *testing.T, rows []treeRow) ruleRig {
 	return rig
 }
 
-// requireTree fails t for each row of want that the database does not hold with its status and
-// its parent.
 func requireTree(t *testing.T, rig ruleRig, want []treeRow) {
 	t.Helper()
 	for _, row := range want {
@@ -106,7 +95,6 @@ func requireTree(t *testing.T, rig ruleRig, want []treeRow) {
 	}
 }
 
-// treeRowKeys is the keys of rows.
 func treeRowKeys(rows []treeRow) []string {
 	keys := make([]string, 0, len(rows))
 	for _, row := range rows {
@@ -142,8 +130,6 @@ func TestTheTreeModelsRepairCases(t *testing.T) {
 	})
 }
 
-// requireRepairAtBoot runs the start-up repair over rig's database for projects and fails t on
-// its error.
 func requireRepairAtBoot(t *testing.T, rig ruleRig, projects ...string) {
 	t.Helper()
 	if err := repairAtBoot(t.Context(), rig.deps, projects); err != nil {
@@ -160,14 +146,11 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 		return ruleWrite{http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Issue 30", "parent": parent, "force": true}}
 	}
 	for _, row := range []struct {
-		name   string
-		writes []ruleWrite
-		// code is the answer's status and the refusal's code, empty for a write that is taken.
-		code  int
-		refus string
-		// holders is the whole refusal of the rule, when it names them.
+		name    string
+		writes  []ruleWrite
+		code    int
+		refus   string
 		holders []ruleHolder
-		// after is the statuses that the writes change, over good, and parents the parents.
 		after   map[string]string
 		parents map[string]string
 	}{
@@ -238,7 +221,6 @@ func TestTheTreeModelsWriteCases(t *testing.T) {
 				}
 			}
 			if row.code != 0 {
-				// A refused write changes nothing.
 				assertUnchanged(t, last.String(), before, databaseFingerprint(t, rig.database))
 			}
 			requireTree(t, rig, want)

@@ -47,7 +47,6 @@ func TestACoreMovePastATasksLastStepStartsTheTasksItMadeReady(t *testing.T) {
 						return err
 					}
 				}
-				// The issue's branch holds a's pull request alone, not the root's #42.
 				return records.DeletePullRequest(t.Context(), tx, root.Repo, 42)
 			})
 			if tc.attests {
