@@ -262,6 +262,8 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const {
+    artifactFailure,
+    artifactMissing,
     artifactPending,
     activeTab,
     artifactRoute,
@@ -470,7 +472,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || artifactPending || landing?.kind === "pending") {
+  if (issue.isPending || state.isPending || landing?.kind === "pending") {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -648,7 +650,9 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </div>
       <ArtifactRoutePanel
         active={activeTab === "artifacts"}
-        artifact={routeDocument}
+        artifact={artifactMissing ? undefined : routeDocument}
+        artifactFailure={artifactFailure}
+        artifactPending={artifactPending}
         artifactRoute={artifactRoute}
         documentHasWords={routeDocumentHasWords}
         isClosed={isClosed}

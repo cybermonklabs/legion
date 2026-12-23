@@ -923,6 +923,60 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   ).toEqual([4]);
 });
 
+test("an image read leaves a mounted Conversation draft intact", async ({ page }) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", spec: "# Spec\n", title: "Draft survives" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
+  const release = Promise.withResolvers<void>();
+  const requested = Promise.withResolvers<void>();
+  await page.route(`**/api/v1${path}`, async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await page.goto(`/issues/${issue.key}/conversation`);
+  await page.getByLabel("Comment", { exact: true }).fill("Draft still here");
+  await page.getByRole("tab", { name: "Artifacts 2" }).click();
+  await page.getByRole("link", { name: "diagram.png" }).click();
+  try {
+    await requested.promise;
+    await expect(page.getByTestId("issue-header")).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+  await page.getByRole("tab", { name: "Conversation" }).click();
+  await expect(page.getByLabel("Comment", { exact: true })).toHaveValue("Draft still here");
+});
+
+test("an existing image whose artifact read fails can be retried", async ({ page }) => {
+  await createProject({ key: "OPS", name: "Ops" });
+  const issue = await createIssue({ project: "OPS", spec: "# Spec\n", title: "Retry image" });
+  const { artifact } = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
+    name: "diagram.png",
+  });
+  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
+  await page.route(`**/api/v1${path}`, (route) =>
+    route.fulfill({ json: { error: "Could not read artifact" }, status: 500 })
+  );
+  await page.goto(path);
+  await expect(page.getByText("Could not load this artifact.")).toBeVisible();
+  await expect(page.getByText(/^No artifact /u)).toHaveCount(0);
+  await page.unroute(`**/api/v1${path}`);
+  await page
+    .getByRole("tabpanel", { name: "Artifacts 2" })
+    .getByRole("button", { name: "Retry" })
+    .click();
+  await expect(page.getByRole("img", { name: "diagram.png version 1" })).toBeVisible();
+});
+
 test("the Spec version picker fetches its history only on open and as it scrolls", async ({
   page,
 }) => {

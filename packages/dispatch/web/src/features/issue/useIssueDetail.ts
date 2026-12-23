@@ -2,7 +2,7 @@ import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { issueQuery, userStateQuery } from "../../api/queries";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
@@ -36,6 +36,10 @@ export function useIssueDetail(route: IssueRoute) {
       return api.getIssueArtifact(route.key, slug);
     },
   });
+  const artifactRead = readArtifact && artifact.data === undefined ? artifact : undefined;
+  const artifactMissing =
+    (artifactRead?.error instanceof ApiError && artifactRead.error.status === 404) ||
+    isArtifactDeleted(artifactRead?.error);
   const { activeTab, drawn, isPrimaryArtifactRoute } = issueDocuments(
     route,
     issue.data,
@@ -50,7 +54,9 @@ export function useIssueDetail(route: IssueRoute) {
   return {
     activeTab,
     artifactRoute,
-    artifactPending: readArtifact && artifact.isPending,
+    artifactMissing,
+    artifactPending: artifactRead?.isPending === true,
+    artifactFailure: !artifactMissing && artifactRead?.isError === true ? artifactRead : undefined,
     askId,
     commentId,
     conversationFocusItemId,
