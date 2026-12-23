@@ -277,25 +277,25 @@ func finalResorts(needs runNeeds, nested bool) []runSpelling {
 	return resorts
 }
 
-func orderMarks(active, next []Mark, ahead *marksAhead, index int, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+func orderMarks(active, next []Mark, ahead *marksAhead, index int, spelled spelledAs, order markOrder) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(ahead.nodes) {
-		following = spelledMarks(ahead.nodes[index+1], ahead.escapePipes, wwwBare, spelling.bareEmails)
+		following = spelledMarks(ahead.nodes[index+1], ahead.escapePipes, spelled)
 	}
-	switch spelling.order {
+	switch order {
 	case marksKeptOpen:
 		next = keepingOpen(active, next, following)
 		if index+1 < len(ahead.nodes) {
 			var after []Mark
 			if index+2 < len(ahead.nodes) {
-				after = spelledMarks(ahead.nodes[index+2], ahead.escapePipes, wwwBare, spelling.bareEmails)
+				after = spelledMarks(ahead.nodes[index+2], ahead.escapePipes, spelled)
 			}
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
-		next = byReach(active, next, ahead, index, spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails})
+		next = byReach(active, next, ahead, index, spelled)
 		if index+1 < len(ahead.nodes) {
-			following = byReach(next, following, ahead, index+1, spelledAs{wwwBare: wwwBare, bareEmails: spelling.bareEmails})
+			following = byReach(next, following, ahead, index+1, spelled)
 		}
 	case marksReopened:
 		next = reopening(active, next)
@@ -398,7 +398,7 @@ func (a *marksAhead) count(spelled spelledAs) *textsAhead {
 	}
 	texts := &textsAhead{marks: make([][]Mark, len(a.nodes)), runs: make([]map[string]int, len(a.nodes)), exact: true}
 	for at := len(a.nodes) - 1; at >= 0; at-- {
-		marks := spelledMarks(a.nodes[at], a.escapePipes, spelled.wwwBare, spelled.bareEmails)
+		marks := spelledMarks(a.nodes[at], a.escapePipes, spelled)
 		runs := make(map[string]int, len(marks))
 		for _, mark := range marks {
 			id := identityOf(mark)
@@ -479,9 +479,9 @@ func writesBareEmail(nodes []*Node) bool {
 	return false
 }
 
-func spelledMarks(node *Node, escapePipes, wwwBare, bareEmails bool) []Mark {
-	marks := writtenMarks(node, escapePipes, wwwBare)
-	if bareEmails && isBareEmailLink(node, marks) {
+func spelledMarks(node *Node, escapePipes bool, spelled spelledAs) []Mark {
+	marks := writtenMarks(node, escapePipes, spelled.wwwBare)
+	if spelled.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}
 	return marks

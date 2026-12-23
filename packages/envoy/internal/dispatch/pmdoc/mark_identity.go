@@ -79,9 +79,9 @@ func (a Attr[T]) writeIdentity(b *identityWriter) bool {
 
 // core writes a mark's typed fields, each as equalAttr compares it, as its type's equalMark does:
 // every field of the core. A core whose fields all equal an absent field is written as no core,
-// since comparableCore finds a nil core equal to it. A core of another type than typ's codec
-// accepts is not keyed exactly: comparableCore finds it equal to a nil core where its fields are
-// unset, and to a core of its own type with equal fields.
+// since comparableCore finds a nil core equal to it. A core that typ's codec does not accept is
+// not keyed exactly: where its fields are unset, a nil core equals it and also the codec's zero
+// core, and those two cores differ, so no key gives every pair of the three its answer.
 func (b *identityWriter) core(typ string, core CoreMarkAttrs) {
 	if core == nil {
 		b.tag('0')
@@ -197,10 +197,10 @@ func (b *identityWriter) strict(v any) {
 	}
 }
 
-// scalar writes a value of a predeclared integer, string or boolean type, or Yjs's 64-bit integer
-// (ygo's encoding.BigInt), as reflect.DeepEqual compares it: by its type and its value. A value of
-// another named type is not keyed exactly, since two types declared in different functions share
-// a package path and a name.
+// scalar writes a value of a predeclared integer type that strict does not name, or Yjs's 64-bit
+// integer (ygo's encoding.BigInt), as reflect.DeepEqual compares it: by its type and its value. A
+// value of another named type is not keyed exactly, since two types declared in different
+// functions share a package path and a name.
 func (b *identityWriter) scalar(v any) {
 	value := reflect.ValueOf(v)
 	if path := value.Type().PkgPath(); path != "" && (path != yjsBigIntPackage || value.Type().Name() != "BigInt") {
@@ -208,18 +208,12 @@ func (b *identityWriter) scalar(v any) {
 		return
 	}
 	switch value.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+	case reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 		b.typeOf(value)
 		b.integer(value.Int())
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		b.typeOf(value)
 		b.buf = binary.AppendUvarint(b.buf, value.Uint())
-	case reflect.String:
-		b.typeOf(value)
-		b.text(value.String())
-	case reflect.Bool:
-		b.typeOf(value)
-		b.flag(value.Bool())
 	default:
 		b.unknown(v)
 	}
