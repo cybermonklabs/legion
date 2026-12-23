@@ -229,8 +229,8 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	// (api/project_controller.go:261,286-288), and a refusal-build case's project is its own
 	// (fieldRowIsolatedProject), which holds no controller: a body whose session is null, as a
 	// status_session case sends it, appends nothing.
-	"PUT /api/v1/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Choose: identifierControllerChosen},
-	"PUT /api/v2/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Choose: identifierControllerChosen},
+	"PUT /api/v1/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Body: true, Choose: identifierControllerChosen},
+	"PUT /api/v2/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Body: true, Choose: identifierControllerChosen},
 	// The delete sets proven_sessions false, which a refusal-build case's own project already holds
 	// (as for PATCH /api/v2/projects/{key} above), so it appends nothing.
 	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: identifierNoEventChosen},
