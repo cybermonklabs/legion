@@ -377,8 +377,9 @@ func (w *loadWorkload) provisionNative(ctx context.Context, cluster map[string]a
 }
 
 // FanoutStreamRead is a stream fan-out writes as its leader answered STREAM.INFO at a native step's
-// end (the record's phases[].fanout_streams): its stored bytes and messages, its byte limit and
-// when it was read, or, where the read failed, its error and no value.
+// end (the record's phases[].fanout_streams) or at a margin rung's window's end: its stored bytes
+// and messages, its byte limit and when it was read, or, where the read failed, its error and no
+// value.
 type FanoutStreamRead struct {
 	Bytes    *uint64   `json:"bytes"`
 	Messages *uint64   `json:"messages"`
@@ -387,9 +388,9 @@ type FanoutStreamRead struct {
 	Error    *string   `json:"error,omitempty"`
 }
 
-// readFanoutStreams reads each stream fan-out writes at its leader through its owning account's
-// operator connection, keeping a read that failed with its error.
-func (n *nativeWorkload) readFanoutStreams(ctx context.Context) map[string]FanoutStreamRead {
+// readFanoutStreams reads each stream fan-out writes at its leader through conn, its owning
+// account's operator connection, keeping a read that failed with its error.
+func readFanoutStreams(ctx context.Context, conn func(stream string) *nats.Conn) map[string]FanoutStreamRead {
 	reads := make(map[string]FanoutStreamRead, len(fanoutStreams))
 	for _, stream := range fanoutStreams {
 		var info struct {
@@ -402,8 +403,8 @@ func (n *nativeWorkload) readFanoutStreams(ctx context.Context) map[string]Fanou
 			} `json:"state"`
 		}
 		err := fmt.Errorf("no connection to %s's owning account", stream)
-		if conn := n.storeConnection(stream); conn != nil {
-			err = nativeAPI(ctx, conn, "$JS.API.STREAM.INFO."+stream, nil, &info)
+		if c := conn(stream); c != nil {
+			err = nativeAPI(ctx, c, "$JS.API.STREAM.INFO."+stream, nil, &info)
 		}
 		read := FanoutStreamRead{ReadAt: time.Now().UTC()}
 		if err != nil {

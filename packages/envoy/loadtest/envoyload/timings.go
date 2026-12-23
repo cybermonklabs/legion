@@ -282,11 +282,18 @@ func (window *answerWindow) label(answer workloadAnswer) string {
 	}
 }
 
+// answerSpan is a part of a step's window, a margin rung's measured window, whose publish answers
+// writeAnswers summarizes into publish as it summarizes the step's steady window.
+type answerSpan struct {
+	from, to time.Time
+	publish  *AnswerSummary
+}
+
 // writeAnswers drains a completed step's ledger, including failed and out-of-window answers.
 // Raw records are decoded and uploaded in bounded batches. Only the numeric steady-window
 // samples needed by the existing exact nearest-rank summaries grow with the step's traffic;
 // they are discarded here, not retained for the end record.
-func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (R3Answers, ObservationParts, error) {
+func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow, spans ...answerSpan) (R3Answers, ObservationParts, error) {
 	w.answerSpills.Wait() // Callers have joined the schedule and replay before draining.
 	w.answerFileMu.Lock()
 	defer w.answerFileMu.Unlock()
@@ -326,6 +333,7 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 	decoder := json.NewDecoder(bufio.NewReader(file))
 	lines := make([]json.RawMessage, 0, replayLinesPerPart)
 	count := 0
+	spanSamples := make([][]float64, len(spans))
 	flush := func() error {
 		if len(lines) == 0 {
 			return nil
@@ -357,6 +365,14 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 				summary.ByStatus[answer.Status]++
 				samples[answer.Kind] = append(samples[answer.Kind], answer.MS)
 			}
+			if answer.Kind == "publish" {
+				for i, span := range spans {
+					if !answer.At.Before(span.from) && answer.At.Before(span.to) {
+						span.publish.ByStatus[answer.Status]++
+						spanSamples[i] = append(spanSamples[i], answer.MS)
+					}
+				}
+			}
 		}
 		lines = append(lines, workloadRaw(workloadEventLine{answer.At, "request_answer", answer}))
 		if len(lines) == replayLinesPerPart {
@@ -367,6 +383,9 @@ func (w *loadWorkload) writeAnswers(ctx context.Context, window *answerWindow) (
 	}
 	for kind, summary := range summaries {
 		summary.LatencySummary = latencySummary(samples[kind])
+	}
+	for i, span := range spans {
+		span.publish.LatencySummary = latencySummary(spanSamples[i])
 	}
 	err = flush()
 	return result, refs, errors.Join(priorErr, err)
