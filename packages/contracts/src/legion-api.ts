@@ -2408,7 +2408,7 @@ export const LegionStateResponse = z.object({
         role: z.string(),
         sessionId: z.string().optional(),
         state: z.string(),
-      }),
+      })
     )
     .optional(),
   pendingStatusWrites: z.array(legionPendingStatusWrite).optional(),
