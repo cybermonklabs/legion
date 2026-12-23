@@ -318,7 +318,7 @@ func TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			client, hold := heldClient(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
+			client, hold := heldClient(t, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithKeepClock(clocktest.Held()))
 			t.Cleanup(hold.Restore)
 			row.run(t, client, hold)
 		})

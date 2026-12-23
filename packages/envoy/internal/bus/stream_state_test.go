@@ -81,11 +81,11 @@ func ensureFresh(ctx context.Context, consumers *SessionConsumers, sessionID str
 // If this test fails because it is brittle, delete it.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	t.Parallel()
-	consumers, _, lost := lostStreamRead(t)
-
-	ctx := testwait.Context(t)
-	created := make(chan error, 1)
-	go func() { created <- ensureFresh(ctx, consumers, "ses_create_behind_a_lost_read") }()
+	overlap := clocktest.New(time.Now())
+	consumers, _, lost := lostStreamRead(t, WithStreamReadOverlapClock(overlap))
+	overlap.AwaitArmedAt(t, "the lost stream read's overlap on the row's clock", overlap.Now().Add(sessionStreamReadOverlap))
+	created := createWaitingBehindALostRead(t, consumers, "ses_create_behind_a_lost_read")
+	overlap.Advance(sessionStreamReadOverlap)
 	testwait.UntilBeforeAnswer(t, "the create behind the lost stream read to answer", "the lost stream read", lost, func() (int, bool) {
 		return len(created), len(created) > 0
 	})
@@ -173,4 +173,21 @@ func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T
 	if id, err := client.StreamID(ctx); !errors.Is(err, ErrNoStreamID) || id != "" {
 		t.Fatalf("StreamID of a stream with no identity = %q, %v; want \"\" and ErrNoStreamID", id, err)
 	}
+}
+
+func createWaitingBehindALostRead(t *testing.T, consumers *SessionConsumers, sessionID string) <-chan error {
+	t.Helper()
+	ctx := testwait.Context(t)
+	created := make(chan error, 1)
+	ids := make(chan uint64, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		created <- ensureFresh(ctx, consumers, sessionID)
+	}()
+	id := testwait.Receive(t, "the create behind the lost stream read to start", ids)
+	testwait.UntilBeforeAnswer(t, "the create behind the lost stream read to wait on the read behind the lost one (the last read is its goroutine's trace)", "the create", created, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(id)
+		return trace, strings.Contains(trace, ".(*streamRead).wait(")
+	})
+	return created
 }
