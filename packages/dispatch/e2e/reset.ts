@@ -119,6 +119,7 @@ const tables = [
   "block_grammar_owed",
   "doc_compaction_owed",
   "request_keys",
+  "session_moves",
   "session_owners",
   "session_projects",
   "session_reached_projects",
@@ -278,9 +279,9 @@ const kept: Readonly<Record<string, string>> = {
   server_process_rank_lock_order:
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_search_upkeep:
-    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261222214139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
+    "each live server process's registration that it does search upkeep after the writer's commit (migration 20261223230139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
   search_upkeep_window_slots:
-    "the 65,536 slots migration 20261222214048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
+    "the 65,536 slots migration 20261223230048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:

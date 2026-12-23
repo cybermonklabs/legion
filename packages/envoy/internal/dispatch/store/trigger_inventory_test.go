@@ -230,6 +230,7 @@ func dispatchTriggers() []triggerListing {
 	add("pull_request_heads", "pull_request_heads_ci_record_expiry", "pull_request_heads_ci_record_expiry", "GitHub")
 	add("pull_request_heads", "pull_request_heads_closed_at", "pull_request_heads_closed_at", "GitHub")
 	add("pull_request_heads", "pull_request_former_heads_close", "pull_request_former_heads_close", "GitHub")
+	add("pull_request_heads", "pull_request_heads_ci_version", "pull_request_heads_ci_version", "GitHub")
 	add("issues", "delivery_rank_issue_revision", "delivery_rank_issue_revision", "delivery")
 	add("issue_links", "delivery_rank_link_revision", "delivery_rank_link_revision", "delivery")
 	add("project_rank_orders", "delivery_rank_setting_revision", "delivery_rank_setting_revision", "delivery")

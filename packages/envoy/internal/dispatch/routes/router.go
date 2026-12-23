@@ -139,6 +139,7 @@ type AppContextOptions struct {
 	IssueCreateScope             bool
 	OutageIssueProjects          []string
 	ProjectRepositoryReaders     []api.ServiceSubject
+	SessionMoveConsumers         []api.ServiceSubject
 	ExclusionRosterReaders       map[string]string
 	SearchHedgeAfter             time.Duration
 	SearchItemsWorkerRuns        bool
@@ -257,6 +258,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:         opts.IssueCreateScope,
 		OutageIssueProjects:      opts.OutageIssueProjects,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
+		SessionMoveConsumers:     opts.SessionMoveConsumers,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,

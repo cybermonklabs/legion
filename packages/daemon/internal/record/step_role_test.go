@@ -33,6 +33,7 @@ func stepRun(t *testing.T, tx pgx.Tx, issue string, generation uint64, task stri
 }
 
 func TestAnIssueReadsTheRoleOfItsRunningStep(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -159,6 +160,7 @@ func roleAtStep(issue Issue) claim.Role {
 }
 
 func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -202,6 +204,7 @@ func TestAStepThatWaitsForItsAgentIsNoStepRoleTheIssueRecords(t *testing.T) {
 }
 
 func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -250,6 +253,7 @@ func TestAnIssueAtStepRecordsTheStepRoleOfItsOwnScope(t *testing.T) {
 }
 
 func TestAnIssuesStepRoleIsGatedByItsRowsAndNotTheCopyOfItsPhase(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

@@ -76,7 +76,7 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 
 	copies := recv.receivedNow(t, rig.client)
 	if len(copies) != 2 {
-		t.Fatalf("%s was sent %+v, want two copies: the comment's forward under its own mention's key and the owner's later event behind it. The copy bound for the holder's own topic is left to the mention that delivered the comment (destinations.leftToMention)",
+		t.Fatalf("%s was sent %+v, want two copies: the comment's forward under its mention's key and the later event. The direct copy stays with the mention that delivered it.",
 			holder, copies)
 	}
 	if copies[0].SourceEventID != fmt.Sprint(comment.ID) || copies[0].DedupeKey != want {
