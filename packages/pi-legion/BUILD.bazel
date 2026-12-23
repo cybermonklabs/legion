@@ -9,9 +9,6 @@ load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "serve
 
 _PLUGIN_SOURCES = glob(
     [
-        "README*",
-        "LICENSE*",
-        "LICENCE*",
         "agents/**",
         "extensions/**",
         "preload/**",
@@ -19,6 +16,7 @@ _PLUGIN_SOURCES = glob(
     ],
     exclude = ["**/*.test.ts"],
 ) + [
+    "README.md",
     "package.json",
     "tsconfig.json",
 ]
@@ -358,8 +356,14 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _PACK_DATA + _PLUGIN_FIXTURES + _SCENARIO_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
+    data = _PLUGIN_SOURCES + _COMPILED + glob([
+        "**/*.test.ts",
+        "scripts/**/*.ts",
+        "test/**/*.ts",
+    ]) + [
         "//packages/contracts:api_documents",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-shared:srcs",
     ],
     tags = ["resources:memory:1800"],
 )
