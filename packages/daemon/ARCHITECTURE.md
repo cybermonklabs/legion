@@ -155,6 +155,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A claim keeps its session across restarts.
   A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
 
+- Admission queues one retry of an eligible failed root architect's launch. The queued start and the supervisor's launch number identify that retry, so a new failure can get its own retry without a new task or session.
+  The outbox rechecks the issue before and after its pod read, retries on its usual bounded backoff, and finishes the row without starting if the issue stopped or the launch changed.
+  When the architect is still stalled, admission logs the evidence and says whether a start is still queued. A root architect's death and a missing design gate are reported to its architect, not to the controller.
+
 - A phase worker may declare a wait, only on its own current run, up to 24 hours from when the daemon records it; a wake time that has passed is due at once.
   The daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.

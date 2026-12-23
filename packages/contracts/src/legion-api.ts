@@ -1508,10 +1508,10 @@ const legionIssue = z.object({
    * person as of any root, since the daemon queues the next start of such a root's architect only
    * when that wait is answered; `slow-before-gate`, it stands at `admitted` with no design-gate
    * step registered 90 minutes after the later of its admission and its architect's last raised
-   * entry. The daemon reads the arms by the predicates its own `architect-stalled` wake uses and
-   * serves them whether or not the controller was told, and `legion state`'s plain line prints
-   * them and names a root for nothing else. Absent for a root no arm holds for and for every issue
-   * that is not a tree's root; a daemon before contract 146 writes none, and a caller in a pod
+   * entry. The daemon serves the arms whether or not it has logged the stall, queued a retry,
+   * or notified the architect. Plain `legion state` prints the arms for the root. Absent
+   * where no arm holds and on issues that are not tree roots. A daemon before contract 146
+   * writes none, and a caller in a pod
    * whose plugin declares a contract below 146 is served the state without it (the daemon's
    * `withoutEntryTimes`), which is why a reader takes it as optional. */
   architectStalls: z

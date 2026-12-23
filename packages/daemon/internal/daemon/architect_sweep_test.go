@@ -1,7 +1,9 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -136,24 +138,12 @@ func TestTheArchitectSweepTickSendsARootArchitectTheWorkOfItsEntry(t *testing.T)
 	}
 }
 
-// A stall alone runs the sweep. The project is quiet — no Dispatch event, no completion, no tick
-// of the controller — and its one root's architect holds the task of its entry, queued twenty
-// minutes ago, with no turn of its claim confirming it. That architect is owed nothing the pass
-// sends: the daemon writes no second start while that task stands (workflow's
-// ArchitectStartPending). So the gate the runtime asks before each sweep must open for the stall
-// itself (admit's OwesEntryWork): a gate that asked only whether a role is owed its entry's work
-// would apply no fact, and the controller would hear of the stall at the project's next fact,
-// which in a quiet project is its own hourly tick.
-//
-// The next sweep applies its fact and wakes the controller with the first arm's words. The mark
-// that fact wrote is what shuts the gate again, so a sweep after it applies nothing and the
-// controller is woken once. The project's controller is registered, as the daemon tells a stall
-// only to a controller that is (admit's wakeStalledArchitects).
-func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.T) {
+func TestTheArchitectSweepLogsAStallOnceInAQuietProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	log := quietLogger()
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
 	records := record.NewStore()
 	registerProjectController(t, pool, quietStallProject)
 	root := seedQuietArchitectStall(t, pool)
@@ -177,11 +167,12 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 	// On a hold mark of its own, as the sweep runs in production (tickEntrySweep's caller).
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
 	if n := swept(); n != 1 {
-		t.Fatalf("the sweep over a quiet project whose one root's architect took nothing applied %d facts, want the one that wakes the controller", n)
+		t.Fatalf("the sweep applied %d facts, want one fact for the stall alone", n)
 	}
-	wakes := architectStalledWakes(t, pool, root.Key)
-	if len(wakes) != 1 || !strings.HasPrefix(wakes[0], record.ArchitectTookNothing.Words()+":") {
-		t.Fatalf("the architect-stalled wakes of %s = %q, want the one wake of the first arm", root.Key, wakes)
+	const message = "admission: a root architect is still stalled"
+	if count := strings.Count(logged.String(), message); count != 1 ||
+		!strings.Contains(logged.String(), "arm=architect-took-nothing") || !strings.Contains(logged.String(), "issue="+root.Key) {
+		t.Fatalf("the sweep log did not report the stalled task of %s once:\n%s", root.Key, logged.String())
 	}
 	if starts := sweptStarts(t, pool, root.Key); len(starts) != 0 {
 		t.Fatalf("the sweep wrote %s %+v, want no start: its architect holds the task of its entry, and the wake is what is left", root.Key, starts)
@@ -189,10 +180,10 @@ func TestTheArchitectSweepWakesTheControllerForAStallInAQuietProject(t *testing.
 
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
 	if n := swept(); n != 1 {
-		t.Fatalf("a second sweep after the wake applied %d facts in all, want still the one: the mark shuts the gate once the stall is told", n)
+		t.Fatalf("a second sweep after the report applied %d facts in all, want one", n)
 	}
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
-		t.Fatalf("the architect-stalled wakes of %s after a second sweep = %q, want the one", root.Key, wakes)
+	if count, wakes := strings.Count(logged.String(), message), architectStalledWakes(t, pool, root.Key); count != 1 || len(wakes) != 0 {
+		t.Fatalf("after a second sweep the log has %d reports and the controller has %q, want one log and no copies", count, wakes)
 	}
 }
 
@@ -250,19 +241,12 @@ func seedQuietArchitectStall(t *testing.T, pool *store.Pool) record.Issue {
 	return root
 }
 
-// The state serves, on each root's own view, the arms of the architect-stalled reading that hold
-// for its architect (api.Issue.ArchitectStalls), read in the state's own snapshot by the reading
-// the admission pass wakes the controller from (admit's ArchitectStallArms), and it serves them
-// whether or not the controller was told. So the arm is on the root's view while no controller
-// is registered, when the daemon tells nobody and marks nothing. It is there once a controller
-// registers, while the state's own read has queued no wake for it, and it is still there after the
-// sweep has told that controller: `legion state` prints that key and judges no arm of its own, so
-// the view is the one place an operator reads which arms hold.
-func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheControllerWasTold(t *testing.T) {
+func TestTheArchitectSweepsStallArmsAreServedBeforeAndAfterTheReport(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	log := quietLogger()
+	var logged bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logged, nil))
 	records := record.NewStore()
 	root := seedQuietArchitectStall(t, pool)
 	engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
@@ -307,25 +291,24 @@ func TestTheArchitectSweepsStallArmsAreServedOnTheStateWhetherOrNotTheController
 			"anybody was told of it", root.Key, arms, tookNothing)
 	}
 
-	// The daemon queues no wake while no controller is registered, so the state's reading is held
-	// to sending nothing once one is: a read before that could never see a wake.
+	// Reading state does not report the stall, even with a controller registered.
 	registerProjectController(t, pool, quietStallProject)
 	if arms := served(); !slices.Equal(arms, tookNothing) {
 		t.Fatalf("the state serves %s the arms %v once a controller is registered, want %v", root.Key, arms, tookNothing)
 	}
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 0 {
-		t.Fatalf("the architect-stalled wakes of %s = %q, want none: the state's reading sends nothing", root.Key, wakes)
+	if logged.Len() != 0 || len(architectStalledWakes(t, pool, root.Key)) != 0 {
+		t.Fatal("reading state reported the stall")
 	}
 	w := &workflowRuntime{
 		pool: pool, records: tickRecords(), admission: admission, handlers: []intake.Handler{engine, admission},
 		dispatchProject: quietStallProject, bootID: "test-boot", log: log,
 	}
 	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
-	if wakes := architectStalledWakes(t, pool, root.Key); len(wakes) != 1 {
-		t.Fatalf("the architect-stalled wakes of %s after the sweep = %q, want the one that tells the registered controller", root.Key, wakes)
+	if !strings.Contains(logged.String(), "admission: a root architect is still stalled") {
+		t.Fatalf("the sweep did not report the stall:\n%s", logged.String())
 	}
 	if arms := served(); !slices.Equal(arms, tookNothing) {
-		t.Fatalf("the state serves %s the arms %v after the controller was told, want %v: a told arm still holds", root.Key, arms, tookNothing)
+		t.Fatalf("the state serves %s the arms %v after reporting it, want %v", root.Key, arms, tookNothing)
 	}
 }
 

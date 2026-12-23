@@ -12,27 +12,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The second arm names a failure no further send can cure (dispatch://INFRA-2614, R7), and an
-// architect whose every launch fails is that failure. On a running daemon the start that
-// launches it is the one row that stays queued for it: the start's launches fail, the claim goes
-// to failed, the start row fails with it, and the outbox runs that row again on its backoff,
-// which relaunches the claim and fails it again, for as long as the launches fail. Measured by
-// INFRA-2614's tester on the whole daemon at cca3313b237a, with every spawn of one root's
-// architect failing: the claim stood failed for three minutes, its start row ran eight times
-// (attempts 4, 5, 6, 7, 8, next run 64 s apart), the state named no arm for the root, and no
-// controller wake was queued, before or after a controller registered.
-//
-// A start of the run that is queued and has not run yet is the daemon's own next move, which the
-// arm waits for (TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunchesTheClaim).
-// A start that has run against the claim and left it failed is no next move: running it again is
-// what has already failed. So the arm holds for a failed claim whose only queued start is the
-// one that last ran against it and failed, and the controller is told once.
+// An ordinary start that keeps failing stays on the outbox's backoff. A sweep reports that it
+// cannot recover the claim, but must not add another start beside the one still retrying.
 func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailingToLaunch(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
 	registerController(t, pool)
 	admission := quiet(t, 1)
+	reports := recordStallReports(t, pool, admission)
 	const root = "LEGION-826"
 	fixture := architectWakeRoot(root)
 	fixture.state, fixture.task = supervise.StateFailed, false
@@ -70,6 +58,8 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedForAClaimItsOwnStartKeepsFailin
 	for _, pass := range []string{"launch-failing-1", "launch-failing-2"} {
 		applySweep(t, pool, admission, pass)
 	}
-	assertArchitectWakes(t, pool, root, want,
-		"an architect whose own start keeps failing to launch it is a failure no further send cures, so the controller is told once")
+	reports.assert(root, want, "the ordinary start has already failed against this launch")
+	if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].RecheckFailedLaunch != nil {
+		t.Fatalf("starts = %+v, want only the ordinary start that owns the retry", starts)
+	}
 }

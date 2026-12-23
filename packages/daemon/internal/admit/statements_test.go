@@ -88,14 +88,9 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 // records come in, and another project's slot in the shared table is neither released nor
 // counted.
 //
-// The count holds as well where every slotted root is stalled: each has stood at admitted past
-// the gate arm's bound with no step of its design gate registered, and an earlier fact has told
-// the project's controller so. The pass reads that arm over every root on every pass (the pass
-// rule, Admission.Apply), asks once whether a controller is registered to be told, and marks what
-// it reads in one statement for the whole pass (record.Store.TellArchitectsStalled), so a root
-// that stays stalled costs no statement of its own. The first root's spec is registered after it
-// was told, for the document version, so the smaller of the two stalled runs holds two roots: one
-// that stays stalled beside it.
+// The count also holds after the sweep has reported every stalled root. A steady stalled root
+// costs no statement of its own. The first root registers a gate before the measured document
+// version event, so the smaller stalled run starts with two roots to leave one still stalled.
 //
 // It holds too where beside each root a slotted issue works the step of a plan
 // (seedSlottedWorker): the pass names each one's phase worker from one read of all their open
@@ -132,11 +127,13 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "tell-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
-				t.Fatalf("apply the fact that tells the controller of %d stalled roots: %v", held, err)
+				t.Fatalf("apply the fact that reports the stalled roots: %v", err)
 			}
 			for i := range held {
-				if wakes := architectWakes(t, pool, slottedKey(i)); len(wakes) != 1 {
-					t.Fatalf("the architect wakes of %s before the counted facts = %q, want the one the first fact told: the case's premise", slottedKey(i), wakes)
+				var notices int
+				if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1
+					and kind = 'notice' and payload->>'kind' = 'architect-stalled'`, slottedKey(i)).Scan(&notices); err != nil || notices != 1 {
+					t.Fatalf("stalled root %s has %d architect notices, %v; want one before measuring repeated sweeps", slottedKey(i), notices, err)
 				}
 			}
 		}

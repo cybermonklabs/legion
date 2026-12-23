@@ -204,8 +204,7 @@ func TestAQueuedRootWhoseArchitectWasQueuedNoEntryIsSentThatEntrysTask(t *testin
 		t.Fatalf("%s holds %d architect start rows after its own was run, want none", mainPathRoot, held)
 	}
 
-	// A controller is registered for the four passes, since the daemon queues no wake while none is
-	// (admit's wakeStalledArchitects), so a stall arm read by any of them could queue one.
+	// Keep a controller registered so an accidental copy would have a destination.
 	registerProjectController(t, r.pool, mainPathProject)
 	for range 4 {
 		r.admitPass()

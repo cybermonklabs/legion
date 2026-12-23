@@ -21,21 +21,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A tree's architect is who every notice of its tree reaches that no child's own architect takes,
-// so its own claim failing — its launches or prompts ran out — would reach nobody unless the daemon
-// says so: the failure is a worker-died notice naming the architect and the phase the root is in,
-// written for the architect that owns the issue and for the controller. Nothing is held: a phase
-// is its worker's, and the root's planner here keeps its phase.
+// A root architect's failure produces one structured worker-died notice for that architect.
+// It does not hold the planner's phase or send a copy to the controller.
 func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ctx := context.Background()
 	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Planning)
 
-	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+	if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed",
+		intake.ClaimFailed{Issue: "LEGION-208", Role: claim.RoleArchitect, Cause: supervise.CauseDied, Reason: "the launch failed"},
+		testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact the architect's failed claim: %v", err)
 	}
 	var gotPhase phase.Phase
@@ -46,9 +46,10 @@ func TestATreeArchitectsFailedClaimIsNoticedAndHoldsNoPhase(t *testing.T) {
 	if gotPhase != phase.Planning || heldFrom != nil {
 		t.Fatalf("root phase = %s held from %v, want planning and not held", gotPhase, heldFrom)
 	}
-	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning}
-	if got, want := noticeRows(t, pool), []record.OutboxPayload{died, record.ControllerNotice(died)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("notice rows = %+v, want %+v, to the issue and then to the controller", got, want)
+	died := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning,
+		Failure: &record.NoticeFailure{Cause: "died", Detail: "the launch failed"}}
+	if got, want := noticeRows(t, pool), []record.OutboxPayload{died}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("notice rows = %+v, want %+v for the root architect alone", got, want)
 	}
 }
 
@@ -848,10 +849,8 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
-			want: []record.OutboxPayload{
-				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted},
-				record.ControllerNotice(record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted}),
-			},
+			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Admitted,
+				Failure: &record.NoticeFailure{Cause: "died", Detail: "the launch failed"}}},
 		},
 		{
 			name: "a child's sub-architect while the child is in accepting", key: "LEGION-209", at: phase.Accepting, child: true,
@@ -889,7 +888,11 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			}
 
 			for n := 0; n < max(tc.failures, 1); n++ {
-				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed-"+strconv.Itoa(n), intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect},
+				failure := intake.ClaimFailed{Issue: tc.key, Role: claim.RoleArchitect}
+				if !tc.child {
+					failure.Cause, failure.Reason = supervise.CauseDied, "the launch failed"
+				}
+				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed-"+strconv.Itoa(n), failure,
 					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
 				}

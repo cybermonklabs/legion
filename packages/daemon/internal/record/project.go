@@ -2186,6 +2186,13 @@ func TreeRuns(root Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool
 	return lifecycle.OpenUnderWorkflow() && !root.Lingers() && !QueuedRoot(root, lifecycle, gate)
 }
 
+// AllowsArchitectRecovery checks the issue mirror before the caller checks TreeRuns or TreeRunning.
+// A root that is stopped, held, or waiting for a person must not revive a failed architect.
+func (root Issue) AllowsArchitectRecovery() bool {
+	return claim.IsTreeRoot(root.Key, root.Tree) && !Stopped(root) &&
+		root.Hold == nil && root.Phase != phase.Held && root.Phase != phase.AwaitingPerson
+}
+
 // TreeRunning is TreeRuns for a caller holding one root and no facts of a pass: it reads that
 // root's tree lifecycle and its design gate, and asks the one rule. steps are the design-gate
 // steps the deployment gates.

@@ -37,15 +37,9 @@ import (
 // notice. The daemon publishes none of these notices to the controller's role topic.
 // The controller acts on failures that the architect escalates.
 //
-// A tree architect whose own launches run out is the case the controller still hears, from an
-// outbox row of its own that workflow's claimFailed writes beside the architect's row, once the
-// registered controller session holds the controller's role live. Here the listener refuses the
-// controller's role topic twice first, as a stream outage answers: only the controller's row
-// retries, so the architect's topic is sent the worker-died once however long the controller's
-// topic keeps failing, and every try carries the one key the controller's subscriber dedupes on.
-// The controller's copy carries the failure record in place of the architect's reason, without
-// the row's routing.
-func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResendTheArchitects(t *testing.T) {
+// The root architect's own failed launch also goes to its architect topic alone. Two failed
+// publishes followed by one success must use the same delivery key.
+func TestARunOutFailureAndARootArchitectFailureReachOnlyTheArchitect(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -199,15 +193,13 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			payload, payload.Failure, want, want.Failure)
 	}
 
-	// A tree architect's own launch runs out on another tree, whose root is not done: the
-	// controller is told from a row of its own, and its topic refuses the first two tries.
+	// A root architect's launch fails on another tree. Its topic refuses the first two tries.
 	failed := cfg.Project + "-2"
 	// No admission pass may run from the moment failed's tree is written. The operator opens that
 	// tree, and a tree open under the operator is not live to admission (record's treeLive), so a
 	// pass would take failed out of the workflow as a slot holder it does not run and queue the
-	// release of its claim; one that came before the architect's failure would also park the root,
-	// whose failure then writes no controller copy (workflow's claimFailed). The steps below run no
-	// pass and no controller tick runs (above), which leaves two sources of one. The rank reader's
+	// release of its claim. The steps below run no pass and no controller tick runs (above),
+	// which leaves two sources of one. The rank reader's
 	// answer to a read that a pass asked for is a pass of its own (admit's passFact). The timed
 	// owed pass (intake.OwedPass, which the daemon's wakeForOwedPasses applies) runs the pass that a
 	// fact of the steps above owed and ran none of (admit's pass rule, Apply), up to one rest after
@@ -248,40 +240,34 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	})
 	runningTree(failed, treelifecycle.AuthorityOperator)
 	died := "worker-died on " + failed
-	listener.refuseFirstOf(controllerTopic, died, 2)
+	topic := architectTopic(failed)
+	listener.refuseFirstOf(topic, died, 2)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
-	testwait.Eventually(t, "every notice row of the failed architect finished and the controller's copy taken", func() bool {
-		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) == 1
+	testwait.Eventually(t, "the root architect's failure reaches its own topic and the outbox settles", func() bool {
+		return rowsOf(failed) == 0 && len(named(listener.acceptedOn(topic), died)) == 1
 	})
-	if onArchitect := listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 1 || onArchitect[0].Message != "worker-died on "+failed {
-		t.Fatalf("the architect's role topic took %+v, want the worker-died once however often the controller's topic refused", onArchitect)
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told)+len(tried) != 0 {
+		t.Fatalf("the controller's topic took %+v and refused %+v; want no publish attempt", told, tried)
 	}
-	refused, taken := named(listener.refusedOn(controllerTopic), died), named(listener.acceptedOn(controllerTopic), died)[0]
+	refused, taken := named(listener.refusedOn(topic), died), named(listener.acceptedOn(topic), died)[0]
 	if len(refused) != 2 {
-		t.Fatalf("the controller's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
+		t.Fatalf("the architect's topic refused %d publishes, want the 2 it was set to refuse", len(refused))
 	}
 	for _, try := range refused {
 		if try.DedupeKey != taken.DedupeKey {
 			t.Fatalf("a refused try carried key %q and the taken one %q, want one key across the row's tries", try.DedupeKey, taken.DedupeKey)
 		}
 	}
-	if taken.Message != "worker-died on "+failed {
-		t.Fatalf("the controller took %+v, want worker-died on %s", taken, failed)
-	}
 	payload = record.Notice{}
 	if err := json.Unmarshal([]byte(taken.Payload), &payload); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", taken.Payload, err)
+		t.Fatalf("decode the root architect's payload %q: %v", taken.Payload, err)
 	}
-	// The controller's copy of the tree architect's own worker-died carries the failure record, as
-	// the planner's worker-died above carries it to its architect, so its reason leaves out the sentence
-	// the record's detail holds (workflow's deathReason); the launch recorded no pod end, so the
-	// reason is empty.
-	wantController := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
-	if !reflect.DeepEqual(payload, wantController) {
-		t.Fatalf("the controller's payload = %+v with failure %+v, want %+v with failure %+v",
-			payload, payload.Failure, wantController, wantController.Failure)
+	wantDeath := record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Planning, Failure: want.Failure}
+	if !reflect.DeepEqual(payload, wantDeath) {
+		t.Fatalf("the root architect's payload = %+v with failure %+v, want %+v with failure %+v",
+			payload, payload.Failure, wantDeath, wantDeath.Failure)
 	}
 }
 

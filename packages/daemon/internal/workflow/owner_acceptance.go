@@ -470,11 +470,11 @@ func childRestartReason(issue record.Issue, restart ownerRestart) string {
 		"Where it fails at each start for a cause that stays, stop its task with stop_task, or, where stop_task answers PLAN_NOT_TAKEN, ask a person whether to park %[1]s", issue.Key, start)
 }
 
-// rootRestartSentence is what the worker-died to the controller adds to the cause of the failure
-// of a root's architect (deathReason) where restartFailedOwner started it again or found a start
-// queued (claimFailed), and "" where it did neither. stop_task is the architect's, and the
-// controller writes a root's backlog only on a person's word, so for an owner of a root that fails
-// at each start for a cause that stays the controller asks whether to park the root.
+// rootRestartSentence adds the restart result to the failed root architect's worker-died notice.
+// It says when the daemon queued a start, or found one waiting.
+// Otherwise it adds nothing.
+// If each start fails for the same reason, the notice tells the architect to ask a person
+// whether to park the root.
 func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	start := "so the daemon starts it again now"
 	switch restart {

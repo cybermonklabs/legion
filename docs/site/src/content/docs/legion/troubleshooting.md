@@ -1582,12 +1582,14 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
     controller on its role topic before you act; your own resume or delivery lifts that suspension
     too, since the operator's outranks it.
 
-- **`retry`** (a failed architect): retry it. The daemon relaunches it on the session it kept, or on
+- **`retry`** (a failed architect): while its issue can run, the daemon retries an eligible root claim on its existing session.
+  If the architect is still stalled, look for `admission: a root architect is still stalled` in the daemon log.
+  The line includes the claim, launch and recorded failure. `startPending=true` means a start is still queued;
+  when an attempt failed, the line keeps that error. Wait for the queued start rather than sending a second task.
+  To retry manually, use `legion claims retry`. The daemon relaunches the claim on the session it kept, or on
   a new one once supervise's `forgetSession` has dropped that, with fresh budgets, and sends it a
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
-  stands at. The daemon drops every notice it could
-  not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
+  stands at. The death notice carries the structured cause and runtime detail. The catch-up names each issue of the tree
   waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
   else would wake the architect for it:
 
@@ -1706,7 +1708,7 @@ Each telling again writes one line to the daemon's log, `workflow: the owner of 
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
-A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+A root architect that fails at its acceptance starts again in the same way. Its `worker-died` notice goes to the architect's own role, not to the controller.
 
 ## Which role made a commit
 

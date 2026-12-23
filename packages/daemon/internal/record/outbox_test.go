@@ -777,7 +777,7 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		// the daemon writes neither kind any more, to anyone.
 		{name: "an unslotted notice to the controller", payload: ControllerNotice{Kind: "unslotted", Reason: "LEGION-208 was in_progress"}, reason: "unknown controller notice kind"},
 		{name: "an awaiting-person notice to the controller", payload: ControllerNotice{Kind: "awaiting-person", Reason: "LEGION-208 waits on a person"}, reason: "unknown controller notice kind"},
-		{name: "an architect-stalled notice for an architect", payload: Notice{Kind: ArchitectStalledNotice}, reason: "unknown notice kind"},
+		{name: "an architect-stalled notice for an architect with no reason", payload: Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "an architect-stalled notice requires a reason"},
 		{name: "a memory-guard-kill notice for an architect", payload: Notice{Kind: MemoryGuardKillNotice, Role: claim.RoleController}, reason: "unknown notice kind"},
 		{name: "an architect-stalled notice naming no arm", payload: ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, reason: "carries the reason that names its arm"},
 		{name: "an actor on a phase-finished notice", payload: Notice{Kind: "phase-finished", Actor: "user:a"}, reason: "only a spec decision's does"},
@@ -1929,6 +1929,9 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: CoreObligationOwnerNotice, Claim: "legion-legion-legion-208-architect",
 			Reason:     "Obligation step LEGION-208/default/2/implementer/1 episode 1 remains open after its work point.",
 			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 1}},
+		{Kind: CoreObligationConfigNotice, Reason: "The deployment no longer defines the implementer model.",
+			Obligation: &ObligationRef{Kind: "step", Subject: "LEGION-208/default/2/implementer/1", Episode: 2}},
+		{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: "The root is slow before its design gate."},
 		{Kind: "worker-died", Role: claim.RoleImplementer, Phase: phase.Implementing, Failure: &NoticeFailure{
 			Cause: "launch_refused", Detail: "the pod did not start",
 			LaunchFailures: FailureBudget{Count: 3, Limit: 3}, Deaths: FailureBudget{Count: 1, Limit: 3},

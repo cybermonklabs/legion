@@ -136,6 +136,7 @@ go_library(
         "contract_20261222014317_merge-report.go",
         "contract_20261222015927_wait-time-and-id-taken.go",
         "contract_20261222102342_close-checks-not-passing.go",
+        "contract_20261223045502_architect-recovery-notices.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

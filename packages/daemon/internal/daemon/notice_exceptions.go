@@ -276,12 +276,26 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		// and passed to both checks, so they judge one claim, and for a claim this daemon
 		// supervises none of, a start that makes its claim after that read is the second read's to
 		// see (architectComing).
-		coming, err := r.architectComing(ctx, tree, architect, state)
+		var coming bool
+		if payload.Kind == "worker-died" && payload.Role == claim.RoleArchitect && row.Issue == tree.root.Key &&
+			state == supervise.StateFailed {
+			// This notice may run before admission queues the retry. A queued start alone
+			// is not authority to keep waiting after the root's workflow run has ended.
+			if !held.SuspendedBy.Holds() && tree.root.AllowsArchitectRecovery() {
+				err = store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					coming, err = record.TreeRunning(ctx, r.records, tx, tree.root, r.gatedSteps)
+					return err
+				})
+			}
+		} else {
+			coming, err = r.architectComing(ctx, tree, architect, state)
+		}
 		if err != nil {
 			return err
 		}
 		if coming {
-			return wait.Routine(fmt.Errorf("%w: the architect %s of %s is coming, a start that brings it work queued or its claim made since, so the notice waits: %w",
+			return wait.Routine(fmt.Errorf("%w: the architect %s of %s can still recover: %w",
 				errNoticeWaits, architect, row.Issue, published))
 		}
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {

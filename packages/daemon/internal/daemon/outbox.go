@@ -4214,15 +4214,11 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // periodic wake (admit.Admission.wakeController and its callers say when; the tick alone carries
 // `openCapabilities`, the deployment capabilities with no decision,
 // admit.Admission.ReportCapabilities); a tree of the project that has stopped (`tree-stalled`,
-// admit's tellStalledTrees, once for each stall); a root whose own architect is not taking the
-// work the daemon states it is owed (`architect-stalled`, admit's wakeStalledArchitects, once for
-// each arm and run of its tree); a person's decision on a tree Legion is not running
+// admit's tellStalledTrees, once for each stall); a person's decision on a tree Legion is not running
 // (`parked-decision`, the outbox's parkDecision and workflow's relayParkedDecision); a hold the
-// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a tree
-// architect's own failed claim while its root is not done (`worker-died`, workflow's claimFailed),
-// and the stall of that architect whose replacement failed its claim over a stop the runtime did
-// not confirm (`worker-stalled`, the daemon's enqueueStallNotice), both because every other
-// notice of the tree reaches that architect; a notice of an issue pod's disk whose owning
+// tree's architect escalated (`held` with reason `escalated`, workflow's retryOrEscalate); a stall
+// whose replacement failed the root architect over a stop the runtime did not confirm
+// (`worker-stalled`, the daemon's enqueueStallNotice); a notice of an issue pod's disk whose owning
 // architect will not hold its role again (`workspace-kept` and `workspace-taken`, the outbox's
 // tellControllerOfKeptPod); an issue whose pod an update round cannot replace (`update-stalled`,
 // the daemon's reconcilePodUpdates); a start the session store could not answer
@@ -4776,9 +4772,68 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 	return nil
 }
 
+func (r *outbox) failedArchitectRecheckRoot(ctx context.Context, issue string, payload record.SuperviseRequest) (*record.Issue, error) {
+	var root *record.Issue
+	var eligible bool
+	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		root, err = r.records.Issue(ctx, tx, issue)
+		if err != nil || root == nil || root.Tree != payload.Tree || root.TreeRun() != payload.Generation ||
+			!root.AllowsArchitectRecovery() {
+			return err
+		}
+		pause, found, err := store.OpenOrLastPauseTx(ctx, tx, root.Project)
+		if err != nil || found && !pause.Ended() {
+			return err
+		}
+		eligible, err = record.TreeRunning(ctx, r.records, tx, *root, r.gatedSteps)
+		return err
+	})
+	if err != nil || !eligible {
+		return nil, err
+	}
+	return root, nil
+}
+
+func (r *outbox) recheckFailedArchitect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
+	root, err := r.failedArchitectRecheckRoot(ctx, row.Issue, payload)
+	if err != nil || root == nil {
+		return err
+	}
+	token, slot, err := claim.ResolveSlot(r.project, root.Key, claim.RoleArchitect, "")
+	if err != nil {
+		return err
+	}
+	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
+	if err != nil || !found {
+		return err
+	}
+	defer release()
+	failed := machine.Claim()
+	if failed.Tree != root.Tree || !failed.CanRecheckFailedLaunch(*payload.RecheckFailedLaunch) {
+		return nil
+	}
+	if held, err := r.roleWaitsForItsPod(ctx, row, *root, slot, claim.RoleArchitect, nil); err != nil || held {
+		return err
+	}
+	// The pod read can outlast a pause or a change in who may work on the issue.
+	if root, err := r.failedArchitectRecheckRoot(ctx, row.Issue, payload); err != nil || root == nil {
+		return err
+	}
+	// A normal start can create or resume a claim. A recheck can only retry the same failure.
+	err = machine.Handle(ctx, supervise.RequestRetry{Claim: token, RecheckFailedLaunch: payload.RecheckFailedLaunch})
+	if errors.Is(err, supervise.ErrStartLeft) {
+		return nil
+	}
+	return err
+}
+
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
 	if r.supervisor == nil {
 		return errors.New("supervise executor has no claim supervisor")
+	}
+	if payload.RecheckFailedLaunch != nil {
+		return r.recheckFailedArchitect(ctx, row, payload)
 	}
 	// A pause's stop is fenced on its pause alone (pauseStop): it stops every live role of the
 	// project whatever the issue's generation, phase or tree, as the pause asked it to.

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 // NoticeKind identifies one persisted notice delivery.
@@ -14,9 +13,9 @@ type NoticeKind string
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
 // The notices of the composed core's obligations. An owner notice tells the owner its obligation is
-// open after its work point. A controller notice tells the project's controller that a step's
-// start was refused because the deployment no longer defines its role or model (workflow's
-// refuseLostStart). An alert notice is the alert of an obligation still open at its alert point
+// open after its work point. A configuration notice tells the step owner that its deployment no
+// longer defines the step's role or model. The existing controller notice carries the same refusal.
+// An alert notice is the alert of an obligation still open at its alert point
 // (R7): a ControllerNotice row of the alert class, which the outbox gives the deployment's alert
 // route, keyed by its row so the alert sink posts it once, and never the controller
 // (ObligationAlert writes it beside the issue's message).
@@ -24,6 +23,7 @@ const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"
 	CoreObligationAlertNotice      NoticeKind = "core-obligation-alert"
+	CoreObligationConfigNotice     NoticeKind = "core-obligation-config"
 )
 
 // ObligationAlert is what R7's alert point writes for ref, an obligation still open there, as text:
@@ -123,13 +123,8 @@ func (n ControllerNotice) validateObligation() error {
 // notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
 // earlier release left queued.
 //
-// An architect-stalled notice names a root whose own architect has stalled, in one of the three
-// readings ArchitectStallArm names below. Its Role is the architect, and its
-// Reason names the arm, the root and what the record says. One root raises one notice per arm,
-// per run of its tree (Store.TellArchitectsStalled, admit's architectStalls), so a root that
-// two arms read raises two and neither hides the other. Nobody inside the tree is told: the
-// architect is the role that would be, and each arm is a reading that it did not take, cannot be
-// reached, or has not moved.
+// A new architect-stalled notice goes to the root architect when its design gate is missing.
+// An architect-stalled controller row written by an older daemon still decodes for retirement.
 //
 // A pod-wait-held notice names an issue whose pod was built before the deployment defined a role
 // that waits for it — a start (the outbox's roleWaitsForItsPod) or a claim whose launch the runtime
@@ -228,10 +223,7 @@ const (
 // A rollback removes it first, as docs/rollbacks/sections/rolling-back-the-release-that-holds-a-production-check-its-closed-tree-cannot-start.md describes.
 const ProductionCheckHeldNotice NoticeKind = "production-check-held"
 
-// ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
-// mark that keeps one wake to one root, one run and one arm (ArchitectStall,
-// Store.TellArchitectsStalled), and the first words of the notice's reason, so a controller that
-// reads two wakes of one root reads two different facts:
+// ArchitectStallArm names a condition the daemon shows in state for a root architect:
 //
 //   - ArchitectTookNothing: the task of the entry the architect's phases row names stands queued
 //     to its claim, no turn of that claim confirmed it, and more than
@@ -267,10 +259,7 @@ const (
 	ArchitectSlowBeforeGate   ArchitectStallArm = "slow-before-gate"
 )
 
-// Words is the arm in the words an architect-stalled notice's reason begins with, before what
-// the record says (admit's architectStalls). The words and the mark's arm are written from
-// one value, so the wake a controller reads and the row that keeps it to one cannot name two
-// different readings. An arm nothing here names reads as its own value, which no caller writes.
+// Words describes a stall arm in plain language for state and diagnostics.
 func (a ArchitectStallArm) Words() string {
 	switch a {
 	case ArchitectTookNothing:
@@ -281,18 +270,6 @@ func (a ArchitectStallArm) Words() string {
 		return "the root is slow before its gate"
 	}
 	return string(a)
-}
-
-// ArchitectStall is one arm an admission pass read over one root's own architect: the root, the
-// tree it stands in, the generation of that tree's run, the arm, and the moment the pass read it.
-// The first four are the key of the mark that keeps one wake to one root, one run and one arm
-// (Store.TellArchitectsStalled), and At is kept on the mark for a reader of the table alone.
-type ArchitectStall struct {
-	Issue      string
-	Tree       string
-	Generation uint64
-	Arm        ArchitectStallArm
-	At         time.Time
 }
 
 // AgentDecisionNotice names a person's decision on an ask a stopped agent opened — their answer to

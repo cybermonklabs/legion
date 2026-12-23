@@ -62,6 +62,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		pool := migratedPool(t)
 		registerController(t, pool)
 		admission := quiet(t, 1)
+		reports := recordStallReports(t, pool, admission)
 		fixture := architectWakeRoot(root)
 		fixture.state, fixture.task = supervise.StateFailed, false
 		seedArchitectWakeRoot(t, pool, fixture)
@@ -75,11 +76,16 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if holdsSlot(t, pool, root) {
 			t.Fatalf("%s holds a row while its open child %s goes first, want none: this test is about a root released for a wait", root, child)
 		}
+		if starts := architectStartsOf(t, pool, root); len(starts) != 1 || starts[0].RecheckFailedLaunch == nil {
+			t.Fatalf("the root without a slot queued %+v, want one failed-launch retry", starts)
+		}
+		ageUnattemptedArchitectStarts(t, pool, root)
+		applySweep(t, pool, admission, "the-retry-is-overdue")
 		want := []record.ArchitectStallArm{record.ArchitectClaimUnreachable}
 		why := "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach, and the root's wait for its child takes nothing of that away"
 		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
 			t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
 		}
-		assertArchitectWakes(t, pool, root, want, why)
+		reports.assert(root, want, why)
 	})
 }

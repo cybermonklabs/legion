@@ -429,9 +429,9 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 
 // A root's own architect is the owner of the root's acceptance, as a child's own architect is of
 // the child's, and nothing else starts it while the root waits in accepting. So each failure of its
-// claim while the root stands at its own acceptance:owner queues, in the fact's one transaction,
-// the plain start of that same claim and one worker-died, with its copy to the controller, whose
-// reason says the daemon starts it again now. The fourth failure does the same as the first.
+// claim while the root stands at its own acceptance queues the plain start of that same claim
+// and one structured worker-died notice to the architect alone. The fourth failure does the
+// same as the first.
 //
 // The control: claimFailed's tree-architect branch with its restart deleted, so it only queues the
 // worker-died, queues no start.
@@ -452,22 +452,24 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
-		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
+		// The architect asks before parking the root.
 		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
 			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
 		}
-		var controller int
-		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
-			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 1 {
-			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want one", n, controller, err)
+		if got := died[0].Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
+			t.Fatalf("failure %d carried %+v, want the structured launch failure", n, got)
 		}
-		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
+		if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
+			and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
+			t.Fatalf("failure %d told the controller %+v, want no copy", n, copies)
+		}
+		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice')`, root.Key)
 	}
 	if got := issueAt(t, pool, root.Key); got != phase.Accepting {
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
 	// A failure while the start the one before it queued still waits queues no second start, and
-	// its notice to the controller says the start is queued and how the owner is stopped.
+	// its notice to the architect says the start is queued and how to stop the owner.
 	for n := 5; n <= 6; n++ {
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
@@ -479,6 +481,15 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
 	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
 		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	}
+	for _, notice := range died {
+		if got := notice.Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
+			t.Fatalf("the queued start's notice carried %+v, want the structured launch failure", got)
+		}
+	}
+	if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
+		and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
+		t.Fatalf("failures with a queued restart told the controller %+v, want no copy", copies)
 	}
 }
 
