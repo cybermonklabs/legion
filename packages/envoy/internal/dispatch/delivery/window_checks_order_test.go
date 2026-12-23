@@ -37,6 +37,38 @@ func windowChecksAnswers() []windowChecksAnswer {
 	}
 }
 
+func TestTheWindowKeepsTheLatestVerificationResultOfEachApp(t *testing.T) {
+	t.Parallel()
+	report := func(repo, conclusion string, id, app, generation uint64, updated int64) cistore.Summary {
+		t.Helper()
+		raw := fmt.Sprintf(`{"repo":%q,"generation":%d,"check_runs":[{"name":"Dispatch verification","id":%d,"app_id":%d,"conclusion":%q}],"verification_updates":{"%d":%d}}`,
+			repo, generation, id, app, conclusion, id, updated)
+		var summary cistore.Summary
+		if err := json.Unmarshal([]byte(raw), &summary); err != nil {
+			t.Fatal(err)
+		}
+		return summary
+	}
+	first := report("o/R", "success", 200, 5341305, 2, 100)
+	second := report("o/r", "success", 300, 5341240, 9, 200)
+	view := reduceWindowChecks(nil, first)
+	view = reduceWindowChecks(&view, second)
+	failed := report("o/R", "failure", 200, 5341305, 3, 300)
+	view = reduceWindowChecks(&view, failed)
+	want := cistore.CheckRunRef{Name: "Dispatch verification", ID: 200, AppID: 5341305, Conclusion: "failure"}
+	if !slices.Contains(windowAppRuns(view), want) || !slices.Equal(view.CheckRuns, second.CheckRuns) {
+		t.Fatalf("pinned failure lost beside the newer App's run: %+v", view)
+	}
+	// A delayed view cannot restore the preceding conclusion even if its aggregate generation is higher.
+	first.Generation = 10
+	first.CheckRunsByApp = append(slices.Clone(second.CheckRuns), first.CheckRuns...)
+	first.CheckRuns = second.CheckRuns
+	view = reduceWindowChecks(&view, first)
+	if !slices.Contains(windowAppRuns(view), want) {
+		t.Fatalf("delayed success overwrote the pinned failure: %+v", view)
+	}
+}
+
 type windowChecksWriter struct {
 	name      string
 	preceding bool

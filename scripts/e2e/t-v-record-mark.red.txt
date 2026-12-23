@@ -12,6 +12,7 @@ go packages/envoy/internal/cistore ^TestASupersededMarkedRunRemainsReadableByApp
 go packages/envoy/internal/dispatch/mergebot ^TestWindowAndBotReadThePinnedVerificationAppAfterCutover$ packages/envoy/internal/dispatch/mergebot/check_producers_test.go
 go packages/envoy/internal/cistore ^TestTheSettlementLineNamesItsRunsInNoGroup$ packages/envoy/internal/cistore/verification_run_test.go
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileReadsAMarkAsAbsentWithNoApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
+go packages/envoy/internal/dispatch/delivery ^TestTheWindowKeepsTheLatestVerificationResultOfEachApp$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
 go packages/envoy/internal/dispatch/delivery ^TestTheWindowReconcileRegroupsTheSameMarkedRunAfterAnAppSettingChange$ packages/envoy/internal/dispatch/delivery/window_checks_order_test.go
 go packages/daemon/internal/intake ^TestTheDecoderLogsTheSettlementItTakes$ packages/daemon/internal/intake/checks_skipped_test.go
 go packages/envoy/internal/cistore ^TestAHeldHeadNoRunLogsOneLineNamingWhatHoldsIt$/^a_marked_verification_run_does_not_hold_a_head_with_a_queued_suite$ packages/envoy/internal/cistore/held_head_test.go
