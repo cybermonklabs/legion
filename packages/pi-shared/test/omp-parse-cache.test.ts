@@ -7,11 +7,8 @@ import { keepParseCache, seedParseCache } from "./omp-parse-cache";
 
 const fresh = temporaryDirectories("omp-parse-cache");
 
-/** The loader's file under `home`, as Oh My Pi writes it under a HOME with no XDG_CACHE_HOME. */
 const cacheOf = (home: string) => path.join(home, ".omp", "cache", "legacy-pi-extension-cache.db");
 
-/** A HOME whose loader's file holds `keys`, written as Oh My Pi writes it: in WAL mode, under its
- *  version, and left open, as a process the case killed leaves it, unless `close`. */
 function homeWith(keys: readonly string[], { close = true, version = 3 } = {}) {
   const home = fresh();
   mkdirSync(path.dirname(cacheOf(home)), { recursive: true });
@@ -28,7 +25,6 @@ function homeWith(keys: readonly string[], { close = true, version = 3 } = {}) {
   return { home, database };
 }
 
-/** The keys and the version of the SQLite file `file`. */
 function read(file: string) {
   const database = new Database(file, { readonly: true });
   try {
@@ -45,9 +41,6 @@ function read(file: string) {
   }
 }
 
-// Catches: a kept file that a later, emptier HOME replaces, so the next HOME parses again what an
-// earlier one had; a kept file that loses the loader's version, which Oh My Pi reads as another
-// format and empties; or a seed that leaves a HOME empty.
 test("a HOME keeps its loader's answers for the next only where they outnumber the kept ones, and the next HOME starts with a copy", async () => {
   const kept = path.join(fresh(), "natives.parse-cache.db");
   const first = homeWith(["a", "b"]);
@@ -65,15 +58,12 @@ test("a HOME keeps its loader's answers for the next only where they outnumber t
   const next = fresh();
   await seedParseCache(kept, next);
   expect(read(cacheOf(next))).toEqual({ keys: ["a", "b", "c"], version: 3 });
-  // Only the kept file and its publication lock remain, with no staging copy.
   expect(readdirSync(path.dirname(kept)).sort()).toEqual([
     "natives.parse-cache.db",
     "natives.parse-cache.db.lock",
   ]);
 });
 
-// Catches: answers still in the log of a process that never closed the file left out, so the kept
-// file is short; or a HOME with no file, or a file with no table, that throws or keeps an empty one.
 test("the answers in a writer's log are kept, and a HOME with no answers keeps nothing and seeds nothing", async () => {
   const kept = path.join(fresh(), "natives.parse-cache.db");
   const open = homeWith(["a", "b"], { close: false });
@@ -99,7 +89,6 @@ test("concurrent keepers cannot replace a fuller snapshot with a shorter one", a
   const kept = path.join(fresh(), "natives.parse-cache.db");
   const shorter = homeWith(["a", "b"]).home;
   const fuller = homeWith(["a", "b", "c"]).home;
-  // The isolated process controls publication order without changing this runner's modules.
   const script = `
     import { Database } from "bun:sqlite";
     import { mock } from "bun:test";

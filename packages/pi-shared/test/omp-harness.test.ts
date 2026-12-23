@@ -27,21 +27,17 @@ import {
   transcriptRecordsIn,
 } from "./omp-harness";
 
-// The host's date/cwd reminder as the pinned Oh My Pi sent it in the stall watch's live proof, with
-// the pane's local date moved on between two requests (the dump of that run, 2026-11-22).
 const REMINDER =
   "<system-reminder>\nToday: 2026-11-23; current working directory: '/scratch/workspace'. Do not repeat this information in your reply.\n</system-reminder>";
 
 const RESTART =
   "Your turn was ended because its `eval` call (toolu_msg_2_0) had been running 13 seconds with no result.";
 
-/** A Messages request whose messages are `messages`. */
 function body(...messages: unknown[]): Record<string, unknown> {
   return { messages };
 }
 
 test("the reminder sent as a message of its own after the newest message is not the newest message", () => {
-  // The restart turn's request in that run: the agent's own message, then the reminder alone.
   const request = body(
     { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] },
     { role: "user", content: [{ type: "text", text: RESTART }] },
@@ -55,17 +51,14 @@ test("the reminder sent as a message of its own after the newest message is not 
 });
 
 test("the reminder ahead of a user turn is taken off, in each form the host sends it", () => {
-  // Joined into one text, as the host sends a text-only model a message's blocks.
   expect(
     ownMessages(
       body({ role: "user", content: [{ type: "text", text: `${REMINDER}\nSecond question.` }] })
     )
   ).toEqual([{ role: "user", content: [{ type: "text", text: "Second question." }] }]);
-  // A string content, prefixed with a blank line.
   expect(ownMessages(body({ role: "user", content: `${REMINDER}\n\nSecond question.` }))).toEqual([
     { role: "user", content: "Second question." },
   ]);
-  // A text block of its own ahead of the turn's blocks.
   expect(
     ownMessages(
       body({
@@ -86,9 +79,6 @@ test("a message that only quotes a reminder, or carries none, is left as it is",
   expect(newestMessage(body())).toBe("null");
 });
 
-// People's answers as pi-envoy appends them: the failure line a read that missed its 800 ms
-// appends, as the pr-10206 merge group's request carried it, and a list from its marker to its
-// closing sentence (session-answers.ts, session-answers-context.ts).
 const FAILURE_LINE =
   "[Dispatch: people's answers from the last 72 hours could not be read (Dispatch did not answer within 800 ms); run `dispatch answers`.]";
 const LIST_MARKER =
@@ -102,7 +92,6 @@ test("people's answers after the newest message are not the newest message, in e
   const forms = [
     { role: "user", content: FAILURE_LINE },
     { role: "user", content: [{ type: "text", text: FAILURE_LINE }] },
-    // A list's two blocks, and the same list as one string, as the host joins them.
     {
       role: "user",
       content: [
@@ -122,10 +111,8 @@ test("people's answers after the newest message are not the newest message, in e
 test("a message that only begins like people's answers is the newest message", () => {
   const turn = { role: "user", content: [{ type: "text", text: "Settle now." }] };
   const kept = [
-    // The failure line cut short, and the failure line with a request after it in one message.
     { role: "user", content: FAILURE_LINE.slice(0, -2) },
     { role: "user", content: `${FAILURE_LINE}\nSettle now.` },
-    // The failure line's block beside a block of the turn's own.
     {
       role: "user",
       content: [
@@ -133,18 +120,14 @@ test("a message that only begins like people's answers is the newest message", (
         { type: "text", text: "Settle now." },
       ],
     },
-    // A list's marker with no closing sentence, and one with words after the sentence.
     { role: "user", content: `${LIST_MARKER} and then a request.` },
     { role: "user", content: `${LIST_TEXT}\n${LIST_END}\nSettle now.` },
-    // The failure line as the assistant's words.
     { role: "assistant", content: [{ type: "text", text: FAILURE_LINE }] },
-    // A message quoting the line.
     { role: "user", content: `Read this: ${FAILURE_LINE}` },
   ];
   for (const message of kept) {
     expect(newestMessage(body(turn, message))).toBe(JSON.stringify(message));
   }
-  // A side question before a request that only begins like the failure line is not the newest.
   const question = {
     role: "user",
     content: [{ type: "text", text: "<btw>\nWhat is up?\n</btw>" }],
@@ -165,7 +148,6 @@ test("a side question is a side question when the host sends its reminder after 
   const turn = { role: "user", content: [{ type: "text", text: "Go on." }] };
   const path = "/anthropic/v1/messages";
   expect(isSelfCheck({ path, body: body(question, reminder) })).toBe(true);
-  // A turn after a side question's exchange is no side question.
   expect(isSelfCheck({ path, body: body(question, turn, reminder) })).toBe(false);
 });
 
@@ -180,22 +162,11 @@ test("a transcript's entries of one custom type carry the moment the host wrote 
     { at: Date.parse("2026-11-28T10:00:00.000Z"), data: { n: 1 } },
     { at: Date.parse("2026-11-28T10:00:02.250Z"), data: undefined },
   ]);
-  // An entry of the type with no moment of its own is no record of when the host acted.
   expect(() =>
     transcriptRecordsIn([{ type: "custom", customType: "probe", data: 3 }], "probe")
   ).toThrow("a probe entry carries no timestamp");
 });
 
-/**
- * A relay frame over a NATS connection whose `answer` makes the outcome of each request, numbered
- * from 1, recording each request's subject and timeout, what the row had left (`timeLeft()`) at
- * the ask that sent it (`before`) and when the request was made (`left`), and the header set it
- * was sent with. `asks` counts the reads of `stopped.error`: at this head the send's wait reads it
- * once at each ask while the run goes on, just before the ask sends, so two reads after the ask
- * that sent are two asks after it. `end` makes the run's end what the next read finds. A row that
- * proves a frame is not sent again counts the requests the rig was sent (`sent`), which a resend
- * fails; `asks` only says when that count is read.
- */
 function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Array }>) {
   const sent: {
     readonly subject: string;
@@ -205,8 +176,6 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
   }[] = [];
   const headerSets: Map<string, string>[] = [];
   let asks = 0;
-  // What the row had left at the latest ask, which the next request uses up: a request with no
-  // ask of its own before it compares against nothing (NaN), and fails the row that checks it.
   let leftAtAsk = Number.NaN;
   let ended: unknown;
   const frame: RelayFrame = {
@@ -246,7 +215,6 @@ function relayRig(answer: (attempt: number) => Promise<{ readonly data: Uint8Arr
   };
 }
 
-/** nats.js's answer to a request no one has subscribed for: no responders, its code "503". */
 function noResponders(): Promise<never> {
   return Promise.reject(Object.assign(new Error("503"), { code: "503" }));
 }
@@ -260,11 +228,6 @@ test("a frame goes again, as the one frame it is, until the session has subscrib
   expect(rig.sent.map(({ subject }) => subject)).toEqual(
     Array(3).fill(deliverSubject("ses_relay"))
   );
-  // Each request may wait as long as the row has left, in whole milliseconds and never below the
-  // 1 ms nats.js accepts: its timeout is the floor of what the row had left when the send made it.
-  // The rig reads what the row had left at the ask that sent and again when the request is made,
-  // and the time left never rises between two readings (`timeLeft`), so the send's reading lies
-  // between the two however long the machine takes between them.
   for (const { timeout, before, left } of rig.sent) {
     expect(Number.isInteger(timeout) && (timeout ?? 0) >= 1, `timeout ${timeout}`).toBe(true);
     expect(timeout ?? 0, `timeout ${timeout}, left at the ask ${before}`).toBeLessThanOrEqual(
@@ -296,15 +259,11 @@ test("a run that ended fails the send at once, while its request still waits", a
   expect(rig.sent).toHaveLength(1);
 });
 
-// Each request waits as long as the row has left, so nats.js ending one at its own timeout
-// (`code: "TIMEOUT"`) is the row's deadline arriving, and the frame is not sent again.
 test("a request that ended at its own timeout is not sent again", async () => {
   const rig = relayRig(() =>
     Promise.reject(Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" }))
   );
   const sending = sendRelayFrame(rig.frame);
-  // The first ask sends; the request's answer settles before the wait's next ask, so the two asks
-  // after it each found the timeout and sent nothing.
   await until("the send's wait to ask twice after the ask that sent", () => rig.asks() >= 3);
 
   const ended = new Error("omp exited");
@@ -313,21 +272,14 @@ test("a request that ended at its own timeout is not sent again", async () => {
   expect(rig.sent).toHaveLength(1);
 });
 
-/** The repository, and the two directories of prompts a pane's requests carry: the agent
- *  definitions whose bodies Oh My Pi puts in a `task` subagent's system prompt, and the role
- *  prompts the daemon embeds. Both are listed when a row runs, so a row names no prompt. */
 const REPOSITORY = path.resolve(import.meta.dir, "..", "..", "..");
 const AGENTS = path.join(REPOSITORY, "packages", "pi-legion", "agents");
 const ROLES = path.join(REPOSITORY, "packages", "daemon", "internal", "prompts", "roles");
 
-/** Where the matcher rows put the copies of the real agent files, as a run hands the matcher a
- *  copy under its scratch workspace (`scripts/e2e/codegraph-text.ts`). */
 const copies = temporaryDirectory("omp-harness-agent-copies");
 
 const made = temporaryDirectory("omp-harness-made-agent");
 
-/** The `*.md` files under `directory`, at any depth, sorted; throws when there are fewer than
- *  `least`, so a row over them cannot pass on a directory that moved or emptied. */
 function promptFiles(directory: string, least: number): string[] {
   const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".md"))
@@ -340,7 +292,6 @@ function promptFiles(directory: string, least: number): string[] {
   return files;
 }
 
-/** The text of an agent file below its frontmatter: the system prompt of its subagent. */
 function definitionBody(file: string): string {
   const text = readFileSync(file, "utf8");
   const frontmatter = /^---\n[\s\S]*?\n---\n/.exec(text);
@@ -353,7 +304,6 @@ function systemRequest(text: string): Request {
 }
 
 describe("the mark of an agent's requests", () => {
-  /** A non-heading line chosen from a real prompt, without depending on its words. */
   function firstNonHeadingLine(text: string): string {
     const line = text
       .split("\n")
@@ -373,9 +323,6 @@ describe("the mark of an agent's requests", () => {
     return file;
   }
 
-  // A role's turn carries its role prompt and a subagent's request its agent's body, so a line of the
-  // body that a role prompt or another agent file also holds would take their requests for the
-  // subagent's.
   test("an agent's matcher takes its own subagent's request and no other agent's or role's", () => {
     const agents = promptFiles(AGENTS, 2);
     const roles = promptFiles(ROLES, 1);
@@ -390,8 +337,6 @@ describe("the mark of an agent's requests", () => {
         .map(({ file }) => path.relative(REPOSITORY, file));
     };
 
-    // One line for each request a matcher takes, of the file itself and of a copy under the same
-    // name elsewhere, so a failure names every matcher that takes another's request, and what.
     const taken: string[] = [];
     const own: string[] = [];
     for (const agent of agents) {
@@ -433,7 +378,6 @@ describe("the mark of an agent's requests", () => {
 
   test("an unreadable agent file preserves the read's error", () => {
     const root = process.getuid?.() === 0;
-    // Root can read a 000 file; a directory still makes the file read fail.
     const file = root
       ? path.join(made, `unreadable-agent-${randomUUID()}.md`)
       : agentWithBody(`a line of its own ${randomUUID()}`);
@@ -473,8 +417,6 @@ describe("the mark of an agent's requests", () => {
     expect(() => isRequestOf(file)).toThrow();
   });
 
-  // These generated names have no real agent counterpart, so both rows compare their lines
-  // against every real agent file as well as every role prompt.
   test("a line held by another agent is skipped for the next unique line", () => {
     const shared = firstNonHeadingLine(definitionBody(promptFiles(AGENTS, 2)[0]));
     const unique = `a line of its own ${randomUUID()}`;
@@ -517,9 +459,6 @@ describe("the mark of an agent's requests", () => {
     expect(matches(systemRequest([...leading, ...otherLines].join("\n")))).toBe(false);
   });
 
-  // The prompt directories are generated, so the row rests on no real prompt's wording. The shared
-  // line is only in a role prompt one directory down, and each directory also holds a top-level
-  // file, so a listing that did not recurse still finds prompts and makes the shared line the mark.
   test("a line held only by a role prompt in a subdirectory is skipped", () => {
     const root = path.join(made, `prompt-directories-${randomUUID()}`);
     const agents = path.join(root, "agents");
@@ -539,9 +478,6 @@ describe("the mark of an agent's requests", () => {
     expect(matches(systemRequest(shared))).toBe(false);
   });
 
-  // A recursive listing names directories too, so a directory named *.md among the prompt files is
-  // left out rather than read, while a file under such a directory is still a prompt: the shared
-  // line is only in `core.md/nested.md`, so the matcher skips it only when that file is read.
   test("a directory named *.md is no prompt, and a file inside it is one", () => {
     const root = path.join(made, `prompt-directories-${randomUUID()}`);
     const agents = path.join(root, "agents");
@@ -563,9 +499,6 @@ describe("the mark of an agent's requests", () => {
     expect(matches(systemRequest(shared))).toBe(false);
   });
 
-  // A runfiles tree, as Bazel builds one, holds each file as a symlink to it, so a symlink to a *.md
-  // file is a prompt: the shared line is only in a file outside both prompt directories, and the
-  // one entry of `roles/` is a symlink to that file.
   test("a symlink to a *.md file is a prompt", () => {
     const root = path.join(made, `prompt-directories-${randomUUID()}`);
     const agents = path.join(root, "agents");

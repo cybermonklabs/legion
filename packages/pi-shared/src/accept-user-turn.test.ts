@@ -1,8 +1,3 @@
-/**
- * The accept step both Envoy plugins take before a frame becomes a person's own turn
- * (INFRA-1026): what it asks Dispatch, in what order it records the attempt, and every frame it
- * leaves as the card it was.
- */
 import { expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_ANSWER_NOT_KEPT, IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts";
 import { type DispatchDelivery, renderInbound } from "@legion/envoy-client/delivery";
@@ -13,7 +8,6 @@ const SESSION = "ses_pi";
 const DIRECT = `notifications.agent.${SESSION}`;
 const MESSAGE = "44444444-4444-4444-8444-444444444444";
 
-/** One of a person's direct messages to this session, as the listener publishes it. */
 function personSends(
   body: string,
   overrides: {
@@ -54,8 +48,6 @@ function personSends(
 
 type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
 
-/** A host as thin as the step allows: the record of handled attempts, the accept route's answer,
- *  and what it was asked, in the order it happened. */
 function host(
   input: {
     readonly accept?: (...args: AcceptArgs) => unknown;
@@ -64,8 +56,6 @@ function host(
   } = {}
 ) {
   const handled = new Set<string>(input.handledAlready ?? []);
-  /** What a host writing its record from the delivery would write (the Oh My Pi extension's
-   *  transcript entry), so the step is pinned to hand over the attempt it is about to spend. */
   const entries: { readonly attempt: number; readonly message_id: string }[] = [];
   const order: string[] = [];
   const refusals: UserTurnRefusal[] = [];
@@ -102,8 +92,6 @@ function host(
   };
 }
 
-// The attempt is recorded before Dispatch is asked: a frame forged inside the accept's minute
-// finds the attempt spent, whatever the accept answers.
 test("records the attempt before it asks Dispatch, and injects the stored body", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -187,8 +175,6 @@ test("does not ask Dispatch to accept when the recipient moves during configurat
   expect(client.order).toEqual([]);
 });
 
-// The route answers 404 for a transient database error too, so forgetting the attempt would let
-// a later forged frame spend it: the record stands whatever the accept answers.
 test("keeps the record when the accept fails, and the frame keeps its card", async () => {
   const session = host({
     accept: () => {
@@ -222,8 +208,6 @@ test("an attempt this session already handled is never accepted twice", async ()
   expect(session.refusals.map((refusal) => refusal.reason)).toEqual(["handled"]);
 });
 
-// The accept's answer is JSON off the network: one without the stored body injects nothing, and
-// the frame's own text is never the turn.
 test("an accept answering without the stored body keeps the card", async () => {
   const session = host({ accept: () => ({ message_id: MESSAGE }) });
   const accepted = await acceptUserTurn({
@@ -235,9 +219,6 @@ test("an accept answering without the stored body keeps the card", async () => {
   expect(session.order).toEqual([`handle:${MESSAGE}#1`, `accept:${MESSAGE}#1`, "warn:no-body"]);
 });
 
-// An accept Dispatch recorded and gave no copy of its answer for is no failure: the accept was
-// made, and only the stored body a turn is made of is missing. Its reason says so, so the host
-// says the accept was recorded and why no turn follows, never that Dispatch did not accept it.
 test("an accept that landed with no answer keeps the card under its own reason", async () => {
   for (const landed of [
     new DispatchWriteLandedError(IDEMPOTENCY_KEY_COMMITTED, 409, "POST", "https://dispatch.test"),
@@ -260,7 +241,6 @@ test("an accept that landed with no answer keeps the card under its own reason",
   }
 });
 
-// A BTW is a side turn, never the session's own, so no attempt of one is ever spent.
 test("a frame no person's direct Send or Aside could be is never recorded or accepted", async () => {
   const session = host();
   const accepted = await acceptUserTurn({
@@ -273,13 +253,9 @@ test("a frame no person's direct Send or Aside could be is never recorded or acc
   expect([...session.recorded]).toEqual([]);
 });
 
-// An issue message's flow replies on its issue, so it keeps its envelope: no attempt of one is
-// spent, and Dispatch is never asked to accept it. It is the one kind of message its author can
-// edit or delete, so no turn this step makes is ever the text of a post its author withdrew.
 test("a person's message on an issue is never recorded or accepted, and keeps its card", async () => {
   const session = host();
   const rendered = renderInbound(personSends("Ship it?", { issueKey: "INFRA-7" }), SESSION, DIRECT);
-  // The frame is the delivery a direct Send is, a person's steer, in all but its issue key.
   expect(rendered.delivery).toMatchObject({
     resource: "message",
     id: MESSAGE,
@@ -297,8 +273,6 @@ test("a person's message on an issue is never recorded or accepted, and keeps it
   expect(session.refusals).toEqual([]);
 });
 
-// Dispatch not being configured is no refusal: there is nothing to accept with. The attempt is
-// recorded all the same, since this session has handled it as a card.
 test("a session with no Dispatch records the attempt and keeps the card without a word", async () => {
   const session = host({ dispatch: async () => undefined });
   const accepted = await acceptUserTurn({
