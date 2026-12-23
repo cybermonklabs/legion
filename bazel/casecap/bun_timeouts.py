@@ -3,6 +3,7 @@
 import ast
 import csv
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -278,7 +279,7 @@ def effective(calls, command_default, target, *, previous):
         yield call, timeout if bound is None else bound
 
 
-def compare_sources(path, prior, current, commands, caps, problems):
+def compare_sources(path, prior, current, commands, caps, problems, *, table_bounds=None):
     if not commands:
         commands = [("", DEFAULT_MS, DEFAULT_MS)]
     comparisons = [
@@ -296,6 +297,10 @@ def compare_sources(path, prior, current, commands, caps, problems):
         key = site(call)
         old = records.get(key)
         bound = call["literal"]
+        certified_table = (
+            table_bounds.get(tuple(json.loads(call["key"])))
+            if table_bounds and call["table"] and bound is not None else None
+        )
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
@@ -311,16 +316,40 @@ def compare_sources(path, prior, current, commands, caps, problems):
                     problems.append(f"{where}: hook timeout for {target} rose from {allowed} to {value} ms")
         for target, before_map, after_map, after in comparisons:
             value = after_map[key]
-            previous = before_map.get(key, after)
+            previous = certified_table if certified_table is not None else before_map.get(key, after)
             allowed = max(caps.get((target, *call["id"]), [0])) if call["kind"] == "row" else 0
             legacy = old and old.get("resolved", old["literal"]) == value
             # A table's template is not a JUnit case ID. Its existing source site
             # may retain the prior native bound; JUnit enforces listed rows only.
             old_table = old and old["table"] and call["table"]
-            unlisted = call["kind"] == "row" and value > allowed and not (legacy or old_table)
+            unlisted = call["kind"] == "row" and value > allowed and not (legacy or old_table or certified_table is not None)
             if value > previous or (bound is not None and value > MAX_MS and (call["kind"] == "default" or unlisted)):
                 problems.append(f"{where}: timeout rose from {previous} to {value} ms or is not listed")
                 break
+
+
+def bootstrap_table_bounds(base, sources):
+    # These are registration observations for the introduction only, not a second
+    # source of allowances for a base that already declares literal table limits.
+    if base not in (
+        "1f7cac60ed09e04e4b30501d71859911f62a318d",
+        "5b0653a348fec642696a58739b20626dc0af95de",
+    ):
+        return {}
+    data = (CHECKER / "bun-table-timeout-bootstrap.json").read_bytes()
+    expected = "2c255416f7dd4dce55871c425f731946bd312a8b240f7321650b96787455620a"
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("Bun table bootstrap bounds do not match the audited census")
+    result = defaultdict(dict)
+    for path, identity, digests, cap, native in json.loads(data):
+        old = sources.get(path)
+        if old is None or hashlib.sha256(old.encode()).hexdigest() not in digests:
+            raise ValueError(f"{path}: trusted Bun table source does not match the audited census")
+        site_key = tuple(identity)
+        if site_key in result[path] or not 60_000 < cap <= native < 2**32:
+            raise ValueError(f"{path}: invalid or duplicate Bun table bootstrap timeout for {identity}")
+        result[path][site_key] = cap
+    return result
 
 
 def bootstrap_bounds(base):
@@ -407,6 +436,7 @@ def check(graph, scratch, base):
         scanned = parse_sources(inputs, timeout_compiler())
         caps = read_caps(head.get("bazel/test-case-exceptions.tsv", ""))
         old_bounds = bootstrap_bounds(base)
+        old_tables = bootstrap_table_bounds(base, old)
         for path, key in after_ids.items():
             current = scanned[key]
             prior = scanned.get(before_ids.get(path), {"calls": [], "problems": []})
@@ -433,7 +463,7 @@ def check(graph, scratch, base):
             elif comparisons:
                 comparisons = {max(comparisons, key=lambda command: command[1])}
             problems.extend(set(current["problems"]) - set(prior["problems"]))
-            compare_sources(path, prior["calls"], current["calls"], sorted(comparisons), caps, problems)
+            compare_sources(path, prior["calls"], current["calls"], sorted(comparisons), caps, problems, table_bounds=old_tables.get(path))
         if problems:
             raise ValueError("\n".join(sorted(set(problems))))
         print(f"Bun timeout ratchet: compared {len(current_commands)} commands and {len(after_ids)} registration sources with {base}")

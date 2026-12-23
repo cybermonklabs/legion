@@ -14,7 +14,7 @@ from bun_timeouts import (
 
 
 class BunTimeoutTest(TestCase):
-    def compare(self, base, head, measured=None):
+    def compare(self, base, head, measured=None, table_bounds=None):
         file = "test/control.test.ts"
         compiler = (
             Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
@@ -24,7 +24,7 @@ class BunTimeoutTest(TestCase):
         parsed = parse_sources({"base": [file, base], "head": [file, head]}, compiler)
         apply_bootstrap_bounds(file, parsed["base"]["calls"], measured or {})
         problems = parsed["head"]["problems"]
-        compare_sources(file, parsed["base"]["calls"], parsed["head"]["calls"], [("//test:control", 120_000, 60_000)], {}, problems)
+        compare_sources(file, parsed["base"]["calls"], parsed["head"]["calls"], [("//test:control", 120_000, 60_000)], {}, problems, table_bounds=table_bounds)
         return problems
 
     def test_cli_literal_and_toml_types(self):
@@ -87,6 +87,17 @@ class BunTimeoutTest(TestCase):
         raised = bounded.replace("120_000", "120_001")
         self.assertIn("rose", self.compare(bounded, raised)[0])
         self.assertIn("rose", self.compare(imports, bounded)[0])
+
+    def test_first_comparison_uses_exact_audited_table_site_and_ceiling(self):
+        imports = 'import { test } from "bun:test";'
+        base = imports + "test.each([{name: 'one'}])('old $name', () => {});"
+        bounded = base.replace("old $name", "case $name").replace("() => {}", "() => {}, 266_000")
+        measured = {("case $name", "each", 1): 266_000}
+        self.assertEqual(self.compare(base, bounded, table_bounds=measured), [])
+        self.assertIn("rose", self.compare(base, bounded.replace("266_000", "266_001"), table_bounds=measured)[0])
+        self.assertIn("rose", self.compare(base, bounded.replace("case $name", "other $name"), table_bounds=measured)[0])
+        tightened = bounded.replace("266_000", "265_000")
+        self.assertIn("rose", self.compare(tightened, bounded)[0])
 
     def test_unrelated_shadowed_function_is_not_a_test(self):
         imports = 'import {test as row} from "bun:test";'
