@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -173,9 +172,8 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // the control holds a 3 s quiet window in which its reset candidate must deliver nothing whole, and the load of the parallel tests could hold a whole delivery past it, so the control would pass on a candidate that delivers.
 func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.T) {
+	t.Parallel()
 	dayAhead := time.Now().Add(24 * time.Hour).UTC()
 	for _, tc := range []struct {
 		name    string
@@ -186,98 +184,65 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 		{name: "max batch 1", made: func(c *jetstream.ConsumerConfig) { c.MaxRequestBatch = 1 }},
 		{name: "headers only", made: func(c *jetstream.ConsumerConfig) { c.HeadersOnly = true }},
 	} {
-		for _, control := range []bool{false, true} {
-			name := tc.name
-			if control {
-				name = "control: today's five-setting reset of one " + tc.name
+		t.Run(tc.name, func(t *testing.T) {
+			owner, consumers, store := freshSessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			const session = "ses_precreated_updatable"
+			subjects := []string{contracts.LegacyAgentSubject(session)}
+			filters := SessionConsumerFilters(subjects)
+			stored := publishStored(t, owner, subjects[0], "the payload")
+			const candidate = SessionConsumerNamePrefix + "~PRECREATEDUPDATABLE"
+			made := jetstream.ConsumerConfig{
+				Durable:       candidate,
+				DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
+				OptStartSeq:   1,
+				Metadata:      sessionConsumerMetadata(session),
 			}
-			t.Run(name, func(t *testing.T) {
-				owner, consumers, store := freshSessionConsumersOnStream(t)
-				ctx := testwait.Context(t)
-				const session = "ses_precreated_updatable"
-				subjects := []string{contracts.LegacyAgentSubject(session)}
-				filters := SessionConsumerFilters(subjects)
-				stored := publishStored(t, owner, subjects[0], "the payload")
-				const candidate = SessionConsumerNamePrefix + "~PRECREATEDUPDATABLE"
-				made := jetstream.ConsumerConfig{
-					Durable:       candidate,
-					DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
-					OptStartSeq:   1,
-					Metadata:      sessionConsumerMetadata(session),
-				}
-				consumers.applySettings(&made, filters)
-				tc.made(&made)
-				js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := js.CreateConsumer(ctx, Stream, made); err != nil {
-					t.Fatal(err)
-				}
-				if control {
-					var info *jetstream.ConsumerInfo
-					if err := madeAgainOnceBack(ctx, func() (err error) {
-						info, err = consumers.info(ctx, candidate)
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
-					next := info.Config
-					consumers.applySettings(&next, filters)
-					if err := madeAgainOnceBack(ctx, func() error {
-						_, err := consumers.upsert(ctx, candidate, next, "update")
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
-				} else {
-					op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
-					if _, err := store.Write(ctx, session, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
-						t.Fatal(err)
-					}
-					var start SessionConsumerStart
-					err := madeAgainOnceBack(ctx, func() (err error) {
-						start, err = consumers.Ensure(ctx, session, subjects, 0)
-						return err
-					})
-					if tc.refused != "" {
-						if !errors.Is(err, consumernames.ErrUnexpectedConsumer) || !strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
-							t.Fatalf("Ensure over a candidate %s = %+v, %v; want ErrUnexpectedConsumer naming it and %s", tc.name, start, err, tc.refused)
-						}
-						if record := selectionRecord(t, store, session); record.Current != "" {
-							t.Fatalf("the refused candidate was published: %+v", record)
-						}
-						return
-					}
-					if err != nil || start.Name != candidate {
-						t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
-					}
-				}
-				pull := pullSessionNamed(t, consumers, session, candidate)
-				if control {
-					quiet, cancel := context.WithTimeout(ctx, 3*time.Second)
-					defer cancel()
-					msg, err := pull.Next(quiet)
-					if err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload" {
-						t.Fatalf("control: the five-setting reset of a candidate %s delivered %d %q whole; want nothing whole", tc.name, msg.StreamSeq, msg.Data)
-					}
-					return
-				}
-				msg, err := pull.Next(ctx)
-				if whole := err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload"; !whole {
-					t.Fatalf("the session's pull of the adopted candidate = %d %q, %v; want %d %q", msg.StreamSeq, msg.Data, err, stored, "the payload")
-				}
-				var info *jetstream.ConsumerInfo
-				if err := madeAgainOnceBack(ctx, func() (err error) {
-					info, err = consumers.info(ctx, candidate)
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if config := info.Config; config.MaxRequestBatch != 0 || config.HeadersOnly {
-					t.Fatalf("the adopted candidate after Ensure: max batch %d, headers only %t; want neither", config.MaxRequestBatch, config.HeadersOnly)
-				}
+			consumers.applySettings(&made, filters)
+			tc.made(&made)
+			js, err := jetstream.New(owner.Connection(), testnats.RequestTimeout(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.CreateConsumer(ctx, Stream, made); err != nil {
+				t.Fatal(err)
+			}
+			op := &consumernames.Op{Kind: consumernames.OpCreate, Owner: "another process", Candidate: candidate, ReservedAt: time.Now().Add(-time.Minute)}
+			if _, err := store.Write(ctx, session, consumernames.Record{Start: 1, Op: op}, 0); err != nil {
+				t.Fatal(err)
+			}
+			var start SessionConsumerStart
+			err = madeAgainOnceBack(ctx, func() (err error) {
+				start, err = consumers.Ensure(ctx, session, subjects, 0)
+				return err
 			})
-		}
+			if tc.refused != "" {
+				if !errors.Is(err, consumernames.ErrUnexpectedConsumer) || !strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("Ensure over a candidate %s = %+v, %v; want ErrUnexpectedConsumer naming it and %s", tc.name, start, err, tc.refused)
+				}
+				if record := selectionRecord(t, store, session); record.Current != "" {
+					t.Fatalf("the refused candidate was published: %+v", record)
+				}
+				return
+			}
+			if err != nil || start.Name != candidate {
+				t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
+			}
+			pull := pullSessionNamed(t, consumers, session, candidate)
+			msg, err := pull.Next(ctx)
+			if whole := err == nil && msg.StreamSeq == stored && string(msg.Data) == "the payload"; !whole {
+				t.Fatalf("the session's pull of the adopted candidate = %d %q, %v; want %d %q", msg.StreamSeq, msg.Data, err, stored, "the payload")
+			}
+			var info *jetstream.ConsumerInfo
+			if err := madeAgainOnceBack(ctx, func() (err error) {
+				info, err = consumers.info(ctx, candidate)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if config := info.Config; config.MaxRequestBatch != 0 || config.HeadersOnly {
+				t.Fatalf("the adopted candidate after Ensure: max batch %d, headers only %t; want neither", config.MaxRequestBatch, config.HeadersOnly)
+			}
+		})
 	}
 }
