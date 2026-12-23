@@ -293,6 +293,9 @@ export type RenderedMarkdownOptions = {
   transformReferences?: TransformReferenceAnchors;
   /** Called after each paint lands, with whether it was for the latest committed render. */
   onRendered?: (current: boolean) => void;
+  /** Called when a paint that keeps the element's nodes (`buildInSlices`) throws, which leaves
+   *  the body its own text or the paint before it and calls no `onRendered`. */
+  onPaintFailed?: () => void;
   /** Whether to report the references each paint drew its portals from (`drawnReferences`), and,
    *  when turned on, those of the last paint at once; off by default. Only a body on a page that
    *  gathers its reads waits on it (`MarkdownBody`). */
@@ -696,6 +699,7 @@ export function useRenderedMarkdown(
     decorate,
     keepsPlace = true,
     onRendered,
+    onPaintFailed,
     paintInSlices,
     buildInSlices,
     rawHtml = "refuse",
@@ -709,9 +713,11 @@ export function useRenderedMarkdown(
 ): RenderedMarkdown {
   const preserving = buildInSlices !== undefined;
   const onRenderedRef = useRef(onRendered);
+  const onPaintFailedRef = useRef(onPaintFailed);
   useLayoutEffect(() => {
     onRenderedRef.current = onRendered;
-  }, [onRendered]);
+    onPaintFailedRef.current = onPaintFailed;
+  }, [onPaintFailed, onRendered]);
   const keepsTheirPlace = useRef(keepsPlace);
   keepsTheirPlace.current = keepsPlace;
   const tracksDrawn = useRef(tracksDrawnReferences);
@@ -1027,15 +1033,19 @@ export function useRenderedMarkdown(
           releasePlace();
         } finally {
           if (failed && preservingPaint.current === runner) {
-            const pending = settlePending();
-            if (reconciling) {
-              // There is no rollback for a preserving paint. Detach the partial body whole so
-              // React can unmount its portals, and do not borrow it for the next reconciliation.
-              blockPaint.current = undefined;
-              painted.current = undefined;
-              paintedTree.current = undefined;
-              setIsFallback(!pending);
-              showSource();
+            try {
+              const pending = settlePending();
+              if (reconciling) {
+                // There is no rollback for a preserving paint. Detach the partial body whole so
+                // React can unmount its portals, and do not borrow it for the next reconciliation.
+                blockPaint.current = undefined;
+                painted.current = undefined;
+                paintedTree.current = undefined;
+                setIsFallback(!pending);
+                showSource();
+              }
+            } finally {
+              onPaintFailedRef.current?.();
             }
           }
         }

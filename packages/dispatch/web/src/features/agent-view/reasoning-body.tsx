@@ -275,6 +275,7 @@ export function ReasoningBody({
         keepsPlace={!lineHeld && !turnHoldsTheLine}
         markdown={markdown}
         onRendered={letGo}
+        onPaintFailed={letGo}
         preservePaintedNodes
         resolveReferences={!running}
         softBreaks="line"

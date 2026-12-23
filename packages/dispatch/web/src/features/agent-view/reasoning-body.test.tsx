@@ -9,7 +9,7 @@ import {
 } from "@assistant-ui/react";
 import { act, cleanup, waitFor } from "@testing-library/react";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo } from "react";
-
+import { stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { NearCards } from "../../lib/near-cards";
@@ -231,6 +231,46 @@ test("a held part holds the reader's line from its turn coming near until after 
     expect(keeper).toHaveBeenCalledTimes(1);
   } finally {
     keeper.mockRestore();
+    view.unmount();
+  }
+});
+
+test("a held part whose formatted paint fails lets go of the reader's line", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear } = nearCards();
+  const events: string[] = [];
+  const holdLine = () => {
+    events.push("hold");
+    return () => events.push("release");
+  };
+  const view = render(<Thread cards={cards} holdLine={holdLine} />);
+  const clock = stepPageTasks();
+  const failure = new Error("The formatted paint failed");
+  try {
+    await clock.land("the newest part's request", worker.waitForRequests(1));
+    act(() => comeNear("held"));
+    expect(events).toEqual(["hold"]);
+    await clock.land("answer 0", worker.answer(0));
+    await clock.land("the held part's request", worker.waitForRequests(2));
+
+    const body = view.container.querySelector<HTMLElement>("[data-markdown-source]");
+    if (body === null) throw new Error("the held part shows no text of its own");
+    const insert = spyOn(body, "insertBefore").mockImplementationOnce(() => {
+      throw failure;
+    });
+    const append = spyOn(body, "appendChild").mockImplementationOnce(() => {
+      throw failure;
+    });
+    try {
+      await expect(clock.land("answer 1", worker.answer(1))).rejects.toBe(failure);
+    } finally {
+      insert.mockRestore();
+      append.mockRestore();
+    }
+    await act(async () => {});
+    expect(events).toEqual(["hold", "release"]);
+  } finally {
+    clock.restore();
     view.unmount();
   }
 });

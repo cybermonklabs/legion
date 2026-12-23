@@ -331,6 +331,9 @@ type MarkdownBodyProps = {
    *  watcher there would only churn. */
   namesScrollers?: boolean;
   onRendered?: () => void;
+  /** Called when a paint of a body that keeps its painted nodes (`preservePaintedNodes`) fails,
+   *  which calls no `onRendered` (`useRenderedMarkdown`). */
+  onPaintFailed?: () => void;
   /** Retains painted block nodes on repaint for the agent live view. Other bodies replace them. */
   preservePaintedNodes?: boolean;
   /** The text whose references this body links, where that is not the text it draws: the whole
@@ -474,6 +477,7 @@ function PaintedBody({
   markdown,
   namesScrollers = true,
   onRendered,
+  onPaintFailed,
   preservePaintedNodes = false,
   referenceText = markdown,
   resolveReferences = true,
@@ -578,6 +582,7 @@ function PaintedBody({
       keepsPlace,
       pictures: inline ? "inline" : "block",
       onRendered: onRendered === undefined ? undefined : () => onRendered(),
+      onPaintFailed,
       ...sliceOptions,
       rawHtml: "text",
       references,
