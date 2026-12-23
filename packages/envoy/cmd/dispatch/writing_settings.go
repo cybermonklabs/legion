@@ -56,9 +56,6 @@ var rewriteDefineModelSpec = modelGroupSpec{"DISPATCH_REWRITE_DEFINE_MODEL_", "R
 	reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine)}
 
 // commandBarModelSpec is the command bar's model group, which the card's short answers call. Its
-// calls are charged no reply bound, though each request bounds its reply (going's
-// answerOutputTokens): each reserves at least the card's rules, the system prompt every call of a
-// card's run sends (going.LeastCallChars), and settles to its reported usage after the call.
 var commandBarModelSpec = modelGroupSpec{"DISPATCH_COMMAND_BAR_MODEL_", "the command bar's", "short answers", 0,
 	func([]reviewer.RuleSet) (int, error) { return going.LeastCallChars(), nil }}
 
@@ -203,9 +200,7 @@ type modelGroup struct {
 	TenantID       string
 	ClientID       string
 	FederatedToken string
-	// StandIn says Endpoint is DISPATCH_TEST_MODEL_URL's stand-in, called with the placeholder
-	// credential standInToken.
-	StandIn bool
+	StandIn        bool
 	// Effort is the reasoning effort a test model's name asks for (`<id>:<effort>`,
 	// DISPATCH_TEST_MODELS), one of testModelEfforts. It is "" for a model group and for a test
 	// model named by its id alone, which ask for their kind's own (agentloopModel).
@@ -378,7 +373,6 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, problems *
 // least is its reply bound and the estimated tokens of the shortest system prompt of its calls
 // (modelGroupSpec.leastCharge, modelpace.Charge, the charge the pacer takes): Rewrite and Define's
 // rewrites and definitions under DISPATCH_REVIEWER_RULES, and the command bar's short answers,
-// whose least is the card's rules, the system prompt every call of a card's run sends
 // (going.LeastCallChars), each call's reservation settled to its reported usage later. The pacer
 // charges a call its prompt and its whole reply bound before the call is sent, and refuses for
 // good a call that costs more than a minute's whole quota; every call's user message holds some

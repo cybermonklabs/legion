@@ -706,9 +706,6 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
-// CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
-// what each read of a pull request's commits answered, its messages or its error, by the
-// repository, lowercased, and the pull request's number. Two commits of one results read
 // whose pull requests GitHub names as the same pull request attribute it twice, and the second
 // attribution takes the first's answer, whether it read the messages or failed, rather than paging
 // the pull request's commits again: one read fetches each key from GitHub once. A results read
@@ -717,7 +714,6 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
-// Nil holds nothing and reads every time.
 type CommitMessageReads struct {
 	mu    sync.Mutex
 	reads map[pullRequestKey]*commitMessageRead

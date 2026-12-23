@@ -16,9 +16,8 @@ services:
     shm_size: 1g
     # The old image left postgresql.conf without a preload line on dispatch-acceptance-pg18.
     # The command-line settings apply to both new and existing volumes. pg_textsearch's segment
-    # compression is off, as the database flags of Dispatch's Cloud SQL instances set it
-    # (production's, and each one the gcp:Dispatch component creates): 1.5.1 cannot read a
-    # compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0).
+    # compression is off, as production's Cloud SQL flag sets it: 1.5.1 cannot read a compressed
+    # posting block near a segment's end (timescale/pg_textsearch#584, fixed in 1.6.0).
     command:
       ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${DISPATCH_ACCEPTANCE_PG_PORT:-55434}",
        "-c", "shared_preload_libraries=pg_textsearch", "-c", "pg_textsearch.compress_segments=off"]

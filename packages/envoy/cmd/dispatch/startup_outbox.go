@@ -37,9 +37,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), holder (a fallback copy whose role forward its holder's resolution held pending, with nothing sent), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
 	)
-	// The holds beside the failures: a role forward of an event or an expired copy that its
-	// holder's resolution held pending has sent nothing and failed nothing, so it is counted here
-	// rather than under the publish failures an operator alerts on (outbox.Deps.RoleForwardsHeld).
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards of an event or an expired copy that the holder's resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",

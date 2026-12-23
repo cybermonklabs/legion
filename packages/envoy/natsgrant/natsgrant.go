@@ -1198,13 +1198,6 @@ func OSSVFindConsumers() Permissions {
 	}
 }
 
-// ClickHouseCIDurable is the name of ClickHouse's durable pull consumer of the CI stream
-// (topology.CIEventsStream), the same name as topology.ClickHouseCIDurable, the durable the
-// stream's row of topology's table declares. The webhook listener with ENVOY_CI_LANE on creates it
-// at its start when the hub lacks it and never changes one the hub holds (cmd/listener's
-// ensureCIEventsStream); envoy-infra topology apply creates it as it does every declared consumer
-// the hub lacks. ClickHouse's grant names the durable whether or not the hub holds it: a grant may
-// name a durable that does not exist, and a pull of one draws no message.
 const ClickHouseCIDurable = "clickhouse-ci"
 
 type clickHouseDurable struct{ stream, durable string }
@@ -1222,10 +1215,6 @@ func clickHouseDurables() []clickHouseDurable {
 // names each durable whole, so it reads no other consumer of either stream, and holds no consumer
 // create: a create carries any filter subject in its body, so a holder could read every message of
 // the stream. The listener whose user holds the session consumers' calls creates the notification
-// stream's durable at its start (bus.Client.EnsureClickHouseDurable), and the webhook listener with
-// ENVOY_CI_LANE on creates the CI stream's at its start (ClickHouseCIDurable's comment). It holds
-// no stream info, no stored-message get (STREAM.MSG.GET), no direct get (DIRECT.GET), no consumer
-// delete, and publishes nothing outside the JetStream API.
 //
 // Subscribe: every reply inbox (_INBOX.>), since the reader takes no inbox prefix of its own
 // (Redpanda Connect's nats_jetstream input sets none on nats.go). In an account other clients

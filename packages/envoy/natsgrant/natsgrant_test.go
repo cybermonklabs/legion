@@ -804,12 +804,6 @@ func TestTheEdgeGrantPublishesNothingOutsideItsLanes(t *testing.T) {
 	}
 }
 
-// Envoy stores the receipts and dead letters of the role messages a Legion daemon publishes under
-// its own session on its project's report subject (bus.LegionReportSubject). A shared listener's
-// grant publishes every project's; an edge's publishes the report subject of each project it
-// serves, where its relay sends the receipt of a frame its session answered done, beside that
-// project's role subjects, and no other project's; no session's grant publishes any. The
-// listener's grant admits each, which shows the matcher can find one.
 func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing.T) {
 	edge, listener := edge(t, "m", "PRIV"), natsgrant.Listener("m")
 	session, err := natsgrant.Session("ses_a")

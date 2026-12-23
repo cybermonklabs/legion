@@ -735,18 +735,11 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 //
 // The sign-in must be one this browser started: its state cookie verifies under a key of the set,
 // has not lapsed, and names the state the issuer returned in the URL. Nothing records that a
-// state was used, yet each completes at most once: once auth.ParseCallback accepts the query, the
-// callback clears the cookie before it reads it, the issuer's authorization code is single-use,
-// and Exchange accepts only an ID token carrying the nonce the cookie bound the sign-in to. A
-// query auth.ParseCallback refuses (one that names an error, lacks a code or a state, or holds a
-// code longer than oidc.MaxCallbackCode) is answered 400 with the cookie left as it is, and
-// completes nothing. An exchange that meets an issuer this
 // process has not discovered (another process started the sign-in), a token endpoint that
 // cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
 // key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
 // is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
 // without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
-// failure of the exchange is answered 502 SIGNIN_FAILED.
 func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.SignIn == nil {
 		signInUnconfigured(w)

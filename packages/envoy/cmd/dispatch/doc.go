@@ -8,19 +8,6 @@
 //
 // # Readiness, liveness and metrics
 //
-// `GET /healthz`, `GET /readyz`, `GET /livez` and `GET /metrics` run before the application
-// router. They do not resolve the caller address or return `400 FORWARDED_FOR_INVALID`.
-//
-// GET /healthz and GET /readyz are readiness probes, and neither needs a credential. A deployment
-// that runs the migrate step (DISPATCH_MIGRATE_STEP=on) reads /readyz for readiness, and one that
-// does not reads /healthz (packages/envoy/infra/gcp/dispatch_kube.go). readyz.go says what
-// /readyz reads.
-//
-// Once the server has opened its routes, Postgres alone determines /healthz's readiness: if it
-// answers within store.HealthProbeTimeout, the response is 200 and ok is true. Before then, a
-// step-on process answers /healthz 503 NOT_READY whatever Postgres answers
-// (routes.RefuseWhileStarting).
-//
 // The probe uses the dedicated health pool, not the shared pool.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
@@ -124,8 +111,6 @@
 // with the same App fails.
 //
 // One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one pass over the enabled architecture sources that are due, one delivery reconcile or one CI
-// reconcile.
 //
 // The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
 // command, the architecture source Refresh action and dispatch architecture-sync do not record
@@ -136,9 +121,6 @@
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
 // notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
 // that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
-// This also includes delivery reconcile with no work in its head refresh, its parent pull request
-// step or its optional close step, and no settings. Any noted failure records failed. A sent
-// request with no noted failure records succeeded.
 //
 // A separate context bounded by githubreads.recordTimeout writes the result.
 // A pass that meets its own deadline can still record its result.
@@ -273,16 +255,6 @@
 // envoy_dispatch_outbox_publish_failures_total{reason} counts one failure for each destination an
 // outbox attempt did not reach. denied is a connection publish permission refusal. refused is a
 // permanent NATS envelope or subject refusal. unanswered means NATS took a forward but the stream
-// did not acknowledge the copy. holder is a fallback copy whose role forward its holder's
-// resolution held pending, and failed covers the other failures.
-//
-// envoy_dispatch_outbox_role_forwards_held_total{holder_state} counts a role forward of an event
-// or an expired copy that waits for its holder without sending. unresponsive means the holder is
-// past the live window. undated means the holder has no date. unresolved means the role claim or
-// the holder’s session could not be read.
-//
-// Such a hold waits for a session and is no publish failure; a fallback copy whose role forward is
-// held counts as a publish failure with reason holder instead.
 //
 // envoy_dispatch_outbox_fallback_copies_held and
 // envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
@@ -316,23 +288,10 @@
 // broker-issued token's introspection and its DPoP proof's spend among them) and the limited-token
 // and scope gates, never its handler's work between them. It is observed once per request on the
 // API route table, on the /auth routes that resolve a caller (GET /auth/whoami, POST
-// /auth/logout, POST /auth/github/start, POST /auth/github/complete), on the RUM forward (POST
-// /api/v2/rum/forward) and on the GitHub proxy (/api/github/rest/) as its access-log line is
-// written, and once per socket upgrade as the upgrade's resolution returns. It observes no
-// socket's check of its caller each second, and no request whose route resolves no caller and
-// runs no access gate (/healthz, /livez, /readyz, /metrics, /auth/start, /auth/callback,
-// /auth/_dev/signin, GET /auth/github/callback, GET /auth/github/complete, POST /api/csp-reports,
-// GET /api/v1) (api/auth_series.go). credential is cookie, iap, header, personal_token,
-// broker_token, shared_token, service_token or none (a request that presented no credential its
-// route reads), and the buckets are 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5 and 1 second.
 //
 // envoy_dispatch_search_record_failures_total counts failed search record writes without changing
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
-//
-// envoy_dispatch_result_roles_named_total{held} counts the committed result writes whose body
-// named a role, and each such write logs one INFO line: api/result_roles_named.go says what held
-// means, what the line holds and what the two must show before a release refuses a named role.
 //
 // envoy_dispatch_csp_reports_total{directive, format} counts reports accepted by POST
 // /api/csp-reports. The directive is lowercased and restricted to CSP Level 3 names or other;
@@ -345,12 +304,6 @@
 // envoy_dispatch_question_blocks_cache_entries and envoy_dispatch_question_blocks_cache_bytes,
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
-//
-// Three series count the process's calls to GitHub. Every githubapp client of the process counts
-// on its one githubrate.Counter; the account link's OAuth client (githuboauth) counts on none.
-// The process sets its recorder once, after it creates the metrics registry and before it builds
-// any githubapp client or starts any loop that calls GitHub, so the series hold every githubapp
-// call from the process's start (api.RegisterGitHubCalls).
 //
 // envoy_dispatch_github_requests_total{installation, resource, caller, status_class} counts each
 // call. installation is the installation id of the token the call carried, app-<id> for a call an
@@ -406,12 +359,6 @@
 // stream, an attachment), to its first byte. method is a method the router mounts, HEAD beside GET,
 // or other for any other; route is the mounted pattern the request's line names, or unmatched or
 // refused; code is the status class, 1xx to 5xx (a status of 600 or more is 5xx), where a request
-// its client closed (the line's 499) is 4xx and one whose handler panicked is 5xx. The 499 and
-// panic classes are applied when the line is written after the handler returns, and a response
-// that streams keeps the class it was observed under at its first byte. The buckets are
-// metrics.LimitBuckets: 26 bounds from 0.005 s to 60 s, among them each response-time limit
-// Dispatch is judged by (0.3, 0.5, 1, 2 and 2.5 s), so the count at or below a limit is exact. A
-// series appears at its first request.
 // The probes, /metrics and the web app's pages and files write no request line, so they and a
 // scrape are not timed.
 //

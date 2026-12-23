@@ -78,8 +78,6 @@ func TestAnHttpEndpointIsTakenOnlyForAClusterLocalHost(t *testing.T) {
 	}
 }
 
-// A ceiling no card's call fits in refuses the boot: each call reserves at least the card's rules,
-// the system prompt every call sends (going.LeastCallChars), before it is sent. So does
 // a quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment. One token more starts.
 func TestACommandBarCeilingNoCallFitsRefusesBoot(t *testing.T) {
 	least := modelpace.Charge(going.LeastCallChars(), 0)

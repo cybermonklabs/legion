@@ -108,9 +108,6 @@ func (startup *startupState) startGitHubLoops() {
 		slog.Info("dispatch: webhook redelivery off: it needs NATS and the GitHub App private key")
 	}
 
-	// buildAppContext builds the reconciler before the app context, since whether there is one
-	// decides whether the check states settler wakes itself when a current head's CI record
-	// expires (CheckStatesCurrentHeadExpiry).
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)
 		if boot.VerdictAppID == "" {

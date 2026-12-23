@@ -334,9 +334,6 @@ func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before
 	}
 }
 
-// intakeHoldTTL answers the TTL of the events intake's hold as delivery declares it
-// (internal/dispatch/delivery/operating_limits.go). It reads oplimit.All while a test runs, never
-// in a package variable's initializer: All seals the registry, and a declaration after that panics.
 func intakeHoldTTL(t *testing.T) time.Duration {
 	t.Helper()
 	for _, row := range oplimit.All() {
