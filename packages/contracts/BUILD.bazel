@@ -34,8 +34,8 @@ bun_test(
         "fixtures/**",
         "testdata/entry-fixture-examples/**",
     ]) + [
+        ":api_documents",
         ":srcs",
-        "scripts/openapi-files.ts",
         "//packages/daemon/internal/intake:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
