@@ -3070,6 +3070,84 @@ theorem delayedBackoffLacksArchitectAvailability (merge : OpaqueMerge.State) (b 
   exact ((delayedBackoffAlternationCore merge).2.2.2.2 n after).1 ⟨connected, live⟩
 
 #print axioms delayedBackoffLacksArchitectAvailability
+private def retryDueCut (merge : OpaqueMerge.State) :=
+  tickedState (backoffReleased merge) (grantCursor merge)
+
+private def retryIntentFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
+  let f := (retryDueCut merge).fleet
+  { f with
+    fleet := { f.fleet with engine := { f.fleet.engine with world := { f.fleet.engine.world with
+      daemon := { f.fleet.engine.world.daemon with
+        attempts := put f.fleet.engine.world.daemon.attempts 4 (some ⟨root, .architect, .pending⟩) } } } }
+    starts := put f.starts 4 (some ⟨root, .architect, f.now + f.startLimit⟩) }
+
+private theorem dueRetryCore (merge : OpaqueMerge.State) :
+    TimedFleet.Step (retryDueCut merge).fleet .daemon (.start root 4) (retryIntentFleet merge) := by
+  let s := retryDueCut merge
+  let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+  have owed := (delayedBackoffAlternationCore merge).2.2.1
+  obtain ⟨_, res, held, exactKey, _, _, _, noWait, committed⟩ := owed.1
+  have admitted : s.fleet.fleet.hasAdmittedSlot root := ⟨res, held, exactKey, committed⟩
+  have noLive : ¬ LiveOrReplacing (world s) root := owed.2.1
+  have core := V7.Step.retryArchitect s.fleet.fleet.engine root 4 row 2 rfl rfl
+    (Or.inl rfl) (List.mem_cons_self ..) rfl noWait (Nat.le_refl 2)
+  exact .start _ _ _ _ (.engine _ _ _ _ core trivial ⟨⟨1, rfl⟩, admitted⟩)
+    (Nat.le_refl 2) noLive rfl rfl
+
+private theorem retryIntentCapture (merge : OpaqueMerge.State) :
+    Original.permitsDrainFleet (retryDueCut merge) (.start root 4) (retryIntentFleet merge) := by
+  let f := (retryDueCut merge).fleet
+  let g := retryIntentFleet merge
+  let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
+  refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, id⟩ effect queued
+    cases kind <;> try cases queued
+    change (if decide (4 = id ∧ root.issue = i ∧ f.starts id = none) &&
+        (g.starts id).any (fun ticket => decide (ticket.key = root)) then
+      (NativeDrain.world f |>.dispatch.issues i).map
+        (fun x => ⟨id, .start, NativeDrain.issueMode x, x.modeEpoch⟩) else none) = some effect at queued
+    by_cases atId : id = 4
+    · subst id
+      by_cases atIssue : i = 0
+      · subst i
+        have exactEffect := Option.some.inj queued
+        subst effect
+        exact ⟨rfl, rfl, row, rfl, ⟨by decide, rfl, rfl, rfl, rfl⟩⟩
+      · simp [root, Ne.symm atIssue] at queued
+    · simp [Ne.symm atId] at queued
+  · rintro i ⟨kind, id⟩ received
+    cases kind <;> cases received
+
+private def retryIntentCut (merge : OpaqueMerge.State) : RuleRunner.State :=
+  trackedFleet (retryDueCut merge) (grantCursor merge) (.start root 4) (retryIntentFleet merge)
+
+private theorem dueRetryIntentEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (retryDueCut merge) .daemon (.gap (.fleet (.start root 4))) (retryIntentCut merge) := by
+  have viewed : ((grantCursor merge).withFleet (retryDueCut merge).fleet).actGuard (.start root 4) := by
+    refine ⟨⟨.in_progress, rfl⟩, ?_⟩
+    rintro ⟨_, _, status, epoch, _, _, _, known, past⟩
+    have same : 0 = epoch :=
+      congrArg Prod.snd (Option.some.inj (show some (.in_progress, 0) = some (status, epoch) from known))
+    subst epoch
+    exact (Nat.not_lt_zero _) past
+  have native : Original.permitsNativeFleet (retryDueCut merge) (.start root 4) (retryIntentFleet merge) :=
+    ⟨trivial, trivial, RuleRunner.Rules.permitsEpochZero Original _ _ rfl,
+      Or.inl (delayedBackoffAlternationCore merge).2.2.1.2.2, fun _ _ _ known => by cases known⟩
+  exact trackedDaemon rfl rfl rfl rfl (dueRetryCore merge) viewed native (retryIntentCapture merge)
+
+/-- Author the retry at its first due, jointly live cut. -/
+theorem reopenedRoomCanAuthorDelayedRetry (merge : OpaqueMerge.State) :
+    ∃ due issued, RuleRunner.Step Original (backoffReleased merge) .daemon (.gap (.fleet .tick)) due ∧
+      due.fleet.now = 2 ∧
+      RuleRunner.Step Original due .daemon (.gap (.fleet (.start root 4))) issued ∧
+      PendingStart issued 4 ⟨root, .architect, 3⟩ ∧ issued.native.releaseDebt.issued 4 := by
+  refine ⟨retryDueCut merge, retryIntentCut merge, tickEdge rfl rfl rfl rfl rfl, rfl, dueRetryIntentEdge merge,
+    ⟨rfl, rfl, rfl, rfl⟩, Or.inr ⟨rfl, 1, rfl, rfl, rfl, ?_, ?_⟩⟩
+  · exact (delayedBackoffAlternationCore merge).2.2.1.2.1
+  · exact (delayedBackoffAlternationCore merge).2.2.1.2.2
+
+#print axioms reopenedRoomCanAuthorDelayedRetry
+
 
 
 #print axioms alternatingPrefix
