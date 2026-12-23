@@ -1259,7 +1259,6 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
-// CacheServable reports whether RecordHeld can find a commit's existing records in the cache.
 func (s *Store) CacheServable() bool {
 	return s.watcher.Servable() == nil
 }

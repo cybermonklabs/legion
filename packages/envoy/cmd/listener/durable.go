@@ -193,8 +193,6 @@ type durableBind struct {
 func bindStartupListenerDurable(ctx context.Context, clk clock.Clock, d *listenerDeps, handler nats.MsgHandler, logger *logging.Logger) (durableBind, error) {
 	var mayStartDeadline func() bool
 	if d.ciStore != nil {
-		// A cold cache keeps the old listener in service and in possession of the durable.
-		// A failed watch cannot make progress by waiting, so retain the retry bound then.
 		mayStartDeadline = func() bool { return d.ciStore.CacheServable() || d.ciStore.WatchErr() != nil }
 	}
 	return bindListenerDurableWithBudgetGate(ctx, clk, d.client, d.consumer, handler, logger, listenerDurableBindInterval, durableBindDeadline, mayStartDeadline)
