@@ -1,6 +1,6 @@
 import Engine.Proofs.R12b.RetryHistory
 import Engine.Proofs.R12b.ReportFork
-import Engine.Proofs.FairContinuation.Prefix
+import Engine.Proofs.R12b.PrefixSplice
 
 namespace Engine.V7.Proofs.R12b.ReportTrace
 
@@ -440,5 +440,17 @@ theorem reportSourcePrefixSame (merge : OpaqueMerge.State) (n : Nat) (before : n
 
 #print axioms reportSourcePrefix
 #print axioms reportSourcePrefixSame
+
+def configuredReportPrefix (merge : OpaqueMerge.State) (faulty : Bool) :
+    FairContinuation.Prefix (rules faulty) 28 :=
+  appendPrefix (reportWorkPrefix merge faulty) (reportSourcePrefix merge faulty)
+    (reportWorkPrefixEnds merge faulty).symm (by cases faulty <;> rfl)
+
+theorem configuredReportPrefixEnds (merge : OpaqueMerge.State) (faulty : Bool) :
+    (configuredReportPrefix merge faulty).state 28 = recordedReport merge faulty :=
+  (appendPrefixEnd (reportWorkPrefix merge faulty) (reportSourcePrefix merge faulty) _ _).1
+
+#print axioms configuredReportPrefix
+#print axioms configuredReportPrefixEnds
 
 end Engine.V7.Proofs.R12b.ReportTrace
