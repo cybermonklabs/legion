@@ -100,9 +100,9 @@ func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(
 // write's error as it is (kv.go:737-738): neither nats.ErrKeyExists nor nats.ErrKeyRevisionMismatch
 // wraps it, so the leader's 10164 is caught by IsCASConflict's code alone. Neither the store's
 // interest write nor its role claim takes this path: each writes with an Update at the revision of
-// the entry its read found, a delete marker's included (putInterestAt, roleClaimToWrite), and
-// nats.go names that Update's lost race nats.ErrKeyRevisionMismatch, which IsCASConflict matches by
-// class.
+// the entry its read found, a delete marker's included (putInterestAt, readRoleRecordFromLeader),
+// and nats.go names that Update's lost race nats.ErrKeyRevisionMismatch, which IsCASConflict
+// matches by class.
 //
 // Only the write at the marker's revision must lose the race, so the hold stands for it alone: the
 // Create goes through a proxy to member 0 that keeps that write back (testnats.Proxy.Withhold)
