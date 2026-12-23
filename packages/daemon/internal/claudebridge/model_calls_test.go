@@ -74,6 +74,7 @@ func holdsSetModel(t *testing.T, frames []map[string]any, want string) {
 // each line carries the response's id. So the shim is told of three answers, one for each
 // response. Its first init line names the model the launch runs on.
 func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundTurn)
 	frames := framesThrough(r, 2, "agent_end")
@@ -93,6 +94,7 @@ func TestTheBridgeEndsEachResponseOfBackgroundTurnOnce(t *testing.T) {
 // response, then refused, and Claude Code wrote its own answer, whose model is `<synthetic>`. Only
 // the response a model wrote is an answer. The result's error message_end names no model.
 func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay refusal-turn.jsonl")
 	frames := framesThrough(r, 1, "prompt_result")
@@ -126,6 +128,7 @@ func TestARefusalTurnEndsOnlyTheResponseAModelWrote(t *testing.T) {
 // tool call it serves in parent_tool_use_id. A subagent's line is no answer of the agent's own
 // conversation, so it ends no response. So the shim is told of four answers.
 func TestASubagentLineEndsNoResponse(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay subagent-turn.jsonl")
 	frames := framesThrough(r, 1, "prompt_result")
@@ -146,6 +149,7 @@ func TestASubagentLineEndsNoResponse(t *testing.T) {
 // response's last line. So a tool result comes between two lines of one response, which still ends
 // once.
 func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", backgroundDuringPrompt)
 	if answers := answersOf(framesThrough(r, 1, "prompt_result")); len(answers) != 2 {
@@ -158,6 +162,7 @@ func TestAResponseThatAToolResultSplitsEndsOnce(t *testing.T) {
 // the plugin's name are stand-ins too. A command's init names the model the launch runs on. So the
 // first init names the set model even when it is a command's, and the turn's init after it does not.
 func TestACommandsInitBeforeAnyTurnNamesTheSetModel(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "-p", "--resume", sessionID)
 	r.prompt("p1", "replay command-init-first.jsonl")
 	holdsSetModel(t, framesThrough(r, 1, "prompt_result"), "anthropic/claude-command-stand-in")

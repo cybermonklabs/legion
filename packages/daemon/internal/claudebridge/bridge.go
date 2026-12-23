@@ -238,7 +238,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	events := make(chan event)
 	// inboxStop releases sends blocked on the loop and closes every inbox connection.
 	inboxStop := make(chan struct{})
-	inbox, err := listenInbox(events, inboxStop, cfg.clock(), b.log)
+	inbox, err := listenInbox(cfg.TempDir, events, inboxStop, cfg.clock(), b.log)
 	if err != nil {
 		return 1, err
 	}
