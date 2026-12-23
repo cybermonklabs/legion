@@ -16,6 +16,7 @@ go_library(
 go_test(
     name = "linequery_test",
     srcs = [
+        "gaps_test.go",
         "queries_helpers_test.go",
         "queries_test.go",
     ],
