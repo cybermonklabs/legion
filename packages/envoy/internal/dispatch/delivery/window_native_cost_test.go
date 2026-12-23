@@ -145,6 +145,11 @@ func (s windowTestSlot) InForce(ctx context.Context, scopes ...string) (limitsta
 	return s.Limits.InForce(ctx, scopes...)
 }
 
+func (s windowTestSlot) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	s.clock.Advance(2 * time.Second)
+	return s.Limits.SharedInForce(ctx, scopes...)
+}
+
 func (s windowTestSlot) TakeGraphQLSlot(context.Context, int64, bool) (func(), error) {
 	if s.takes != nil {
 		*s.takes++

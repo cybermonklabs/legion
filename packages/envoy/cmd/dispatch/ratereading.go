@@ -45,8 +45,9 @@ const rateReadingCaller = "rate_reading"
 // repository can still supply the core headers, even for a refusal or malformed listing.
 // Each installation costs one charged core request after the repository is cached, and one
 // additional call when a listing finds a repository; each live window beyond the first adds a
-// pass in its last minute. The probes bypass the shared primary hold (Client.ReadPastHold); a
-// returned limit still updates the ledger. They stop on a secondary hold this process observed
+// pass in its last minute. The probes bypass the shared hold of a REST primary limit
+// (Client.ReadPastHold); a returned limit still updates the ledger. They stop on a hold the
+// ledger keeps on every transport, and on a secondary hold this process observed
 // (Client.SecondaryUntil, githubrate.Counter), which lasts the full wait githubrate.LimitWait
 // reads from GitHub's answer.
 //
@@ -350,10 +351,8 @@ func (r *rateReading) readInstallation(ctx context.Context, line githubrate.Read
 // names (githubapp.Client.RateBucket). An answer the Counter counts in no window, one whose reset
 // has passed or one with no reset while other than one window is live, is an error. It returns
 // each counter as far as GitHub answered it, a core counter read before a later read failed among
-// them. Every read is sent past the shared ledger's hold on the installation
-// (githubapp.Client.ReadPastHold): the installation the ledger holds is one that spent its budget,
-// and its reading is the one that says so. A secondary limit GitHub answered the installation's
-// token with is the one hold the reading obeys (held).
+// them. Each read bypasses the shared ledger's REST primary hold (githubapp.Client.ReadPastHold),
+// but obeys holds on every transport and secondary limits this process has observed (held).
 func (r *rateReading) read(ctx context.Context, installation int64) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
@@ -390,9 +389,9 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 // and nil when none does. GitHub asks a client to send nothing while a secondary limit holds, and
 // warns that it may ban an integration that goes on. The limit is the one the process's Counter
 // noted from GitHub's own answer to one of the installation's tokens, whichever client of the
-// process sent it (githubapp.Client.SecondaryUntil), so a secondary limit another process met is
-// not seen here. A primary limit is not one: its refusal still names the spent counter, which is
-// what the reading reads.
+// process sent it (githubapp.Client.SecondaryUntil); one another process met holds each read in
+// ReadPastHold, through the shared ledger. A primary limit is not one: its refusal still names the
+// spent counter, which is what the reading reads.
 func (r *rateReading) held(installation int64) error {
 	if until := r.client.SecondaryUntil(installation); until.After(r.clock.Now()) {
 		return fmt.Errorf("a GitHub secondary rate limit holds installation %d until %s, as GitHub answered this process; nothing was sent", installation, until.UTC().Format(time.RFC3339))

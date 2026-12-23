@@ -660,6 +660,10 @@ func (l *stallingLimits) InForce(ctx context.Context, _ ...string) (limitstate.L
 	}
 }
 
+func (l *stallingLimits) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	return l.InForce(ctx, scopes...)
+}
+
 // Held stalls as InForce does.
 func (l *stallingLimits) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	_, _, err := l.InForce(ctx, scope)
@@ -667,6 +671,10 @@ func (l *stallingLimits) Held(ctx context.Context, scope string) ([]limitstate.L
 }
 
 func (*stallingLimits) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
+}
+
+func (*stallingLimits) RecordRESTPrimary(context.Context, string, time.Duration) (limitstate.Limit, error) {
 	return limitstate.Limit{}, nil
 }
 

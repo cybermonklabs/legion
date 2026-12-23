@@ -207,8 +207,11 @@ Such a refusal of a call with an installation token is recorded under `installat
 A route's last answer is on the row's window where it named the same resource and the same reset, for as long as the row is in force; or, failing that, where both resets lie nearest to one first reset the process holds of that window, within five minutes, while both resets are still ahead (`githubrate.Counter.MatchesWindow`).
 A route learns its window only from GitHub's answer to the process's own call, read whole: an answer that names a used count, or a primary refusal; a redirect's own answer, a secondary limit, an idle answer, an answer whose body was cut short and `GET /rate_limit` teach nothing, and a redirected call's answer is credited to the route it was asked on.
 The process sends every other call: a route no answer of that process named, after a restart among them, is sent, and GitHub's refusal, if it comes, is recorded and teaches the route its window.
-A secondary REST limit, a refusal that names no window, or an incomplete refusal whose status and available headers or body bytes establish a limit is recorded under `installation:<id>`.
-This installation hold stops every call with that token except the rate reader's `ReadPastHold` probe; a window's row does not hold GraphQL queries.
+A complete REST primary refusal that names no usable window is recorded under `installation:<id>` as a REST-only hold.
+Ordinary REST calls with that token stop, but GraphQL and the rate reader's `ReadPastHold` do not.
+A secondary REST limit, an unclassified limit, or an incomplete refusal whose status and available headers or body bytes establish a limit is recorded under `installation:<id>` as a hold on every transport.
+That hold stops both ordinary calls and the rate reading with the installation's token, including when another process recorded it or the row does not distinguish primary and secondary limits.
+A window's row does not hold GraphQL queries or the rate reading.
 An incomplete GraphQL refusal that still establishes a limit stops queries on that GraphQL scope only: its bytes cannot show which limit GitHub meant, since the cut may have taken GitHub's secondary-limit wording from its envelope or a `RATE_LIMITED` entry that makes a whole answer a limit on the points, and the same words in the bytes received may be a repository's own `data`, which no answer reads; a whole answer decides.
 A refusal from a host off the API's origin carries no installation credential and holds none of its budget.
 Of the applicable rows, the one that ends last determines the hold; a new refusal cannot shorten a deadline another process already recorded.

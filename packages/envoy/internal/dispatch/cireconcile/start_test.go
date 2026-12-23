@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -511,21 +513,36 @@ func TestARollupQueryThatFailsLeavesTheFirstPassInTheStartOrderAndDropsNoHead(t 
 	}
 }
 
-// The CI rollups' read checks the shared limits on the App's scope and the installation's own,
-// exactly (Reconciler.limited, InForce), as GitHub budgets a query: a REST window's refusal, held
-// under its window scope (githubapp.WindowScope), holds only the REST routes that last answered on
-// that window, and stops no rollup query, while a row of the installation's own scope, a secondary
-// limit or a refusal that named no window, stops the rollups' read before its query, which names
-// that stop.
-func TestARollupReadIsHeldByTheInstallationsOwnRowAlone(t *testing.T) {
+// Rollup queries ignore REST primary limits on the installation and limits on individual REST
+// windows, but stop for a limit shared across the installation's transports.
+func TestARollupReadObeysOnlySharedLimitsOnTheInstallation(t *testing.T) {
 	t.Parallel()
-	noCI, completed, uncarried := head(401), head(402), head(403)
+	noCI, completed, uncarried := head(411), head(412), head(413)
 	for _, row := range []struct {
-		name   string
-		window bool
+		name     string
+		window   bool
+		restHeld bool
+		record   func(*ratelimit.Store, context.Context, string, time.Duration) (limitstate.Limit, error)
+		rollups  rollupCounts
 	}{
-		{"a REST window's row", true},
-		{"the installation's own row", false},
+		{
+			name:    "a REST window's row",
+			window:  true,
+			record:  (*ratelimit.Store).Record,
+			rollups: rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
+		},
+		{
+			name:     "a REST primary limit on the installation",
+			restHeld: true,
+			record:   (*ratelimit.Store).RecordRESTPrimary,
+			rollups:  rollupCounts{heads: 3, queries: 1, concluded: 2, none: 1},
+		},
+		{
+			name:     "a limit shared across the installation's transports",
+			restHeld: true,
+			record:   (*ratelimit.Store).Record,
+			rollups:  rollupCounts{heads: 3, unread: 3},
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -540,27 +557,32 @@ func TestARollupReadIsHeldByTheInstallationsOwnRowAlone(t *testing.T) {
 			if row.window {
 				scope = githubapp.WindowScope(scope, "core", time.Now().Add(time.Hour))
 			}
-			if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+			if _, err := row.record(h.reconciler.Limits, h.ctx, scope, time.Hour); err != nil {
 				t.Fatalf("record a limit under %s: %v", scope, err)
 			}
 			from := h.github.count()
 
 			h.pass()
 
-			queried := len(h.github.sincePath(from, graphQLPath))
 			rollups := startRollups(t, h)
+			wantRollups(t, rollups, row.rollups)
 			failure, _ := rollups["error"].(string)
-			if row.window {
-				if queried != 1 {
-					t.Fatalf("the first pass sent %d rollup queries under %s, want its one", queried, scope)
+			if row.rollups.queries == 0 {
+				if !strings.Contains(failure, "rate limit on "+scope) || !strings.Contains(failure, rollupsRead) {
+					t.Errorf("the rollups line's error is %q, want the limit on %s ending the %s", failure, scope, rollupsRead)
 				}
-				return
+			} else if strings.Contains(failure, "rate limit") {
+				t.Errorf("the rollups line's error is %q, want no rate limit", failure)
 			}
-			if queried != 0 {
-				t.Fatalf("the first pass sent %d rollup queries under %s, want none", queried, scope)
+			if queried := len(h.github.sincePath(from, graphQLPath)); queried != row.rollups.queries {
+				t.Errorf("the first pass sent GitHub %d GraphQL queries, want %d", queried, row.rollups.queries)
 			}
-			if !strings.Contains(failure, "rate limit on "+scope) || !strings.Contains(failure, rollupsRead) {
-				t.Fatalf("the rollups line's error is %q, want the limit on %s ending the %s", failure, scope, rollupsRead)
+			if row.restHeld {
+				for _, read := range []fakePull{noCI, completed, uncarried} {
+					if asked := h.github.sincePath(from, runsOf(read)); len(asked) != 0 {
+						t.Errorf("the first pass read the check runs of pull request %d %d times inside the installation's limit, want none", read.number, len(asked))
+					}
+				}
 			}
 		})
 	}

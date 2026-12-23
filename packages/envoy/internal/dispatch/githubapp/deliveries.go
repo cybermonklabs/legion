@@ -262,15 +262,20 @@ func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 // (githubrate.NamedWindow) carries that window, the one reading of the answer every scope rule
 // takes (LimitScope).
 func rateLimitAt(status int, header http.Header, body []byte, now time.Time) *RateLimitError {
+	limited, _ := classifyLimitAt(status, header, body, now)
+	return limited
+}
+
+func classifyLimitAt(status int, header http.Header, body []byte, now time.Time) (*RateLimitError, githubrate.LimitKind) {
 	kind, wait := githubrate.ClassifyLimit(status, header, body, now)
 	if kind == githubrate.NoLimit {
-		return nil
+		return nil, kind
 	}
 	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}
 	if kind == githubrate.PrimaryLimit {
 		limited.resource, limited.reset, _ = githubrate.NamedWindow(header)
 	}
-	return limited
+	return limited, kind
 }
 
 // GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and

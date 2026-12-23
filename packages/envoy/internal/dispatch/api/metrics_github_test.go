@@ -783,9 +783,10 @@ func requireQuotaLine(t *testing.T, text, want string) {
 }
 
 type quotaTestHold struct {
-	scope string
-	wait  time.Duration
-	until time.Time
+	scope    string
+	wait     time.Duration
+	until    time.Time
+	restOnly bool
 }
 
 func (h *quotaTestHold) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
@@ -795,17 +796,33 @@ func (h *quotaTestHold) InForce(_ context.Context, scopes ...string) (limitstate
 	return limitstate.Limit{}, false, nil
 }
 
-func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
-	limit, found, err := h.InForce(ctx, scope)
-	if found {
-		return []limitstate.Limit{limit}, nil
+func (h *quotaTestHold) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	if h.restOnly {
+		return limitstate.Limit{}, false, nil
 	}
-	return nil, err
+	return h.InForce(ctx, scopes...)
+}
+
+func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
+	if strings.HasPrefix(h.scope, scope+"/") {
+		scope = h.scope
+	}
+	limit, found, err := h.InForce(ctx, scope)
+	if !found {
+		return nil, err
+	}
+	return []limitstate.Limit{limit}, nil
 }
 
 func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
-	h.scope, h.wait, h.until = scope, wait, time.Now().Add(wait)
+	h.scope, h.wait, h.until, h.restOnly = scope, wait, time.Now().Add(wait), false
 	return limitstate.Limit{Scope: scope, Wait: wait, Until: h.until}, nil
+}
+
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
+	limit, err := h.Record(ctx, scope, wait)
+	h.restOnly = true
+	return limit, err
 }
 
 func (*quotaTestHold) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {

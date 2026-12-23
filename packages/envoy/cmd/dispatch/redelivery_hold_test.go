@@ -165,7 +165,7 @@ func (h *handoff) bucketHold() redeliver.Hold {
 }
 
 // row is scope's row of the ledger, and whether it has one.
-func (h *handoff) row(scope string) (limitstate.Limit, bool) {
+func (h *handoff) row(scope string) (ratelimit.Row, bool) {
 	h.t.Helper()
 	limit, found, err := h.limits.Get(h.t.Context(), scope)
 	if err != nil {

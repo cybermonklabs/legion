@@ -49,6 +49,10 @@ func (l *stalledLimits) InForce(ctx context.Context, scopes ...string) (limitsta
 	}
 }
 
+func (l *stalledLimits) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	return l.InForce(ctx, scopes...)
+}
+
 // Held stalls on the first read of scope as InForce does.
 func (l *stalledLimits) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
 	_, _, err := l.InForce(ctx, scope)
@@ -57,6 +61,10 @@ func (l *stalledLimits) Held(ctx context.Context, scope string) ([]limitstate.Li
 
 func (l *stalledLimits) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
 	return limitstate.Limit{}, nil
+}
+
+func (l *stalledLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
+	return l.Record(ctx, scope, wait)
 }
 
 func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {

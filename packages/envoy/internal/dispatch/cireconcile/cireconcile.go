@@ -140,6 +140,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -407,13 +408,24 @@ func (s *stop) endedThe(what string) error {
 // every stop does (stopAt), so a head the row holds is read again on the clock every wait of the
 // Reconciler keeps, a test's included.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).InForce, under)
+}
+
+// queryLimited is limited before a GraphQL query: a limit made of REST primary limits alone, which
+// GitHub counts apart from GraphQL points, holds none (ratelimit.Store.SharedInForce), as it holds
+// none of githubapp.Client's own queries.
+func (r *Reconciler) queryLimited(ctx context.Context, under ...string) *stop {
+	return r.limitedBy(ctx, (*ratelimit.Store).SharedInForce, under)
+}
+
+func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (limitstate.Limit, bool, error), under []string) *stop {
 	if r.Limits == nil {
 		return nil
 	}
 	if hooks := r.hooks; hooks != nil && hooks.ledgerRead != nil {
 		hooks.ledgerRead(under)
 	}
-	limit, found, err := r.Limits.InForce(ctx, under...)
+	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)
 		return nil

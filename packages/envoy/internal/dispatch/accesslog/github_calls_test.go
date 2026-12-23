@@ -200,17 +200,23 @@ func (appHeld) InForce(_ context.Context, scopes ...string) (limitstate.Limit, b
 	return limitstate.Limit{}, false, nil
 }
 
-// Held answers a limit on the App's scope as InForce does, and none on any other scope.
-// Its Recorded is zero: a Limit's record time is the
-// store's alone to set.
-func (appHeld) Held(_ context.Context, scope string) ([]limitstate.Limit, error) {
-	if scope == githubapp.AppScope {
-		return []limitstate.Limit{{Scope: scope, Until: time.Now().Add(time.Hour), Wait: time.Hour}}, nil
+func (h appHeld) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+	return h.InForce(ctx, scopes...)
+}
+
+func (h appHeld) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
+	limit, found, err := h.InForce(ctx, scope)
+	if !found {
+		return nil, err
 	}
-	return nil, nil
+	return []limitstate.Limit{limit}, nil
 }
 
 func (appHeld) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+	return limitstate.Limit{}, nil
+}
+
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration) (limitstate.Limit, error) {
 	return limitstate.Limit{}, nil
 }
 
