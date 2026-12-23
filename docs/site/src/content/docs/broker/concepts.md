@@ -128,8 +128,9 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-Any platform-identity trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`),
-whatever its subject.
+Any platform-identity trade but a job entry's or a result entry's may also ask for the OAuth scope
+`read` (`scope=read`), whatever its subject; a result entry's trade that asks for it is refused
+`invalid_scope`.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
@@ -146,7 +147,7 @@ also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no
 trade.
 Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
 `GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-Every other read and `GET /ws/live` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`.
+Every other read, `GET /ws/live` and `GET /ws/doc/{room}` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`, but for the two mounts of the read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`), which leave each single read they run to answer it as its own route does.
 No `/api/v2` route answers `as_of`.
 A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 

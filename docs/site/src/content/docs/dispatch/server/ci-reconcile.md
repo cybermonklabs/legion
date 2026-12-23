@@ -284,7 +284,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Third, on a check of ci-ok's whose own run began at or after `contracts.CIOKEvidenceEnd`, the read keeps the newest completed run of that name that began before then (`cistore.Check.BeforeCIOKEnd`, `foldBeforeCIOKEnd`).
   A concluded run moves the snapshot, and a run of ci-ok's kept from before the end changes what the check states settler reads, so either re-arms the head and clears `settled_hash` (`cistore.Store.applyCheckRun`).
   The one exception is a concluded run kept on a check whose own run the listener marked as the merge window's or the merge bot's: the snapshot leaves that check out, so the record keeps `settled_hash` and is re-armed only as a marked run re-arms it (CI record fields across releases, below).
-  None of these cases publishes a settlement.
+  The read itself publishes no settlement in any of these cases, since it only writes the record; where a case re-arms a settled head, the listener settles that head again, as it settles any re-armed head.
   A run GitHub has not finished (queued, in progress, waiting) is recorded too, as its own webhook would have been: a read that recorded a head's finished runs alone would leave the CI store a record of finished checks, and the store would announce `checks settled` for a head whose CI GitHub was still running.
   The record's ordering keeps such a write from taking the head back: a queued or running run never replaces the same run finished, nor a newer run of its name.
   A head's runs are one write of its record, one compare-and-swap (`cistore.Writer.RecordRuns`), so they land together or not at all; a failed write is named at WARN, `ci reconcile did not record the check runs of a head`.
@@ -293,7 +293,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only the App named by `DISPATCH_VERDICT_APP_ID` can contribute `tester` and `architect` check runs.
   If that setting is unset or blank, Dispatch reads the former name `DISPATCH_REVIEWER_APP_ID`.
   Only a suite whose App can hold a head (`contracts.GithubSuiteCanHold`, A fork's workflow run waiting for approval, above) is recorded, as the listener records only those: another App's suite is no CI result, and written into a settled record it would re-arm it, so the head would be published a second time once the App's run completes its suite, as the merge window's App completes its own when it posts `merge-window`.
-  The App is the suite object's own `app.id` as GitHub answers it; every check run is still recorded, whatever its App.
+  The App is the suite object's own `app.id` as GitHub answers it; the suite rule leaves out no check run, so a check run is recorded whatever its App but for the verdict runs the verdict App rules here leave out (`contracts.ReviewerVerdictDecision`).
   Like the listener, Dispatch excludes the verdict App's check suites and excludes `legion-verdict` check runs from every App.
   If neither setting names an App, the pass records no `tester` or `architect` runs and leaves out no App's suites by name.
   Set Dispatch and the listener to the same verdict App so both accept `tester` and `architect` check runs from the same App.
