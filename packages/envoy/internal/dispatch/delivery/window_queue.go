@@ -38,12 +38,12 @@ const windowQueueEntryUnnamed = "GitHub answered an entry of the merge queue wit
 // other row that was is not. Every queue move an event recorded before the read began
 // (queue_request no higher than the sequence's value then) is answered by it, so its row's queue
 // place is read again; a move recorded after that keeps the row's queue place unread until the
-// next read, which its notification wakes (WindowReconcile.Run). The reads are made one at a
-// time under the reconcile's lease, so a read writes over an older one only. A row the read
-// would leave as it is gets no write, so a read that changes nothing wakes no evaluator. It also
-// records the queue whole, its entries in order (recordWindowQueue), in a table that wakes nobody,
-// and, in the same transaction, its entries by merge group (recordQueueRead), the merge bot's one
-// record of which pull requests each merge group held.
+// next read, which its notification wakes (WindowReconcile.Run). The write transaction locks
+// the repository's queue read record first: a read overtaken after losing the lease writes nothing
+// and returns ok=false without an error. A row the read would leave as it is gets no write or notification.
+// It also records the queue whole, its entries in order (recordWindowQueue), in a table that wakes
+// nobody, and, in the same transaction, its entries by merge group (recordQueueRead), the merge
+// bot's one record of which pull requests each merge group held.
 //
 // Each entry's head is a merge group, recorded with the default branch's head as a fallback
 // base_sha and an empty head_ref. This read never replaces GitHub's event metadata; TestedBases
@@ -63,15 +63,15 @@ const windowQueueEntryUnnamed = "GitHub answered an entry of the merge queue wit
 // TailRemovals reads the state alone, so it takes UNMERGEABLE as built; this read also has the
 // head, and it excludes from the prune every group an entry heads, whatever the entry's state.
 //
-// A read that fails, in a complete pass or in a refresh, marks the queue place of every row held
-// as queued or waiting for a read unread, with the failure as its cause, keeps each row's last
-// answer, and holds the repository's refreshes off (queue_retry_at) until the next complete pass
-// reads the queue, or until GitHub's own wait after a rate limit if that is later. A read that
-// answers takes that mark and cause off each row whose move an event recorded after the read
-// began: the move waits for the next read, and an earlier read's failure is no answer about it.
-func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, err error) {
+// A failed read not overtaken by a newer read marks older queued rows or rows waiting for a read
+// unread, with the failure as its cause, keeps their last answer, and holds refreshes off
+// (queue_retry_at) until the next complete pass reads the queue, or until GitHub's own wait after
+// a rate limit if that is later. A read that answers takes that mark and cause off each row whose
+// move an event recorded after the read began: the move waits for the next read, and an earlier
+// read's failure is no answer about it.
+func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *windowPassCost) (read windowQueue, ok bool, err error) {
 	defer func() {
-		if err == nil {
+		if err == nil || read.started.IsZero() {
 			return
 		}
 		delay := WindowReconcileInterval
@@ -82,21 +82,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		// A read cut short by its deadline still marks its rows; the write has a bound of its own.
 		writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
-		rows, writeErr := r.pool.Query(writeCtx, `
-			update pull_request_window_facts
-			set `+unreadSet("$2", "$3", "$5")+`,
-				queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
-			where repo = $1 and (queued or queue_request is not null)
-			returning number`,
-			repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue))
-		if writeErr == nil {
-			var marked []int
-			marked, writeErr = pgx.CollectRows(rows, pgx.RowTo[int])
-			for _, number := range marked {
-				cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
-			}
-		}
-		err = errors.Join(err, writeErr)
+		err = errors.Join(err, r.markQueueUnread(writeCtx, repo, cost, read.started, cause, delay))
 	}()
 	queued := map[int]string{}
 	groups := []string{}             // never nil: a nil slice is SQL null, which would prune no group
@@ -107,7 +93,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	// Dispatch before the query below reaches GitHub.
 	var answered int64
 	if err := r.pool.QueryRow(ctx, `select case when is_called then last_value else 0 end from merge_window_queue_requests`).Scan(&answered); err != nil {
-		return read, err
+		return read, false, err
 	}
 	var cursor *string
 	for {
@@ -141,17 +127,17 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		}
 		started, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner isPrivate defaultBranchRef{name target{oid}} mergeQueue{entries(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{headCommit{oid} position state pullRequest{number headRefOid}}}}}rateLimit{cost}}`,
 			map[string]any{"owner": repo.owner, "name": repo.name, "cursor": cursor}, &data, cost)
-		if err != nil {
-			return read, err
-		}
 		if read.started.IsZero() {
 			read.started = started
 		}
+		if err != nil {
+			return read, false, err
+		}
 		if data.Repository == nil || data.Repository.Default == nil || data.Repository.Default.Target == nil {
-			return read, errors.New("the default branch could not be read")
+			return read, false, errors.New("the default branch could not be read")
 		}
 		if _, _, splitErr := refs.SplitGitHubRepo(data.Repository.NameWithOwner); splitErr != nil {
-			return read, errors.New("the repository's name could not be read")
+			return read, false, errors.New("the repository's name could not be read")
 		}
 		read.branch, read.base = data.Repository.Default.Name, data.Repository.Default.Target.OID
 		read.nameWithOwner, read.private = data.Repository.NameWithOwner, data.Repository.IsPrivate
@@ -181,14 +167,22 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			break
 		}
 		if cursor, err = nextWindowCursor(cursor, entries.PageInfo); err != nil {
-			return read, err
+			return read, false, err
 		}
 	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return read, err
+		return read, false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	current, err := lockQueueRead(ctx, tx, repo, read.started)
+	if err != nil {
+		return read, false, err
+	}
+	if !current {
+		r.logger.Info("dispatch: a newer merge window queue read stands", "repo", repo.full, "started", read.started)
+		return windowQueue{}, false, nil
+	}
 	numbers := make([]int, 0, len(queued))
 	for number, head := range queued {
 		numbers = append(numbers, number)
@@ -202,7 +196,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 					or pull_request_window_facts.queue_request is not null or pull_request_window_facts.queue_retry_at is not null
 					or pull_request_window_facts.unread && $5::text[])`,
 			repo.full, number, head, windowNames(), windowNames(mergewindow.UnreadQueue), answered); err != nil {
-			return read, err
+			return read, false, err
 		}
 	}
 	// A move an event recorded after the read began waits for the next read, and names no reason:
@@ -211,7 +205,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		update pull_request_window_facts set `+unreadSet("'{}'", "$2", "null")+`
 		where repo = $1 and queue_request > $3 and $2::text[] && unread`,
 		repo.full, windowNames(mergewindow.UnreadQueue), answered); err != nil {
-		return read, err
+		return read, false, err
 	}
 	// The rows no entry names: out of the queue when every entry named its pull request, each move
 	// recorded before the read answered; when one entry did not, each row held as queued has its
@@ -232,7 +226,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 				mergewindow.UnreadQueue, windowQueueEntryUnnamed, answered}
 	}
 	if _, err := tx.Exec(ctx, others, args...); err != nil {
-		return read, err
+		return read, false, err
 	}
 	if everyPull {
 		// GitHub answered the queue read. Release the failed-read delay even for a newer
@@ -240,18 +234,18 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		if _, err := tx.Exec(ctx, `
 			update pull_request_window_facts set queue_retry_at = null
 			where repo = $1 and queue_retry_at is not null`, repo.full); err != nil {
-			return read, err
+			return read, false, err
 		}
 	} else {
 		rows, err := tx.Query(ctx, `
 			select number from pull_request_window_facts where repo = $1 and not (number = any($2::integer[])) and queued
 				and (queue_request is null or queue_request <= $3)`, repo.full, numbers, answered)
 		if err != nil {
-			return read, err
+			return read, false, err
 		}
 		unnamed, err := pgx.CollectRows(rows, pgx.RowTo[int])
 		if err != nil {
-			return read, err
+			return read, false, err
 		}
 		for _, number := range unnamed {
 			cost.leftUnread(repo.full, number, windowQueueEntryUnnamed, mergewindow.UnreadQueue)
@@ -261,7 +255,7 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 		if _, err := tx.Exec(ctx, `
 			insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)
 			on conflict (repo, head_sha) do nothing`, repo.full, head, read.base); err != nil {
-			return read, err
+			return read, false, err
 		}
 	}
 	if everyHead {
@@ -269,21 +263,74 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 			update merge_window_merge_groups set destroyed_at = $3
 			where repo = $1 and destroyed_at is null and not (head_sha = any($2::text[])) and received_at < $3::timestamptz - interval '1 hour'`,
 			repo.full, groups, read.started); err != nil {
-			return read, err
+			return read, false, err
 		}
 	}
 	if _, err := tx.Exec(ctx, `
 		delete from merge_window_merge_groups where repo = $1 and destroyed_at < $2::timestamptz - $3::interval`,
 		repo.full, read.started, windowReplayHorizon); err != nil {
-		return read, err
+		return read, false, err
 	}
 	if err := recordWindowQueue(ctx, tx, repo.full, read.started, recorded); err != nil {
-		return read, err
+		return read, false, err
 	}
 	if err := recordQueueRead(ctx, tx, repo.full, read.started, recorded); err != nil {
-		return read, err
+		return read, false, err
 	}
-	return read, tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	return read, err == nil, err
+}
+
+// lockQueueRead orders each repository's queue reads up to commit. The timestamp is from the
+// database, before the first page, so a slow read cannot write over one that started later.
+func lockQueueRead(ctx context.Context, tx pgx.Tx, repo windowRepo, started time.Time) (bool, error) {
+	var current bool
+	err := tx.QueryRow(ctx, `
+		insert into merge_window_queue_reads (repo, started) values ($1, $2)
+		on conflict (repo) do update set started = excluded.started
+		where merge_window_queue_reads.started < excluded.started returning true`,
+		repo.full, started).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return current, err
+}
+
+// markQueueUnread is a failed queue read's mark, fenced as the read's own write is
+// (lockQueueRead): a lapsed holder's late mark would leave a successor's newer queue places unread
+// and hold refreshes off, so it writes only while no newer read of the queue has committed, and
+// only on rows no write reached since the read began.
+func (r *WindowReconcile) markQueueUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, started time.Time, cause string, delay time.Duration) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	current, err := lockQueueRead(ctx, tx, repo, started)
+	if err != nil || !current {
+		return err
+	}
+	rows, err := tx.Query(ctx, `
+		update pull_request_window_facts
+		set `+unreadSet("$2", "$3", "$5")+`,
+			queue_retry_at = clock_timestamp() + $4::bigint * interval '1 millisecond'
+		where repo = $1 and (queued or queue_request is not null) and updated_at < $6
+		returning number`,
+		repo.full, windowNames(mergewindow.UnreadQueue), windowNames(), delay.Milliseconds(), windowCauses(cause, mergewindow.UnreadQueue), started)
+	if err != nil {
+		return err
+	}
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	for _, number := range marked {
+		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadQueue)
+	}
+	return nil
 }
 
 // windowQueueEntry is one entry of a merge queue as merge_window_queues keeps it: the pull request
@@ -371,12 +418,11 @@ const queueReadRetention = 30 * 24 * time.Hour
 // merge_bot_queue_reads: each group once, where its first entry stands, with its entries in queue
 // order, and the entries with no head commit under no group. merge_window_queues keeps only the
 // last read and merge_window_merge_groups no members, so this row is the only record of which
-// pull requests each merge group held. It runs in the read's transaction, so a read that fails
-// records none. A second read begun at the same moment, which the reads' one-at-a-time lease
-// leaves to no more than the database clock's resolution, writes over the first. It also deletes
-// repo's reads that began more than queueReadRetention before started: the reads are the table's
-// only writer, as they are the merge groups' pruner, so a repository the window reads keeps a
-// bounded record.
+// pull requests each merge group held. It runs in the read's transaction after lockQueueRead, so a
+// read that fails, or that began no later than the last read recorded for repo, records none. It
+// also deletes repo's reads that began more than queueReadRetention before started: the reads are
+// the table's only writer, as they are the merge groups' pruner, so a repository the window reads
+// keeps a bounded record.
 func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
 	groups := []windowQueueReadGroup{} // never nil: a nil slice is SQL null, which the column refuses
 	at := map[string]int{}

@@ -52,3 +52,19 @@ func TestStatementTimeoutSettingWritesWholeMilliseconds(t *testing.T) {
 		}
 	})
 }
+
+// AtLeastMilliseconds rounds up, where StatementTimeout rounds down, so a bound set from the time
+// left before a cutoff fires at or after the cutoff and is never 0 for any time above none.
+func TestAtLeastMillisecondsRoundsUp(t *testing.T) {
+	t.Parallel()
+	for d, want := range map[time.Duration]int64{
+		500 * time.Microsecond:             1,
+		time.Millisecond:                   1,
+		time.Millisecond + time.Nanosecond: 2,
+		500 * time.Millisecond:             500,
+	} {
+		if got := AtLeastMilliseconds(d); got != want {
+			t.Errorf("AtLeastMilliseconds(%v) = %d, want %d", d, got, want)
+		}
+	}
+}

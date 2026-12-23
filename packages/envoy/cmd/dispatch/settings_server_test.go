@@ -10,9 +10,15 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
+	"DISPATCH_ROLES": func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
+			t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
+		}
+	},
 	"DISPATCH_LISTEN_HOST": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_LISTEN_HOST": "[::1]"}); boot.ListenAddr != "[::1]:8766" {
 			t.Errorf("ListenAddr = %q", boot.ListenAddr)
@@ -137,3 +143,82 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 })
+
+var _ = declareSettingReaderCases(func() map[string]func(t *testing.T) {
+	cases := map[string]func(t *testing.T){}
+	for _, row := range poolSizeFields {
+		cases[row.setting] = func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{row.setting: "89"})
+			if n := *row.field(&boot.PoolSizes); n == nil || *n != 89 {
+				t.Errorf("%s did not reach its pool size", row.setting)
+			}
+		}
+	}
+	return cases
+}())
+
+// These pairs state which field each setting must configure, independently of the store table.
+var poolSizeFields = [...]struct {
+	setting string
+	field   func(*store.PoolSizes) **int
+}{
+	{"DISPATCH_POOL_SIZE_SHARED", func(s *store.PoolSizes) **int { return &s.Shared }},
+	{"DISPATCH_POOL_SIZE_ROOMS", func(s *store.PoolSizes) **int { return &s.Rooms }},
+	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s *store.PoolSizes) **int { return &s.RoomAppends }},
+	{"DISPATCH_POOL_SIZE_COMPACTION", func(s *store.PoolSizes) **int { return &s.Compaction }},
+	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s *store.PoolSizes) **int { return &s.EventHorizon }},
+	{"DISPATCH_POOL_SIZE_OUTBOX", func(s *store.PoolSizes) **int { return &s.Outbox }},
+	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s *store.PoolSizes) **int { return &s.TextTrees }},
+	{"DISPATCH_POOL_SIZE_LEASES", func(s *store.PoolSizes) **int { return &s.Leases }},
+}
+
+func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	for _, row := range poolSizeFields {
+		t.Run(row.setting, func(t *testing.T) {
+			if got := *row.field(&unset.PoolSizes); got != nil {
+				t.Errorf("unset = %d, want no override", *got)
+			}
+			boot := resolveWith(t, map[string]string{row.setting: "81"})
+			for _, field := range poolSizeFields {
+				got := *field.field(&boot.PoolSizes)
+				if field.setting == row.setting {
+					if got == nil || *got != 81 {
+						t.Errorf("%s=81 did not configure its pool's size", row.setting)
+					}
+				} else if got != nil {
+					t.Errorf("%s=81 also set %s to %d", row.setting, field.setting, *got)
+				}
+			}
+			for _, invalid := range []string{"", "-1", "1.5", "x"} {
+				refusedWith(t, map[string]string{row.setting: invalid}, row.setting)
+			}
+		})
+	}
+}
+
+// A pool size is refused only below its pool's floor for the process's roles, and the refusal names
+// the pool and the floor: a rooms process declares no lease caller, so its lease pool's floor is 0,
+// and a worker's compaction pool's floor is 1. Without a budget the boot checks the sizes when it
+// reserves its leases (reserveLeases); with one, collectConnectionBudget checks them first.
+func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
+	t.Parallel()
+	rooms := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0"})
+	if err := rooms.PoolSizes.Check(rooms.Roles); err != nil {
+		t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0: %v, want its lease pool's floor of 0 to admit it", err)
+	}
+	budgeted := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0",
+		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"})
+	if got, want := budgeted.ConnectionBudget.ConnectionsPerProcess, store.ConnectionsFor(rooms.Roles, store.PoolSizes{}); got != want {
+		t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 checked a demand of %d, want %d", got, want)
+	}
+
+	const refusal = "DISPATCH_POOL_SIZE_COMPACTION: pool compaction size 0 is below its floor of 1"
+	worker := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"})
+	if err := worker.PoolSizes.Check(worker.Roles); err == nil || err.Error() != refusal {
+		t.Errorf("worker with DISPATCH_POOL_SIZE_COMPACTION=0: %v, want %q", err, refusal)
+	}
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0",
+		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
+}

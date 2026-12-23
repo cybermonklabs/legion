@@ -22,11 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// blockIndexLeaseNamespace is the first key every loop lease is taken under - duty's
-// leaseNamespace, which stays unexported - the four bytes of "LOOP". The second key is the
-// lease's own name, which Postgres hashes with hashtext.
-const blockIndexLeaseNamespace int32 = 0x4C4F4F50
-
 // holdBlockIndexLease takes the block-index pass's own lease (docs.BlockIndexLease) on a
 // connection of leases, one of the test's own pools of connections to the database the server
 // serves, and answers the call that gives it back. duty.Exclusive takes that lease before every
@@ -78,7 +73,7 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 	err = waitForMemory(ctx, testName, "the block-index lease", func() (string, bool, error) {
 		var held bool
 		if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-			blockIndexLeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
+			duty.LeaseNamespace, docs.BlockIndexLease).Scan(&held); err != nil {
 			return "", false, fmt.Errorf("take the block-index lease: %w", err)
 		}
 		return "the block-index pass still holds the lease", held, nil
@@ -92,7 +87,7 @@ func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Le
 	}
 	return func() error {
 		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`,
-			blockIndexLeaseNamespace, docs.BlockIndexLease); err != nil {
+			duty.LeaseNamespace, docs.BlockIndexLease); err != nil {
 			return fmt.Errorf("give the block-index lease back: %w", err)
 		}
 		return nil

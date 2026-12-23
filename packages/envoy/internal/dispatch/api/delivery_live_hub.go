@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -611,7 +612,7 @@ func newDeliveryHub(s *server, lifetime context.Context, clock hubClock) *delive
 	return &deliveryHub{
 		server: s, clock: clock, lifetime: lifetime,
 		dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return s.deps.Store.Pool.Listener(ctx)
+			return s.deps.Store.Pool.Dedicated(ctx, store.DeliveryHubListenerApplicationName)
 		},
 	}
 }

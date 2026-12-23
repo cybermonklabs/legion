@@ -45,3 +45,24 @@ func LockOwners(ctx context.Context, q OwnerLocker) error {
 func LockOwnersShared(ctx context.Context, q OwnerLocker) error {
 	return q.Exec(ctx, "select pg_advisory_xact_lock_shared(1)")
 }
+
+// RawLeasePool is the lease pool's raw handle, whose statement methods keyedwrite.Stops names.
+type RawLeasePool struct{ pool *pgxpool.Pool }
+
+func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) error {
+	return p.pool.Exec(ctx, sql, args...)
+}
+
+func (p *RawLeasePool) Query(ctx context.Context, sql string, args ...any) error {
+	return p.pool.Query(ctx, sql, args...)
+}
+
+func (p *RawLeasePool) QueryRow(ctx context.Context, sql string, args ...any) error {
+	return p.pool.QueryRow(ctx, sql, args...)
+}
+
+func (p *RawLeasePool) Begin(ctx context.Context) error { return p.pool.Begin(ctx) }
+
+func (p *RawLeasePool) BeginTx(ctx context.Context, options pgxpool.TxOptions) error {
+	return p.pool.BeginTx(ctx, options)
+}

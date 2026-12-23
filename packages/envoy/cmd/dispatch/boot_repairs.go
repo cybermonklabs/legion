@@ -33,6 +33,9 @@ type bootRepairDeps struct {
 	canRevoke   bool
 	issueLeases duty.Leases
 	retry       time.Duration
+	// leaseInterval replaces the issue ask repair's interval where a test sets it
+	// (DISPATCH_TEST_LEASE_INTERVAL); zero keeps api.IssueAskRepairInterval.
+	leaseInterval time.Duration
 	// repairParentStatuses is whether the parent status repair runs here: in a step-on process,
 	// whose boot runs no release pass. A step-off boot runs it before it serves
 	// (parentStatusReleasePass).
@@ -81,24 +84,28 @@ var bootRepairJobs = [...]bootRepairJob{
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},
 	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry)
+		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true
 	}},
 }
 
-// startBootRepairs starts the recurring issue repair under its own lease caller and all the
-// one-shot repairs on a single goroutine under the other caller. serve calls it once the registry
-// of live servers has admitted this process, and a step-on process only after its readiness gate
-// has opened.
-func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, leases duty.Leases, deps *bootRepairDeps) {
+// startBootRepairs starts the recurring issue repair under its own lease caller
+// (jobIssueAskRepair) and all the one-shot repairs on a single goroutine under the other caller
+// (jobBootRepairs), each where runner's roles run it. serve calls it once the registry of live
+// servers has admitted this process, and a step-on process only after its readiness gate has
+// opened.
+func startBootRepairs(ctx context.Context, workers *sync.WaitGroup, runner *jobRunner, leases duty.Leases, deps *bootRepairDeps) {
 	if deps.retry == 0 {
 		deps.retry = bootRepairRetry
 	}
 	for _, job := range bootRepairJobs[:] {
-		if job.periodic {
+		if job.periodic && runner.recordJob(jobIssueAskRepair) {
 			// Timer that stays.
 			workers.Go(func() { job.run(ctx, deps) })
 		}
+	}
+	if !runner.recordJob(jobBootRepairs) {
+		return
 	}
 	// Boot pass with retries.
 	workers.Go(func() {

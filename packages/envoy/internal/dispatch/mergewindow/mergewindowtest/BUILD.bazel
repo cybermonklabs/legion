@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
 )

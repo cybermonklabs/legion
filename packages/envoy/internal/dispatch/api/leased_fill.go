@@ -23,8 +23,8 @@ type fillLoop struct {
 	fill func(context.Context) (int64, error)
 	done func(context.Context) (bool, error)
 	// retry is how long a try that did not finish the pass waits before the next, on the clock the
-	// loop is given (waitThenDone): five minutes for the embedding and search items fills,
-	// one minute for meaning vectors, and unleasedFillRetry for the unleased fills.
+	// loop is given (waitThenDone), before jitter: the retry the leased fill's Run function resolves
+	// from its argument or default, and unleasedFillRetry for the unleased fills.
 	retry time.Duration
 	// gone is the store's sentinel for the pass's progress row, or a table or function its
 	// statements use, not being there (store's progressRowGone), and table the progress table, which
@@ -72,8 +72,9 @@ type fillLoop struct {
 // A duty.Hold is the other primitive and is still the wrong one: a hold is for a duty one
 // process must be seen to be holding and another must take over within seconds of it stopping,
 // as the events outbox does, and it costs a row, a renewal every two seconds and a take-over
-// path. Nothing here needs a take-over within seconds; a five-minute retry is the whole of the
-// take-over this pass wants.
+// path. Nothing here needs a take-over within seconds; with a zero retry the leased fills use
+// their defaults, five minutes for the embeddings project_key and search items fills and one
+// minute for meaning vectors, and a nonzero retry replaces that wait before jitter.
 //
 // What it logs is the fill's own lines and duty's "leased pass skipped" for each try that found
 // the lease held. A failure is logged and retried at the next interval, except an expectedRetry
