@@ -68,12 +68,12 @@ func (w LandWrites) checksWrite(ctx context.Context, repo string) (grantCall, er
 
 // SquashMerge merges through the merge API with the land profile, which holds the Contents: write
 // GitHub's permission table names for it, taking the grant PrepareMerge took where ctx carries it.
-func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head string, workflows bool) (string, error) {
+func (w LandWrites) SquashMerge(ctx context.Context, repo string, number int, head, message string, workflows bool) (string, error) {
 	call, err := w.mergeCall(ctx, repo, workflows)
 	if err != nil {
 		return "", err
 	}
-	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head)
+	commit, err := w.client.SquashMergePullRequest(call.ctx, call.grant.Placeholder, call.owner, call.name, number, head, message)
 	return commit, call.mergeFailure(err)
 }
 
@@ -203,6 +203,7 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 		expires = time.Now().Add(placeholderLife)
 	}
 	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
+	w.client.SeeInstallation(brokertokens.WriterAppID, brokertokens.WriterInstallationID, owner)
 	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, grant: grant}, nil
 }
 
