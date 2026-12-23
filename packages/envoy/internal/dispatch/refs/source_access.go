@@ -164,10 +164,11 @@ func storeSourceReadable(kind string) sourceAccessRule {
 // (gatedEnd). own answers "" on today's page and on the new page the placeholder of the issue's
 // key, and the test of an ask, a comment or a message, or of a block of one, then also requires
 // that item to belong to no issue or to another (listedEdges). The test of a document's block also
-// reads block_scope, the whole read's scope of its blocks, which only the count's statement
-// defines (referencedByCountStatement, referencedByBlockTest). A kind whose entry carries no test
-// is no row of the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry
-// resolves whose entry carries none, and writes a source of each kind that names no node.
+// reads block_scope, the scope of the blocks of the list the reader may read, which only the
+// count's statement defines (referencedByCountStatement, referencedByBlockTest). A kind whose entry
+// carries no test is no row of the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind
+// the registry resolves whose entry carries none, and writes a source of each kind that names no
+// node.
 //
 // viewer is nil or answers the placeholder of the reader's access argument, and then the test
 // also holds the source to the access rule, calling viewer only where it writes the argument, as
@@ -202,11 +203,12 @@ func referencedByComponentTest(_ func() string, seen string, viewer func() strin
 
 // referencedByBlockTest is the test of a document's block (loadBlockNodes): a current block of a
 // document its delete has not marked, answered in the scope the whole read reads its blocks in
-// (blockNodesAddressed): held to its document's ref_key, which its node id names, else where the
-// whole read's statement names one block, else where it names that ref_key in a block's node id
-// (the count statement's block_scope, referencedByCountStatement). The scope is read only for a
-// block whose node id names another ref_key, a block of a document that moved: Postgres evaluates
-// each subquery of block_scope, which reads no outer column, the first time the test reaches it.
+// (blockNodesAddressed), taken over the blocks the reader may read: held to its document's
+// ref_key, which its node id names, else where those blocks of the statement are one, else where
+// one of them names that ref_key in its node id (the count statement's block_scope,
+// referencedByCountStatement). The scope is read only for a block whose node id names another
+// ref_key, a block of a document that moved: Postgres evaluates each subquery of block_scope, which
+// reads no outer column, the first time the test reaches it.
 func referencedByBlockTest(_ func() string, seen string, viewer func() string) string {
 	return `exists (select 1 from document_blocks x join artifacts source_document on source_document.id = x.artifact_id where x.node_id = e.other_id
 			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)

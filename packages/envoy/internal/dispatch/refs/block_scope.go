@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -70,18 +71,19 @@ func readMovedBlocks(ctx context.Context, q store.Queryer, issue string, blocks 
 const movedBlocksStatement = `select x.node_id, a.ref_key from document_blocks x join artifacts a on a.id = x.artifact_id
 	where x.node_id = any($1::text[]) and a.ref_key <> split_part(x.node_id, '#', 1)`
 
-// readBlockScope is the scope the whole read of issue's list answers its blocks in, for who, as
-// a read of some of them needs it, where moved holds the list's moved blocks and their documents'
-// ref_keys (readMovedBlocks) and blocks is every block candidate key of the list, whatever its
-// edge kind, in today's order. The whole read hands loadBlockNodes the block ids of every row of
-// its statement: one alone, or several kept to the documents their ids name. A read of some of
-// them names its own blocks' documents, which are among those, so its scope adds only the moved
-// blocks' ref_keys that a row of the statement names. Both are read from the statement restricted
-// to block keys (Query.onlyEdges), with no access rule, so a block the reader may not see counts,
-// as it does in the whole read, whose statement spares a document block's predicate (gatedEnd):
-// the first referencedByScopeChecks keys and every key under one of those ref_keys, and every key
-// only where the first read finds fewer than two blocks.
-func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, issue string, blocks []inEdgeKey, moved map[string][]string) (*blockScope, error) {
+// readBlockScope is the scope a read of some of issue's blocks answers them in for the reader: the
+// scope the whole read hands loadBlockNodes, taken over the blocks the reader may read
+// (statedBlocks), where moved holds the list's moved blocks and their documents' ref_keys
+// (readMovedBlocks) and blocks is every block candidate key of the list, whatever its edge kind, in
+// today's order. The whole read hands loadBlockNodes the block ids of every row of its statement:
+// one alone, or several kept to the documents their ids name. A read of some of them names its own
+// blocks' documents, which are among those, so its scope adds only the moved blocks' ref_keys that
+// a row of the statement names. Both are read from the statement restricted to block keys
+// (Query.onlyEdges): the first referencedByScopeChecks keys and every key under one of those
+// ref_keys, and every key only where the first read finds fewer than two blocks. A block the reader
+// may not read decides no visible block's place, though the whole read, whose statement spares a
+// document block's predicate (gatedEnd), counts it.
+func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issue string, blocks []inEdgeKey, moved map[string][]string) (*blockScope, error) {
 	refKeys := map[string]bool{}
 	for _, held := range moved {
 		for _, refKey := range held {
@@ -94,12 +96,12 @@ func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, issue
 			first = append(first, key)
 		}
 	}
-	named, err := statedBlocks(ctx, q, who, issue, first)
+	named, err := statedBlocks(ctx, q, who, viewer, issue, first)
 	if err != nil {
 		return nil, err
 	}
 	if len(named) < 2 && len(first) < len(blocks) {
-		if named, err = statedBlocks(ctx, q, who, issue, blocks); err != nil {
+		if named, err = statedBlocks(ctx, q, who, viewer, issue, blocks); err != nil {
 			return nil, err
 		}
 	}
@@ -117,9 +119,11 @@ func readBlockScope(ctx context.Context, q store.Queryer, who model.Actor, issue
 // name two blocks wherever a list holds a few blocks that are rows.
 const referencedByScopeChecks = 32
 
-// statedBlocks is the distinct block ids of the rows of the whole read of issue's statement, for
-// who, among keys.
-func statedBlocks(ctx context.Context, q store.Queryer, who model.Actor, issue string, keys []inEdgeKey) ([]string, error) {
+// statedBlocks is the distinct block ids of the rows of the whole read of issue's statement among
+// keys that the reader may read: whose own visibility shows them to who and that no document of a
+// project the reader may not read holds (blockUnwithheld). A link from a block no document holds
+// stays, as no rule withholds it.
+func statedBlocks(ctx context.Context, q store.Queryer, who model.Actor, viewer model.Viewer, issue string, keys []inEdgeKey) ([]string, error) {
 	rows, err := readEdgeRows(ctx, q, who, Query{Direction: "in", Kind: "issue", ID: issue, onlyEdges: keys})
 	if err != nil {
 		return nil, err
@@ -130,7 +134,34 @@ func statedBlocks(ctx context.Context, q store.Queryer, who model.Actor, issue s
 			ids = append(ids, row.otherID)
 		}
 	}
-	return ids, nil
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	args := []any{ids, VisibilityArg(who)}
+	var placeholder func() string
+	if !viewer.All {
+		args = append(args, access.VisibilityArgument(viewer))
+		placeholder = func() string { return "$3" }
+	}
+	readable := blockUnwithheld("u.id", placeholder)
+	visible, err := q.Query(ctx, `select u.id from unnest($1::text[]) with ordinality as u (id, place) where true`+
+		loaderVisible(BlockNodeKind, "u.id", "$2")+readable+` order by u.place`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read which blocks of %s's list %s reads: %w", issue, who.ID, err)
+	}
+	return pgx.CollectRows(visible, pgx.RowTo[string])
+}
+
+// blockUnwithheld is ` and ` the test that no document of a project the reader may not read holds
+// the block whose node id is id, for the reader whose access argument's placeholder viewer
+// answers, and "" where viewer is nil, a reader who sees every row.
+func blockUnwithheld(id string, viewer func() string) string {
+	if viewer == nil {
+		return ""
+	}
+	return ` and not exists (select 1 from document_blocks withheld_block
+			join artifacts withheld_document on withheld_document.id = withheld_block.artifact_id
+			where withheld_block.node_id = ` + id + ` and not coalesce(` + access.DocumentClause("withheld_document", viewer()) + `, false))`
 }
 
 // referencedByBlockKeys is the keys of the candidates whose source is a document's block, in
@@ -145,12 +176,15 @@ func referencedByBlockKeys(candidates []referencedByCandidate) []inEdgeKey {
 	return keys
 }
 
-// blockScopeSelect is a select, from rows, the whole read's statement, of whether its rows name
-// one block, and of the ref_key each block they name names: the scope ReferencedByCount reads as
-// block_scope, the documents whole, since its test of a block reads no batch of its own.
-func blockScopeSelect(rows string) string {
+// blockScopeSelect is a select, from rows, the whole read's statement, of whether the rows the
+// reader may read name one block, and of the ref_key each block they name names: the scope
+// ReferencedByCount reads as block_scope, the documents whole, since its test of a block reads no
+// batch of its own. seen is the placeholder of who's visibility argument, and viewer the reader's
+// access argument's (nil for a reader who sees every row), held as statedBlocks holds the page's.
+func blockScopeSelect(rows, seen string, viewer func() string) string {
 	return `select count(distinct b.other_id) = 1, coalesce(array_agg(distinct split_part(b.other_id, '#', 1)), '{}')
-		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `'`
+		from (` + rows + `) as b where b.other_kind = '` + BlockNodeKind + `'` + loaderVisible(BlockNodeKind, "b.other_id", seen) +
+		blockUnwithheld("b.other_id", viewer)
 }
 
 // referencedByKeyAliases is the candidate source key each key a moved block joins to another is

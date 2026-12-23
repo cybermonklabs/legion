@@ -18,13 +18,16 @@ import (
 // in one call. stated is the block ids of the whole read's statement, which are every reader's,
 // and listed the block ids the whole read answers for the reader who, so that a seed which lost
 // its shape fails (requireMovedShape) rather than passing over a list with no moved block;
-// footnotes is how many documents the whole read gives footnotes to.
+// footnotes is how many documents the whole read gives footnotes to; unread is the blocks of the
+// statement a reader may not read, whose links the pages' list is the whole read's without
+// (movedDocumentOracle).
 type movedDocumentSeed struct {
 	name      string
 	database  *store.Store
 	stated    []string
 	listed    func(who model.Actor) []string
 	footnotes int
+	unread    func(reader referencedByReader) []string
 }
 
 // movedDocumentEpoch is referencedByEpoch as SQL, the minute 0 of the moved-document seeds.
@@ -42,7 +45,12 @@ const movedDocumentEpoch = `timestamptz '2026-11-01 00:00:00+00'`
 //   - one block of the moved document alone, which the whole read answers by its node id;
 //   - that block beside a block of the other document reserved for alice: the statement holds both
 //     for every reader, so the whole read drops the moved document's block for every reader, and
-//     answers the reserved block to alice alone;
+//     answers the reserved block to alice alone; every other reader's pages answer the moved
+//     document's block, as the whole read answers it without the reserved block's link;
+//   - that block beside a block of a document of the private project PRIV, which alice and the
+//     session whose list names PRIV read: the whole read drops the moved document's block, and the
+//     pages of every other reader answer it, as the whole read answers it without the link they may
+//     not read;
 //   - that block beside a block of the other document of the kind depends_on: the whole read drops
 //     the moved document's block, whatever kinds a read draws;
 //   - its blocks beside a link from a block under its new ref_key that no document holds: the
@@ -99,6 +107,33 @@ func newMovedDocumentSeeds(t *testing.T) []movedDocumentSeed {
 					return stays[:1]
 				}
 				return nil
+			},
+			unread: func(reader referencedByReader) []string {
+				if reader.who == privateAuthor {
+					return nil
+				}
+				return stays[:1]
+			},
+		},
+		{
+			name: "a block of the moved document beside a block of a private project's document",
+			database: shapeMovedDocument(t, nil,
+				`delete from block_refs where from_node <> 'MOV-1/moved#b1'`,
+				`insert into projects (key, name, default_assignee, owner, visibility) values ('PRIV', 'PRIV', 'alice', 'alice', 'private')`,
+				`insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values (md5('priv-doc-secret')::uuid, 'PRIV', 'secret', 'secret', 'doc', '{"kind":"user","id":"alice"}')`,
+				`insert into artifact_versions (artifact_id, number, authors)
+				values (md5('priv-doc-secret')::uuid, 1, '[{"kind":"user","id":"alice"}]')`,
+				`insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				select id, 'b1', ref_key || '#b1', 'paragraph', 'sha', 'Block 1', 1, now() from artifacts where project_key = 'PRIV'`,
+				`insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+				select id, 'b1', ref_key || '#b1', 'issue', 'MOV-1', 'mentions', 1 from artifacts where project_key = 'PRIV'`),
+			stated: []string{moved[0], "PRIV/secret#b1"}, listed: every([]string{"PRIV/secret#b1"}),
+			unread: func(reader referencedByReader) []string {
+				if slices.Contains(reader.viewer.Sees, "PRIV") {
+					return nil
+				}
+				return []string{"PRIV/secret#b1"}
 			},
 		},
 		{
@@ -189,6 +224,32 @@ func requireMovedShape(t *testing.T, seed movedDocumentSeed, who model.Actor) {
 	}
 }
 
+// movedDocumentOracle is query's surface of reader's whole read of MOV-1 (referencedByOracle),
+// read in a transaction that first deletes the links of the blocks seed.unread names for reader,
+// and rolled back: the list the whole read would answer if the blocks the reader may not read cited
+// nothing, which is what a page holds, since such a block decides no visible block's place.
+func movedDocumentOracle(t *testing.T, seed movedDocumentSeed, reader referencedByReader, query ReferencedByQuery) referencedByList {
+	t.Helper()
+	var unread []string
+	if seed.unread != nil {
+		unread = seed.unread(reader)
+	}
+	if len(unread) == 0 {
+		return referencedByOracle(t, seed.database.Pool, reader.who, query)
+	}
+	ctx := context.Background()
+	tx, err := seed.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read without %v: %v", unread, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	deleted, err := tx.Exec(ctx, `delete from block_refs where from_node = any($1::text[])`, unread)
+	if err != nil || deleted.RowsAffected() != int64(len(unread)) {
+		t.Fatalf("delete the links of %v: %d deleted, %v", unread, deleted.RowsAffected(), err)
+	}
+	return referencedByOracle(t, tx, reader.who, query)
+}
+
 // withoutDependsOn is query drawing every edge kind it draws but depends_on, the kind of the
 // moved document's block under its new ref_key (newMovedDocumentSeeds).
 func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
@@ -198,8 +259,9 @@ func withoutDependsOn(query ReferencedByQuery) ReferencedByQuery {
 
 // The pages of each moved-document seed (newMovedDocumentSeeds), for each surface and reader, of
 // every kind and of no depends_on, at 20 and 3 rows and at one row for bob on today's page, join
-// to the rows of the surface's list of the whole read, and the moved document's rows are one source
-// whose count of citing nodes is their number, as the whole read groups them.
+// to the rows of the surface's list of the whole read without the links of the blocks the reader
+// may not read (movedDocumentOracle), and the moved document's rows are one source whose count of
+// citing nodes is their number, as the whole read groups them.
 func TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -218,7 +280,7 @@ func TestReferencedByPagesOfAListWithAMovedDocumentJoinToTheWholeRead(t *testing
 						t.Run(fmt.Sprintf("%s/%s/%s/%s/%d", seed.name, surface, reader.name, kinds.name, size), func(t *testing.T) {
 							requireMovedShape(t, seed, reader.who)
 							query := kinds.query(referencedByQueryFor("MOV-1", surface, reader))
-							want := referencedByOracle(t, seed.database.Pool, reader.who, query)
+							want := movedDocumentOracle(t, seed, reader, query)
 							var moved []ReferencedBySource
 							for index, edge := range want.edges {
 								if strings.HasPrefix(edge.Node.ID, "MOV-1/moved#") || strings.HasPrefix(edge.Node.ID, "MOV-2/moved#") {

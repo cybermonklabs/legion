@@ -114,7 +114,8 @@ func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, qu
 // for who. A surface that is neither ReferencedByHeader nor ReferencedByDetails, a query that
 // names no issue, a negative offset and a limit below one are refused. The issue is read first
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
-// having read none of its links.
+// having read none of its links. No node of the page names an issue the reader may not read
+// (withholdUnreadIssues).
 func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
@@ -156,7 +157,34 @@ func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, que
 			at++
 		}
 	}
+	withholdUnreadIssues(&page, query.Viewer)
 	return page, nil
+}
+
+// withholdUnreadIssues takes from the page's nodes each issue they name of a project the reader
+// may not read: an issue's parent, which may stand in another project, and the issue a node
+// belongs to. The whole read answers each such key; a page gives the reader no name of an issue it
+// may not read, and tests a key's project as ReferencedByIssue tests the listed issue's.
+func withholdUnreadIssues(page *ReferencedByPage, viewer model.Viewer) {
+	if viewer.All {
+		return
+	}
+	unread := func(key string) bool {
+		at := strings.LastIndex(key, "-")
+		return at < 0 || !slices.Contains(viewer.Sees, key[:at])
+	}
+	withhold := func(node *model.GraphNode) {
+		if node.Parent != nil && node.Parent.Kind == "issue" && unread(node.Parent.ID) {
+			node.Parent, node.ParentVersion = nil, nil
+		}
+		if node.IssueKey != nil && unread(*node.IssueKey) {
+			node.IssueKey = nil
+		}
+	}
+	withhold(&page.Node)
+	for index := range page.Edges {
+		withhold(&page.Edges[index].Node)
+	}
 }
 
 // ReferencedByCount is how many rows the surface's list of query's issue holds for who: the rows
@@ -215,8 +243,9 @@ func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, quer
 // "issue", ID: query.Issue}, with every arm and predicate it binds) that the surface lists
 // (countedRows.condition). It binds no access rule of the rows' own (Query.viewer): each counted
 // kind's test holds the row's source to it, over the row the test reads. It names the scope the
-// whole read answers its blocks in as block_scope (blockScopeSelect), which a block's test reads
-// only for a block of a document that moved (referencedByBlockTest).
+// whole read answers its blocks in, taken over the blocks the reader may read, as block_scope
+// (blockScopeSelect), which a block's test reads only for a block of a document that moved
+// (referencedByBlockTest).
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
 	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
@@ -238,7 +267,7 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 		}
 	}
 	// The statement is built before args is read: condition appends to args through bind.
-	statement := `with block_scope (alone, documents) as (` + blockScopeSelect(rows) + `)
+	statement := `with block_scope (alone, documents) as (` + blockScopeSelect(rows, seen, viewer) + `)
 		select count(*) from (` + rows + `) as e where ` + query.counted().condition(bind, seen, viewer)
 	return statement, args, nil
 }
@@ -283,7 +312,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who mod
 		if err != nil {
 			return nil, err
 		}
-		if scope, err = readBlockScope(ctx, q, who, query.Issue, referencedByBlockKeys(every), moved); err != nil {
+		if scope, err = readBlockScope(ctx, q, who, query.Viewer, query.Issue, referencedByBlockKeys(every), moved); err != nil {
 			return nil, err
 		}
 	}
@@ -708,7 +737,7 @@ func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, 
 		return nil, err
 	}
 	if len(moved) > 0 {
-		if walk.blocks, err = readBlockScope(ctx, q, who, query.Issue, referencedByBlockKeys(candidates), moved); err != nil {
+		if walk.blocks, err = readBlockScope(ctx, q, who, query.Viewer, query.Issue, referencedByBlockKeys(candidates), moved); err != nil {
 			return nil, err
 		}
 	}

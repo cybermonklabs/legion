@@ -220,7 +220,8 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 // a source of each kind the registry resolves that names no node, sources a loader finds and still
 // leaves out, deleted posts, and the issue's own comment, ask and message in their own text; and
 // the blocks of a document that moved, which the whole read answers by every block of the list
-// (newMovedDocumentSeeds).
+// (newMovedDocumentSeeds), held to the whole read without the links of the blocks the reader may
+// not read (movedDocumentOracle).
 func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -276,6 +277,9 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 						}
 						joined, _ := joinPages(t, ctx, seed.database.Pool, reader.who, query, 20)
 						want := referencedByOracle(t, seed.database.Pool, reader.who, query)
+						if seed.moved != nil {
+							want = movedDocumentOracle(t, *seed.moved, reader, query)
+						}
 						if count != len(joined) || count != len(want.edges) {
 							t.Errorf("the count is %d; the pages hold %d rows and the whole read's list %d: %s", count, len(joined), len(want.edges), edgeNames(want.edges))
 						}

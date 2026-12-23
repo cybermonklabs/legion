@@ -666,3 +666,91 @@ func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *test
 		})
 	}
 }
+
+// referenceRowsParentFixture is an issue, ACME-1, whose parent PRIV-1 stands in the private project
+// PRIV, which alice reads and bob, an open member, does not, cited by ACME-2, whose parent PRIV-2
+// stands in PRIV too; carol is a restricted member whom ACME's access list names.
+func referenceRowsParentFixture(t *testing.T) (http.Handler, string) {
+	t.Helper()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "ACME")
+	createReferenceAPIProject(t, handler, "PRIV")
+	for _, project := range []string{"ACME", "PRIV"} {
+		for index := range 2 {
+			createAdvancingIssue(t, handler, map[string]any{"project": project, "title": fmt.Sprintf("Issue %d of %s", index+1, project)}, "alice")
+		}
+	}
+	seedExec(t, database, "each ACME issue's parent in PRIV", `update issues set parent_key = 'PRIV-' || number where project_key = 'ACME'`)
+	seedExec(t, database, "ACME-2's mention of ACME-1",
+		`insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ('issue', 'ACME-2', 'issue', 'ACME-1', 'mentions', now())`)
+	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedExec(t, database, "carol, a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, "carol@example.com")
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, deps.Events, "ACME", access.PrincipalPerson, "carol@example.com", model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
+		t.Fatalf("name carol on ACME's access list: %v", err)
+	}
+	return handler, "dispatch://ACME-1"
+}
+
+// A page names no issue of a project its reader may not read: the listed issue's parent and a
+// citing issue's parent, both in PRIV, are answered to alice, who reads PRIV, and to neither bob,
+// an open member who does not, nor carol, a restricted member on ACME alone; no node of the page
+// names another issue of PRIV, as a parent or as the issue it belongs to.
+func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	handler, reference := referenceRowsParentFixture(t)
+	for _, reader := range []struct {
+		login   string
+		parents map[string]string
+	}{
+		{"alice", map[string]string{"ACME-1": "PRIV-1", "ACME-2": "PRIV-2"}},
+		{"bob", map[string]string{}},
+		{"carol@example.com", map[string]string{}},
+	} {
+		read := referenceRowsPerson(handler, reader.login, false)
+		for _, surface := range []string{"header", "details"} {
+			pages := readReferenceRowsPages(t, read, "/api/v2", referenceRowsQuery(reference, surface), 0)
+			if len(pages) != 1 {
+				t.Fatalf("%s's %s list took %d pages, want 1", reader.login, surface, len(pages))
+			}
+			parents := map[string]string{}
+			node := decodeAnswer[struct {
+				ID       string  `json:"id"`
+				IssueKey *string `json:"issue_key"`
+				Parent   *struct {
+					ID string `json:"id"`
+				} `json:"parent"`
+			}](t, pages[0].Node)
+			named := []string{node.ID}
+			if node.IssueKey != nil {
+				named = append(named, *node.IssueKey)
+			}
+			if node.Parent != nil {
+				parents[node.ID] = node.Parent.ID
+			}
+			for _, edge := range decodeReferenceRowsEdges(t, pages[0].Items) {
+				if edge.Node.IssueKey != nil {
+					named = append(named, *edge.Node.IssueKey)
+				}
+				if edge.Node.Parent == nil || edge.Node.Parent.Kind != "issue" {
+					continue
+				}
+				named = append(named, edge.Node.Parent.ID)
+				if edge.Node.Kind == "issue" {
+					parents[edge.Node.ID] = edge.Node.Parent.ID
+				}
+			}
+			for parent := range maps.Values(parents) {
+				named = slices.DeleteFunc(named, func(key string) bool { return key == parent })
+			}
+			if !maps.Equal(parents, reader.parents) {
+				t.Errorf("%s's %s page names the issues' parents %v, want %v", reader.login, surface, parents, reader.parents)
+			}
+			if private := slices.DeleteFunc(named, func(key string) bool { return !strings.HasPrefix(key, "PRIV-") }); len(private) > 0 {
+				t.Errorf("%s's %s page names %v of PRIV beside the issues' parents", reader.login, surface, private)
+			}
+		}
+	}
+}
