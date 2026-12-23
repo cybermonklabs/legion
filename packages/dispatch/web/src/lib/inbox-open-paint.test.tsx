@@ -377,7 +377,7 @@ async function timingWritesOn(body: (page: TimedPage) => Promise<void>): Promise
           press,
           RESULT,
           () => current,
-          false,
+          () => false,
           inboxOpenPrefix(generation, "thread-1")
         );
         return {
