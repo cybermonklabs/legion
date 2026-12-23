@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withoutSearchIndexesForBoot is a store at the head whose search indexes are dropped, as a
-// database that ran every migration and that no boot's build holds them in, which the clones of
-// storetest's template, built with them, are not.
 func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
@@ -32,7 +29,6 @@ func withoutSearchIndexesForBoot(t *testing.T) *store.Store {
 	return database
 }
 
-// requireBootSearchIndexesReady holds store.SearchIndexesReady to want.
 func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want bool, when string) {
 	t.Helper()
 	ready, err := database.SearchIndexesReady(context.Background())
@@ -41,11 +37,7 @@ func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want boo
 	}
 }
 
-// A boot on a search_items as small as every test's builds the search indexes before it serves
-// (buildSearchIndexesAtBoot): the process logs the build ahead of its listening line, starts no
-// background build, and once it is healthy every index is built. A boot that left them to the
-// background, as one does on a large table, would serve before the build and log the background
-// line instead.
+// If this test fails because it is brittle, delete it.
 func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -65,14 +57,6 @@ func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing
 	requireBootSearchIndexesReady(t, database, true, "once the process is healthy")
 }
 
-// A boot whose search_items reads as larger than searchIndexSyncLimit (the test hook
-// DISPATCH_TEST_SEARCH_INDEX_BACKGROUND, since no test can afford such a table) leaves the search
-// indexes to a background task and serves at once. The test holds the build's key on a session of
-// its own, as the backend of a process killed in mid-build holds it, so the task finds it held:
-// the process serves, logs that another session holds the key, and answers a search of the present
-// 200 from the indexes that are built, none, marked degraded indexes_building. Once the test lets
-// the key go, the task's next try, DISPATCH_TEST_SEARCH_INDEX_RETRY later, builds every index, and
-// the same search answers 200 unmarked.
 func TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -152,13 +136,8 @@ func TestABootServesWhileGraphsBuild(t *testing.T) {
 	})
 }
 
-// presentSearch is a search of the present, which reads the valid search indexes and answers
-// 200 marked degraded indexes_building while any are not built (api's searchIndexesMissing).
 const presentSearch = "/api/v1/search?q=orrery&keywords_only=true"
 
-// requireNoSearchIndexBuildLogged fails the test where process logged any of messages, each a
-// line of a build of the search indexes it must not have made; when says at which moment the test
-// reads its output.
 func requireNoSearchIndexBuildLogged(t *testing.T, process *dispatchProcess, when string, messages ...string) {
 	t.Helper()
 	for _, message := range messages {
@@ -168,12 +147,6 @@ func requireNoSearchIndexBuildLogged(t *testing.T, process *dispatchProcess, whe
 	}
 }
 
-// envoy-dispatch migrate on a search_items as small as every test's builds the search indexes
-// after its release passes (migrateRelease), so they are all built once it exits. The step-on
-// process it releases builds none before it is ready, finds them built once it is, logs no build
-// of its own, neither the boot's lines nor store's line for each index it builds, and answers a
-// search of the present 200 as soon as /readyz answers 200. A migrate that left them to the
-// serving process would exit with every index still missing.
 func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)
@@ -192,15 +165,6 @@ func TestMigrateOnASmallSearchTableBuildsTheSearchIndexesForAStepOnProcess(t *te
 		searchIndexesBeforeServingLine, searchIndexesBackgroundLine, "dispatch: building a search index", searchIndexesOnceReadyLine)
 }
 
-// envoy-dispatch migrate on a search_items that reads as larger than searchIndexSyncLimit (the
-// test hook DISPATCH_TEST_SEARCH_INDEX_BACKGROUND, which migrate honours as the boot does) builds
-// no search index and says the serving processes build them. The step-on process builds none
-// before it is ready either, though the same hook would have the boot's build log its background
-// line: /readyz answers 200 while a search of the present answers 200 marked degraded
-// indexes_building. Once ready, the process finds them missing and starts the background task
-// (startSearchIndexBuildOnceReady), which the test's hold of the build's key keeps waiting, as in
-// TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes; once the test lets the key go,
-// the task's next try builds every index and the same search answers 200 unmarked.
 func TestAStepOnProcessBuildsTheSearchIndexesInTheBackgroundOnceReady(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)

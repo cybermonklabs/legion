@@ -63,7 +63,7 @@ func TestTheIndexUpkeepServesAHidesRebuildWantAndTheCountClears(t *testing.T) {
 	t.Parallel()
 	const project = "UPKP"
 	database := storetest.Open(t)
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	partition, document := meaningVectorHideFixture(t, database, project)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: binary, Env: map[string]string{
 		"DISPATCH_INDEX_UPKEEP_TABLES":        partition,

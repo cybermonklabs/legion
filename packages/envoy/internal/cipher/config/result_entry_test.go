@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// withResultsAirlock is e with the airlock's four settings: the profiles file a result entry's
-// grants need and the three the proxy cannot run without. Load reads none of the files.
 func withResultsAirlock(e map[string]string) map[string]string {
 	e["BROKER_PROFILES_FILE"] = "/run/broker/profiles.json"
 	e["BROKER_AIRLOCK_PROXY_URL"] = "https://secrets.internal.example:13381"
@@ -18,9 +16,6 @@ func withResultsAirlock(e map[string]string) map[string]string {
 	return e
 }
 
-// resultsEntry is the proxy block of the profile a result entry's grants are held to,
-// DISPATCH_RESULTS_TOKEN: kind dpop, bound to Dispatch's host, carried in Authorization alone,
-// with an allow list.
 func resultsEntry() proxyrules.Binding {
 	return proxyrules.Binding{
 		Name: "DISPATCH_RESULTS_TOKEN", Way: proxyrules.WayDPoP,
@@ -31,15 +26,10 @@ func resultsEntry() proxyrules.Binding {
 	}
 }
 
-// resultsDestination is the private destination resultsEntry's host goes to: Dispatch's address
-// inside the cluster.
 func resultsDestination() PrivateUpstream {
 	return PrivateUpstream{Host: "dispatch.example", URL: &url.URL{Scheme: "http", Host: "dispatch.dispatch.svc.cluster.local:8766"}}
 }
 
-// resultsStart is the start check of the results capability as cmd/cipherd makes it: the results
-// profile's own rules (ResultsEntryRules), then every dpop block's (ProxyMintedRules) against the
-// private destinations given.
 func resultsStart(rules proxyrules.Rules, upstreams []PrivateUpstream, resultWorkflows bool) error {
 	if err := ResultsEntryRules(rules, resultWorkflows); err != nil {
 		return err
@@ -47,17 +37,6 @@ func resultsStart(rules proxyrules.Rules, upstreams []PrivateUpstream, resultWor
 	return ProxyMintedRules(rules, upstreams)
 }
 
-// TestAResultEntryNeedsTheDPoPEntryAtStart: BROKER_EXCHANGE_RESULT_WORKFLOWS with no profiles file
-// refuses the start naming BROKER_PROFILES_FILE, and the start check (resultsStart), for a broker
-// with result entries, refuses profiles with no DISPATCH_RESULTS_TOKEN profile, one whose proxy
-// block binds no host, one that binds a `*.` name or more than one host (the run's token and a
-// proof of the pod's key go to every host the profile binds, so it binds Dispatch's one host and
-// nothing else), one with no allow list or an empty one, and one carried in any header but
-// Authorization alone, each refusal naming BROKER_PROFILES_FILE and what is missing. A profile not
-// of kind dpop is no file the profiles parser reads (policy.ParseProfiles, which
-// TestProfilesCheckRefusesWhatTheBootRefusesOfTheResultsProfile drives), so it reaches no rule here.
-// The profile whole, and the one with the default header (Authorization), are taken with the
-// private destination of its host.
 // If this test fails because it is brittle, delete it.
 func TestAResultEntryNeedsTheDPoPEntryAtStart(t *testing.T) {
 	e := withResultsAirlock(validEnv())
@@ -109,16 +88,6 @@ func TestAResultEntryNeedsTheDPoPEntryAtStart(t *testing.T) {
 	}
 }
 
-// TestTheResultsEntryIsCheckedOnABrokerWithNoResultEntries: the start check (resultsStart) holds
-// the profile DISPATCH_RESULTS_TOKEN on a broker with no result entries of its own as on one with
-// them, since any broker with an airlock port serves every result grant of the database it shares.
-// Profiles whose results profile binds a `*.` name, two hosts, its one host with no private
-// destination or with a destination of another host only, profiles with a second proxy block of
-// kind dpop whose host no destination names, a lone `*.` dpop block, and profiles whose file's
-// kind, `*.` or exact, binds the results host (the refusal names that host), are each
-// refused, naming BROKER_PROFILES_FILE and the setting or the profile at fault, and never
-// BROKER_EXCHANGE_RESULT_WORKFLOWS, which is unset. Control: the profile with the destination of
-// its host passes, and so do profiles with no dpop block and no destination.
 // If this test fails because it is brittle, delete it.
 func TestTheResultsEntryIsCheckedOnABrokerWithNoResultEntries(t *testing.T) {
 	secretOnly := proxyrules.Rules{Kinds: []proxyrules.Kind{{Name: "github", Hosts: []string{"api.github.com"}, Ways: []string{proxyrules.WaySwap}}}}

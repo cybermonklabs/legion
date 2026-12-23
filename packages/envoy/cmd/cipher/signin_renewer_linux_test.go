@@ -22,58 +22,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// renewalLease is the lease the rig's broker grants, so each test sees several leases pass. 2 s is
-// its floor: a command that waits looks for a dead renewer once each renewerWatch (1 s,
-// signin_renewer.go), and the renewer has a third of the lease for each renewal call. Under -race on
-// a loaded dev box, 3 s once failed TestAPersonApprovedGrantOutlivesTheSignInsLease in about one
-// run in ten of these tests together. CI runs these tests without -race:
-// //packages/envoy/cmd/cipher:cipher_test, which runs them, sets no race. A test's rows each wait
-// several leases on a rig of their own, so they run beside each other, and the test takes about as
-// long as its longest row.
-//
-// The margin: the sign-in's first enrollment holds setupLease until a renewer first renews it, so
-// no setup a loaded machine stretches counts against renewalLease. After a failed renewal the
-// renewer waits 2 s whatever the lease (internal/cipher/leasetime/leasetime.go), so one failed
-// renewal lapses a 2 s lease. The waits (testwait.Until) ask every 10 ms, and several rows read
-// the renewers each sign-in records and ask Postgres at that pace at once.
-//
-// Run 20 times each in one go test on 4 CPUs, and then beside envoy-go leg 2's packages as CI ran
-// them, these tests failed twice at 2 s: in one run in 20 the request_cancelled row lapsed its first
-// lease before the renewer's first renewal, and in one run in 20 of TestCommandsAtOnceKeepOneRenewer
-// a round of eight commands outlasted the half lease left, so the renewer stopped as unused (that
-// row now holds a grant, grantNow). So the lease is 3 s.
 const renewalLease = 3 * time.Second
 
-// idleLease is the lease of the idle row of TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment,
-// whose bound is two leases from the row's use plus a slack of a third of a lease for the last
-// renewal's own call. At 5 s that slack is about 1.7 s; at renewalLease it would be 1 s.
 const idleLease = 5 * time.Second
 
-// setupLease is the first lease of the sign-in's enrollment, which newRenewalRig gives it, until a
-// renewer has renewed it. A renewalLease that runs from the enrollment's making counts all that
-// comes before that renewal: the first commands, the start of the two-process renewer and the
-// waits for it. A loaded machine stretches that past renewalLease: the first command then finds
-// the enrollment ended, or the renewer's first renewal is refused for good, the renewer exits 76,
-// and the wait for it gives up at the test binary's deadline. No setup outlasts an hour, the
-// lease InsertSession itself writes. A row that relies on the lease lapsing without a renewer
-// waits for the renewer's renewal first (waitRenewed), which gives the rig's lease, so from then
-// on only the renewer keeps it live. A row that kills the renewer (killRenewer) or holds it
-// (holdProcess) gives it again, so the kill, the next start or the hold counts against no lease.
 const setupLease = time.Hour
 
-// heldGrant is the lifetime of the grants holdGrant and useSecret take, and of the request of
-// TestAPersonApprovedGrantOutlivesTheSignInsLease, and the longest a use command of useSecret waits
-// for its person: longer than any run of a test binary, so none ends inside a run.
 const heldGrant = "1h"
 
-// renewalSecretValue is the value the rig's human-tier TEST_SECRET holds; the use command's child
-// prints its length, so no test output carries it.
 const renewalSecretValue = "test-secret-v1"
 
-// TestAPlainRenewRefusesASignInAndStillRenewsABox: a plain `renew` whose chain's first source is a
-// person's live sign-in sends no renewal, exits 1 and names `renew --sign-in`, since only the
-// sign-in's renewer trades the person's identity; with a box's key directory first in the chain,
-// it still renews the box's own enrollment.
 func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
@@ -118,15 +76,6 @@ func TestAPlainRenewRefusesASignInAndStillRenewsABox(t *testing.T) {
 	assertSignInLease()
 }
 
-// TestAPersonApprovedGrantOutlivesTheSignInsLease: a person approves a sign-in's request for a
-// human-tier secret, for heldGrant, and no command runs for four leases after it. The grant is
-// still live then, on the same enrollment, so the same session's next use of the secret is served
-// by that grant at once and asks nobody again. In the second row the renewer is killed after the
-// approval and one command of the sign-in starts a renewer again. Before the renewer, the sweep
-// revoked the grant with the enrollment one lease after the enrollment was made, as a dev box
-// showed on 2026-11-24. The four leases start at a renewal (waitRenewed), so a renewer that
-// stopped renewing lets the lease lapse within them; in the second row the enrollment holds
-// setupLease from the kill until the new renewer renews it.
 func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 	t.Parallel()
 	for _, kill := range []bool{false, true} {
@@ -178,20 +127,6 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 	}
 }
 
-// TestAPendingRequestWaitsAcrossTheSignInsLease: a request for a human-tier secret waits for its
-// person, who answers four leases later, and it is still pending when they answer. Rows: a use
-// command waits for it and then runs with the value; the same, with its renewer killed once while
-// the command waits, after the command has recorded the request and every start of a renewer it
-// decided on has had its bound, so that only the waiting command's watch starts one again; and a
-// `request` that left it pending with no command running after it. Before the renewer, the sweep
-// cancelled the request one lease after the enrollment was made, "the requesting enrollment ended:
-// its lease lapsed", while the command still waited. The four leases start at a renewal
-// (waitRenewed); in the second row the enrollment holds setupLease from the kill until the renewer
-// the watch starts again has renewed it, with the command held meanwhile
-// (killRenewerOncePending), so the time a loaded machine takes over the kill and the next start
-// counts against no lease, and a watch that starts none still fails. The use command waits
-// heldGrant: the second row's span and four leases come before the person answers, and a loaded
-// machine adds its waits to them.
 func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -255,22 +190,6 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment checks that the renewer keeps the
-// enrollment while command use is recent, then stops once no command, pending request or live
-// grant needs it.
-//
-// The idle row's command uses the sign-in while the renewer is held (holdProcess) and every grant
-// has ended (endGrants), so each decision the renewer makes after the hold weighs that use alone. A
-// grant written before the first command (grantNow) keeps the renewer needed until then, however
-// long a loaded machine takes to start it. The row holds the renewer just after a renewal: it then
-// sleeps a third of a lease before its next decision, so the hold lands inside none, and no
-// decision it began while a grant was live renews after the release. After the hold the row waits
-// for a renewal the broker made after the use: its lease ends more than a lease after the use, and
-// with no grant left only the use, or a broker read the renewer could not make, can justify it. The
-// renewer renews only while the use is less than a lease old, so the lease its last renewal
-// recorded ends less than two leases after the use, plus that renewal's own call, for which the
-// slack is a third of a lease. The bound reads the lease the broker recorded: the moment the row
-// sees it lapse comes later by the row's own polls, which a loaded machine stretches.
 func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	t.Parallel()
 	t.Run("idle", func(t *testing.T) {
@@ -306,9 +225,6 @@ func TestASignInsRenewerStopsWhenNothingNeedsTheEnrollment(t *testing.T) {
 	})
 }
 
-// TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds checks that renewal stops and
-// the lease ends after the last pending request is cancelled, the record is removed or no longer
-// names an enrollment, or the broker refuses the enrollment for good.
 func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("request cancelled", func(t *testing.T) {
@@ -364,27 +280,6 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 	})
 }
 
-// TestARenewerFollowsTheEnrollmentTheRecordNames: a command that found the enrollment ended
-// registers the next one, writes it to the record and asks for its secret again under it, so the
-// next enrollment holds a grant with an end. The renewer already running renews that one from its
-// next renewal on: the same renewer, by its pid, keeps the new enrollment live, and the commands
-// start no other. The record names the next enrollment before the first ends, and the first ends
-// only once the renewer has renewed the next: a renewal of the first that the broker refused
-// between its end and the record's write would stop the renewer, as it rightly does where the
-// record names no other enrollment (endRefused), and the test could not tell that stop from one
-// that ignores the record.
-//
-// The renewer the row follows is the one that renewed the first enrollment (renewerAfter), so it
-// holds the lock; a grant written before the first command (grantNow) keeps it from stopping as
-// unused meanwhile. It is held (holdProcess) while the record moves and the command takes its
-// grant under the next enrollment. As the hold ends, the first enrollment gets an hour again and
-// the next one's renewalLease starts, so however long a loaded machine takes over the move, the
-// renewer's next look finds all of it, the record, a recent use and the grant, and it renews the
-// next enrollment because the record names it, not because the broker refused the first. Unheld,
-// a renewer that looked after the record's write and before the command's use, once the last use
-// was a lease old, would find nothing that needs the next enrollment and rightly stop (need), and
-// the command would then start another. A renewer that ignores the record still fails: the next
-// enrollment lapses a lease after the renewer goes on, since a grant renews no lease.
 func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
@@ -427,9 +322,6 @@ func TestARenewerFollowsTheEnrollmentTheRecordNames(t *testing.T) {
 	}
 }
 
-// TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn: where the renewal directory cannot
-// be made, the command still runs, and one stderr line says that the sign-in's grants and pending
-// requests will end with its lease.
 func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)
@@ -454,12 +346,6 @@ func TestACommandThatCannotKeepTheSignInRenewedSaysSoAndGoesOn(t *testing.T) {
 	}
 }
 
-// TestCommandsAtOnceKeepOneRenewer: a busy machine runs eight commands of one sign-in at once,
-// every half lease for three leases. The first eight, racing to start it, leave exactly one
-// renewer, every later round finds it and starts none, so the same renewer runs to the end, and
-// the enrollment lives on through it. A grant written before the first round (grantNow) keeps the
-// renewer needed however long a round takes, and the row pins the renewer only once the first
-// eight's renewer has renewed (renewerAfter), which a first round that left none never does.
 func TestCommandsAtOnceKeepOneRenewer(t *testing.T) {
 	t.Parallel()
 	rig := newRenewalRig(t, renewalLease)

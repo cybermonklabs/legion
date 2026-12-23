@@ -74,22 +74,11 @@ func readSandbox(cfg config.Config, project string, credential sandbox.DispatchC
 	return sandboxReads{client: rc, opts: opts}, nil
 }
 
-// PluginsFromFile and PluginsFromBinary name ResolvedPlugins' source: the file's
-// `runtime.kubernetes.plugins`, or the release binary's linked pair (cmd/legion's
-// piLegionVersion/piEnvoyVersion, applyLinkedPlugins).
 const (
 	PluginsFromFile   = "legion.yaml"
 	PluginsFromBinary = "binary"
 )
 
-// ResolvedPlugins is the plugin pair this Kubernetes daemon installs for a stale-plugin relaunch
-// (LEGION-164), and where it came from: the file's `runtime.kubernetes.plugins` when the file sets
-// one (PluginsFromFile), else the binary's linked pair when main filled cfg.Runtime.Kubernetes.Plugins
-// from it (cmd/legion's piLegionVersion/piEnvoyVersion, PluginsFromBinary field true; PluginsFromBinary
-// source), else nil pair and "" source — the daemon knows no plugin versions, and every stale claim is
-// recorded and reported, never relaunched or refused (supervise.Deps.PluginRelaunchable false). Nil
-// under tmux, whose pane always resumes on the plugin installed on the daemon's host. `legion
-// config check` and the boot log both read this.
 func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 	k := cfg.Runtime.Kubernetes
 	if k == nil || k.Plugins == nil {
@@ -104,11 +93,6 @@ func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 
 const probeBudgetMargin = 60 * time.Second
 
-// ProbeBudget is how long the image probe's one attempt waits for its pod (ImageProbe.Budget):
-// slow_command_timeout_seconds, or, when worker_boot_timeout_seconds plus probeBudgetMargin is
-// larger, that instead — derived true in the second case. sandboxBootOf (a booting daemon) and
-// probeBoot (`legion probe-boot`) both build their ImageProbe through imageProbe, so both carry
-// the same derived budget.
 func ProbeBudget(cfg config.Config) (budget time.Duration, derived bool) {
 	if bound := cfg.WorkerBootTimeout + probeBudgetMargin; bound > cfg.SlowCommandTimeout {
 		return bound, true
@@ -116,10 +100,6 @@ func ProbeBudget(cfg config.Config) (budget time.Duration, derived bool) {
 	return cfg.SlowCommandTimeout, false
 }
 
-// ProbeBudgetLine is the plain line `legion config check` prints under
-// `runtime: kubernetes` when ProbeBudget's bound exceeds slow_command_timeout_seconds: how long
-// each attempt now waits, and which keys pushed it there. "", false when the bound is
-// slow_command_timeout_seconds itself.
 func ProbeBudgetLine(cfg config.Config) (line string, derived bool) {
 	budget, derived := ProbeBudget(cfg)
 	if !derived {
@@ -190,12 +170,22 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 		}
 		return nil
 	}
+	verdictFile, _ := envValue(o.environment(), bootProbeVerdictFile)
 	p.probe = func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error) {
 		sandboxed, ok := rt.(*sandbox.Runtime)
 		if !ok {
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
-		return sandboxed.ProbeImage(ctx, boot.probe)
+		live := func() (bootprobe.ImageReport, error) { return sandboxed.ProbeImage(ctx, boot.probe) }
+		if verdictFile == "" {
+			return live()
+		}
+		digest, err := sandboxed.ProbeInputDigest(boot.probe)
+		if err != nil {
+			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
+			return live()
+		}
+		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
 	}
 	if o.probe != nil {
 		p.probe = o.probe

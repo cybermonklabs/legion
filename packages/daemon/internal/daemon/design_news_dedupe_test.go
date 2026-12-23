@@ -78,16 +78,6 @@ func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *
 	r.wantTold("after the confirmation of the task that told the opening", pathRoot, record.AudienceHolder, 4, false)
 }
 
-// Path A: a restart. An earlier daemon's prompt X of the reviewer's news task, the change list of
-// version 4 and no opening, reached the agent and was acknowledged, and Oh My Pi has admitted it and
-// not started its turn when that daemon stops. The gate closes and opens again while the reviewer is
-// still owed that news, so its row owes a new opening. The booted daemon renders the task again with
-// the opening, asks the agent, which answers that it is not streaming, and sends the task. Under X
-// the shim answers that send from its record and the agent never reads it, so the turn that starts
-// is X's, with no opening. X and the resend carried different news to one process, which the
-// delivery's row kept across the restart (supervise's Delivery.ShimRecord), so the daemon cannot
-// say which the agent read and credits that turn with no news: the reviewer stays at version 3,
-// owing the opening, and the next news task tells both.
 func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -118,13 +108,6 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	theReopeningIsToldByTheNextNewsTask(t, r, restored, shim)
 }
 
-// Path B: one daemon. The reviewer's news task X, the change list of version 4 and no opening,
-// reaches the agent, and the agent's answer is lost on the way back, so the task keeps its id for
-// the next send (supervise's refused). The gate closes and opens again, so the reviewer's row owes a
-// new opening. The reconnect's hello renders the task again with the opening and sends it. Under X
-// the shim answers that send from its record, so the turn that starts is X's, with no opening; the
-// daemon then records nothing of the opening for it. X's turn and its result serve the task and
-// leave the reviewer owed the opening, which the next news task tells.
 func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})

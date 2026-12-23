@@ -612,10 +612,6 @@ jobs:
         uses: ./.github/actions/install-crane
       - if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/install-elan
-      - if: steps.restores.outputs.empty != 'true'
-        uses: ./.github/actions/install-model-tools
-        with:
-          java: 'true'
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images

@@ -99,6 +99,7 @@ type fakeLauncher struct {
 	t      *testing.T
 	check  GraphBuildBudget
 	graphs map[string]fakeGraph
+	sleep  func(time.Duration)
 
 	mu       sync.Mutex
 	next     uint32
@@ -146,7 +147,7 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 	f.most = max(f.most, len(f.running))
 	spec := f.graphs[name]
 	go func() {
-		time.Sleep(spec.build)
+		f.sleep(spec.build)
 		f.mu.Lock()
 		f.past[backend] = true
 		var behind chan struct{}
@@ -154,7 +155,7 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 			behind = f.returned[spec.behind]
 		}
 		f.mu.Unlock()
-		time.Sleep(spec.wait)
+		f.sleep(spec.wait)
 		if behind != nil {
 			<-behind
 		}
@@ -206,6 +207,8 @@ func runScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGra
 		for _, g := range graphs {
 			f.returned[g.name] = make(chan struct{})
 		}
+		// The builds' phases pass on the bubble's clock, so their sleeps are made here.
+		f.sleep = time.Sleep
 		built, err := graphScheduler{budget: budget.resolved(), launcher: f, clock: clock.Real()}.run(context.Background(), planMeaningGraphs(builds, budget))
 		if err != nil || len(built) != len(graphs) {
 			t.Errorf("the scheduler built %d graphs %v, %v; want all %d", len(built), built, err, len(graphs))

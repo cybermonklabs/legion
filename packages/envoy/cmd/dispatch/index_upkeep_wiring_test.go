@@ -70,7 +70,7 @@ func upkeepPasses(t *testing.T, database *store.Store) (rows int, latest time.Ti
 func TestAServerStartsTheIndexUpkeepLoopUnderItsLease(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	upkeepTable(t, database, "upkept")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: binary, Env: map[string]string{
 		"DISPATCH_INDEX_UPKEEP_TABLES":        "public.upkept",
@@ -106,7 +106,7 @@ func TestAServerStartsTheIndexUpkeepLoopUnderItsLease(t *testing.T) {
 func TestAServerWithNoGaugeSaysSoOnceAndStartsNoRebuild(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	upkeepTable(t, database, "ungauged")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Binary: binary, Env: map[string]string{
 		"DISPATCH_INDEX_UPKEEP_TABLES":        "public.ungauged",

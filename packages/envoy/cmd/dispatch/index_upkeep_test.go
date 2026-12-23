@@ -68,7 +68,7 @@ func upkeepHarness(t *testing.T, processes int) upkeeptest.Harness {
 	// Registered after storetest.Open's drop, so it runs before it.
 	t.Cleanup(db.Pool.Close)
 	db.SetLockingDeadlineForTest(clock.DeadlineAt(testwait.GiveUpAt(t)))
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	if processes > 1 {
 		dispatchSlots.reserve(t, processes)
 	}

@@ -19,23 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A parent's move into awaiting_children drops the merge forward its record holds (awaitChildren),
-// and names it to the role it was asked of only while it is the open ask of the head (record.OpenMergeForward)
-// and not withdrawn: an ask that landed, an ask on a pull request that is closed, and an ask the
-// implementer was told is no longer its work (record.MergeForward.Withdrawn, withdrawUnowed) are
-// dropped with no message. Otherwise the implementer, told on the move out of implementing to
-// merge nothing and push no merge for that head, would be told by the wait to finish that merge
-// and push it; a planner the wait stops would be told to push nothing for a merge nobody owes;
-// and a role would be told to push a merge onto a pull request that takes no push.
-//
-// Each case is LEGION-208, asked in implementing to merge the base forward onto the conflicting
-// head, then stopped by the admission pass for an open child (StopForChildren). The withdrawals
-// come on the move into accepting (`implementer acceptance:owner`) and on the implementer's move
-// back into planning, the close in implementing. Each control is the same parent with the ask
-// still open: the withdrawal mark taken off the record's ask, or no close. The control names the
-// dropped merge forward to the implementer (dispatch://INFRA-3320 R10): in its phase-ended message
-// where the stop ends its phase, and otherwise in a role message, with the planner's phase-ended
-// message carrying it too.
 func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) {
 	t.Parallel()
 	dropped := record.DroppedMergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer}
@@ -142,14 +125,6 @@ func TestAMergeForwardNobodyOwesIsDroppedByAWaitOnChildrenUnnamed(t *testing.T) 
 	}
 }
 
-// A withdrawal still queued when its parent moves into awaiting_children ends undelivered, as
-// every queued row of a waiting parent's does (awaitChildren, withdrawalLeft): no merge forward
-// stands in awaiting_children, which is on no task's line, and a delivery would wake a role of the
-// waiting parent. In `implementer acceptance:owner` the implementer's ask made in
-// implementing is withdrawn on the move into accepting, where the record keeps the withdrawn ask
-// and the row is delivered; the admission pass's stop for an open child then drops the ask. A rule
-// that delivers a withdrawal of an ask the record no longer holds wherever its role works no step
-// the issue stands at delivers it, since no role works awaiting_children.
 func TestAWithdrawalOfAWaitingParentEndsUndelivered(t *testing.T) {
 	t.Parallel()
 	pool := plannedConflictIssue(t, phase.Implementing, settledGreen("lint"), "implementer", "acceptance:owner")
@@ -181,20 +156,6 @@ func unwithdrawn(t *testing.T, pool *pgxpool.Pool) *pgxpool.Pool {
 	return pool
 }
 
-// One agent whose phase a wait on children ends, and of whose claim the dropped merge forward was
-// asked in another role, is told to finish that merge and push it, and is not told to write
-// nothing while that role merges. In the plan `implementer:a tester:a`
-// key a's agent, `…-implementer`, ran the implementer's step and runs the tester's, so the ask of
-// the implementer made in testing, by a daemon before this one (legacyRoundAsk: no conflict asks a
-// merge in the tester's round now, classify.ConflictDefersForRound), is that agent's. The
-// admission pass's stop for an open child ends the tester's phase: its phase-ended message, whose
-// row names that agent's claim (record.PhaseEnded.Claim), names no dropped merge forward, so it
-// tells the agent to commit and push what it has, and the role message of the dropped merge
-// forward reaches the same claim, so the agent finishes the merge it began and pushes it. The
-// control is the plan `implementer tester`: the implementer's claim gets the role message, and the
-// tester's claim gets the phase-ended message that names the dropped merge forward, which tells
-// it to write and push nothing more while the implementer may be merging, in a row that names no
-// claim and reaches the tester's own (record.ClaimOrOwn).
 func TestAKeyedAgentWhosePhaseAWaitOnChildrenEndsIsToldToFinishTheMergeItOwes(t *testing.T) {
 	t.Parallel()
 	dropped := record.DroppedMergeForward{Head: conflictHead, Base: "main", Role: claim.RoleImplementer}
