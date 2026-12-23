@@ -268,7 +268,7 @@ A release's teardown keeps the scope on its row (`record.IssueRelease.ReadScope`
 A release whose check found no reader and went on by a person's confirmation names `workspaceRead` `failed`, with `workspaceReadError` and `workspaceReadConfirmed` `true`, and logs `outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake`, never that the read found nothing ([A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read)).
 Where no check read the disk, the line names `workspaceRead` `none`, and a teardown row that the release before wrote names the scope `ordinary` for an idle release and `unrecorded` for a release of a pod no claim owns that read the disk (`teardownRead`, `internal/daemon/outbox.go`).
 
-The pause leaves the project's [repository caches](the-repository-cache.md#the-repository-cache) in place so the resume can reuse their clones.
+The [repository cache sweep](the-repository-cache.md#the-repository-cache) stops when it observes the pause, so the resume can reuse the caches.
 
 **Wakes and messages while the project is paused.**
 A wake for a stopped role is taken as it is for a released role.

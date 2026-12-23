@@ -253,7 +253,7 @@ type Runtime struct {
 	// itself).
 	cacheConfig       RepositoryCache
 	cacheRepositories func() []ghrepo.Repository
-	paused            func() (int64, bool)
+	paused            func() bool
 	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
 	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
 	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,

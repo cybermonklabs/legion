@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -1238,12 +1239,7 @@ func TestThePausedSweepPreservesRepositoryCaches(t *testing.T) {
 	cached := []ghrepo.Repository{cacheRepo}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.CacheRepositories = func() []ghrepo.Repository { return cached }
-		o.Paused = func() (int64, bool) {
-			if paused.Load() {
-				return 7, true
-			}
-			return 0, false
-		}
+		o.Paused = paused.Load
 	}))
 	sweep := func(what string) {
 		t.Helper()
@@ -1252,22 +1248,6 @@ func TestThePausedSweepPreservesRepositoryCaches(t *testing.T) {
 			t.Fatalf("SweepRepositoryCaches %s: %v", what, err)
 		}
 	}
-	sweepAcrossPause := func(what string) {
-		t.Helper()
-		g.clearActions()
-		paused.Store(false)
-		if err := cacheSweeper(t, g.r).SweepRepositoryCaches(cacheTurnPause{Context: g.ctx, paused: &paused}); err != nil {
-			t.Fatalf("SweepRepositoryCaches across pause, %s: %v", what, err)
-		}
-		if !paused.Load() {
-			t.Fatalf("the sweep did not reach a pod's launch turn, %s", what)
-		}
-		if writes := g.sandboxWrites(); len(writes) != 0 {
-			t.Fatalf("the sweep reached a cache's launch turn after the pause, %s, and wrote %q", what, writes)
-		}
-	}
-	sweepAcrossPause("with no existing cache")
-	paused.Store(false)
 	for _, repo := range []ghrepo.Repository{cacheRepo, unused} {
 		if err := g.r.EnsureRepositoryCache(g.ctx, repo); err != nil {
 			t.Fatalf("make the cache of %s: %v", repo, err)
@@ -1303,8 +1283,6 @@ func TestThePausedSweepPreservesRepositoryCaches(t *testing.T) {
 		t.Fatalf("the paused sweep wrote %q; want no cache creation, replacement, or retirement", writes)
 	}
 
-	sweepAcrossPause("with an expired cache")
-
 	paused.Store(false)
 	sweep("after resume")
 	if got := g.sandbox(activeName); got == nil || got.UID != activeUID {
@@ -1318,15 +1296,63 @@ func TestThePausedSweepPreservesRepositoryCaches(t *testing.T) {
 	}
 }
 
-type cacheTurnPause struct {
-	context.Context
-	paused *atomic.Bool
-}
-
-func (c cacheTurnPause) Done() <-chan struct{} {
-	// The turn's select evaluates Done before it can obtain the cache's turn.
-	c.paused.Store(true)
-	return c.Context.Done()
+func TestRepositoryCacheSweepDoesNotWriteAfterWaitingThroughPause(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stored bool
+	}{
+		{name: "missing"},
+		{name: "expired", stored: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var paused atomic.Bool
+			var cached []ghrepo.Repository
+			var objects []k8sruntime.Object
+			if tc.stored {
+				u := cacheObject(t, cacheRepo, "uid-expired-cache", modeRunning, "")
+				annotations := u.GetAnnotations()
+				annotations[annotationCacheUnusedAt] = rigNow.Format(time.RFC3339)
+				u.SetAnnotations(annotations)
+				objects = append(objects, u)
+			} else {
+				cached = append(cached, cacheRepo)
+			}
+			g := newRig(t, objects, withOptions(func(o *Options) {
+				o.CacheRepositories = func() []ghrepo.Repository { return cached }
+				o.Paused = paused.Load
+			}))
+			g.advance(g.r.cacheConfig.Retain + time.Second)
+			sweeper := cacheSweeper(t, g.r)
+			g.clearActions()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				release, err := g.r.lockPod(ctx, CacheSandboxName(testProject, cacheRepo))
+				if err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan error, 1)
+				go func() { done <- sweeper.SweepRepositoryCaches(ctx) }()
+				// The only cache's turn is held in this bubble, so Wait can see the blocked sweep.
+				synctest.Wait()
+				select {
+				case err := <-done:
+					release()
+					t.Fatalf("the sweep returned before the cache's turn was released: %v", err)
+				default:
+				}
+				paused.Store(true)
+				release()
+				if err := <-done; err != nil {
+					t.Fatalf("sweep across pause: %v", err)
+				}
+			})
+			if writes := g.writes(); len(writes) != 0 {
+				t.Fatalf("the sweep got the cache's turn after the pause and wrote %v; want no writes", writes)
+			}
+		})
+	}
 }
 
 // The sweep reads a cache's repository as its annotation spells it, against the cache set, and

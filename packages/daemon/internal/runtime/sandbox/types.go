@@ -560,11 +560,8 @@ type Options struct {
 	// workspace-init that fills the other name of its own repository (relaunch). The zero value
 	// compares names without case alone.
 	RepositoryRenames ghrepo.Renames
-	// Paused is the project's pause flag: the id of the open pause and true while the project is
-	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
-	// supervise.Deps.Paused is). The cache sweep skips its pass during a pause so the resume can
-	// reuse the caches. Nil means there is no project pause.
-	Paused func() (int64, bool)
+	// Paused lets the cache sweep preserve caches for resume. Nil means there is no project pause.
+	Paused func() bool
 	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
 	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot
 	// read it), nil for none. An issue pod's workspace-init and a repository cache's pod are told

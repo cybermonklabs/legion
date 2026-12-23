@@ -174,8 +174,8 @@ During a cache pass, the pass deadline can end them earlier.
 A launch whose cache cannot be made fails, naming why.
 The cache of a repository no live record names, and no launch worked since the last read of the live records, is annotated `legion.dev/cache-unused-at` at the sweep that finds it so, kept for `runtime.kubernetes.repository_cache.retain_hours` (168 by default), and then deleted with its volume and Secret;
 named by a live record again before that, it loses the annotation and stays.
-While the project is paused ([Pausing a project](pausing-a-project.md#pausing-a-project)), the repository cache sweep skips its pass.
-Existing caches keep their pods, volumes, Secrets and retention marks, so a fetch already in progress can finish and a resume can reuse the clone.
+When the repository cache sweep sees that the project is [paused](pausing-a-project.md#pausing-a-project), it leaves caches alone so a resume can reuse their clones.
+A cache operation that already passed its pause check can finish, as can a fetch in progress.
 After the resume, the sweep creates missing caches and applies the ordinary retention rule.
 A cache that an earlier release marked under the annotation's old name keeps the time of its first mark, the earlier of its marks that is a time:
 at the first sweep after the upgrade, one whose first mark is less than one retention old has that time written under `legion.dev/cache-unused-at` and the old annotation removed, so it retires one retention after its first mark, and one whose first mark is one retention old or more is deleted at that sweep;

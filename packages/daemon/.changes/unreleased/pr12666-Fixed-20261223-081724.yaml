@@ -2,4 +2,4 @@ kind: Fixed
 body: A Kubernetes project pause leaves repository caches and their volumes in place so work can resume without fetching every repository from scratch.
 time: 2026-12-23T08:17:24Z
 custom:
-    Issue: preserve-caches-on-pause
+    Issue: pr12666
