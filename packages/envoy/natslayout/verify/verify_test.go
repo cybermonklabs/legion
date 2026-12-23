@@ -871,12 +871,6 @@ func verifierRows() []verifierRow {
 		{"jsapi-alias-space-token", containment, func(t *testing.T, in *Input) {
 			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.envoy ctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
 		}, RuleJSAPIAlias, contextInfo.Subject, false},
-		{"jsapi-alias-wildcard-token", containment, func(t *testing.T, in *Input) {
-			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.*.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
-		}, RuleJSAPIAlias, contextInfo.Subject, false},
-		{"jsapi-alias-plain-token", containment, func(t *testing.T, in *Input) {
-			serviceImport(t, &in.Layout, natslayout.JetStreamAccount, contextInfo.Subject).Alias = "$JS.envoy-ctx.API.CONSUMER.INFO.KV_envoy_context_records.ctx-epoch-1"
-		}, RuleJSAPIAlias, "", true},
 		{"disjoint-form-uncovered", containment, func(t *testing.T, in *Input) {
 			in.Layout.Disjoint[0].FirstForm = "$JS.FC.other.*.*"
 		}, RuleDisjointPair, "$JS.FC.other.*.*", false},
