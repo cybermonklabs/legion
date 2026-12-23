@@ -191,7 +191,7 @@ export const ATTEMPT_EVENTS = {
   restart:
     "The process dies and a new process restores the same directory; Oh My Pi's new process then runs its startup recovery at once, and redelivery and each recovery pass are separate events.",
   redeliver:
-    "The relay delivers a second frame of the same attempt, in the live or restored process.",
+    "The relay delivers a second frame of the same attempt, a new delivery under an Envoy event id of its own, in the live or restored process; settlement's frames are the broker's redeliveries, each under the event id of the frame it sends again.",
   "command-start":
     "The host starts a queued slash command at its real execution API, without writing a native transcript row.",
   "command-result":
@@ -1900,6 +1900,15 @@ export interface AttemptModel {
    *  told, so a frame of it posts the cannot-tell reply in place of the write receipt and hands
    *  nothing over, and a pass confirms nothing. */
   cannotTell: boolean;
+  /**
+   * Claude Code's mod-prompt: a restart found the Send handed over to the mod with no answer of
+   * the mod to its write. The mod writes an Envoy event once (`writeOnce`), so only a frame under
+   * the event id of the frame that handed it over may hand it over again: the broker's redelivery
+   * of that frame (`covered`). A new delivery of the attempt (`redeliver`) comes under an id of its
+   * own, ahead of any redelivery, and its frame answers the Send cannot-tell and hands nothing over
+   * (`new-delivery`). The first frame after the restart decides it, and `none` follows.
+   */
+  restoredHanding: "none" | "covered" | "new-delivery";
 }
 /** The person's one retry: attempt 2 of the message, an Aside to the same session. */
 export interface RetryModel extends AttemptModel {
@@ -1978,6 +1987,7 @@ function initialAttempt(): AttemptModel {
     card: false,
     rowHeld: false,
     cannotTell: false,
+    restoredHanding: "none",
   };
 }
 export function initialOrderState(): OrderModelState {
@@ -2210,6 +2220,10 @@ function act(
       return true;
     }
     return false;
+  }
+  if (entry === "frame" && attempt.restoredHanding !== "none") {
+    if (attempt.restoredHanding === "new-delivery" && !attempt.withdrawn) attempt.cannotTell = true;
+    attempt.restoredHanding = "none";
   }
   addRequest(state, attempt, fresh ? "accept" : "recover", entry);
   return true;
@@ -2760,6 +2774,18 @@ function restartAttempt(attempt: AttemptModel, variant: OrderVariant): void {
     !attempt.confirmed &&
     !attempt.refused &&
     attempt.stored === "none";
+  const handedUnanswered =
+    variant.host === "claude" &&
+    variant.mode === "mod-prompt" &&
+    variant.kind === "plain" &&
+    attempt.ready &&
+    !attempt.hostHandoffComplete &&
+    !attempt.written &&
+    !attempt.withdrawn &&
+    !attempt.confirmed &&
+    !attempt.refused &&
+    attempt.stored === "none";
+  attempt.restoredHanding = handedUnanswered ? "covered" : "none";
   attempt.queue = [];
   attempt.owner = false;
   attempt.passHolds = false;
@@ -2925,6 +2951,7 @@ export function advanceOrderState(
     case "redeliver":
       state.redeliveries[state.generation]++;
       state.queue.push("frame");
+      if (state.restoredHanding === "covered") state.restoredHanding = "new-delivery";
       break;
     case "pass":
       state.passes[state.generation]++;
@@ -3488,7 +3515,7 @@ const effects: Record<OrderEvent, string> = {
     "Route a distinct frame through the same attempt owner; do not duplicate a saved write, live hold, command or withdrawal. Oh My Pi's frame of a withdrawal whose answer is not owed asks nothing.",
   pass: "Run this independently identified recovery pass under the attempt owner, reading state only when its queued action runs; add no step while an earlier pass still runs the step it started at once, or while a pass's step waits queued. An Oh My Pi pass walks only what its heartbeat walks: an owed withdrawal, an unconfirmed saved write, or a restored command with no answer. A Codex pass asks nothing of a Send this process queued to Codex until Codex writes it.",
   restart:
-    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame, or a pass, posts the cannot-tell reply and hands nothing over, and no Stop withdraws it.",
+    "Start a new process from saved state; abandon dead owners and host gates while retaining arrived HTTP requests. Claude Code and Codex run no pass yet; Oh My Pi runs its startup recovery at once, one pass's walk that is not a bounded pass. A Claude Code terminal Send whose row its router held for the mod's answer is one whose write cannot be told: its frame, or a pass, posts the cannot-tell reply and hands nothing over, and no Stop withdraws it. One the mod holds with no answer to its write is handed over again only by a frame under the event id of the frame that handed it over, which the mod writes once; a new delivery of it posts the cannot-tell reply and hands nothing over.",
   stop: "Withdraw a Send with no saved native write, started command, known result or nonwithdrawable live host hold; save the withdrawal before the Stop answer.",
   "stop-answer":
     "Record only the actual stopped agent-stream answer's named withdrawals, preserving Not run.",

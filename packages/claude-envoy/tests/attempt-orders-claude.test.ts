@@ -124,6 +124,24 @@ test("beside the mod, the broker's redelivery of the frame that handed a Send ov
   })
 })
 
+// The same Send, of which a new delivery comes after the restart under an Envoy event id of its
+// own: the mod would write it as an event it never saw, so its frame hands nothing over and,
+// past the Send's bound, posts the cannot-tell reply, and no later frame hands it over. Control:
+// a reference that hands the Send over again under any event id.
+test("beside the mod, a new delivery of a Send handed over before a restart, which the mod never answered, gets the cannot-tell reply and is handed over no second time", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelledOrder({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "restart@0.1",
+    "redeliver@1.1",
+    "recover(1/recover/1)",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, directory))
+  expect(result.observed).toMatchObject({ written: 0, replyPosts: 1 })
+})
+
 for (const variant of CLAUDE_ORDER_VARIANTS) {
   test(`a Stop before any restarted frame withdraws the restored Send (${variant.kind}/${variant.mode})`, async () => {
     const order = labelledOrder({ host: "claude", ...variant }, [
