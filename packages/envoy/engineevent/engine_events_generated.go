@@ -1220,6 +1220,8 @@ type WorkPlanSelectedArchitect struct {
 	} `json:"payload"`
 }
 
+type ReportEventIdentityRules = map[string]json.RawMessage
+
 type WorkReportRecordedEngine struct {
 	EventID     DispatchEventID `json:"event_id"`
 	EventSeq    int64           `json:"event_seq"`
@@ -1232,9 +1234,9 @@ type WorkReportRecordedEngine struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		ObligationID   UUID   `json:"obligation_id"`
+		ObligationID   *UUID  `json:"obligation_id"`
 		RequestID      UUID   `json:"request_id"`
-		SessionAttempt UUID   `json:"session_attempt"`
+		SessionAttempt *UUID  `json:"session_attempt"`
 		Outcome        string `json:"outcome"`
 		WorkRound      int64  `json:"work_round"`
 		Late           bool   `json:"late"`
@@ -1253,9 +1255,9 @@ type WorkReportRecordedArchitect struct {
 	ModeEpoch   int64           `json:"mode_epoch"`
 	CommittedAt string          `json:"committed_at"`
 	Payload     struct {
-		ObligationID   UUID    `json:"obligation_id"`
+		ObligationID   *UUID   `json:"obligation_id"`
 		RequestID      UUID    `json:"request_id"`
-		SessionAttempt UUID    `json:"session_attempt"`
+		SessionAttempt *UUID   `json:"session_attempt"`
 		Outcome        string  `json:"outcome"`
 		WorkRound      int64   `json:"work_round"`
 		Late           bool    `json:"late"`
@@ -1443,9 +1445,9 @@ type EngineRequestDeliverySetResult struct {
 }
 
 type EngineRequestReportResult struct {
-	ReportID     UUID `json:"report_id"`
-	Late         bool `json:"late"`
-	ObligationID UUID `json:"obligation_id"`
+	ReportID     UUID  `json:"report_id"`
+	Late         bool  `json:"late"`
+	ObligationID *UUID `json:"obligation_id"`
 }
 
 type EngineRequestAcceptanceResult struct {

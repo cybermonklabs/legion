@@ -913,7 +913,7 @@
       "project": "DEMO",
       "revision": 45,
       "run_epoch": 2,
-      "mode": "a2",
+      "mode": "a1",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
@@ -925,7 +925,7 @@
         "result": {
           "report_id": "00000000-0000-4000-8000-000000000004",
           "late": false,
-          "obligation_id": "00000000-0000-4000-8000-000000000001"
+          "obligation_id": null
         }
       }
     },
@@ -1762,7 +1762,7 @@
       "project": "DEMO",
       "revision": 7,
       "run_epoch": 2,
-      "mode": "a1",
+      "mode": "a2",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
@@ -1803,7 +1803,7 @@
       "project": "DEMO",
       "revision": 7,
       "run_epoch": 2,
-      "mode": "a1",
+      "mode": "a2",
       "mode_epoch": 3,
       "committed_at": "2026-01-01T00:00:00Z",
       "payload": {
@@ -1811,6 +1811,26 @@
         "request_id": "00000000-0000-4000-8000-000000000002",
         "session_attempt": "00000000-0000-4000-8000-000000000003",
         "outcome": "fail",
+        "work_round": 2,
+        "late": false
+      }
+    },
+    {
+      "event_id": "dispatch-52",
+      "event_seq": 52,
+      "type": "work.report_recorded",
+      "issue_key": "DEMO-1",
+      "project": "DEMO",
+      "revision": 58,
+      "run_epoch": 2,
+      "mode": "a1",
+      "mode_epoch": 3,
+      "committed_at": "2026-01-01T00:00:00Z",
+      "payload": {
+        "obligation_id": null,
+        "request_id": "00000000-0000-4000-8000-000000000020",
+        "session_attempt": null,
+        "outcome": "pass",
         "work_round": 2,
         "late": false
       }

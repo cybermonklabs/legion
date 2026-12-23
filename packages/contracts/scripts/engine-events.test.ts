@@ -213,3 +213,19 @@ test("a session request carries an opaque handle, not prompt text in the handle"
     })
   ).toBe(false);
 });
+
+test("A1 accepts a sub-owner report without an attempt, but an A2 worker report needs one", () => {
+  const [worker, subOwner] = fixtures["work.report_recorded.engine"];
+  const validate = validatorFor("work.report_recorded.engine");
+  expect(validate(worker)).toBe(true);
+  expect(validate(subOwner)).toBe(true);
+  expect(validate({ ...worker, payload: { ...worker.payload, session_attempt: null } })).toBe(
+    false
+  );
+  const { session_attempt: _, ...withoutAttempt } = worker.payload;
+  expect(validate({ ...worker, payload: withoutAttempt })).toBe(false);
+  expect(validate({ ...worker, payload: { ...worker.payload, late: true } })).toBe(false);
+  expect(
+    validate({ ...worker, payload: { ...worker.payload, late: true, obligation_id: null } })
+  ).toBe(true);
+});
