@@ -129,7 +129,7 @@ _DELIVERY_TESTS = [
 [
     envoy_bun_test(
         name = name,
-        size = "small",
+        size = "medium" if name == "bun_test" else "small",
         srcs = files,
         api = True,
         bun_args = [
