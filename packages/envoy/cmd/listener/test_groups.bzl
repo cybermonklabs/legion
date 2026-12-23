@@ -88,7 +88,6 @@ GROUPS = [
         "TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError",
         "TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds",
         "TestAKeptRoleCopyIsForwardedOrReturned",
-        "TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt",
         "TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries",
         "TestALeftOutSetIsReducedOncePerSessionAndRow",
         "TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt",

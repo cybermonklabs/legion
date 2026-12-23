@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"time"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -16,6 +17,7 @@ import (
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -72,6 +74,81 @@ const (
 	clusteredHubDependsOnAnnotation = "config.kubernetes.io/depends-on"
 )
 
+// clusteredHubMargin is what of the hub's render catch-up's margin M rests on: the nats container's
+// liveness probe and the pod's termination grace, which stop a server that stays stalled within
+// the stall term, periodSeconds × failureThreshold + timeoutSeconds + terminationGracePeriodSeconds;
+// the write deadline, which bounds each of the two batches of a closing connection's flush that
+// the flush term counts; and the log levels, since at debug or trace a server logs synchronously in
+// a connection's expiry callback before it closes the connection (nats-server server/client.go,
+// authExpired's sendErrAndDebug and sendErr's trace), a wait M does not count.
+type clusteredHubMargin struct {
+	livenessPeriodSeconds, livenessTimeoutSeconds, livenessFailureThreshold int
+	terminationGracePeriodSeconds                                           int
+	writeDeadline                                                           time.Duration
+	debug, trace                                                            bool
+}
+
+// marginOfM is the terms M is derived from, the nats chart 2.15.1's defaults: a stall term of
+// 30 × 3 + 5 + 60 = 155 seconds, nats-server's default write deadline of 10 seconds, and neither
+// debug nor trace.
+var marginOfM = clusteredHubMargin{
+	livenessPeriodSeconds:         30,
+	livenessTimeoutSeconds:        5,
+	livenessFailureThreshold:      3,
+	terminationGracePeriodSeconds: 60,
+	writeDeadline:                 10 * time.Second,
+}
+
+// clusteredHubMarginSettings is the terms the hub renders, held to marginOfM by checkHubMargin.
+// It is a variable of its own so that a test can render other terms (export_test.go) and see the
+// hub refuse them.
+var clusteredHubMarginSettings = marginOfM
+
+// stallSeconds is m's stall term: the kubelet stops a server that stays stalled after
+// failureThreshold failed probes, each up to periodSeconds apart, the last taking timeoutSeconds,
+// and kills it once terminationGracePeriodSeconds have passed after its SIGTERM.
+func (m clusteredHubMargin) stallSeconds() int {
+	return m.livenessPeriodSeconds*m.livenessFailureThreshold + m.livenessTimeoutSeconds + m.terminationGracePeriodSeconds
+}
+
+// checkHubMargin refuses terms that break marginOfM's, as a core.InputError naming the chart
+// setting: a stall term above marginOfM's 155 seconds, a write deadline other than its 10 seconds,
+// or debug or trace logging. The stall term grows with each of its settings and marginOfM's sum
+// to 155, so a stall term above it has a setting above marginOfM's own, and the refusal names the
+// first such setting.
+func checkHubMargin(m clusteredHubMargin) error {
+	if stall, limit := m.stallSeconds(), marginOfM.stallSeconds(); stall > limit {
+		setting, value := "container.livenessProbe.periodSeconds", m.livenessPeriodSeconds
+		for _, term := range []struct {
+			setting   string
+			value, of int
+		}{
+			{"container.livenessProbe.periodSeconds", m.livenessPeriodSeconds, marginOfM.livenessPeriodSeconds},
+			{"container.livenessProbe.failureThreshold", m.livenessFailureThreshold, marginOfM.livenessFailureThreshold},
+			{"container.livenessProbe.timeoutSeconds", m.livenessTimeoutSeconds, marginOfM.livenessTimeoutSeconds},
+			{"podTemplate.terminationGracePeriodSeconds", m.terminationGracePeriodSeconds, marginOfM.terminationGracePeriodSeconds},
+		} {
+			if term.value > term.of {
+				setting, value = term.setting, term.value
+				break
+			}
+		}
+		return core.InputErrorf(setting, "%s %d makes the hub's stall term, periodSeconds × failureThreshold + timeoutSeconds + terminationGracePeriodSeconds, %d × %d + %d + %d = %d s, above the %d s that catch-up's margin M counts for a server that stays stalled",
+			setting, value, m.livenessPeriodSeconds, m.livenessFailureThreshold, m.livenessTimeoutSeconds, m.terminationGracePeriodSeconds, stall, limit)
+	}
+	if m.writeDeadline != marginOfM.writeDeadline {
+		return core.InputErrorf("config.merge.write_deadline", "config.merge.write_deadline %s must be %s: catch-up's margin M counts two batches of a closing connection's flush at that deadline",
+			m.writeDeadline, marginOfM.writeDeadline)
+	}
+	if m.debug {
+		return core.InputErrorf("config.merge.debug", "config.merge.debug must be false: at debug a server logs in a connection's expiry callback before it closes the connection, a wait catch-up's margin M does not count")
+	}
+	if m.trace {
+		return core.InputErrorf("config.merge.trace", "config.merge.trace must be false: at trace a server logs in a connection's expiry callback before it closes the connection, a wait catch-up's margin M does not count")
+	}
+	return nil
+}
+
 // clusteredHubConfigMapRef is the depends-on reference of the chart's ConfigMap, which holds
 // nats.conf and auth.conf: the chart names it <fullname>-config (values.yaml configMap.name), and
 // the hub's fullname is its release name.
@@ -108,8 +185,8 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 // newClusteredHubKubernetes registers the hub's Kubernetes children, each the component's child
 // on the Kubernetes provider it builds from kubeconfig: the priority class read, the hub pods'
 // NetworkPolicy, the nats chart and the pods' PodMonitoring, with tailnet the tailnet hosts
-// (newClusteredHubTailnetHosts), and with a session listener that listener
-// (newClusteredHubListener).
+// (newClusteredHubTailnetHosts), with a session listener that listener
+// (newClusteredHubListener), and with catchup the catch-up service (registerClusteredHubCatchup).
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
 	// Without mutable ConfigMaps and Secrets, a data change deletes the object before
 	// recreating it. Pods starting in that gap cannot mount the chart's configuration or
@@ -189,19 +266,25 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 			return err
 		}
 	}
-	if s.listener == nil {
+	if s.listener != nil {
+		if err := newClusteredHubListener(ctx, s, classRead, child...); err != nil {
+			return err
+		}
+	}
+	if s.catchup == nil {
 		return nil
 	}
-	return newClusteredHubListener(ctx, s, classRead, child...)
+	return registerClusteredHubCatchup(ctx, s, classRead, child...)
 }
 
 // clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port
 // from every pod of each client namespace, with tailnet from the component's tailnet hosts, which
-// forward the tailnet's NATS port to it, and with a session listener from that listener, which is
+// forward the tailnet's NATS port to it, with a session listener from that listener, which is
 // a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
 // pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace; with websocket, its port from any source, including a load balancer;
-// the route port from the hub pods alone, which is
+// name the hub's namespace, and with catchup from the catch-up pods, for the same reason; with
+// websocket, its port from any source, including a load balancer; the route port from the hub pods
+// alone, which is
 // all that keeps anything else from joining the cluster, since routes carry no credential unless
 // routeAuthorization has reached authorization; the
 // monitoring port from each monitor namespace, and from none without one, as an empty from would
@@ -213,6 +296,9 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	}
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
+	}
+	if s.catchup != nil {
+		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubCatchupSelector(s.name))}))
 	}
 	if s.websocket != nil {
 		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
@@ -306,14 +392,18 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 // nats-server's GOMEMLIMIT is a container.env entry, which the chart renders as a plain env var
 // of the nats container (files/stateful-set/nats-container.yaml, templates/_helpers.tpl nats.env);
 // with routeAuthorization, so are the route password, from its Secret, and the route URLs
-// (clusteredHubRoute.env), which roll the pods when they first appear.
+// (clusteredHubRoute.env), which roll the pods when they first appear. The terms catch-up's
+// margin rests on (s.margin) are rendered rather than left to the chart's defaults, so a chart
+// whose defaults change moves none of them; the chart merges each liveness field over its own
+// probe, which keeps the probe's port and initial delay.
 func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	jetstreamPVC := pulumi.Map{"size": gibibytes(s.size.diskSizeGb)}
 	if s.storageClassName != "" {
 		jetstreamPVC["storageClassName"] = pulumi.String(s.storageClassName)
 	}
 	podTemplate := pulumi.Map{
-		"configChecksumAnnotation": pulumi.Bool(false),
+		"configChecksumAnnotation":      pulumi.Bool(false),
+		"terminationGracePeriodSeconds": pulumi.Int(s.margin.terminationGracePeriodSeconds),
 		// One server per zone, held hard: minDomains keeps two servers from sharing a zone when
 		// only two zones have nodes.
 		"topologySpreadConstraints": pulumi.Map{"topology.kubernetes.io/zone": pulumi.Map{
@@ -353,7 +443,12 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"memoryStore": pulumi.Map{"enabled": pulumi.Bool(false)},
 		},
 		"monitor": pulumi.Map{"enabled": pulumi.Bool(true), "port": pulumi.Int(monitorPort)},
-		"merge":   pulumi.Map{"$include": pulumi.String(clusteredHubAuthConf)},
+		"merge": pulumi.Map{
+			"$include":       pulumi.String(clusteredHubAuthConf),
+			"write_deadline": pulumi.String(s.margin.writeDeadline.String()),
+			"debug":          pulumi.Bool(s.margin.debug),
+			"trace":          pulumi.Bool(s.margin.trace),
+		},
 	}
 	if websocket != nil {
 		config["websocket"] = websocket
@@ -367,6 +462,12 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"image":     pulumi.Map{"fullImageName": pulumi.String(s.images.nats)},
 			"resources": chartResources(s.size.natsCPU, s.size.natsMemory),
 			"env":       env,
+			"livenessProbe": pulumi.Map{
+				"httpGet":          pulumi.Map{"path": pulumi.String("/healthz?js-enabled-only=true")},
+				"periodSeconds":    pulumi.Int(s.margin.livenessPeriodSeconds),
+				"timeoutSeconds":   pulumi.Int(s.margin.livenessTimeoutSeconds),
+				"failureThreshold": pulumi.Int(s.margin.livenessFailureThreshold),
+			},
 		},
 		"reloader": pulumi.Map{
 			"image": pulumi.Map{"fullImageName": pulumi.String(s.images.reloader)},

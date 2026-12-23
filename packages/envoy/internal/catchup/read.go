@@ -1,0 +1,700 @@
+package catchup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// The read verb's two operations: the operation-scoped stored read of one subject of
+// ENVOY_NOTIFICATIONS, envoy.catchup.v1.read.<kind>.<caller>, and a Legion daemon's trusted read of
+// one mailbox of ENVOY_MAILBOXES, envoy.catchup.v1.read.daemon.<token>. Each reads its subject by
+// leader-routed message reads (bus.Client.NextBySubject, LastBySubject, MessageAt), never through a
+// consumer, and writes nothing: no session, registration, interest or position.
+const (
+	// waitBound is the service's own bound on a read's wait: whatever the request's wait_ms, the
+	// wait ends within native.StoredReadMaxWaitMs of the read's start.
+	waitBound = time.Duration(native.StoredReadMaxWaitMs) * time.Millisecond
+	// readsBound bounds a read's reads of the store apart from its wait: they end within
+	// readsBound of the wait's end, so a read is answered within its wait and readsBound, and the
+	// read of the store made as the wait ends has readsBound to run, never a context the wait's
+	// end has expired. A page is up to native.StoredReadPageMaxItems leader reads, after a since
+	// start's leader read for each halving of the subject's sequences, each a round trip to the
+	// stream's leader: 30 seconds holds them on a loaded cluster.
+	readsBound = 30 * time.Second
+	// readSettle is how long a waiting read waits, after a read that followed its wait's setup or
+	// a notification and found nothing, to read the store once more whatever its notifications
+	// say: the cluster's view lags each of those events. The flush that ends the setup
+	// (bus.Client.AwaitPublication) proves only that the storage connection's own server holds the
+	// subscription; the cluster's other servers learn of it over their routes after that, and a
+	// message published through one of them in between is stored but never notified. And the
+	// subscription's server sends a notification as it receives the publish, while a stream of
+	// more than one copy stores the message only once its leader has a quorum of the copies, so the
+	// read a notification wakes can come before the message is stored. Each window is about one
+	// route crossing, milliseconds within a cluster; 250 milliseconds covers that on a loaded
+	// server and keeps the read early in a wait of up to 30 seconds. Each such read follows one
+	// event, so a wait polls nothing: with no event it reads the store again only as it ends.
+	readSettle = 250 * time.Millisecond
+	// passFreshness is how long before a read the pass record of a project's last successful
+	// authority read may have been stored, for a GitHub subject that project's set names to be
+	// visible to a caller whose scope sees the project.
+	passFreshness = 60 * time.Second
+	// readPrefix begins every subject of the read verb, and daemonReadPrefix the daemon's.
+	readPrefix       = native.CatchupPrefix + string(listenerwire.CatchupVerbRead) + "."
+	daemonReadPrefix = readPrefix + listenerwire.CatchupDaemonReadKind + "."
+	// ciLanePrefix and envoyLanePrefix begin the lanes a stored read refuses to every caller: the
+	// CI lane, notifications.ci.>, and Envoy's own families, notifications.envoy.>.
+	ciLanePrefix    = bus.NotificationTopicPrefix + "ci."
+	envoyLanePrefix = bus.NotificationTopicPrefix + "envoy."
+	// authorityIndexSubject is the subject that fan-out's owner of partition 0 stores the
+	// authority index on.
+	authorityIndexSubject = "notifications.envoy.authority.index"
+)
+
+// reads is the handler of every endpoint of the read verb: a request on daemonReadPrefix is the
+// daemon's trusted read (daemon), and every other one a stored read (stored), whose kind the read
+// refuses unless the closed list of kinds holds it. The read endpoints share one queue group and a
+// request can match two of their subjects, so NATS hands it to either, and each answers it alike.
+func reads(stored, daemon func(context.Context, *bus.ServiceRequest) error) func(context.Context, *bus.ServiceRequest) error {
+	return func(ctx context.Context, req *bus.ServiceRequest) error {
+		if strings.HasPrefix(req.Subject(), daemonReadPrefix) {
+			return daemon(ctx, req)
+		}
+		return stored(ctx, req)
+	}
+}
+
+// badRequest is the refusal of a request the service cannot take as its subject names it.
+func badRequest() *listenerwire.CatchupRefusal {
+	return &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
+}
+
+// serveStoredRead is the stored read, envoy.catchup.v1.read.<kind>.<caller>, of one subject of
+// ENVOY_NOTIFICATIONS. The kinds are a closed list (listenerwire.AllCatchupStoredReadKinds), and a
+// kind it does not hold is refused bad_request: session alone, read.session.<sid>.<ctx> through the
+// session account's import, whose caller is that context. The codec has already refused a wildcard
+// subject, an ambiguous start, a max above native.StoredReadPageMaxItems and a wait_ms above
+// native.StoredReadMaxWaitMs, each bad_request. It refuses restricted_lane the CI lane, Envoy's own
+// families and the daemon's agent-input family (restrictedLane); refuses a context whose subject
+// holds no record unknown and one whose record in force is a retirement retired; refuses
+// subject_not_visible a subject the context's scope does not see (subjectVisible); and answers
+// every other read with a page (readPage), which holds back each GitHub copy whose own repository
+// the key's set does not list for that scope (repositoryVisible). Its bounds hold from the moment
+// it takes the request (readBounds), the reads that decide its scope and visibility included. A
+// store read that fails is answered unavailable.
+func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
+	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
+		return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
+	}
+	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
+	defer cancel()
+	kind, _, _ := strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix), ".")
+	var sid, cid string
+	switch listenerwire.CatchupStoredReadKind(kind) {
+	case listenerwire.CatchupStoredReadSession:
+		var ok bool
+		if sid, cid, ok = sessionContext(req.Subject(), listenerwire.CatchupVerbRead); !ok {
+			return refuse(badRequest())
+		}
+	default:
+		return refuse(badRequest())
+	}
+	if restrictedLane(request.Subject) {
+		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRestrictedLane})
+	}
+	scope, err := s.scopeOf(ctx, sid, cid)
+	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
+	visible, keep, err := s.subjectVisible(ctx, s.store, scope, &visibilities{}, sid, request.Subject)
+	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
+	if !visible {
+		return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalSubjectNotVisible})
+	}
+	page, _, err := s.readPage(ctx, pageRead{
+		stream:   bus.Stream,
+		subject:  request.Subject,
+		start:    readStart{since: request.Since, streamID: request.StreamID, afterSeq: request.AfterSeq},
+		waitEnds: waitEnds,
+		max:      int(request.Max),
+		keep:     keep,
+	})
+	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
+	return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Result: &page}, true
+}
+
+// serveDaemonRead is a Legion daemon's trusted read, envoy.catchup.v1.read.daemon.<token>, where
+// <token> is the daemon's project token, of the one mailbox the request names. A role mailbox
+// <project>.<role> is read whole when its project's token (listenerwire.LegionProjectToken) is
+// <token>, and refused other_project otherwise. A session mailbox <sid>.<ctx> carries no project in
+// its subject, so each copy is decided by its Envoy-Origin-Project header: the page holds the copies
+// of the daemon's project, a copy of the daemon's agent-input family among them, and the answer
+// counts every other item it read, a copy of another project or of none, as held back. A subject
+// whose token is no project token is refused bad_request; a store read that fails is answered
+// unavailable. Its bounds hold from the moment it takes the request (readBounds).
+func (s *Service) serveDaemonRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupDaemonReadRequest) (listenerwire.CatchupDaemonReadAnswer, bool) {
+	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupDaemonReadAnswer, bool) {
+		return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
+	}
+	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
+	defer cancel()
+	token := strings.TrimPrefix(req.Subject(), daemonReadPrefix)
+	if subject, err := native.DaemonReadSubject(token); err != nil || subject != req.Subject() {
+		return refuse(badRequest())
+	}
+	read := pageRead{
+		stream:   native.MailboxStream,
+		start:    readStart{since: request.Since, streamID: request.StreamID, afterSeq: request.AfterSeq},
+		waitEnds: waitEnds,
+		max:      int(request.Max),
+	}
+	var err error
+	if request.Project != "" {
+		if projectToken, err := listenerwire.LegionProjectToken(request.Project); err != nil || projectToken != token {
+			return refuse(&listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalOtherProject})
+		}
+		read.subject, err = native.RoleMailboxSubject(request.Project, request.Role)
+	} else {
+		read.subject, err = native.SessionMailboxSubject(request.SessionID, request.ContextID)
+		read.keep = func(msg bus.SubjectMessage) bool {
+			projectToken, err := listenerwire.LegionProjectToken(headerValue(msg.Header, native.HeaderOriginProject))
+			return err == nil && projectToken == token
+		}
+	}
+	if err != nil {
+		return refuse(badRequest())
+	}
+	page, heldBack, err := s.readPage(ctx, read)
+	if err != nil {
+		return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
+	}
+	return listenerwire.CatchupDaemonReadAnswer{RequestID: request.RequestID, Result: &listenerwire.CatchupDaemonReadResult{Page: page, HeldBack: heldBack}}, true
+}
+
+// readRefusal is the refusal a read that failed with err answers: the refusal of a refusedError,
+// or unavailable, logged, for a read of a store that failed.
+func (s *Service) readRefusal(err error, subject, requestID string) *listenerwire.CatchupRefusal {
+	if refused := (*refusedError)(nil); errors.As(err, &refused) {
+		return refused.refusal
+	}
+	s.logger.Warn("catch-up answered a read unavailable: its read of a store failed", "subject", subject, "request_id", requestID, "error", err)
+	return unavailableRefusal()
+}
+
+// restrictedLane reports whether a stored read of subject is refused to every caller kind: the CI
+// lane, Envoy's own families, and the daemon's agent-input family, a malformed subject under its
+// prefix included (native.ParseAgentInputSubject).
+func restrictedLane(subject string) bool {
+	return strings.HasPrefix(subject, ciLanePrefix) || strings.HasPrefix(subject, envoyLanePrefix) ||
+		native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside
+}
+
+// scopeOf is the scope of context cid of session sid, read from the authority parts of its
+// registration in force (inForce, authorityScope) on the replica's pinned connection: a context
+// with no registration in force is refused as inForce refuses it.
+func (s *Service) scopeOf(ctx context.Context, sid, cid string) (contextScope, error) {
+	conn, err := s.pinned()
+	if err != nil {
+		return contextScope{}, err
+	}
+	c, err := s.inForce(ctx, conn, sid, cid)
+	if err != nil {
+		return contextScope{}, err
+	}
+	return s.authorityScope(ctx, conn, c.head)
+}
+
+// subjectVisible reports whether a context of session sid under scope may read subject, and which of
+// the subject's items its read keeps, nil for every one, reading what the scope decision needs of a
+// project's visibility into v (permitted) on conn. A subject that reaches another session's
+// private subject (bus.ReachesPrivateStreamSubject, read with no roles) is not visible, nor is one
+// that is no notification topic. A GitHub subject is visible when its key's set in force, which the
+// replica's applied pass record names through the authority index, lists a repository the scope
+// sees (visibleRepositories), and its read keeps the copies of those repositories alone
+// (repositoryVisible). Every other subject is visible when the scope permits its project
+// (contracts.SubjectProject), none for a subject of no project, with that project's visibility.
+func (s *Service) subjectVisible(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, sid, subject string) (bool, func(bus.SubjectMessage) bool, error) {
+	if bus.ReachesPrivateStreamSubject(sid, subject, nil) {
+		return false, nil, nil
+	}
+	if strings.HasPrefix(subject, contracts.GithubTopicPrefix) {
+		repositories, err := s.visibleRepositories(ctx, conn, scope, v, subject)
+		if err != nil || len(repositories) == 0 {
+			return false, nil, err
+		}
+		return true, func(msg bus.SubjectMessage) bool { return s.repositoryVisible(repositories, msg.Subject, msg.Data) }, nil
+	}
+	project, _, ok := contracts.SubjectProject(subject)
+	if !ok {
+		return false, nil, nil
+	}
+	if project == contracts.NoProject {
+		project = ""
+	}
+	visible, err := s.permitted(ctx, conn, v, scope, project, subject)
+	return visible, nil, err
+}
+
+// visibleRepositories is each repository, owner/name, that the set in force of a GitHub subject's
+// key lists with a project the scope permits, with that project's visibility (permitted),
+// and fresh, read at the leader of ENVOY_NOTIFICATIONS on conn. The key is the subject's
+// notifications.github.<owner>.<repo> (native.RepositoryAuthoritySubject), and its set in force the
+// one that the replica's applied pass record names (authoritySet), once the request's own read of
+// the newest pass record has applied it (newestPass), as the replica's follower applies it. A
+// project is fresh when the newest pass record names, for it, a successful read stored at most
+// passFreshness before the read on the service's clock (lastRead): the pass record itself when its
+// read there succeeded, or the earlier pass record its failed read names as its last success. A
+// key with no set, or whose set lists no repository, sees none, and its subjects are refused alike
+// whether or not a message is stored on them.
+func (s *Service) visibleRepositories(ctx context.Context, conn *bus.Client, scope contextScope, v *visibilities, subject string) ([]string, error) {
+	owner, rest, _ := strings.Cut(strings.TrimPrefix(subject, contracts.GithubTopicPrefix), ".")
+	repo, _, _ := strings.Cut(rest, ".")
+	key, err := native.RepositoryAuthoritySubject(owner, repo)
+	if err != nil {
+		return nil, nil
+	}
+	if _, err := s.newestPass(ctx, conn, v); err != nil {
+		return nil, err
+	}
+	set, err := s.authoritySet(ctx, conn, s.applied(), key)
+	if err != nil {
+		return nil, err
+	}
+	oldest := s.now().Add(-passFreshness)
+	var repositories []string
+	for _, repository := range set.Repositories {
+		for _, project := range repository.Projects {
+			visible, err := s.permitted(ctx, conn, v, scope, project, subject)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+			read, err := s.lastRead(ctx, conn, v, project)
+			if err != nil {
+				return nil, err
+			}
+			if read != nil && !read.at.Before(oldest) {
+				repositories = append(repositories, repository.Owner+"/"+repository.Repo)
+				break
+			}
+		}
+	}
+	return repositories, nil
+}
+
+// authoritySet is the set in force of the repository key whose authority subject is key under
+// pass, a replica's applied pass record: the authority index stored at the pass record's
+// authority_index_seq, then the record that the index lists for the key, to which a validation
+// record there passes over (readChained), each read by its sequence at the leader of
+// ENVOY_NOTIFICATIONS on conn. A record found by its sequence was committed, so neither read needs
+// a proof of currency. With no pass record applied there is no index, and a key the index does not
+// list has no set: both are the empty record. A read by sequence that finds no message, a message
+// on another subject than the index's or the key's, an index that does not decode and a listed
+// sequence that resolves to no record are errors, which the read answers unavailable: never no
+// set, and never the key's newest record.
+func (s *Service) authoritySet(ctx context.Context, conn *bus.Client, pass passView, key string) (listenerwire.CatchupRepositoryAuthorityRecord, error) {
+	var none listenerwire.CatchupRepositoryAuthorityRecord
+	if pass.Seq == 0 {
+		return none, nil
+	}
+	at := pass.Record.AuthorityIndexSeq
+	msg, err := conn.MessageAt(ctx, bus.Stream, at)
+	if err != nil {
+		return none, fmt.Errorf("read the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
+	}
+	if msg.Subject != authorityIndexSubject {
+		return none, fmt.Errorf("the pass record %d names the authority index at %d, a message on %s", pass.Seq, at, msg.Subject)
+	}
+	index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](msg.Data)
+	if err != nil {
+		return none, fmt.Errorf("decode the authority index at %d that the pass record %d names: %w", at, pass.Seq, err)
+	}
+	i, listed := slices.BinarySearchFunc(index.Keys, strings.TrimPrefix(key, native.AuthorityRecordPrefix), func(entry listenerwire.CatchupAuthorityIndexKey, name string) int {
+		return strings.Compare(entry.Key, name)
+	})
+	if !listed {
+		return none, nil
+	}
+	seq := index.Keys[i].Seq
+	msg, err = conn.MessageAt(ctx, bus.Stream, seq)
+	if err != nil {
+		return none, fmt.Errorf("read the authority record of %s at %d that the authority index at %d names: %w", key, seq, at, err)
+	}
+	if msg.Subject != key {
+		return none, fmt.Errorf("the authority index at %d names %d for %s, a message on %s", at, seq, key, msg.Subject)
+	}
+	set, err := readChained[listenerwire.CatchupRepositoryAuthorityRecord](ctx, s, conn, key, msg)
+	if err != nil {
+		return none, err
+	}
+	if set.Seq == 0 {
+		return none, fmt.Errorf("the authority index at %d names %d for %s, which resolves to no authority record", at, seq, key)
+	}
+	return set.Record, nil
+}
+
+// GitHubWithheldSeries counts the GitHub copies a stored read holds back, by reason.
+const GitHubWithheldSeries = "envoy_catchup_github_withheld_total"
+
+// The reasons GitHubWithheldSeries counts a copy under, the edge's words for the same cases
+// (envoy_edge_github_withheld_total).
+const (
+	withheldNotInProject = "not_in_project"
+	withheldAmbiguousKey = "ambiguous_key"
+	withheldPrototypeKey = "prototype_key"
+)
+
+// repositoryVisible reports whether a stored read keeps a GitHub copy stored on subject whose
+// stored envelope is data: when repositories, each owner/name, name the repository the event itself
+// names (githubevent.Repository, githubevent.Named). A subject writes a dot in a name as an
+// underscore, so acme/a.b and acme/a_b publish on one subject under one key, and the event, not its
+// subject, decides. A copy it does not keep is counted: not_in_project when the event names no
+// repository or one repositories do not name, ambiguous_key or prototype_key when the event names
+// its payload or repository under a key readers disagree on.
+func (s *Service) repositoryVisible(repositories []string, subject string, data []byte) bool {
+	owner, name, named, err := githubevent.Repository(subject, data)
+	reason := withheldNotInProject
+	switch {
+	case errors.Is(err, githubevent.ErrPrototypeKey):
+		reason = withheldPrototypeKey
+	case err != nil:
+		reason = withheldAmbiguousKey
+	case named && githubevent.Named(repositories, owner, name):
+		return true
+	}
+	s.githubWithheld.Inc([2]string{"reason", reason})
+	return false
+}
+
+// readStart is a read's start, of which the request names exactly one: since, a server-stored
+// time, or streamID with afterSeq.
+type readStart struct {
+	since    time.Time
+	streamID string
+	afterSeq *uint64
+}
+
+// readBounds bounds a read from the moment its endpoint takes the request: its wait ends at
+// waitEnds, within wait and never past waitBound, and the ctx it answers ends readsBound after that,
+// so every read the request makes, those that decide its scope and visibility among them, ends
+// within the read's service bound.
+func readBounds(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc, time.Time) {
+	waitEnds := time.Now().Add(min(wait, waitBound))
+	ctx, cancel := context.WithDeadline(ctx, waitEnds.Add(readsBound))
+	return ctx, cancel, waitEnds
+}
+
+// pageRead is one read of one subject of a stream into a page.
+type pageRead struct {
+	stream, subject string
+	start           readStart
+	// waitEnds is when the read's wait for a first item ends (readBounds), and max the most items
+	// its page holds.
+	waitEnds time.Time
+	max      int
+	// keep reports whether an item goes on the page, and nil keeps every item; an item it does
+	// not keep is held back, and counted.
+	keep func(msg bus.SubjectMessage) bool
+}
+
+// readPage reads r into a page, under ctx, which readBounds bounds, and returns it with the count
+// of items it held back. A read that returns no item, holds none back and reports no gap waits,
+// until r.waitEnds, for an item to be stored, and reads the store once more as its wait ends: a
+// page that last read finds nothing for says its bound ended. The wait is event-driven: it waits for
+// the next publication on r's one subject through the storage client (publicationWait), reads the
+// store again once the server holds that wait's subscription, so a publish made while it was being
+// set up is not lost, and again at each publication there it hears, each time after it has armed
+// the wait for the next one, so a publish made while it reads is not lost either; each of those
+// reads that finds nothing is followed by one more readSettle later, so neither a publish made
+// through a server that had not yet learnt of the subscription nor a message stored after its
+// notification is lost. It ends its wait as it ends. A since start that found nothing waits from the
+// cursor it found, under the identity it read. A stop (Service.Stop), which ends ctx as it ends
+// every request's context (serve), ends the wait as its bound would: the read answers the page of
+// the read the wait follows, which holds nothing, with its bound ended, so its next_seq keeps every
+// item after it for the read the library asks for next, which another replica answers. A stop while
+// the read waits for one of its reads of the store ends the wait the same way.
+func (s *Service) readPage(ctx context.Context, r pageRead) (native.StoredReadPage, uint64, error) {
+	waitEnds := r.waitEnds
+	s.mu.Lock()
+	budget := s.pageBytes
+	s.mu.Unlock()
+	var wait publicationWait
+	defer wait.end()
+	// recheck is when the read next reads the store whatever its notifications say, zero while
+	// none is due; followsEvent is true when the read just made followed the wait's setup or a
+	// notification the read heard; quiet is true once the read has waited with no recheck due;
+	// waited is the page of the read the wait follows once the read waits, which a stop answers.
+	var recheck time.Time
+	followsEvent, quiet := false, false
+	var waited *native.StoredReadPage
+	for {
+		reading := time.Now()
+		page, heldBack, err := s.readOnce(ctx, r, budget)
+		if err != nil {
+			if waited != nil && s.stopped() {
+				return *waited, 0, nil
+			}
+			return native.StoredReadPage{}, 0, err
+		}
+		progressed := len(page.Messages) > 0 || heldBack > 0 || page.Gap != nil
+		now := time.Now()
+		if progressed || !now.Before(waitEnds) {
+			page.BoundEnded = !progressed
+			return page, heldBack, nil
+		}
+		page.BoundEnded = true
+		waited = &page
+		cursor := page.NextSeq
+		r.start = readStart{streamID: page.StreamID, afterSeq: &cursor}
+		switch {
+		case !wait.armed():
+			s.hooks.readWaiting(ctx, r.subject)
+			if err := wait.arm(ctx, s.store, r.subject); err != nil {
+				if s.stopped() {
+					return page, 0, nil
+				}
+				return native.StoredReadPage{}, 0, err
+			}
+			followsEvent = true
+			continue
+		case followsEvent:
+			recheck = now.Add(readSettle)
+			s.hooks.readRecheckDue(ctx, r.subject)
+		case !recheck.IsZero() && !reading.Before(recheck):
+			recheck = time.Time{}
+		}
+		wake := waitEnds
+		if recheck.IsZero() {
+			if !quiet {
+				quiet = true
+				s.hooks.readNotifiedOnly(ctx, r.subject)
+			}
+		} else if recheck.Before(wake) {
+			wake = recheck
+		}
+		followsEvent, err = s.await(ctx, wake, &wait, r.subject)
+		if s.stopped() {
+			return page, 0, nil
+		}
+		if err != nil {
+			return native.StoredReadPage{}, 0, err
+		}
+		if err := ctx.Err(); err != nil {
+			return native.StoredReadPage{}, 0, err
+		}
+	}
+}
+
+// await waits until wake, a publication on subject that the read hears, or the end of ctx,
+// whichever comes first, and reports whether a publication ended it. It arms wait again for the
+// next publication as soon as it takes one, before the read decides on it, so a publication while
+// the read reads the store, or after a notification the read drops, is heard too. A wait that
+// ends with its connection, closed or replaced, or at a reconnect of it in place, after which
+// nothing published during the outage reaches it, ends as a publication does
+// (bus.Client.AwaitPublication): the read arms again, on the connection the storage client holds
+// then, and reads the store again rather than waiting until wake. A wait it cannot arm again is its
+// error.
+func (s *Service) await(ctx context.Context, wake time.Time, wait *publicationWait, subject string) (bool, error) {
+	timer := time.NewTimer(time.Until(wake))
+	defer timer.Stop()
+	for {
+		select {
+		case <-wait.published:
+			if err := wait.arm(ctx, s.store, subject); err != nil {
+				return false, err
+			}
+			if s.hooks.notificationHeard(ctx, subject) {
+				return true, nil
+			}
+		case <-timer.C:
+			return false, nil
+		case <-ctx.Done():
+			return false, nil
+		}
+	}
+}
+
+// publicationWait is a waiting read's wait for the next publication on the one subject it reads
+// (bus.Client.AwaitPublication): published closes at that publication, or as the wait ends with
+// its connection or at a reconnect of it, and arm makes the wait for the one after it.
+type publicationWait struct {
+	published <-chan struct{}
+	stop      func()
+}
+
+// armed reports whether the wait holds a subscription the server took.
+func (w *publicationWait) armed() bool { return w.stop != nil }
+
+// arm ends the wait w holds and waits again, through client, for the next publication on subject
+// after arm returns, which it does once the server holds the new wait's subscription.
+func (w *publicationWait) arm(ctx context.Context, client *bus.Client, subject string) error {
+	w.end()
+	published, stop, err := client.AwaitPublication(ctx, subject)
+	if err != nil {
+		return fmt.Errorf("wait for a publication on %s for a read's wait: %w", subject, err)
+	}
+	w.published, w.stop = published, stop
+	return nil
+}
+
+// end ends the wait w holds, if any.
+func (w *publicationWait) end() {
+	if w.stop != nil {
+		w.stop()
+		w.published, w.stop = nil, nil
+	}
+}
+
+// streamState is a stream's identity, from its metadata, and its first and last sequences, read
+// together in one answer of the stream's leader (bus.Client.StreamStatus).
+type streamState struct {
+	identity    string
+	first, last uint64
+}
+
+func (s *Service) streamState(ctx context.Context, name string) (streamState, error) {
+	status, err := s.store.StreamStatus(ctx, name, "")
+	if err != nil {
+		return streamState{}, fmt.Errorf("read the stream information of %s: %w", name, err)
+	}
+	if !native.ValidStreamID(status.ID) {
+		return streamState{}, fmt.Errorf("%s names no stream identity under its metadata key %s: %q", name, consumernames.StreamIdentityMetadataKey, status.ID)
+	}
+	return streamState{identity: status.ID, first: status.FirstSequence, last: status.LastSequence}, nil
+}
+
+// readOnce reads r once into a page: it reads the stream's state, takes the cursor and gap of r's
+// start under it (startCursor), and reads r's subject after the cursor up to the stream's last
+// sequence, one leader read for each item. An item r.keep does not keep is held back. The page
+// takes each kept item while native.StoredReadPageTake, under budget and r.max, takes it, and
+// stops at the first it would not, so its next_seq, the last item it took or held back, keeps
+// every item after it. A gap's first_seq is the page's first item, or the stream's last sequence
+// and one when the page holds none.
+func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (native.StoredReadPage, uint64, error) {
+	state, err := s.streamState(ctx, r.stream)
+	if err != nil {
+		return native.StoredReadPage{}, 0, err
+	}
+	cursor, gapKind, err := s.startCursor(ctx, r, state)
+	if err != nil {
+		return native.StoredReadPage{}, 0, err
+	}
+	page := native.StoredReadPage{StreamID: state.identity, NextSeq: cursor}
+	var sizes []int64
+	heldBack := uint64(0)
+	for next := cursor + 1; len(page.Messages) < r.max && next <= state.last; {
+		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			return native.StoredReadPage{}, 0, err
+		}
+		if msg.Sequence > state.last {
+			break
+		}
+		next = msg.Sequence + 1
+		if r.keep != nil && !r.keep(msg) {
+			heldBack++
+			page.NextSeq = msg.Sequence
+			continue
+		}
+		item := native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data}
+		size, err := native.StoredReadItemBytes(item)
+		if err != nil {
+			return native.StoredReadPage{}, 0, fmt.Errorf("measure the item %d of %s: %w", msg.Sequence, r.stream, err)
+		}
+		taken, err := native.StoredReadPageTake(append(slices.Clip(sizes), size), budget, r.max)
+		if err != nil {
+			return native.StoredReadPage{}, 0, err
+		}
+		if taken <= len(sizes) {
+			break
+		}
+		sizes = append(sizes, size)
+		page.Messages = append(page.Messages, item)
+		page.NextSeq = msg.Sequence
+	}
+	if gapKind != "" {
+		first := state.last + 1
+		if len(page.Messages) > 0 {
+			first = page.Messages[0].Seq
+		}
+		page.Gap = &native.CatchupGap{Kind: gapKind, FirstSeq: first}
+	}
+	return page, heldBack, nil
+}
+
+// startCursor is the cursor r's start reads after under state, and the kind of the gap it reports,
+// "" for none. A start whose stream_id is not the stream's identity now reads from the stream's
+// first message with a stream_replaced gap, before any comparison of numbers. An after_seq below
+// the sequence before the stream's first message reads from that first message with a retention
+// gap, since what lay between is gone. A since start reads from the first message of r's subject
+// stored at or after since (cursorSince), with a retention gap when the stream has lost messages
+// and its first message is stored at or after since, since a lost one may have been too.
+func (s *Service) startCursor(ctx context.Context, r pageRead, state streamState) (uint64, string, error) {
+	before := max(state.first, 1) - 1
+	if r.start.afterSeq != nil {
+		switch {
+		case r.start.streamID != state.identity:
+			return before, native.GapKindStreamReplaced, nil
+		case *r.start.afterSeq < before:
+			return before, native.GapKindRetention, nil
+		}
+		return *r.start.afterSeq, "", nil
+	}
+	gapKind := ""
+	if before > 0 {
+		first, err := s.store.NextBySubject(ctx, r.stream, ">", state.first)
+		switch {
+		case err != nil:
+			return 0, "", err
+		case !r.start.since.After(first.Time):
+			gapKind = native.GapKindRetention
+		}
+	}
+	cursor, err := s.cursorSince(ctx, r, state)
+	return cursor, gapKind, err
+}
+
+// cursorSince halves the subject's sequences, since the stream stores messages in stored-time
+// order. A missing answer proves neither the first matching item nor a safe cursor.
+func (s *Service) cursorSince(ctx context.Context, r pageRead, state streamState) (uint64, error) {
+	newest, err := s.store.LastBySubject(ctx, r.stream, r.subject)
+	if err != nil {
+		return 0, err
+	}
+	if newest.Time.Before(r.start.since) {
+		return max(state.last, newest.Sequence), nil
+	}
+	low, high := max(state.first, 1), newest.Sequence
+	for low < high {
+		mid := low + (high-low)/2
+		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, mid)
+		if err != nil {
+			return 0, err
+		}
+		if msg.Time.Before(r.start.since) {
+			low = msg.Sequence + 1
+		} else {
+			high = mid
+		}
+	}
+	return low - 1, nil
+}

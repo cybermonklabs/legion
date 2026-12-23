@@ -18,7 +18,8 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 	names, leaks := readRoomAPI(t, ".")
 	require.Empty(t, leaks, "public API mentions raw types")
 	want := []string{
-		"BucketMissing", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
+		"BucketMissing", "CatchupServed", "CatchupServedAbsent", "CatchupServedPresent", "CatchupServedReader", "CatchupServedReader.Close", "CatchupServedReader.Read",
+		"ConnectCatchupServed", "ConnectPrivateProjects", "ConnectRooms", "ConnectsAsStaticUser", "ErrClosed", "ErrLostWithConnection", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRefused", "ErrRepliesDropped", "ErrTooLarge",
 		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
 		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",

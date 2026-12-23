@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `src/envoy-catchup.ts` declares `CATCHUP_SESSION_STREAM_EXPORTS`, the stream exports the session
+  account imports from catch-up's serving account: the live subjects, `envoy.live.session.>`, built
+  from `ENVOY_SESSION_LIVE_PREFIX`, which carry catch-up's frames. `scripts/gen-go.ts` writes it into
+  `packages/envoy/listenerwire/catchup_generated.go` as `CatchupSessionStreamExports`.
+time: 2026-12-22T06:00:00Z
+custom:
+    Issue: INFRA-8632

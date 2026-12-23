@@ -1,0 +1,461 @@
+package catchup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// A context's state is the value of its head key h.<sid>.<ctx> in envoy_context_records, which only
+// conditional writes change, and the head records the bucket's source stores on the context's head
+// subject of ENVOY_NOTIFICATIONS. The topic texts and authority parts beside it are keys of the same
+// bucket, which no source copies.
+
+const (
+	// contextRecordsStream is the stream of envoy_context_records.
+	contextRecordsStream = "KV_" + native.ContextRecordsBucket
+	// streamSourceHeader names, on a message a source stored, the message's origin
+	// (contextstate.ReadSourceOrigin). The server refuses it on every publish that is not a
+	// source's, so it is how a head record proves it came from the bucket.
+	streamSourceHeader = "Nats-Stream-Source"
+	// headSourceConsumerPrefix begins the name of each epoch's durable consumer of the bucket's
+	// stream, through which ENVOY_NOTIFICATIONS sources the head keys: envoy_context_heads_<epoch>.
+	headSourceConsumerPrefix = "envoy_context_heads_"
+)
+
+// head is what a context's head key holds, read at the leader of the bucket's stream: its last
+// revision (0 for a key that holds no message) and that message's stored time, and either a delete
+// or purge marker, a creation record, a head value, or nothing.
+type head struct {
+	sid, cid string
+	revision uint64
+	at       time.Time
+	marker   bool
+	creation *listenerwire.CatchupContextCreation
+	value    *listenerwire.CatchupContextHead
+	// body is the value's bytes as read, which a challenge's binding hashes.
+	body []byte
+	// anchor is positive source progress read under this head revision and recovery epoch.
+	anchor landingAnchor
+}
+
+// registered reports whether the head holds a registration in force: a value whose status is
+// registered and that carries no lost member.
+func (h head) registered() bool {
+	return h.value != nil && h.value.Lost == "" && h.value.Status == listenerwire.CatchupStatusRegistered
+}
+
+// retiredHead reports whether the head in force is a retirement that carries no lost member.
+func (h head) retiredHead() bool {
+	return h.value != nil && h.value.Lost == "" && h.value.Status == listenerwire.CatchupStatusRetired
+}
+
+// change is the head's newest change id, "" for a key that holds no head value.
+func (h head) change() string {
+	if h.value == nil {
+		return ""
+	}
+	return h.value.Change.ID
+}
+
+// confirmed reports whether the registration the head names carries its position.
+func (h head) confirmed() bool {
+	return h.value != nil && h.value.Registration.ContextRetirementPair != nil
+}
+
+// kept is h's value for a write that rewrites h's key: the same head, the registration's identity,
+// its witness and the newest change's identity included, with each null revision written as the
+// revision it names, h's own (contextstate.NameRevisions). Only a registration's commit writes a new
+// descriptor.
+func (h head) kept() listenerwire.CatchupContextHead {
+	value := *h.value
+	contextstate.NameRevisions(&value, h.revision)
+	return value
+}
+
+// unregisteredRefusal is the refusal of a change of a context whose head holds no registration in
+// force: unknown for a head that carries lost, whatever its status, for a creation record and for no
+// value; retired for a retirement that carries no lost. The refusal names no position.
+func (h head) unregisteredRefusal() error {
+	if h.retiredHead() {
+		return refusedWith(listenerwire.CatchupRefusalRetired)
+	}
+	return refusedWith(listenerwire.CatchupRefusalUnknown)
+}
+
+// headSubjects are the subject of a context's head key in the bucket's stream and its head subject
+// in ENVOY_NOTIFICATIONS.
+func headSubjects(sid, cid string) (key, subject string, err error) {
+	if key, err = native.ContextHeadKeySubject(sid, cid); err != nil {
+		return "", "", err
+	}
+	if subject, err = native.ContextSubject(sid, cid); err != nil {
+		return "", "", err
+	}
+	return key, subject, nil
+}
+
+// readHead reads context cid of session sid's head key at the leader of the bucket's stream
+// (readKey): a key the leader's index does not list holds no head.
+func (s *Service) readHead(ctx context.Context, conn *bus.Client, sid, cid string) (head, error) {
+	key, err := native.ContextHeadKeySubject(sid, cid)
+	if err != nil {
+		return head{}, err
+	}
+	h := head{sid: sid, cid: cid}
+	msg, read, err := s.readKey(ctx, conn, contextRecordsStream, key, ReadMissKey)
+	if err != nil {
+		return head{}, fmt.Errorf("read the head key %s: %w", key, err)
+	}
+	if read == keyUnlisted {
+		return h, nil
+	}
+	h.revision, h.at = msg.Sequence, msg.Time
+	if read == keyMarker {
+		h.marker = true
+		return h, nil
+	}
+	if h.value, h.creation, err = decodeHeadValue(msg.Data); err != nil {
+		return head{}, fmt.Errorf("the head key %s at %d: %w", key, msg.Sequence, err)
+	}
+	h.body = msg.Data
+	return h, nil
+}
+
+// decodeHeadValue reads a head key's value: a head, or a creation record.
+func decodeHeadValue(data []byte) (*listenerwire.CatchupContextHead, *listenerwire.CatchupContextCreation, error) {
+	value, headErr := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](data)
+	if headErr == nil {
+		return &value, nil, nil
+	}
+	creation, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextCreation](data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("neither a head (%v) nor a creation record (%w)", headErr, err)
+	}
+	return nil, &creation, nil
+}
+
+// headRecord is one message of a head subject or of the sync subject that the bucket's source
+// stored: its sequence in ENVOY_NOTIFICATIONS, the key's revision it names, the hash of the source
+// consumer it came through, and what the key held at that revision.
+type headRecord struct {
+	seq      uint64
+	revision uint64
+	epoch    string
+	at       time.Time
+	marker   bool
+	creation *listenerwire.CatchupContextCreation
+	value    *listenerwire.CatchupContextHead
+}
+
+// change is the change id the record's head names, "" for a creation record or a marker. A
+// confirmation, a witness record, a collection record and a loss mark repeat the change before
+// them, and none of them is that change's own record (contextstate.OwnRecord).
+func (r headRecord) change() string {
+	if r.value == nil {
+		return ""
+	}
+	return r.value.Change.ID
+}
+
+// sourceOrigin reads a Nats-Stream-Source header as a record of the bucket's stream
+// (contextstate.ReadSourceOrigin) under apiPrefix, the external API prefix of ENVOY_NOTIFICATIONS's
+// source of the bucket (sourcePrefix): the revision it names and the hash of the consumer it came
+// through ("" for a source of no consumer).
+func sourceOrigin(header map[string][]string, apiPrefix string) (revision uint64, epoch string, ok bool) {
+	origin, ok := contextstate.ReadSourceOrigin(headerValue(header, streamSourceHeader), contextRecordsStream, apiPrefix)
+	return origin.Revision, origin.ConsumerHash, ok
+}
+
+// sourcePrefix is the external API prefix ENVOY_NOTIFICATIONS's source of the bucket's stream is
+// configured with, as sources, the stream's sources, name it: "" for a source in the bucket's own
+// account, or for none. Every source of the bucket reaches the bucket's one account, so the first
+// names it.
+func sourcePrefix(sources []bus.StreamSource) string {
+	for _, source := range sources {
+		if source.Name == contextRecordsStream {
+			return source.APIPrefix
+		}
+	}
+	return ""
+}
+
+// notificationsSourcePrefix is sourcePrefix of ENVOY_NOTIFICATIONS's state, read at its leader, for
+// a reader of head records that reads no other state of the stream.
+func notificationsSourcePrefix(ctx context.Context, conn *bus.Client) (string, error) {
+	status, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return "", fmt.Errorf("read the source of %s: %w", bus.Stream, err)
+	}
+	return sourcePrefix(status.Sources), nil
+}
+
+// corruptHeadRecord is a sourced record whose body does not decode, at its sequence and source
+// revision, through epoch. Classification keeps its position as evidence, where every other reader
+// fails on it.
+type corruptHeadRecord struct {
+	seq, revision uint64
+	epoch         string
+	cause         error
+}
+
+func (e corruptHeadRecord) Error() string { return e.cause.Error() }
+func (e corruptHeadRecord) Unwrap() error { return e.cause }
+
+// headRecordOf reads msg, a message of a head subject, as a head record; ok is false for a message
+// no source of the bucket stored, which is no record and is passed over.
+func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, error) {
+	revision, epoch, ok := sourceOrigin(msg.Header, apiPrefix)
+	if !ok {
+		return headRecord{}, false, nil
+	}
+	r := headRecord{seq: msg.Sequence, revision: revision, epoch: epoch, at: msg.Time}
+	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+		r.marker = true
+		return r, true, nil
+	}
+	var err error
+	if r.value, r.creation, err = decodeHeadValue(msg.Data); err != nil {
+		return headRecord{}, false, corruptHeadRecord{seq: msg.Sequence, revision: revision, epoch: epoch, cause: fmt.Errorf("the record %d of %s: %w", msg.Sequence, msg.Subject, err)}
+	}
+	return r, true, nil
+}
+
+// lastRecord is the newest message of subject in ENVOY_NOTIFICATIONS, read at its leader, as a head
+// record; held is false when the subject holds none, or when its newest message is none the source
+// stored, which shows nothing about the key.
+func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, apiPrefix string) (headRecord, bool, error) {
+	msg, err := conn.LastBySubject(ctx, bus.Stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
+		return headRecord{}, false, nil
+	}
+	if err != nil {
+		return headRecord{}, false, fmt.Errorf("read the newest record of %s: %w", subject, err)
+	}
+	return headRecordOf(msg, apiPrefix)
+}
+
+// nextRecord is the first head record of subject at or after from, read forward at the leader of
+// ENVOY_NOTIFICATIONS, passing over each message no source stored.
+func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64, apiPrefix string) (headRecord, bool, error) {
+	for {
+		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			return headRecord{}, false, nil
+		}
+		if err != nil {
+			return headRecord{}, false, fmt.Errorf("read the records of %s from %d: %w", subject, from, err)
+		}
+		r, ok, err := headRecordOf(msg, apiPrefix)
+		if err != nil || ok {
+			return r, ok, err
+		}
+		from = msg.Sequence + 1
+	}
+}
+
+// firstRecordOf is the first record on subject at or after from that names the change change: its
+// own record, or a record that repeats it once the stream no longer holds that (ownRecordOf).
+func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
+	for attempt := 0; ; attempt++ {
+		r, found, stale, err := s.indexedRecordOf(ctx, conn, h, subject, change, from)
+		if !stale || attempt > 0 {
+			return r, found, err
+		}
+	}
+}
+
+// ownRecordOf is change's own record on subject at or after from (contextstate.OwnRecord), the first
+// record of change that is no repeat. Repeats of a commit whose own record has left can come before
+// a later commit of change, which a retry made once that record had left, so the search passes them.
+func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
+	for {
+		r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
+		if err != nil || !found {
+			return headRecord{}, false, err
+		}
+		if contextstate.OwnRecord(r.value, r.revision) {
+			return r, true, nil
+		}
+		from = r.seq + 1
+	}
+}
+
+// indexedRecordOf is firstRecordOf through the replica's index. stale reports a hit the stream no
+// longer holds as the index named it: the index of subject is dropped, and the caller searches again.
+// A hit that answers "no message" is passed over only once the stream's first sequence, read after
+// the miss under the same identity, is above it; otherwise the search fails.
+func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, bool, error) {
+	status, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return headRecord{}, false, false, fmt.Errorf("read the state of %s: %w", bus.Stream, err)
+	}
+	records := s.recordIndex.subject(status.ID, subject)
+	records.mu.Lock()
+	defer records.mu.Unlock()
+	records.prepare(status.FirstSequence, status.LastSequence)
+	prefix := sourcePrefix(status.Sources)
+	indexErr := s.indexRecords(ctx, conn, h, subject, records, prefix)
+	s.recordIndex.resize(subject, records, records.count())
+	for _, seq := range records.changes[change] {
+		if seq < from {
+			continue
+		}
+		msg, err := conn.MessageAt(ctx, bus.Stream, seq)
+		if errors.Is(err, bus.ErrNoMessage) {
+			// "No message" proves no absence: a load error and a leader that lost its quorum give it
+			// too. A stale first sequence is never above the true one, so one above seq does.
+			after, err := conn.StreamStatus(ctx, bus.Stream, "")
+			if err != nil {
+				return headRecord{}, false, false, fmt.Errorf("read the state of %s after the record %d of %s read as none: %w", bus.Stream, seq, subject, err)
+			}
+			if after.ID == status.ID && after.FirstSequence > seq {
+				continue
+			}
+			return headRecord{}, false, false, fmt.Errorf("the record %d of %s read as none, at or above the first sequence %d of %s", seq, subject, after.FirstSequence, after.ID)
+		}
+		if err != nil {
+			return headRecord{}, false, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)
+		}
+		r, ok, err := headRecordOf(msg, prefix)
+		if err != nil {
+			return headRecord{}, false, false, err
+		}
+		if !ok || msg.Subject != subject || r.change() != change {
+			s.recordIndex.drop(subject, records)
+			return headRecord{}, false, true, fmt.Errorf("the record %d of %s no longer holds the change %s its index named", seq, subject, change)
+		}
+		return r, true, false, nil
+	}
+	return headRecord{}, false, false, indexErr
+}
+
+// recordSearchStart is where a search of h's head subject for a change begins: the registration in
+// force's position, before which no record of a change under it stands, or the stream's first
+// message for a head that names no confirmed registration.
+func recordSearchStart(h head) uint64 {
+	if h.value != nil && h.value.Registration.ContextRetirementPair != nil {
+		return h.value.Registration.Seq
+	}
+	return 1
+}
+
+// sessionHeads is each head key of session sid stored at or below last, read at the leader of the
+// bucket's stream by the filter $KV.envoy_context_records.h.<sid>.*, one read for each key, in the
+// order of their revisions: the enumeration of the session's contexts. A delete or purge marker is
+// read as a head with no value. A read that answers "no message" ends the enumeration only where
+// scanEnded proves no head after it; otherwise the enumeration fails.
+func (s *Service) sessionHeads(ctx context.Context, conn *bus.Client, sid string, last uint64) ([]head, error) {
+	filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
+	var heads []head
+	for from := uint64(1); from <= last; {
+		msg, err := conn.NextBySubject(ctx, contextRecordsStream, filter, from)
+		if errors.Is(err, bus.ErrNoMessage) {
+			if err := scanEnded(ctx, conn, contextRecordsStream, filter, from, last); err != nil {
+				return nil, fmt.Errorf("read the heads of session %s: %w", sid, err)
+			}
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read the heads of session %s from %d: %w", sid, from, err)
+		}
+		if msg.Sequence > last {
+			break
+		}
+		from = msg.Sequence + 1
+		cid := msg.Subject[strings.LastIndexByte(msg.Subject, '.')+1:]
+		h := head{sid: sid, cid: cid, revision: msg.Sequence, body: msg.Data}
+		if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+			h.marker = true
+		} else if h.value, h.creation, err = decodeHeadValue(msg.Data); err != nil {
+			return nil, fmt.Errorf("the head key %s at %d: %w", msg.Subject, msg.Sequence, err)
+		}
+		heads = append(heads, h)
+	}
+	return heads, nil
+}
+
+// scanEnded proves the end of a forward read of filter in stream that answered "no message" from
+// from, which a load error and a leader that lost its quorum answer too, for a read that covers the
+// stream through through. The filter's newest message, read after the miss, proves it below from;
+// above through, so does the filter's first message from from read again, when it is above through
+// too. A filter whose newest message also reads as none holds no message only while the stream's
+// subject index lists no subject under it. Any other answer proves nothing, and the read fails.
+func scanEnded(ctx context.Context, conn *bus.Client, stream, filter string, from, through uint64) error {
+	last, err := conn.LastBySubject(ctx, stream, filter)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		status, err := conn.StreamStatus(ctx, stream, filter)
+		if err != nil {
+			return fmt.Errorf("read the subjects under %s after its read from %d answered none: %w", filter, from, err)
+		}
+		if len(status.Subjects) != 0 {
+			return fmt.Errorf("the read of %s from %d answered no message, and so did its newest message, while %s lists %d subjects under it", filter, from, stream, len(status.Subjects))
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the newest message on %s after its read from %d answered none: %w", filter, from, err)
+	case last.Sequence < from:
+		return nil
+	case last.Sequence <= through:
+		return fmt.Errorf("the read of %s from %d answered no message below its newest message %d", filter, from, last.Sequence)
+	}
+	next, err := conn.NextBySubject(ctx, stream, filter, from)
+	if err != nil {
+		return fmt.Errorf("read %s from %d again after it answered none: %w", filter, from, err)
+	}
+	if next.Sequence <= through {
+		return fmt.Errorf("the read of %s from %d answered no message below its message %d", filter, from, next.Sequence)
+	}
+	return nil
+}
+
+// bucketLast is the last sequence of the bucket's stream, read at its leader.
+func (s *Service) bucketLast(ctx context.Context, conn *bus.Client) (uint64, error) {
+	last, _, err := s.bucketGeneration(ctx, conn)
+	return last, err
+}
+
+// bucketGeneration is the last sequence of the bucket's stream and the stream's identity, the
+// bucket's logical generation, read together at its leader.
+func (s *Service) bucketGeneration(ctx context.Context, conn *bus.Client) (last uint64, origin string, err error) {
+	status, err := conn.StreamStatus(ctx, contextRecordsStream, "")
+	if err != nil {
+		return 0, "", fmt.Errorf("read the last sequence of %s: %w", contextRecordsStream, err)
+	}
+	return status.LastSequence, status.ID, nil
+}
+
+// topicDigests is the digest of each of topics, in bytewise order of the digests, each once.
+func topicDigests(topics []string) ([]string, error) {
+	digests := make([]string, 0, len(topics))
+	for _, topic := range topics {
+		digest, err := native.TopicDigest(topic)
+		if err != nil {
+			return nil, err
+		}
+		digests = append(digests, digest)
+	}
+	slices.Sort(digests)
+	return slices.Compact(digests), nil
+}
+
+// touches is what a change touches of before, the digests the context followed just before it,
+// leaving after, those it follows after: each digest in either whose state the change names, as
+// {t, f, b}, in bytewise order of the digests. A registration names every digest of after and every
+// digest of before it leaves out; a follow or an unfollow names the digests of its request.
+func touches(before, after, named []string) []listenerwire.CatchupHeadTouch {
+	out := make([]listenerwire.CatchupHeadTouch, 0, len(named))
+	for _, digest := range named {
+		out = append(out, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: slices.Contains(after, digest)}, B: slices.Contains(before, digest)})
+	}
+	return out
+}

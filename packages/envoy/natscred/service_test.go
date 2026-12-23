@@ -53,7 +53,7 @@ func (p *presented) count(token string) int {
 
 func renewalOf(t *testing.T, token string) time.Time {
 	t.Helper()
-	expiry, err := natscred.ExpiryOf(token)
+	expiry, err := natscred.Expiry(token)
 	require.NoError(t, err)
 	return expiry.Add(-natscred.ServiceRenewBefore)
 }

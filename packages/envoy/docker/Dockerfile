@@ -132,15 +132,23 @@ RUN go mod download
 COPY packages/envoy ./
 # A module-mode build of infra applies none of the Envoy module's replaces, and its `go list -m`
 # names only infra, so the notices step would treat the Envoy module as third-party code. This
-# workspace of the two, in infra alone, leaves the other five binaries on packages/envoy's go.mod.
+# workspace of the two, in infra alone, leaves the other six binaries on packages/envoy's go.mod.
 RUN cd infra && go work init . ..
-# The Go contracts files are generated from packages/contracts/schemas; never
-# trust the copy checked into the tree over a fresh regeneration.
+# These Go files that packages/contracts generates (scripts/gen-go.ts), the catch-up wire and the
+# native contracts envoy-catchup reads among them, come from the web stage's fresh regeneration:
+# never trust the copy checked into the tree over it.
 COPY --from=web /repo/packages/envoy/internal/contracts/generated.go ./internal/contracts/generated.go
 COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listenerwire/envelope_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/legion_project_token_generated.go ./listenerwire/legion_project_token_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/catchup_generated.go ./listenerwire/catchup_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/subjects_generated.go ./listenerwire/native/subjects_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/records_generated.go ./listenerwire/native/records_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/frames_generated.go ./listenerwire/native/frames_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/token_generated.go ./listenerwire/native/token_generated.go
+COPY --from=web /repo/packages/envoy/listenerwire/native/envelope_generated.go ./listenerwire/native/envelope_generated.go
 
 # /out/THIRD_PARTY_NOTICES, the image's /usr/share/doc/legion/THIRD_PARTY_NOTICES: the licenses of
-# the Go modules the six binaries below compile in (with the build's CGO_ENABLED and the image's
+# the Go modules the seven binaries below compile in (with the build's CGO_ENABLED and the image's
 # own GOARCH, which decide them), of the npm packages the SPA inlines and the typeface it ships,
 # and of the plain-words rules envoy-dispatch embeds, ce-noslop's MIT license
 # (internal/dispatch/writingcheck/plainwords/skill/LICENSE). Fails the build when a module's or a
@@ -148,11 +156,11 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs \
+      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/catchup ./cmd/event-jobs \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker, agent-secrets, envoy-catchup and event-jobs" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
@@ -179,6 +187,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-broker ./cmd/cipherd \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/agent-secrets ./cmd/cipher \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/envoy-catchup ./cmd/catchup \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/event-jobs ./cmd/event-jobs \
     && cd infra && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
@@ -216,6 +226,7 @@ COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets
+COPY --from=build /out/envoy-catchup /usr/local/bin/envoy-catchup
 # envoy-infra, the operator's command (`envoy-infra buckets create` among it), at a fixed path, so
 # a Job runs it from this image with `command: [envoy-infra, ...]` in place of the ENTRYPOINT.
 COPY --from=build /out/envoy-infra /usr/local/bin/envoy-infra

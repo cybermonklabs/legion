@@ -23,22 +23,59 @@ const (
 // component never deploys a listener its configuration would refuse.
 const MaxReplicas = 5
 
-// SenderMessagesPerMinuteEnvVar and SenderMessageBurstEnvVar are envoy-listener's limit on the
-// messages each agent session sends through it: how many a minute, and how many at once. The bus
-// reads neither. They live here with MaxSenderMessagesPerMinute because the listener's parse
-// (cmd/listener, sender_limit.go) and envoy-infra's listener settings
+// SenderMessagesPerMinuteEnvVar and SenderMessageBurstEnvVar are the operator's limit on the
+// messages each agent session sends: how many a minute, and how many at once. They live here,
+// with MaxSenderMessagesPerMinute and their one parse ParseSenderLimit, because envoy-listener and
+// envoy-catchup both read them, and envoy-infra's listener settings
 // (github.com/sjawhar/envoy/infra/core), which may not compile a listener package, name the same
-// variables.
+// variables. No bus client is limited by them.
 const (
 	SenderMessagesPerMinuteEnvVar = "ENVOY_SENDER_MESSAGES_PER_MINUTE"
 	SenderMessageBurstEnvVar      = "ENVOY_SENDER_MESSAGE_BURST"
 )
 
-// MaxSenderMessagesPerMinute is the largest SenderMessagesPerMinuteEnvVar the listener takes:
-// one message a millisecond, past which a rate limits nothing a session does. The listener's
-// parse and envoy-infra's check of a component's inputs both read it, so a component never
-// deploys a listener that would refuse its value.
+// MaxSenderMessagesPerMinute is the largest SenderMessagesPerMinuteEnvVar the programs take:
+// one message a millisecond, past which a rate limits nothing a session does. ParseSenderLimit and
+// envoy-infra's check of a component's inputs both read it, so a component never deploys a
+// program that would refuse its value.
 const MaxSenderMessagesPerMinute = 60000
+
+// ParseSenderLimit reads SenderMessagesPerMinuteEnvVar and SenderMessageBurstEnvVar through lookup:
+// perMinute messages a minute and burst of them at once, both 0 where the operator set no limit.
+// Each value is trimmed and a blank one is unset, as ParseStreamMaxBytes reads its own. An unset
+// rate, or 0, is no limit. The rate is a whole number from 0 to MaxSenderMessagesPerMinute, and the
+// burst a whole number of 1 or more, which unset equals the rate. Anything else is refused naming
+// the variable and the value, and so is a burst with no rate, or with a rate of 0, since it would
+// limit nothing.
+func ParseSenderLimit(lookup func(string) string) (perMinute, burst int, err error) {
+	rawRate := strings.TrimSpace(lookup(SenderMessagesPerMinuteEnvVar))
+	rawBurst := strings.TrimSpace(lookup(SenderMessageBurstEnvVar))
+	if rawRate != "" {
+		parsed, err := strconv.Atoi(rawRate)
+		if err != nil || parsed < 0 || parsed > MaxSenderMessagesPerMinute {
+			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages a minute from 0 to %d, or unset for no limit",
+				SenderMessagesPerMinuteEnvVar, rawRate, MaxSenderMessagesPerMinute)
+		}
+		perMinute = parsed
+	}
+	if perMinute == 0 {
+		if rawBurst != "" {
+			return 0, 0, fmt.Errorf("%s is %q, but %s sets no limit: set a rate, or unset the burst",
+				SenderMessageBurstEnvVar, rawBurst, SenderMessagesPerMinuteEnvVar)
+		}
+		return 0, 0, nil
+	}
+	burst = perMinute
+	if rawBurst != "" {
+		parsed, err := strconv.Atoi(rawBurst)
+		if err != nil || parsed < 1 {
+			return 0, 0, fmt.Errorf("invalid %s %q: want a whole number of messages at once from 1 up, or unset for the rate",
+				SenderMessageBurstEnvVar, rawBurst)
+		}
+		burst = parsed
+	}
+	return perMinute, burst, nil
+}
 
 // ListenerRoleEnvVar is envoy-listener's role, and ListenerRoleHost the one value it takes beside
 // unset: the listener of a host, connecting as the NATS user that host's sessions share

@@ -40,10 +40,11 @@ Change the source and regenerate; never edit these by hand.
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`),
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `roles_generated.go` and `token_generated.go` (the words and bounds of `src/envoy-native-*.ts`,
-  whose vectors are in `fixtures/envoy-native/`),
-  `listenerwire/catchup_generated.go` (the catch-up wire's closed lists, bounds, export list,
-  struct types and field tables, from `src/envoy-catchup.ts` and `src/envoy-catchup-shapes.ts`,
-  whose vectors are in `packages/envoy/listenerwire/testdata/catchup/`), and here
+  whose vectors are in `fixtures/envoy-native/`), `listenerwire/catchup_generated.go` (the
+  catch-up wire's types, field tables and constants, from `src/envoy-catchup.ts` and
+  `src/envoy-catchup-shapes.ts`) and `listenerwire/testdata/catchup/CatchupResolutionVector.json`
+  (the registration resolver's shared vectors, `CATCHUP_RESOLUTION_VECTORS` and
+  `CATCHUP_RESOLUTION_REFUSALS` of `src/envoy-catchup-shapes.ts`), and here
   `src/block-schema.generated.ts`, `src/envelope.generated.ts` and `schemas/role-claim.schema.json`
   (from the zod schemas of `src/role-claim.ts`).
 

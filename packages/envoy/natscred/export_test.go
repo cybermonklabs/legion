@@ -55,10 +55,6 @@ const ServicePoll = servicePoll
 // PlaceholderJWT is the user JWT a session's CONNECT names.
 const PlaceholderJWT = placeholderJWT
 
-// ExpiryOf is when a platform identity token lapses, read from its 'exp' unverified, for the test
-// of what its refusals print.
-var ExpiryOf = expiryOf
-
 // HoldsSeedWork is HoldsSeed's answer for text, and the work it did: the steps of its scans,
 // their checksums and its decodings (holdsSeed), counted for this call alone.
 func HoldsSeedWork(text string) (found bool, work uint64) {

@@ -87,6 +87,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
 		"envoy-infra:gcp:EventStoreBackup",
 		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
+		"envoy-infra:gcp:ClusteredHubCatchup",
 		"envoy-infra:gcp:TailnetIdentity",
 		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
@@ -197,7 +198,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "catchup", "tailnet", "tailnetAuthKey", "tailnetIdentity",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -268,6 +269,27 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{"secretName", "secretKey", "stage"}, route.Required)
 	for name, in := range route.Properties {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
+	}
+	// The catch-up service connects with a projected token of its own ServiceAccount for
+	// natsAudience, an audience and no secret, and holds no seed, so no property is a secret; the
+	// image, the replicas, the audience and the context cap are required, and the hub's resolver
+	// holds the replicas to at least two and the cap from two to native.SessionContextsMaxIDs.
+	// Dispatch's health address is an optional string.
+	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
+	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
+	require.ElementsMatch(t, []string{
+		"image", "replicas", "natsAudience", "contextCap", "readBound", "maxQueueAge",
+		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst", "landingWait", "dispatchHealthUrl",
+	}, slices.Collect(maps.Keys(catchup.Properties)))
+	require.ElementsMatch(t, []string{"image", "replicas", "natsAudience", "contextCap"}, catchup.Required)
+	for _, input := range []string{"replicas", "contextCap", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst"} {
+		require.Equal(t, "integer", catchup.Properties[input].Type, "catchup.%s", input)
+	}
+	for _, input := range []string{"natsAudience", "dispatchHealthUrl"} {
+		require.Equal(t, "string", catchup.Properties[input].Type, "catchup.%s", input)
+	}
+	for name, in := range catchup.Properties {
+		require.False(t, in.Secret, "catchup.%s is no secret", name)
 	}
 
 	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},

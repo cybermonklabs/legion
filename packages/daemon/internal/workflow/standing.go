@@ -251,8 +251,13 @@ const workingCopyEnd = "\n"
 // process the task goes to (the daemon's workingCopy). It preserves the task's named
 // working copy and rewrites only its line. A task without that line is returned unchanged.
 func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
+	return e.WorkingCopyAtSendIn(task, key, repo, e.cfg.WorkspaceDir)
+}
+
+// WorkingCopyAtSendIn rewrites the task using the directory of the process receiving it.
+func (e *Engine) WorkingCopyAtSendIn(task, key string, repo ghrepo.Repository, directory WorkspaceDir) string {
 	name := keptWorkingCopy(task, key)
-	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
+	line := workingCopyAt(name, repo, directory)
 	start, end, ok := workingCopyLine(task, name)
 	if !ok || task[start:end] == line {
 		return task

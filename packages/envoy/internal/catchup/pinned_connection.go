@@ -1,0 +1,172 @@
+package catchup
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/serviceboot"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
+)
+
+func (s *Service) startPinned(ctx context.Context) error {
+	s.report(listenerwire.HealthStarting, "waiting for the pinned connection to NATS")
+	first := make(chan struct{})
+	watching := make(chan struct{})
+	s.mu.Lock()
+	s.pinnedWatching = watching
+	s.mu.Unlock()
+	go func() {
+		defer close(watching)
+		client, presented, err := s.dialPinned(ctx)
+		if err != nil {
+			return
+		}
+		keepCtx, cancel := serviceboot.FromStop(context.WithoutCancel(ctx), s.stop)
+		defer cancel()
+		close(first)
+		s.keepPinned(keepCtx, client, presented)
+	}()
+	select {
+	case <-first:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) dialPinned(ctx context.Context) (*bus.Client, func() string, error) {
+	urls := s.settings.NATSURLs
+	if s.hooks.pinnedURLs != nil {
+		urls = s.hooks.pinnedURLs
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		if s.stopped() {
+			return nil, nil, context.Canceled
+		}
+		client, presented, err := s.connectPinned(urls)
+		if err == nil {
+			s.mu.Lock()
+			ended := ctx.Err()
+			if ended == nil && s.stopping {
+				ended = context.Canceled
+			}
+			if ended == nil {
+				s.pinnedClient = client
+			}
+			s.mu.Unlock()
+			if ended != nil {
+				client.Close()
+				return nil, nil, ended
+			}
+			return client, presented, nil
+		}
+		if ctx.Err() != nil || s.stopped() {
+			return nil, nil, context.Canceled
+		}
+		s.logger.Warn("catch-up waits for the pinned connection to NATS", "error", err)
+		wait := time.NewTimer(storeRetryWait)
+		select {
+		case <-wait.C:
+		case <-ctx.Done():
+			wait.Stop()
+			return nil, nil, ctx.Err()
+		}
+	}
+}
+
+// connectPinned dials the pinned connection once the token file holds a token whose end
+// (pinnedEnd) is still to come, since a connection made with any other could not end before its
+// token lapses. After a planned end that is a later token than the ended connection presented,
+// which the kubelet may write only after that end: until it does, dialPinned reads the file again
+// at each storeRetryWait and the pin stays unavailable.
+func (s *Service) connectPinned(urls []string) (*bus.Client, func() string, error) {
+	token, err := natscred.ServiceFile(s.settings.NATSTokenFile, NATSTokenFileSetting).Read()
+	if err != nil {
+		return nil, nil, err
+	}
+	end, err := s.pinnedEnd(token)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !time.Now().Before(end) {
+		return nil, nil, fmt.Errorf("%s holds a token whose pinned connection would end at %s, which has passed: catch-up waits for the file to hold a later token", NATSTokenFileSetting, end.UTC().Format(time.RFC3339))
+	}
+	// Each write of this client is a conditional write that names its stream, which judges the
+	// subject, so deployed stream subjects have no use here.
+	return s.connectPresenting(urls, ServiceName+"-pinned", IdentityStore, bus.WithoutReconnect(), bus.WithoutStreamSubjects())
+}
+
+// pinnedEnd is when a pinned connection that presented token ends: pinnedRenewBefore before the
+// token's expiry, read as natscred's Keeper reads it, since a pinned connection runs no keeper and
+// the server would otherwise end it at that expiry with a write in flight.
+func (s *Service) pinnedEnd(token string) (time.Time, error) {
+	expiry, err := natscred.Expiry(token)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%s holds a token whose expiry cannot be read: %w", NATSTokenFileSetting, err)
+	}
+	return expiry.Add(-s.pinnedRenewBefore), nil
+}
+
+// keepPinned replaces client, the pinned client, with a client of its own dial each time it ends:
+// when its connection drops, and at its end (pinnedEnd). It returns once ctx ends, leaving the
+// client to Stop.
+func (s *Service) keepPinned(ctx context.Context, client *bus.Client, presented func() string) {
+	for {
+		if !s.pinnedStands(ctx, client, presented()) {
+			return
+		}
+		s.mu.Lock()
+		if s.pinnedClient == client {
+			s.pinnedClient = nil
+		}
+		s.mu.Unlock()
+		client.Close()
+		replacement, replacementPresented, err := s.dialPinned(ctx)
+		if err != nil {
+			return
+		}
+		client, presented = replacement, replacementPresented
+	}
+}
+
+// pinnedStands waits while client stands, and reports whether it ended before ctx did: its
+// connection drops, or the end of token, the token it presented, comes. connectPinned dials only
+// with a token whose end is to come and whose expiry it read; a token that the file took between
+// that read and the CONNECT and whose expiry cannot be read has no end to wait for, so its
+// connection ends at once.
+func (s *Service) pinnedStands(ctx context.Context, client *bus.Client, token string) bool {
+	end, err := s.pinnedEnd(token)
+	if err != nil {
+		return true
+	}
+	due := time.NewTimer(time.Until(end))
+	defer due.Stop()
+	for {
+		changed := client.ConnectionChanged()
+		if !client.Connected() {
+			return true
+		}
+		select {
+		case <-changed:
+		case <-due.C:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (s *Service) pinned() (*bus.Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.stopping && s.pinnedClient != nil && s.pinnedClient.Connected() {
+		return s.pinnedClient, nil
+	}
+	return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
+}

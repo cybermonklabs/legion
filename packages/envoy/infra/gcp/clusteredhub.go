@@ -196,6 +196,10 @@ type ClusteredNatsHubArgs struct {
 	// inside the cluster alone, by the pods of listener.clientNamespaces. The hub runs one
 	// listener, so this and tailnet.listener are refused together.
 	Listener *ClusteredHubListenerArgs `pulumi:"listener,optional"`
+	// Envoy's catch-up service, envoy-catchup, which the hub runs as a workload of its own,
+	// <name>-catchup, of at least two replicas that reach NATS at the hub's client Service with a
+	// projected token of their own ServiceAccount (ClusteredHubCatchupArgs). Unset, the hub runs none.
+	Catchup *ClusteredHubCatchupArgs `pulumi:"catchup,optional"`
 	// The hub's tailnet entry: a Tailscale Service serving NATS and the session listener.
 	Tailnet *ClusteredHubTailnetArgs `pulumi:"tailnet,optional"`
 	// The tailnet auth key the tailnet hosts join with: with tailnet, it or tailnetIdentity, exactly
@@ -404,6 +408,10 @@ type clusteredHubSettings struct {
 	route    *clusteredHubRoute
 	tailnet  *clusteredHubTailnet
 	listener *clusteredHubListener
+	// catchup is the resolved catch-up service, nil without catchup.
+	catchup *clusteredHubCatchup
+	// margin is the terms of the render catch-up's margin rests on, as checkHubMargin passed them.
+	margin clusteredHubMargin
 }
 
 // clusteredHubSize is each hub pod's volume, JetStream's file store within it, nats-server's
@@ -504,6 +512,9 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	for _, f := range calloutSeedFields(args.AuthCallout) {
 		fields = append(fields, f)
 	}
+	for _, f := range catchupSeedFields(args.Catchup) {
+		fields = append(fields, f)
+	}
 	for _, f := range fields {
 		if bus.HoldsSeed(f.value) {
 			return f.path, true
@@ -515,7 +526,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 // newClusteredHubSettings validates args and renders what the plain inputs alone decide. Every
 // refusal is a core.InputError naming the input, a seed in any plain string input first. Beside
 // privateProjects a session listener in the token mode that serves /v1 with no credential is
-// refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is.
+// refused (openListenerBesidePrivateProjects), as the monitoring port open to a namespace is. A
+// render that breaks a term of catch-up's margin is refused naming the setting (checkHubMargin).
 func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, error) {
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
@@ -540,11 +552,15 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 			return clusteredHubSettings{}, core.InputErrorf(image.input, "%s %q must be pinned by digest, as <name>@sha256:<64 lowercase hex digits>", image.input, image.ref)
 		}
 	}
+	if err := checkHubMargin(clusteredHubMarginSettings); err != nil {
+		return clusteredHubSettings{}, err
+	}
 	s := clusteredHubSettings{
 		name:        args.Name,
 		namespace:   args.Namespace,
 		serviceName: args.ServiceName,
 		serviceURL:  fmt.Sprintf("nats://%s:%d", clusterLocal(args.ServiceName, args.Namespace), natsPort),
+		margin:      clusteredHubMarginSettings,
 	}
 	s.images.nats, s.images.reloader, s.images.exporter = args.NatsImage, args.ReloaderImage, args.ExporterImage
 	if w := args.Websocket; w != nil {
@@ -629,6 +645,9 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	}
 	if args.PrivateProjects && s.listener != nil && s.listener.natsAudience != "" && s.listener.credential == nil {
 		return clusteredHubSettings{}, openListenerBesidePrivateProjects()
+	}
+	if s.catchup, err = newClusteredHubCatchup(args, s); err != nil {
+		return clusteredHubSettings{}, err
 	}
 	auth, err := authorization(args.Users, listener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
 	if err != nil {

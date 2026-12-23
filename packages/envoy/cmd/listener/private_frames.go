@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -130,7 +131,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		return nil, frameKeyWithheld(err).reason
 	}
 	if strings.HasPrefix(msg.Subject, contracts.AgentTopicPrefix) {
-		if _, _, err := exactFrameField(msg.Data, "role"); err != nil {
+		if _, _, err := githubevent.ExactField(msg.Data, "role"); err != nil {
 			return nil, frameKeyWithheld(err).reason
 		}
 		frame, err := readRoleFrame(msg.Data)
@@ -157,7 +158,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 	} else {
 		named = append(topicNamedProjects(msg.Subject), topicNamedProjects(topic)...)
 	}
-	source, _, err := exactFrameField(msg.Data, "source")
+	source, _, err := githubevent.ExactField(msg.Data, "source")
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason
 	}
@@ -205,7 +206,7 @@ func dispatchAnnouncement(subject, topic string, data []byte) bool {
 	if subject != dispatchStartedSubject || topic != dispatchStartedSubject {
 		return false
 	}
-	raw, present, err := exactFrameField(data, "payload")
+	raw, present, err := githubevent.ExactField(data, "payload")
 	if err != nil || !present || !json.Valid([]byte(raw)) {
 		return false
 	}

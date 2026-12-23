@@ -1,0 +1,444 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nats.go/micro"
+
+	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// readinessSubject is the subject of fan-out's readiness entry.
+const readinessSubject = "$KV." + fanoutready.Bucket + "." + fanoutready.Key
+
+// startDispatch is a fake Dispatch of the start check's rows: it answers each GET with the /healthz
+// body the test set, or, while silent, holds each request with no answer until its client gives up.
+type startDispatch struct {
+	server *httptest.Server
+	mu     sync.Mutex
+	body   []byte
+	silent bool
+}
+
+func newStartDispatch(t *testing.T, body []byte) *startDispatch {
+	t.Helper()
+	d := &startDispatch{body: body}
+	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		body, silent := d.body, d.silent
+		d.mu.Unlock()
+		if silent {
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(d.server.Close)
+	return d
+}
+
+func (d *startDispatch) answer(body []byte) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.body, d.silent = body, false
+}
+
+func (d *startDispatch) silence() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.silent = true
+}
+
+// startClock is a replica's clock, ahead of the test's by what the test sets.
+type startClock struct{ ahead atomic.Int64 }
+
+func (c *startClock) now() time.Time { return time.Now().Add(time.Duration(c.ahead.Load())) }
+
+// refusedOwnership is a PartitionOwnership whose every read of fan-out's readiness entry was
+// refused, which the rig cannot make the server answer for one key.
+type refusedOwnership struct{}
+
+func (refusedOwnership) Owned(context.Context) (bool, string) {
+	return false, "the read of fan-out's readiness entry was refused"
+}
+
+// startConfig is what a replica of the start check's rows reads: Dispatch's /healthz at dispatch,
+// with its address unset where dispatch is nil; fan-out's ownership through ownership, the
+// program's reader (fanoutready.Read on its storage connection) where nil; and its clock.
+type startConfig struct {
+	dispatch  *startDispatch
+	ownership catchup.PartitionOwnership
+	clock     *startClock
+}
+
+// checkedReplica is a replica started with the program's start check, and its log.
+type checkedReplica struct {
+	*replica
+	logs *logtest.Buffer
+}
+
+// newStartRig is a rig whose cluster also holds fan-out's bucket envoy_fanout.
+func newStartRig(t *testing.T) *rig {
+	t.Helper()
+	r := newRig(t, rigConfig{})
+	catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore())
+	return r
+}
+
+// startChecked starts a replica on config whose connections reach member 0 through proxies that
+// record each publish, as rig.start does, and returns once Start returns, whether the replica then
+// serves or waits at its start check.
+func (r *rig) startChecked(t *testing.T, config startConfig) *checkedReplica {
+	t.Helper()
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	pinned := testnats.StartProxy(t, r.cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	logs := &logtest.Buffer{}
+	env := []string{catchup.NATSURLsSetting + "=" + proxy.URL()}
+	if config.dispatch != nil {
+		env = append(env, catchup.DispatchHealthURLSetting+"="+config.dispatch.server.URL)
+	}
+	service := catchuptest.NewWith(t, r.cluster, func(c *catchup.Config) {
+		c.Logger = slog.New(slog.NewJSONHandler(logs, nil))
+		if config.clock != nil {
+			c.Now = config.clock.now
+		}
+		c.Step, c.Ownership = nil, config.ownership
+		if config.dispatch == nil {
+			c.Settings.DispatchHealthURL = ""
+		}
+		catchup.SetHooks(c, catchup.Hooks{PinnedURLs: []string{pinned.URL()}})
+	}, env...)
+	if err := service.Start(testnats.Context(t)); err != nil {
+		t.Fatalf("start the replica: %v", err)
+	}
+	return &checkedReplica{replica: &replica{name: "checked", proxy: proxy, pinned: pinned, service: service}, logs: logs}
+}
+
+// facts counts the start checks whose line named fact.
+func (c *checkedReplica) facts(fact string) int {
+	return strings.Count(c.logs.Lines(`"fact":"`+fact+`"`), "\n")
+}
+
+// catchupSubscriptions is each subscription of the store account on member that only a catch-up
+// replica makes, one on an endpoint's subject (catchuptest.EndpointSubjects) or under $SRV., as the
+// member's monitoring endpoint lists them (subsz).
+func catchupSubscriptions(t *testing.T, cluster *testnats.CatchupCluster, member int) []string {
+	t.Helper()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, cluster.Servers[member].MonitorURL()+"/subsz?subs=1&limit=100000&acc="+testnats.CatchupStoreAccount, nil)
+	if err != nil {
+		t.Fatalf("the subsz request: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("read member %s's subsz: %v", cluster.Name(member), err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	var listed struct {
+		Subscriptions []struct {
+			Subject string `json:"subject"`
+		} `json:"subscriptions_list"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&listed); err != nil {
+		t.Fatalf("decode member %s's subsz: %v", cluster.Name(member), err)
+	}
+	endpoints := map[string]bool{}
+	for _, subject := range catchuptest.EndpointSubjects() {
+		endpoints[subject] = true
+	}
+	var catchups []string
+	for _, sub := range listed.Subscriptions {
+		if endpoints[sub.Subject] || strings.HasPrefix(sub.Subject, "$SRV.") {
+			catchups = append(catchups, sub.Subject)
+		}
+	}
+	return catchups
+}
+
+// startWrites are the publishes among subjects that a replica serving nothing makes none of: a key
+// or record write, an acknowledgement, a frame, an answer, and a pull of the queue or of the owner
+// retirements, which takes work it would then act on.
+func startWrites(subjects []string) []string {
+	var writes []string
+	for _, subject := range subjects {
+		for _, prefix := range []string{"$KV.", "notifications.", "$JS.ACK.", native.SessionLivePrefix, "_R_.", "_INBOX_envoy.", "$JS.API.CONSUMER.MSG.NEXT."} {
+			if strings.HasPrefix(subject, prefix) {
+				writes = append(writes, subject)
+				break
+			}
+		}
+	}
+	return writes
+}
+
+// requireServesNothing waits for two start checks of the replica that name fact, a whole check
+// period of its wait, or for member 0, the member its connections reach, to list a subscription of
+// its endpoints, the reading of a replica that serves, and fails the test unless it serves nothing
+// and waits as the start check's rule says: member 0 lists no subscription of its endpoints or
+// under $SRV.; $SRV.PING.envoy-catchup has no responder; its connections published no write;
+// /healthz and /readyz each answer 200 healthy; and envoy_catchup_start_waiting is 1.
+func (c *checkedReplica) requireServesNothing(t *testing.T, r *rig, fact string) {
+	t.Helper()
+	testwait.Until(t, "two start checks of the replica to name "+fact+", or the replica to subscribe to its endpoints", func() (string, bool) {
+		return c.logs.String(), c.facts(fact) >= 2 || len(catchupSubscriptions(t, r.cluster, 0)) > 0
+	})
+	if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) > 0 {
+		t.Errorf("while the replica waits at its start, member %s lists its subscriptions %v, want none of catch-up's", r.cluster.Name(0), subs)
+	}
+	if answer, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Errorf("while the replica waits at its start, $SRV.PING.%s answered %v (%v), want no responder", catchup.ServiceName, answer, err)
+	}
+	if err := catchup.FlushForTest(testwait.Context(t), c.service); err != nil {
+		t.Fatalf("flush the replica's connections: %v", err)
+	}
+	if writes := startWrites(slices.Concat(c.subjects(t), c.pinnedSubjects(t))); len(writes) > 0 {
+		t.Errorf("while the replica waits at its start, its connections published %v, want no write", writes)
+	}
+	requireHealthAnswers(t, c.service, listenerwire.Health{Status: listenerwire.HealthHealthy}, http.StatusOK, http.StatusOK)
+	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 1 {
+		t.Errorf("while the replica waits at its start, %s is %d, want 1", catchup.StartWaitingSeries, got)
+	}
+}
+
+// putReadiness stores data as fan-out's readiness entry, as the operator.
+func putReadiness(t *testing.T, r *rig, data []byte) {
+	t.Helper()
+	if _, err := r.js.Publish(testnats.Context(t), readinessSubject, data); err != nil {
+		t.Fatalf("store fan-out's readiness entry: %v", err)
+	}
+}
+
+// removeReadiness purges fan-out's readiness entry, so its key holds no entry.
+func removeReadiness(t *testing.T, r *rig) {
+	t.Helper()
+	stream, err := r.js.Stream(testnats.Context(t), "KV_"+fanoutready.Bucket)
+	if err != nil {
+		t.Fatalf("open fan-out's bucket: %v", err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(readinessSubject)); err != nil {
+		t.Fatalf("purge fan-out's readiness entry: %v", err)
+	}
+}
+
+// readinessWith is fan-out's readiness body of four partitions, each owner active but partition 2,
+// whose owner is in phase.
+func readinessWith(phase string) listenerwire.Health {
+	body := catchuptest.FanoutReadiness()
+	body.Partitions = 4
+	body.OwnerPhases = nil
+	for _, slot := range []string{"0", "1", "2", "3"} {
+		owner := listenerwire.FanoutOwnerPhase{Slot: slot, Phase: listenerwire.FanoutReadinessActive}
+		if slot == "2" {
+			owner.Phase = phase
+		}
+		body.OwnerPhases = append(body.OwnerPhases, owner)
+	}
+	return body
+}
+
+// A replica serves nothing until Dispatch's /healthz reports its native removal step on and fan-out's
+// readiness entry shows its partitions owned. In each row one fact fails: Dispatch reports the step
+// off, turn-on pending, nothing within the read's timeout, or no native_removal member, or its
+// address is unset, while fan-out owns its partitions; or Dispatch reports the step on and fan-out's
+// entry is missing, older than fanoutready.Freshness by the replica's clock, in a bucket that is
+// not found, refused, undecodable, another service's, or lists a partition in phase damaged or
+// retiring, a phase fan-out does not name. In each, once two start checks named the failing fact,
+// the replica holds no endpoint or $SRV. subscription, answers no ping, has published no write, is
+// ready on /readyz, and reports envoy_catchup_start_waiting 1.
+func TestCatchupServesNothingUntilDispatchReportsTheStepOnAndFanOutOwnsItsPartitions(t *testing.T) {
+	r := newStartRig(t)
+	for _, row := range []struct {
+		name  string
+		state catchuptest.DispatchState
+	}{
+		{"step_off", catchuptest.DispatchStepOffState},
+		{"turn_on_pending", catchuptest.DispatchTurnOnPendingState},
+		{"no_step_report", catchuptest.DispatchNoNativeRemovalState},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := r.on(t)
+			catchuptest.FanoutOwned(t, r.cluster)
+			c := r.startChecked(t, startConfig{dispatch: newStartDispatch(t, catchuptest.DispatchHealthz(t, row.state))})
+			c.requireServesNothing(t, r, catchup.FactDispatchStep)
+		})
+	}
+	t.Run("healthz_silent", func(t *testing.T) {
+		r := r.on(t)
+		catchuptest.FanoutOwned(t, r.cluster)
+		dispatch := newStartDispatch(t, nil)
+		dispatch.silence()
+		c := r.startChecked(t, startConfig{dispatch: dispatch})
+		c.requireServesNothing(t, r, catchup.FactDispatchStep)
+	})
+	t.Run("address_unset", func(t *testing.T) {
+		r := r.on(t)
+		catchuptest.FanoutOwned(t, r.cluster)
+		c := r.startChecked(t, startConfig{})
+		c.requireServesNothing(t, r, catchup.FactDispatchStep)
+	})
+
+	stepOn := func(t *testing.T) *startDispatch {
+		return newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+	}
+	t.Run("entry_missing", func(t *testing.T) {
+		r := r.on(t)
+		removeReadiness(t, r)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	})
+	t.Run("entry_older_than_freshness", func(t *testing.T) {
+		r := r.on(t)
+		catchuptest.FanoutOwned(t, r.cluster)
+		clock := &startClock{}
+		clock.ahead.Store(int64(fanoutready.Freshness + time.Second))
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t), clock: clock})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	})
+	t.Run("entry_refused", func(t *testing.T) {
+		r := r.on(t)
+		catchuptest.FanoutOwned(t, r.cluster)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{}})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	})
+	t.Run("entry_undecodable", func(t *testing.T) {
+		r := r.on(t)
+		putReadiness(t, r, []byte("fan-out owns its partitions"))
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	})
+	t.Run("entry_other_service", func(t *testing.T) {
+		r := r.on(t)
+		body := catchuptest.FanoutReadiness()
+		body.Service = "envoy-listener"
+		catchuptest.PutFanoutReadiness(t, r.cluster, body)
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	})
+	for _, phase := range []string{"damaged", "retiring"} {
+		t.Run("entry_"+phase, func(t *testing.T) {
+			r := r.on(t)
+			catchuptest.PutFanoutReadiness(t, r.cluster, readinessWith(phase))
+			c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+			c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+		})
+	}
+	t.Run("entry_not_found", func(t *testing.T) {
+		r := r.on(t)
+		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
+			t.Fatalf("delete fan-out's bucket: %v", err)
+		}
+		t.Cleanup(func() { catchuptest.Create(t, r.cluster, testnats.CatchupFanoutStore()) })
+		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
+		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
+	})
+}
+
+// requireServing fails the test unless the replica serves: every member holds the interest of each
+// of its endpoints, $SRV.PING.envoy-catchup is answered, a registration is answered, and
+// envoy_catchup_start_waiting is 0.
+func (c *checkedReplica) requireServing(t *testing.T, r *rig) {
+	t.Helper()
+	for _, subject := range catchuptest.EndpointSubjects() {
+		r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
+	ping, err := r.operator.RequestWithContext(testwait.Context(t), "$SRV.PING."+catchup.ServiceName, nil)
+	if err != nil {
+		t.Fatalf("$SRV.PING.%s: %v", catchup.ServiceName, err)
+	}
+	var pong micro.Ping
+	if err := json.Unmarshal(ping.Data, &pong); err != nil || pong.Name != catchup.ServiceName {
+		t.Errorf("$SRV.PING.%s answered %s (%v), want the service's ping", catchup.ServiceName, ping.Data, err)
+	}
+	if answer := r.on(t).contextOf(0, rigSession, 1).register(); answer.Result == nil && answer.Challenge == nil && answer.Refusal == nil {
+		t.Errorf("the registration was answered %+v, want a result, a challenge or a refusal", answer)
+	}
+	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 0 {
+		t.Errorf("while the replica serves, %s is %d, want 0", catchup.StartWaitingSeries, got)
+	}
+}
+
+// A replica that starts while Dispatch reports turn-on pending and fan-out's readiness entry is
+// missing waits, with envoy_catchup_start_waiting 1; once Dispatch reports the step on and a fresh
+// entry shows fan-out's partitions owned, the same process serves, with no restart, within three
+// start-check periods: its endpoints are listed, a ping and a registration are answered, and the
+// gauge is 0.
+func TestCatchupServesOnceBothFactsHoldWithNoRestart(t *testing.T) {
+	r := newStartRig(t)
+	dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchTurnOnPendingState))
+	c := r.startChecked(t, startConfig{dispatch: dispatch})
+	testwait.Until(t, "a start check to name Dispatch's step and fan-out's ownership", func() (string, bool) {
+		return c.logs.String(), c.facts(catchup.FactDispatchStep) >= 1 && c.facts(catchup.FactFanoutOwnership) >= 1
+	})
+	if got := scrape(t, c.service).values[catchup.StartWaitingSeries]; got != 1 {
+		t.Errorf("while the replica waits at its start, %s is %d, want 1", catchup.StartWaitingSeries, got)
+	}
+
+	dispatch.answer(catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+	catchuptest.FanoutOwned(t, r.cluster)
+	due := time.Now().Add(3 * catchup.StartCheckEvery)
+	served := testwait.Until(t, "the replica to serve, or a reading past "+due.Format(time.RFC3339Nano), func() (bool, bool) {
+		readAt := time.Now()
+		serving := len(catchupSubscriptions(t, r.cluster, 0)) > 0
+		return serving, serving || readAt.After(due)
+	})
+	if !served {
+		t.Fatalf("the replica serves nothing %s after Dispatch reported the step on and fan-out's entry showed its partitions owned, logging:\n%s", 3*catchup.StartCheckEvery, c.logs.String())
+	}
+	c.requireServing(t, r)
+}
+
+// A serving replica keeps serving when Dispatch stops answering, fan-out's readiness entry goes
+// stale by its clock, and its storage connection drops and connects again to the same cluster: it
+// reads neither fact after its start, so for three start-check periods after the reconnect member 0
+// still lists its endpoints, and it then answers a ping and a registration with
+// envoy_catchup_start_waiting 0.
+func TestAServingReplicaKeepsServingWhenDispatchAndFanOutGoSilent(t *testing.T) {
+	r := newStartRig(t)
+	catchuptest.FanoutOwned(t, r.cluster)
+	dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
+	clock := &startClock{}
+	c := r.startChecked(t, startConfig{dispatch: dispatch, clock: clock})
+	c.requireServing(t, r)
+
+	dispatch.silence()
+	clock.ahead.Store(int64(fanoutready.Freshness + time.Minute))
+	store := catchup.StoreClientForTest(c.service)
+	dropped := store.Connection()
+	store.Sever()
+	testwait.Until(t, "the storage client to connect again", func() (bool, bool) {
+		again := store.Connected() && store.Connection() != dropped
+		return again, again
+	})
+	held := time.Now().Add(3 * catchup.StartCheckEvery)
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(held) {
+		if subs := catchupSubscriptions(t, r.cluster, 0); len(subs) == 0 {
+			t.Fatalf("after its storage connection dropped and connected again, the replica holds no endpoint subscription on member %s, logging:\n%s", r.cluster.Name(0), c.logs.String())
+		}
+		<-ticker.C
+	}
+	c.requireServing(t, r)
+}

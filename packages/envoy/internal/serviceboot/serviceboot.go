@@ -1,5 +1,5 @@
-// Package serviceboot holds the settings form, port rule and shutdown mechanism shared by
-// Envoy's services. Each program owns its settings reader, startup and drain order.
+// Package serviceboot holds the settings form, port and duration rules and shutdown mechanisms
+// shared by Envoy's services. Each program owns its settings reader, startup and drain order.
 package serviceboot
 
 import (
@@ -37,6 +37,20 @@ func ParsePort(name, value string) (uint16, error) {
 	return uint16(port), nil
 }
 
+// ParseDuration parses the value of the setting name in Go's duration syntax (time.ParseDuration,
+// such as 30s or 1m30s) and refuses a value below minimum. A caller resolves any default before
+// this call: ParseDuration neither reads the environment or files nor substitutes a fallback.
+func ParseDuration(name, value string, minimum time.Duration) (time.Duration, error) {
+	duration, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s %q: want a Go duration such as 30s", name, value)
+	}
+	if duration < minimum {
+		return 0, fmt.Errorf("invalid %s %q: want at least %s", name, value, minimum)
+	}
+	return duration, nil
+}
+
 // SignalContext handles SIGINT and SIGTERM from before boot until the first signal. It stops
 // that registration and checks for a queued second signal before cancelling the returned
 // context. Later signals have their normal terminating disposition, during boot and drain alike.
@@ -68,6 +82,29 @@ func SignalContext(parent context.Context) (context.Context, context.CancelFunc)
 	}()
 	return ctx, func() {
 		signal.Stop(signals)
+		cancel()
+		<-done
+	}
+}
+
+// FromStop returns a context cancelled when stop closes, when parent ends or when the returned
+// cleanup runs, whichever comes first: the shutdown of a program whose stop arrives as a closed
+// channel rather than a signal, for Run and the work it drains. A nil stop never closes, so only
+// parent or the cleanup ends that context. The cleanup cancels the context and waits for the helper
+// goroutine to return, as SignalContext's cleanup does, so no goroutine outlives it; it may run more
+// than once.
+func FromStop(parent context.Context, stop <-chan struct{}) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		select {
+		case <-ctx.Done():
+		case <-stop:
+			cancel()
+		}
+	}()
+	return ctx, func() {
 		cancel()
 		<-done
 	}

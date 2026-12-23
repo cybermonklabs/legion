@@ -75,6 +75,24 @@ func LaneSubscriptions(subscribe, deny []string, lane string) []string {
 	return found
 }
 
+// Colliding are the entries of allow, each read as its subject before any queue group, that could
+// match a subject one of subjects matches, by nats-server's own rule for two subjects one literal
+// subject could both match (SubjectsCollide), and that no entry of deny covers whole
+// (subjectWithin), as StreamConfigurations reads a deny.
+func Colliding(allow, deny, subjects []string) []string {
+	var found []string
+	for _, entry := range allow {
+		fields := strings.Fields(entry)
+		if len(fields) == 0 || slices.ContainsFunc(deny, func(filter string) bool { return subjectWithin(fields[0], filter) }) {
+			continue
+		}
+		if slices.ContainsFunc(subjects, func(subject string) bool { return natsserver.SubjectsCollide(fields[0], subject) }) {
+			found = append(found, entry)
+		}
+	}
+	return found
+}
+
 // subjectWithin reports whether filter matches every subject subject matches, subject's wildcards
 // included: nats-server's subset match (server.SubjectMatchesFilter in v2.15), written out here
 // because this package also builds against nats-server v2.10.29, which lacks it

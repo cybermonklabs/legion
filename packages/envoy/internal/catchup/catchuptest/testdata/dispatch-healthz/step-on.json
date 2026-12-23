@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "db": true,
+  "nats": true,
+  "missing_streams": [],
+  "files": true,
+  "signin": true,
+  "service_tokens": true,
+  "github": null,
+  "commit": "dcff61693b3933b924330490fd1a86bde7a02375",
+  "fleet_commit": "dcff61693b3933b924330490fd1a86bde7a02375",
+  "schema_version": 412,
+  "outbox_publisher": true,
+  "idempotency_keys": true,
+  "native_removal": {
+    "setting": true,
+    "turned_on_at": "2026-12-21T14:00:00Z",
+    "record": "present",
+    "step": true,
+    "pending": [],
+    "unproven_session_removals": {
+      "state": "read",
+      "started_at": "2026-12-20T00:00:00Z",
+      "span_started_at": "2026-12-20T00:00:00Z",
+      "kinds": { "transition": null, "tmux": null, "other": null }
+    },
+    "turn_off_record": "absent"
+  }
+}

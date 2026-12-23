@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -145,6 +146,26 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// withCatchupEndpoints is dispatch, a Dispatch set, with the publish rows of Dispatch's removal
+// endpoint and of its followers read for machineID, which Dispatch gained after the merge base, as
+// the last entries of its publish list, in that order: listenerwire's endpoint builders for the
+// machine id in the listener's spelling.
+func withCatchupEndpoints(t *testing.T, dispatch set, machineID string) set {
+	t.Helper()
+	unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID))
+	require.NoError(t, err)
+	follows, err := listenerwire.CatchupDispatchFollowsSubject(bus.ListenerSpelling(machineID))
+	require.NoError(t, err)
+	return set{Publish: append(slices.Clone(dispatch.Publish), unfollow, follows), Subscribe: dispatch.Subscribe}
+}
+
+// withCatchupServed is dispatch, a Dispatch set, with the direct get of catch-up's served key,
+// which Dispatch gained after the merge base, as the last entry of its publish list: listenerwire's
+// builder of that subject.
+func withCatchupServed(dispatch set) set {
+	return set{Publish: append(slices.Clone(dispatch.Publish), listenerwire.CatchupServedDirectGetSubject()), Subscribe: dispatch.Subscribe}
+}
+
 // The fixture pins the order rendered into each hub's authorization, since a change to that text
 // can replace a VM hub. Each intentional difference must be explicit in the expected set.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
@@ -158,7 +179,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
 			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withDispatchCIDurable(t, withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withCatchupServed(withCatchupEndpoints(t, withRoomSubjects(withDispatchCIDurable(t, withRunnerEventsDurable(t, withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))))), id)), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -1365,8 +1386,13 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 // authorization subject among them, in either list and with or without a queue group, whatever
 // whitespace stands before the queue group: nats-server splits an entry with strings.Fields
 // (server/client.go, splitSubjectQueue), so a tab or a no-break space separates it as a space
-// does. And it finds none in any grant this package returns.
+// does. It passes one entry alone, the publish of $SYS.REQ.USER.INFO, exactly as written: that
+// subject with a queue group, after a tab, under a wildcard or as a subscribe is named, and so is
+// every other system entry of a grant that holds the exception. And it finds none in any grant
+// this package returns, none of which holds the exception either: the exception passes whichever
+// grant holds it, and no grant here is the catchup-answer user's.
 func TestNamesSystemSubject(t *testing.T) {
+	const userInfo = "$SYS.REQ.USER.INFO"
 	for _, entry := range []string{
 		"$SYS.REQ.USER.AUTH",
 		"$SYS.>",
@@ -1377,22 +1403,46 @@ func TestNamesSystemSubject(t *testing.T) {
 		">\tenvoy-auth",
 		"$SYS.REQ.USER.AUTH\tenvoy-auth",
 		">\u00a0envoy-auth",
+		"$SYS.REQ.USER.>",
+		"$SYS.REQ.USER.*",
+		"*.REQ.USER.INFO",
+		"$SYS.REQ.USER.INFO envoy-auth",
+		"$SYS.REQ.USER.INFO\tenvoy-auth",
+		"\t$SYS.REQ.USER.INFO",
+		"$SYS.REQ.SERVER.PING",
 	} {
 		for _, p := range []natsgrant.Permissions{
 			{Publish: []string{"_INBOX.>", entry}},
 			{Subscribe: []string{"notifications.envoy.deliver.ses_a", entry}},
+			{Publish: []string{"_INBOX.>", userInfo, entry}},
+			{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", entry}},
 		} {
 			got, found := natsgrant.NamesSystemSubject(p)
 			require.True(t, found, "%q in %v", entry, p)
 			require.Equal(t, entry, got)
 		}
 	}
+	for _, p := range []natsgrant.Permissions{
+		{Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+		{Publish: []string{userInfo}, Subscribe: []string{"_INBOX_envoy.catchup.a.>", userInfo}},
+	} {
+		got, found := natsgrant.NamesSystemSubject(p)
+		require.True(t, found, "a subscribe on %s in %v", userInfo, p)
+		require.Equal(t, userInfo, got)
+	}
+	answer := natsgrant.Permissions{
+		Publish:   []string{"envoy.live.session.>", userInfo},
+		Subscribe: []string{"_INBOX_envoy.catchup.a.>"},
+	}
+	entry, found := natsgrant.NamesSystemSubject(answer)
+	require.False(t, found, "the publish of %s alone names %q", userInfo, entry)
 	grants := grantTable(t)
 	grants["KVWrite"] = natsgrant.Permissions{Publish: natsgrant.KVWrite(bus.InterestBucket)}
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
 		require.False(t, found, "%s names %q", name, entry)
+		require.NotContains(t, grant.Publish, userInfo, name)
 	}
 }
 
