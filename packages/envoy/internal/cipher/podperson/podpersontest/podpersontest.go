@@ -131,6 +131,15 @@ func (c *Cluster) Pod(_ context.Context, namespace, name string) (podperson.Pod,
 	return podperson.Pod{UID: pod.UID, Labels: labels}, nil
 }
 
+func (c *Cluster) Sandbox(_ context.Context, _, _ string) (podperson.Sandbox, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.down != nil {
+		return podperson.Sandbox{}, c.down
+	}
+	return podperson.Sandbox{}, podperson.ErrPodNotFound
+}
+
 func (c *Cluster) Serve(t *testing.T, bearer string) string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
