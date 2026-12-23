@@ -10,12 +10,13 @@
 # as `message` and its `level` as `severity`, named as Cloud Logging names it (slog's WARN is
 # WARNING), and `fields` gives a Cloud payload its entry's severity, so a read selects a line by its
 # message and its severity in any form. `text_fields` validates the whole line before collecting
-# fields so a malformed quoted value cannot become a valid prefix and leave the rest unread.
-# `line_fields` takes a JSON object with a string `severity` and `message` as the Cloud form, and
-# one with a string `level` and `msg` as slog's; any other JSON value gives no fields.
-# Production holds every form
-# through a rollout and after a rollback, and a driver boots base builds beside this tree's
-# (lib-baseline.sh), so a read of a log an earlier build can write takes `fields` or `line_fields`.
+# fields so a malformed quoted value cannot become a valid prefix and leave the rest unread, and
+# refuses a line that writes a key twice, as Go's dispatchlog.TextLine does, so an attribute named
+# msg cannot stand in for the message. `line_fields` takes a JSON object with a string `severity`
+# and `message` as the Cloud form, and one with a string `level` and `msg` as slog's; any other
+# JSON value gives no fields. Production holds every form through a rollout and after a rollback,
+# and a driver boots base builds beside this tree's (lib-baseline.sh), so a read of a log an
+# earlier build can write takes `fields` or `line_fields`.
 # `json_line_fields` is the reader of this tree's own server: the server writes slog's text and its
 # writers with handlers of their own slog's JSON, so it takes every form as `line_fields` does. A
 # JSON line still being written does not parse, so neither gives it fields. `record` is a list of
@@ -30,6 +31,7 @@ def text_fields:
   | select(test("^time=\($value) level=\($value) msg=\($value)(?: [^ \"=]+=\($value))* ?$"))
   | [scan("(?:^| )([^ \"=]+)=(\($value))")
      | {key: .[0], value: (.[1] | if startswith("\"") then (fromjson? // .) else . end)}]
+  | select(map(.key) | length == (unique | length))
   | from_entries | from_slog;
 def fields:
   if (.jsonPayload | type) == "object" then
