@@ -57,9 +57,10 @@ private theorem enabledDeliveryFields {s next : NativeDuties.State} {f t : Timed
     {z z' : NativeFinalization.State} {p : Part} {duty : NativeDuties.Duty} {attempt : SessionId}
     (delivery : NativeDuties.Step s f z p (.delivery duty attempt) next t z') :
     ∃ key, NativeDuties.Open f key duty ∧ f.current key ∧
-      (NativeDuties.world f).currentArchitect key attempt ∧ NativeDuties.Intake s f duty attempt := by
+      (NativeDuties.world f).currentArchitect key attempt ∧ NativeDuties.Intake s f duty attempt ∧
+      next.reads (duty, attempt) = some key := by
   cases delivery
-  exact ⟨_, by assumption, by assumption, by assumption, by assumption⟩
+  exact ⟨_, by assumption, by assumption, by assumption, by assumption, by simp [put]⟩
 
 private theorem openDutyHasOneKey (s : RuleRunner.State) (duty : DutyId) (k l : EscalationKey)
     (left : DutyOpen s k duty) (right : DutyOpen s l duty) : k = l := by
@@ -85,15 +86,16 @@ theorem recurringDutyDelivered (r : Runner Original) (input : InputTrace) (n : N
     (fair : DutyService r duty.native attempt)
     (offered : ∀ k ≥ n, ∃ m ≥ k, DutyDeliveryEnabled r m duty.native attempt) :
     DeliveryOutcome r (project r input) n key duty := by
-  obtain ⟨m, later, _, selected, ⟨next, fleetNext, finalizationNext, delivery, _⟩, _⟩ := fair n offered
+  obtain ⟨m, later, _, selected, ⟨next, fleetNext, finalizationNext, delivery, _, accountable⟩, _⟩ := fair n offered
   apply Or.inr
   refine ⟨m, later, ?_⟩
   by_cases openAt : DutyOpen (r.state m) key duty
-  · obtain ⟨actualKey, openNative, live, reads, fresh⟩ := enabledDeliveryFields delivery
+  · obtain ⟨actualKey, openNative, live, reads, fresh, receipt⟩ := enabledDeliveryFields delivery
     have actualOpen : DutyOpen (r.state m) actualKey duty := by cases duty <;> exact openNative
     have equal := openDutyHasOneKey (r.state m) duty actualKey key actualOpen openAt
     subst actualKey
-    exact Or.inl ⟨attempt, openAt, matchingDutyIntake r input m duty key attempt selected openAt live reads fresh⟩
+    exact Or.inl ⟨attempt, openAt,
+      matchingDutyIntake r input m duty key attempt selected openAt live reads fresh, accountable key receipt⟩
   · exact Or.inr (Or.inr openAt)
 
 #print axioms recurringDutyDelivered

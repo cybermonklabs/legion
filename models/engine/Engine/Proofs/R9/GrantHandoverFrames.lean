@@ -58,6 +58,30 @@ theorem switchAttachedKeepsReceipts (s : NativeDrain.State) (f : TimedFleet.Stat
   · cases phase : next.phase <;> simp only [NativeDrain.State.switchAttachedGrants, phase]
     exact NativeDrain.State.handoverGrantKeepsReceipts _ _ _ _ _ _
 
+/-- A handed-over grant records its new typed stamp, not a transport
+response or a disposition of that fresh address. The old address alone
+gets a handover disposition. -/
+theorem handoverStartsUnanswered {s : NativeDrain.State} {f : TimedFleet.State} {i generation id : Nat}
+    (target : OpaqueModeDrain.Mode) (eligible : s.canHandoverGrant f i generation id)
+    (noReceipt : (s.rows i).receipts (.admissionGrant generation, id) = none)
+    (noDisposition : (s.rows i).dispositions (.admissionGrant generation, id) = none) :
+    let next := s.handoverGrants f i target generation
+    let addr : NativeDrain.Addr := (.admissionGrant generation, id)
+    (next.rows i).effects addr = some ⟨id, .admissionGrant generation, target, generation⟩ ∧
+    (next.rows i).receipts addr = none ∧ (next.rows i).dispositions addr = none ∧
+    (next.rows i).dispositions (s.oldGrantAddr f i id) = some (.grantHandedOver generation) := by
+  let addr : NativeDrain.Addr := (.admissionGrant generation, id)
+  have different : addr ≠ s.oldGrantAddr f i id := by
+    intro same
+    exact eligible.2.1 (same ▸ eligible.2.2.2.2)
+  obtain ⟨new, old, _⟩ := s.handoverGrantExactly target eligible
+  refine ⟨new, ?_, ?_, old⟩
+  · exact (congrFun (s.handoverGrantKeepsReceipts f i i target generation) addr).trans noReceipt
+  · change ((s.handoverGrants f i target generation).rows i).dispositions addr = none
+    simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows, addr, different, noDisposition]
+
+#print axioms handoverStartsUnanswered
+
 #print axioms handoverKeepsEffect
 #print axioms handoverKeepsOtherDisposition
 #print axioms switchAttachedKeepsEffect
