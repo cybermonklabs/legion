@@ -82,6 +82,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
