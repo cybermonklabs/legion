@@ -29,7 +29,7 @@ theorem step {rules : Rules} {s : RuleRunner.State} {id : SessionId} {a : Attemp
       trivial ⟨a, found, running⟩
   have native : rules.permitsNativeFleet s (label id) f := by
     cases cfg : s.native.limits with
-    | none => simp only [RuleRunner.Rules.permitsNativeFleet, cfg, label]
+    | none => simp only [RuleRunner.Rules.permitsNativeFleet, cfg, label, ite_self]
     | some limits =>
       simp only [RuleRunner.Rules.permitsNativeFleet, cfg, label, RuleRunner.Rules.allowsNormal, unbuffered]
       exact ⟨trivial, trivial⟩

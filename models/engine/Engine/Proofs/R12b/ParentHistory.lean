@@ -518,6 +518,7 @@ def readIdleChoice (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := openedChoice merge
   { s with native := s.native.captureDutyInput (idleRead s) s.native.finalization (.work 8) 3 s.fleet.now }
 
+set_option maxHeartbeats 1000000 in
 /-- Native receipt of the competing idle choice is distinct from a receipt
 of the overdue child duty. It leaves the accepted child wait untouched. -/
 theorem oneSlotReadsIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityControls.Variant) :
@@ -535,6 +536,7 @@ theorem oneSlotReadsIdleChoice (merge : OpaqueMerge.State) (v : ParentCapacityCo
   exact ⟨.dutyInput _ (.deliver delivery) (by intro _ impossible; cases impossible) (s.intakeOfReader _ _ _ reader),
     rfl, rfl, (oneSlotOpensIdleChoice merge v).2.2.1, rfl⟩
 
+set_option maxHeartbeats 1000000 in
 def afterIdleReaderEnd (merge : OpaqueMerge.State) : RuleRunner.State :=
   AttemptEnd.state (readIdleChoice merge) 3 ⟨key, .architect, .running⟩
 
