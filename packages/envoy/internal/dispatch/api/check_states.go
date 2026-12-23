@@ -474,6 +474,7 @@ const checkStateIssueBasisOwed = `basis_owed is not null or verification_serial 
 //
 // Separate partial indexes hold sets an older build wrote without a stamp, and issue serials
 // owed after an approval change or a legacy publication. Neither needs an ordinary mark.
+// The parent Verification repair has its own index and stamp, which earlier builds ignore.
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
 		select issue_key from (
@@ -486,6 +487,8 @@ func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 			select issue_key, null from check_state_sets where verification_serial is null and not issue_key = any($2)
 			union all
 			select issue_key, null from check_state_serials where (`+checkStateIssueBasisOwed+`) and not issue_key = any($2)
+			union all
+			select issue_key, null from check_state_serials where parent_verification_owed is not null and not issue_key = any($2)
 		) owed
 		group by issue_key order by min(first) nulls last, issue_key limit $1`, c.schedule.batch, c.refused.list())
 	if err != nil {
@@ -570,14 +573,15 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		c.hooks.afterMarks(issue)
 	}
 	var exists bool
-	var basisOwed *string
+	var basisOwed, parentBasisOwed *string
 	var legacySerialMoved bool
 	if err := c.pool.QueryRow(ctx, `
-		select i.key is not null, s.basis_owed::text, coalesce(s.verification_serial <> s.serial, false)
+		select i.key is not null, s.basis_owed::text, s.parent_verification_owed::text,
+		       coalesce(s.verification_serial <> s.serial, false)
 		from (values ($1::text)) target(issue_key)
 		left join issues i on i.key = target.issue_key
 		left join check_state_serials s on s.issue_key = target.issue_key
-	`, issue).Scan(&exists, &basisOwed, &legacySerialMoved); err != nil {
+	`, issue).Scan(&exists, &basisOwed, &parentBasisOwed, &legacySerialMoved); err != nil {
 		return false, fmt.Errorf("read the issue and Verification repair stamp of %s: %w", issue, err)
 	}
 	var published []model.Event
@@ -595,6 +599,7 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 			return false, err
 		}
 		computed.basisOwed = basisOwed
+		computed.parentBasisOwed = parentBasisOwed
 		computed.legacySerialMoved = legacySerialMoved
 		if c.hooks.afterCompute != nil {
 			c.hooks.afterCompute(issue)
@@ -663,7 +668,8 @@ func holdsCheckStatesToPublish(ctx context.Context, q queryer, issue string) (bo
 		select exists (select 1 from check_states where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and event_seq = 0)
 			or exists (select 1 from check_state_sets where issue_key = $1 and verification_serial is null)
-			or exists (select 1 from check_state_serials where issue_key = $1 and (`+checkStateIssueBasisOwed+`))`, issue).Scan(&held); err != nil {
+			or exists (select 1 from check_state_serials where issue_key = $1 and
+				((`+checkStateIssueBasisOwed+`) or parent_verification_owed is not null))`, issue).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether %s has check states to publish: %w", issue, err)
 	}
 	return held, nil
@@ -707,6 +713,7 @@ type checkStateAt struct {
 type checkStatesComputed struct {
 	artifact          *string
 	basisOwed         *string // approval or project change's transaction read before compute
+	parentBasisOwed   *string // rollout or reparent stamp read before compute
 	legacySerialMoved bool
 	heads             []headStates
 	retry             bool
@@ -1386,15 +1393,17 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			return nil, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
-	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil {
+	if len(events) > 0 || stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil {
 		// A review or gate change may have committed after compute started.
 		// Clear the stamp only if it is still the one the computation saw.
 		if _, err := tx.Exec(ctx, `
 			insert into check_state_serials as held (issue_key, serial, verification_serial) values ($1, $2, $2)
 			on conflict (issue_key) do update set serial = excluded.serial,
 				verification_serial = excluded.verification_serial,
-				basis_owed = case when held.basis_owed = $3::text::xid8 then null else held.basis_owed end
-		`, issue, serial, computed.basisOwed); err != nil {
+				basis_owed = case when held.basis_owed = $3::text::xid8 then null else held.basis_owed end,
+				parent_verification_owed = case when held.parent_verification_owed = $4::text::xid8
+					then null else held.parent_verification_owed end
+		`, issue, serial, computed.basisOwed, computed.parentBasisOwed); err != nil {
 			return nil, fmt.Errorf("store the check states serial and Verification stamp of %s: %w", issue, err)
 		}
 	}

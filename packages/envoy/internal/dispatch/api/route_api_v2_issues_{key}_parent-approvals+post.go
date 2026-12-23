@@ -16,7 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"You can approve a test plan that keeps the child's last approved checks at least as strong. " +
 			"The test plan can add new checks. " +
 			"A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check. " +
-			"A person must also approve additions, edits, or removals of term definitions in the child's spec.\n\n" +
+			"A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
 			"Use the child issue's key in the path. " +
 			"Use spec_version for the current spec version you reviewed. " +
 			"Use verification_version for the current version of the child's test plan, called Verification in Dispatch. " +
@@ -28,13 +28,15 @@ var _ = declareRow(func(s *server) routeRow {
 			"A new check needs no map entry. " +
 			"If you give a map, also give the version of the document it describes.\n\n" +
 			"When Dispatch accepts your approval, it returns the approved versions. " +
-			"If a document is missing, unreadable, or at a different version, Dispatch returns a notice and records no new approval. " +
+			"If a requested document is missing, unreadable, or at a different version, Dispatch approves neither document. " +
+			"Dispatch explains that problem unless the other document needs a person's approval. " +
 			"If a person must approve one of the versions you give, Dispatch records no new approval for either document. " +
 			"Dispatch reports the document, its version, and why it needs a person's approval. " +
 			"A person must decide if Dispatch cannot tell whether an edited check is still as strong. " +
 			"If a person requests changes, Dispatch blocks parent approval until a person approves the document. " +
 			"A parent approval leaves any open request for a person's approval unchanged. " +
-			"Use dispatch request-approval on the child issue to ask the person to approve that version.",
+			"Use dispatch request-approval on the child issue to ask the person to approve that version. " +
+			"You can request a person's approval even after the parent approves.",
 		Handler: s.recordParentApproval, Resource: "parent-approvals", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: parentApprovalInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: parentApprovalResponse{},

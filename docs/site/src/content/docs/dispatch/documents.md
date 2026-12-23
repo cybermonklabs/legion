@@ -287,13 +287,14 @@ Dispatch records the parent issue, the architect, and the exact approved version
 history. A newer draft does not inherit this approval. The standing approval read excludes
 a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
-A person must also approve changes to term definitions in the child's spec.
+A person must also approve changes to term definitions in the child's spec or Verification.
 An issue whose parent belongs to another project also needs a person's approval.
 If a person requests changes, that decision stands until a person approves the document.
 Dispatch records no new approval on refusal and reports the document, version, and reason.
-For a missing, unreadable or stale document version, Dispatch prints a notice instead of recording an approval.
+Dispatch prints a notice instead of recording an approval if a document is missing, unreadable or at a different version.
+A refusal that needs a person takes priority over a notice.
 A parent approval leaves a person's open approval request unchanged.
-The architect can use `dispatch request-approval` to ask the person to approve that version.
+The architect can use `dispatch request-approval` to ask the person to approve that version, even after the parent approves.
 
 ## Block links
 

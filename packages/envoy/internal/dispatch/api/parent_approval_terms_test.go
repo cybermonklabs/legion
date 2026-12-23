@@ -16,32 +16,44 @@ func TestParentApprovalRequiresAPersonToChangeTermDefinitions(t *testing.T) {
 	t.Parallel()
 	f := newParentApprovalFixture(t)
 	lease := termLine("lease", leaseDefinition)
+	checks := "\n## Checks\n\n" + f.check("read-speed", "The read is fast.")
+	verification := func(definition string) string {
+		return "# Verification\n\n## Terms\n\n- " + termLine("fast", definition) + "\n" + checks
+	}
 	for _, test := range []struct {
-		name, next string
-		allowed    bool
+		name, next   string
+		verification bool
+		allowed      bool
 	}{
 		{name: "changed", next: specWithTerms(termLine("lease", otherLease)) + parentTermsRequirement},
 		{name: "added", next: specWithTerms(lease, termLine("session", sessionDefinition)) + parentTermsRequirement},
 		{name: "removed", next: "# Spec\n" + parentTermsRequirement},
 		{name: "unchanged", next: specWithTerms(lease) + parentTermsRequirement + parentTermsContext, allowed: true},
+		{name: "Verification changed", verification: true, next: verification("Under 10 s.") + parentTermsContext},
+		{name: "Verification unchanged", verification: true, next: verification("Under 100 ms.") + parentTermsContext, allowed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			child := asOfIssue(t, f.rig.handler, map[string]any{
 				"project": brokerTestProject, "parent": f.parent.Key, "assignee": "alice",
 				"title": "Read the archive title", "spec": specWithTerms(lease) + parentTermsRequirement,
 			})
-			person := reviewDocument(t, f.rig.handler, child.PrimaryArtifactID, "alice", "approved", "")
-			if person.Kind != "person" || person.Version != 1 || person.Actor.Kind != "user" || person.Actor.ID != "alice" {
-				t.Fatalf("initial review = %+v, want Alice's approval of v1", person)
+			name, field, artifactID := "spec.md", "spec_version", child.PrimaryArtifactID
+			if test.verification {
+				name, field = "verification.md", "verification_version"
+				artifactID = f.verification(t, child.Key, verification("Under 100 ms.")).Artifact.ID
 			}
-			next := uploadDocument(t, f.rig.handler, "/api/v1/issues/"+child.Key, "spec.md", test.next)
-			if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != 2 {
-				t.Fatalf("child spec upload = %s v%d, want %s v2", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID)
+			person := reviewDocument(t, f.rig.handler, artifactID, "alice", "approved", "")
+			if person.Kind != "person" || person.State != "approved" || person.Version != 1 || person.Actor.Kind != "user" || person.Actor.ID != "alice" {
+				t.Fatalf("initial %s review = %+v, want Alice's approval of v1", name, person)
+			}
+			next := uploadDocument(t, f.rig.handler, "/api/v1/issues/"+child.Key, name, test.next)
+			if next.Artifact.ID != artifactID || next.Version.Number != 2 {
+				t.Fatalf("child %s upload = %s v%d, want %s v2", name, next.Artifact.ID, next.Version.Number, artifactID)
 			}
 
-			// The requirement is identical in both versions, so no divides link is needed.
-			response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{"spec_version": 2})
-			reviews := listReviews(t, f.rig.handler, child.PrimaryArtifactID)
+			response := f.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{field: 2})
+			reviews := listReviews(t, f.rig.handler, artifactID)
+			f.requireNoAsk(t, child.Key)
 			if test.allowed {
 				requireTaken(t, "approve v2 with the same definition", response, http.StatusCreated)
 				if len(reviews) != 2 || reviews[0].Version != 2 || reviews[0].Kind != "parent_owner" || reviews[0].State != "approved" || reviews[1].ID != person.ID {
@@ -50,7 +62,7 @@ func TestParentApprovalRequiresAPersonToChangeTermDefinitions(t *testing.T) {
 				return
 			}
 			if response.Code != http.StatusConflict {
-				t.Errorf("parent approval with a %s definition: status=%d body=%s, want 409", test.name, response.Code, response.Body)
+				t.Errorf("parent approval (%s): status=%d body=%s, want 409", test.name, response.Code, response.Body)
 			} else if code, _ := refusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" {
 				t.Errorf("parent approval refusal = %q, want PARENT_APPROVAL_NEEDS_PERSON", code)
 			}

@@ -2903,9 +2903,10 @@ export const dispatchToolSpecs = [
       "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
       "The test plan can add new checks.\n" +
       "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
-      "A person must also approve additions, edits, or removals of term definitions in the child's spec.\n\n" +
+      "A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
       "Give the current version of either document or both.\n" +
-      "If a document is missing, unreadable, or at a different version, Dispatch prints a notice and records no new approval.\n" +
+      "If a requested document is missing, unreadable, or at a different version, Dispatch approves neither document.\n" +
+      "Dispatch explains that problem unless the other document needs a person's approval.\n" +
       "If the version has changed, review the current version before you try again.\n" +
       "When Dispatch accepts your approval, it prints the approved versions.\n\n" +
       "If a person must approve one of the versions you give, Dispatch records no new approval for either document.\n" +
@@ -2913,7 +2914,8 @@ export const dispatchToolSpecs = [
       "A person must decide if Dispatch cannot tell whether an edited check is still as strong.\n" +
       "If a person requests changes, Dispatch blocks parent approval until a person approves the document.\n" +
       "A parent approval leaves any open request for a person's approval unchanged.\n" +
-      "Use dispatch request-approval on the child issue to ask the person to approve that version.",
+      "Use dispatch request-approval on the child issue to ask the person to approve that version.\n" +
+      "You can request a person's approval even after the parent approves.",
     arguments: (z) => ({
       issue: z.string().describe("The child issue's key, not the parent's."),
       spec_version: z

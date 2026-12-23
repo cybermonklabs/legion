@@ -21,7 +21,7 @@ func parentApprovalsTourSteps() []tourStep {
 				awaitSettled(t, tour.database, spec)
 				return request
 			},
-			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}},
 		},
 	}
 }
@@ -35,8 +35,7 @@ func parentApprovalCreateRequest(t *testing.T, handler http.Handler, parent stri
 		"spec": "# Context\n\nNo requirement here.\n",
 	})
 	caller := newBrokerCaller(t)
-	architect := liveNamedToken(caller.jkt)
-	architect.Projects = []string{project}
+	architect := personScopedTokenAnswer(caller.jkt)
 	architectToken := "a-parent-approval-architect-token-" + child.Key
 	brokerSays(architectToken, architect)
 	daemonToken := "a-parent-approval-daemon-token-" + child.Key

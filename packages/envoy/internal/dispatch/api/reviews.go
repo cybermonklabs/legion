@@ -800,10 +800,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	applyApproval()
-	// An approval of every document this request names, each at its current version, needs no
-	// request: return the named document's as it stands.
+	// A person must approve every named current version before there is no request to open.
 	settled, err := docs.NamedDocumentsApproved(r.Context(), tx, documents, artifact.ID,
-		artifact.Approval != nil && artifact.Approval.State == "approved")
+		artifact.Approval != nil && artifact.Approval.State == "approved" && artifact.Approval.Kind == docs.ReviewKindPerson)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

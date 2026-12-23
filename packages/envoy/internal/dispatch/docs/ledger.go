@@ -167,8 +167,11 @@ type Ledger struct {
 	// the asks table answers for before the write phase has run.
 	approvals map[string]*model.Ask
 	// reviews holds, per document, the newest review this transaction has queued, which the
-	// table answers only once the write phase has run (PendingReview). Carries and direct
-	// parent reviews record the decision here for the approval request's settlement before Commit.
+	// table answers only once the write phase has run (PendingReview). The carry's own review is
+	// the only one recorded here (writeCarriedReview, through recordPendingReview), and
+	// refuseSecondCarry reads an entry's presence as proof that this transaction has carried an
+	// approval of that document already: a write path that starts recording a review here would
+	// refuse the carry of any later version of the same document in the same transaction.
 	reviews map[string]model.ArtifactReview
 	// referenced is, per source, the targets its references cite once this transaction's queued
 	// reconciliation of them is written, and blockIndexes, per document, what its block index holds
@@ -964,7 +967,9 @@ func recordPendingApproval(ctx context.Context, tx pgx.Tx, artifactID string, as
 
 // recordPendingReview records review as the newest review of artifactID on the ledger ctx queues
 // tx's writes on, dated with the transaction's now() (Ledger.Now), the time its row will carry:
-// the caller has queued the insert (QueueReview), but the table still answers the earlier review.
+// writeCarriedReview, its one caller, has queued the insert that writes it (QueueReview), and a
+// read of artifact_reviews before the write phase still answers the review before this one. What
+// a later carry makes of the entry's presence is on the field (reviews).
 func recordPendingReview(ctx context.Context, tx pgx.Tx, artifactID string, review model.ArtifactReview) error {
 	ledger := queueFor(ctx, tx)
 	if ledger == nil {

@@ -185,7 +185,11 @@ func (s *Service) gate() FormGate {
 // (latestVersion) in place of the stored reads before it can carry twice.
 var errApprovalCarriedTwice = errors.New("a transaction carries one document's approval at most once")
 
-// refuseSecondCarry keeps a document from carrying its approval twice in one transaction.
+// refuseSecondCarry refuses the carry when the ledger queueing tx's writes already holds a
+// pending review of artifactID (Ledger.PendingReview): writeCarriedReview alone records one
+// (recordPendingReview), so its presence means this transaction has carried an approval for this
+// document already (errApprovalCarriedTwice). A transaction no ledger queues holds no pending
+// review and passes.
 func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if _, carried := queueFor(ctx, tx).PendingReview(artifactID); carried {
 		return fmt.Errorf("carry the approval of document %s twice in one transaction: %w", artifactID, errApprovalCarriedTwice)
@@ -642,17 +646,25 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	if err != nil {
 		return err
 	}
-	// A request that names one document - every request but one opened over a spec and its
-	// issue's Verification document - is answered by this carry, as it always was. One that names
-	// two is answered only once both stand approved at the versions it names, which this review
-	// settles for this document; the request stays open for the other, and the carried review
-	// records the request it was given against either way. The gate above judged both.
+	// The carried review keeps the kind it follows. A legacy review with no kind is a person's.
+	kind := cmp.Or(review.Kind, ReviewKindPerson)
+	// A carry answers a request only when a person has approved every version it names.
+	// The carried review names the request even when it stays open for another document.
 	if open != nil {
 		// This document's own review, the one this carry queues, is never read back: the carry
 		// hands its verdict over (carriedAtNamedVersion), which is what known is for. Every
-		// other document uses its pending review if this transaction already carried one,
-		// or its stored review otherwise.
-		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID, carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
+		// other document the request names is read as this transaction's queued writes leave its
+		// reviews: a review of one of them stands queued and unwritten where a carry of that
+		// document ran earlier in this transaction - the reopen's follow carries each document
+		// of the issue in one transaction (FollowClosedIssueVersions) - since writeCarriedReview
+		// is the one writer that records a review on the ledger (recordPendingReview,
+		// Ledger.PendingReview), and the table answers for every other document. A version write
+		// carries once, for its own document: a copied ask's other documents are settled in
+		// transactions of their own (SettleCopiesOf marks them owed), and an answer route's
+		// reviews of the other named documents are queued after the block write, which writes no
+		// version.
+		closes, err := namedDocumentsApproved(ctx, tx, open.Approval.Documents, artifactID,
+			kind == ReviewKindPerson && carriedAtNamedVersion(open, artifactID, number), queueFor(ctx, tx))
 		if err != nil {
 			return err
 		}
@@ -663,9 +675,6 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 		}
 		askID = &open.ID
 	}
-	// The carried review keeps the kind of the review it follows, which QueueReview writes into
-	// the row; a review read from a row that names no kind is a person's.
-	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
@@ -807,8 +816,12 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 	return tree, stored.Text, pmdoc.OtherRenderer(stored.RendererVersion), true, nil
 }
 
-// answerApprovalAsk answers the open approval request with Approve in the original reviewer's
-// name. Its answer and facts are written through asks.PlanSettle. The write names the open state it
+// answerApprovalAsk answers the open approval request ask of artifactID with Approve in actor's
+// name, giving reason as the answer's text, as a human's answer through the answer route is
+// written, and hands sink the ask.answered event it appends on the ask's owner. The answer goes
+// through the one writer of an ask's answer state (asks.PlanSettle, asks.Settled.Queue), on the
+// ask's node and then its row, and what it states on the node is appended under that
+// ask.answered, right after it (graphstore.QueueCaused). The write names the open state it
 // answers from: a request that is no longer open is an error, not a second answer, which the
 // update's guard returns (asks.ErrStateMoved), so the write phase stops there. The answer's time
 // is the transaction's now() (transactionNow), as the answer route's is: each process's host
@@ -863,9 +876,8 @@ func answerApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, ar
 		// The ask's thread_logins are read by the event's insert, after the answer's update.
 		if err := broker.QueueAppendWithLogins(b, model.Event{
 			IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
-			Type: "ask.answered", Actor: actor, Payload: model.AskAnsweredEventPayload{
-				AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec)),
-			},
+			Type: "ask.answered", Actor: actor,
+			Payload: model.AskAnsweredEventPayload{AskEventPayload: model.NewAskEventPayload(answered, changes, refs.AskScopeOf(answered, spec))},
 		}, events.ThreadLoginsOf(ask.ID), sink); err != nil {
 			return fmt.Errorf("append approval ask answer: %w", err)
 		}

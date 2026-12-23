@@ -330,10 +330,8 @@ func NewestReview(ctx context.Context, q store.Queryer, artifactID string) (*mod
 // was made on, or the one whose approval is being carried - and knownApproved its verdict;
 // every other document is read here.
 //
-// A document counts as approved only when its newest review, in any state, is an approval of
-// the version the request names. The newest approval alone cannot see a later request for
-// changes, so a request a person answered "Request changes" on would otherwise read as settled
-// and the person never be asked again about the document they rejected.
+// The newest review must be a person's approval of the named version. A later request for
+// changes ends that approval. A parent review does not answer a request for a person.
 func NamedDocumentsApproved(ctx context.Context, q store.Queryer, documents []model.AskApprovalDocument, known string, knownApproved bool) (bool, error) {
 	return namedDocumentsApproved(ctx, q, documents, known, knownApproved, nil)
 }
@@ -359,7 +357,7 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 			}
 			review = stored
 		}
-		if review == nil || review.State != "approved" || review.Version != document.Version {
+		if review == nil || review.Kind != ReviewKindPerson || review.State != "approved" || review.Version != document.Version {
 			return false, nil
 		}
 	}

@@ -24,7 +24,16 @@
         ["envoy/internal/dispatch/docs/approval_review.go", "func changesRequestedSince("]
       ],
       "mode": "go typed",
-      "held": [],
+      "held": [
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestParentApprovalDoesNotSatisfyAPersonsApprovalRequest"
+        ],
+        [
+          "envoy/internal/dispatch/api/parent_approval_test.go",
+          "TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval"
+        ]
+      ],
       "later": ["docs#TestReviewCarryScannersAgree"]
     },
     {

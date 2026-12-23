@@ -42,15 +42,15 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 				child.Key, eachHeadH1, version, state, reason, wantVersion, wantState, wantReason)
 		}
 	}
-	repairOwed := func(want bool) {
+	repairOwed := func(wantReview, wantParent bool) {
 		t.Helper()
-		var got bool
-		if err := database.Pool.QueryRow(ctx, `select basis_owed is not null
-			from check_state_serials where issue_key = $1`, child.Key).Scan(&got); err != nil {
+		var review, parent bool
+		if err := database.Pool.QueryRow(ctx, `select basis_owed is not null, parent_verification_owed is not null
+			from check_state_serials where issue_key = $1`, child.Key).Scan(&review, &parent); err != nil {
 			t.Fatalf("read the repair flag for %s: %v", child.Key, err)
 		}
-		if got != want {
-			t.Fatalf("repair owed for %s = %t, want %t", child.Key, got, want)
+		if review != wantReview || parent != wantParent {
+			t.Fatalf("review and parent repairs owed for %s = (%t, %t), want (%t, %t)", child.Key, review, parent, wantReview, wantParent)
 		}
 	}
 	drainOlderBuildMarks := func() {
@@ -66,11 +66,11 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	requireTaken(t, "approve the ungated child's Verification", f.approve(t, child.Key, parentApprovalOwnerToken,
 		map[string]any{"verification_version": 1}), http.StatusCreated)
 	f.requireReview(t, verification.Artifact.ID, 1)
-	repairOwed(true)
+	repairOwed(true, false)
 	drainOlderBuildMarks()
 	settler.pass(ctx)
 	published(1, "no", "no_result")
-	repairOwed(false)
+	repairOwed(false, false)
 
 	eachHeadResult(t, handler, child.Key, "read", "tester", "pass", eachHeadH1)
 	settler.pass(ctx)
@@ -86,8 +86,9 @@ func TestAnUngatedChildRepairsItsPublishedVerificationBasisAfterParentChanges(t 
 	other := asOfIssue(t, handler, map[string]any{"project": f.parent.Project, "title": "Own the reparented child"})
 	requireTaken(t, "move the child to a different parent", dispatchRequest(t, handler, http.MethodPatch,
 		"/api/v1/issues/"+child.Key, map[string]any{"parent": other.Key}, "alice"), http.StatusOK)
+	repairOwed(false, true)
 	drainOlderBuildMarks()
 	settler.pass(ctx)
 	published(2, "no", "no_result")
-	repairOwed(false)
+	repairOwed(false, false)
 }

@@ -363,9 +363,9 @@ func TestV2RouteTour(t *testing.T) {
 						}
 						return
 					}
-					if code, _ := refusalOf(t, response); response.Code != missing.Code.Status() || code != missing.Code.Name() {
-						t.Fatalf("naming {%s} %q: answered %d %s, want %d %s", missing.Param, missing.Value,
-							response.Code, response.Body.String(), missing.Code.Status(), missing.Code.Name())
+					if code, _ := refusalOf(t, response); response.Code != http.StatusNotFound || code != missing.Code.Name() {
+						t.Fatalf("naming {%s} %q: answered %d %s, want 404 %s", missing.Param, missing.Value,
+							response.Code, response.Body.String(), missing.Code.Name())
 					}
 				})
 			}
