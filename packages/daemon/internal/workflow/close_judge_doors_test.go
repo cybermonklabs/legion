@@ -350,7 +350,6 @@ var closeDoorSites = map[string]string{
 	"enterChild: OwnState: record.IssueAdmitted":                "n: admit a new child",
 	"admit.putNewRoot: OwnState: record.IssueAdmitted":          "n: admit a new root",
 	"admit.readmit: OwnState = record.IssueAdmitted":            "n: admit a later generation",
-	"admit.promoteHolds: OwnState = record.IssueAdmitted":       "n: resume a root that awaited a person",
 }
 
 // The writes that can stand an issue in done are the listed ones, each classified: a new write, or

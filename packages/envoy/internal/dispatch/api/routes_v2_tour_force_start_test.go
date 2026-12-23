@@ -47,9 +47,10 @@ func refuseForceStartsOf(t *testing.T, tour *routeTour, key, project string) {
 		cancel()
 		t.Fatalf("subscribe to the event relay: %v", err)
 	}
+	session := legionDaemonSessionPrefix + project
 	daemon := issueWriter{
-		actor:         model.Actor{Kind: "session", ID: legionDaemonSessionPrefix + project, Proven: true},
-		credential:    &model.Credential{Scopes: []string{model.ScopeLegionStatus}},
+		actor:         model.Actor{Kind: "session", ID: session, Proven: true},
+		credential:    &model.Credential{Session: session, Scopes: []string{model.ScopeLegionStatus}},
 		callerProject: project,
 	}
 	done := make(chan struct{})
@@ -137,7 +138,7 @@ func forceStartTourSteps() []tourStep {
 				answer := liveDaemonToken(caller.jkt)
 				answer.Session, answer.Projects = legionDaemonSessionPrefix+request.Project, []string{request.Project}
 				token := "tour-force-daemon-" + uuid.NewString()
-				tour.brokerTokens.Says(token, answer)
+				tour.brokerSays(token, answer)
 				return tourRequest{
 					Path: map[string]string{"key": request.Issue, "request_id": request.RequestID},
 					As:   tourCaller{Token: token, Broker: caller},

@@ -79,6 +79,9 @@ func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, tr
 	runner.closeReadClock = w.clockNow
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	runner.putForceStartState = w.putForceStartState
+	if w.stateRun != "" {
+		runner.queueWorkerEvent = w.queueWorkerEvent
+	}
 	return runner
 }
 

@@ -1439,20 +1439,20 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 // own key, as the Notice it is.
 func TestOutboxControllerNoticeGoesToTheControllersRoleTopicAlone(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now())
-	row.ID, row.CreatedAt = 57, time.Date(2026, 12, 19, 8, 0, 0, 123456000, time.UTC)
 	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}, time.Now()))
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
 
-	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: record.NewStore(), notices: publisher, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}).execute(context.Background(), row); err != nil {
+	if err := (&outbox{project: "legion", dispatchProject: "LEGION", pool: pool, records: records, notices: publisher, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}).execute(context.Background(), row); err != nil {
 		t.Fatalf("execute controller notice: %v", err)
 	}
 	if got := publisher.topics(); fmt.Sprint(got) != "["+controllerRoleTopic+"]" {
 		t.Fatalf("controller notice topics = %v, want the controller's role topic alone", got)
 	}
-	if got, want := publisher.keys(), []string{record.OutboxPublishKey(57, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
+	if got, want := publisher.keys(), []string{record.OutboxPublishKey(row.ID, row.CreatedAt)}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("controller notice keys = %v, want the row's own key, %v", got, want)
 	}
 	if got, want := publisher.payloads()[0], (record.Notice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning}); !reflect.DeepEqual(got, want) {
@@ -1481,8 +1481,9 @@ func TestOutboxNoticeReturnsPublisherFailure(t *testing.T) {
 // that body is read.
 func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 61
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -1491,7 +1492,7 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 	}))
 	defer server.Close()
 	client := &outboxDispatch{}
-	runner := &outbox{notices: notify.New(server.URL, ""), dispatch: client, now: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }}
+	runner := &outbox{pool: pool, records: records, notices: notify.New(server.URL, ""), dispatch: client, now: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Date(2026, 9, 25, 3, 4, 5, 0, time.UTC) }}
 
 	if err := runner.execute(context.Background(), row); !errors.Is(err, notify.ErrHolderUnresponsive) {
 		t.Fatalf("execute = %v, want the message kept for an unresponsive holder", err)
@@ -1508,12 +1509,13 @@ func TestOutboxRoleMessageKeptForAnUnresponsiveHolder(t *testing.T) {
 // that did not confirm the message in time (504 receipt_timeout or delivery_failed) is retried.
 func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 59
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now()))
 	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice to notifications.role.implementer: listener returned 403 Forbidden: {"reason":"capability","holder":"ses_impl"}: %w`,
 		notify.ErrRefusedByHolder{Holder: "ses_impl"})}
 	client := &outboxDispatch{}
-	runner := &outbox{log: quietLogger(), notices: publisher, dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("execute a role message its holder refused: %v", err)
@@ -1546,14 +1548,15 @@ func TestOutboxRoleMessageAnswersOfTheConfirmedPublishRoute(t *testing.T) {
 // 503 the bus did not answer is still retried.
 func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 	t.Parallel()
-	row := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
-	row.ID = 62
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	queued := mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "implementer", Body: "CI settled at head"}, time.Now())
 	// fate is what settle does with a run's answer: finish the row, finish it refused, or retry it.
 	fate := func(err error) string {
 		switch {
 		case err == nil:
 			return "finished"
-		case permanentRefusal(row, err):
+		case permanentRefusal(queued, err):
 			return "finished refused"
 		default:
 			return "retried"
@@ -1571,8 +1574,8 @@ func TestOutboxRoleMessageTheListenerRefusesForItsSizeEnds(t *testing.T) {
 		{"control: the 503 of a bus that did not answer", http.StatusServiceUnavailable, listenerBusDown, "retried"},
 	} {
 		listener := newListenerStandIn(t, tc.status, tc.body)
-		runner := &outbox{log: quietLogger(), notices: listener.publisher, dispatch: &outboxDispatch{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-		err := runner.execute(context.Background(), row)
+		runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: listener.publisher, dispatch: &outboxDispatch{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+		err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, queued))
 		if got := fate(err); got != tc.want {
 			t.Errorf("a role message answered %s: %s (%v), want %s", tc.name, got, err, tc.want)
 		}
@@ -2412,6 +2415,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindStateChange:    false,
 		record.OutboxKindStateAdmission: false,
 		record.OutboxKindStateBoot:      false,
+		record.OutboxKindWorkerEvent:    false,
 	}
 	run := map[record.OutboxKind]bool{}
 	for _, lane := range record.OutboxLanes() {
@@ -2564,8 +2568,8 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 					t.Fatalf("open the implementer's resume: %v", err)
 				}
 			}
-			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-			row.ID = 63
+			row := leasedOutboxRow(t, pool, runner.records,
+				mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 			err := runner.execute(ctx, row)
 			if waits := wait.OnlyRoutine(err); waits != tc.wait || (!tc.wait && err != nil) {
 				t.Fatalf("the row's run = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.wait)
@@ -2621,8 +2625,8 @@ func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testi
 				string(token), time.Now().Add(-tc.turned-time.Minute), time.Now().Add(-tc.turned)); err != nil {
 				t.Fatalf("record the implementer's resume and its first turn: %v", err)
 			}
-			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-			row.ID = 64
+			row := leasedOutboxRow(t, pool, runner.records,
+				mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
 			err := runner.execute(ctx, row)
 			if waits := wait.OnlyRoutine(err); waits != tc.held || (!tc.held && err != nil) {
 				t.Fatalf("the row's run with no holder = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.held)
@@ -4593,8 +4597,8 @@ func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payl
 	return "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
-	return false, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
+	return false, "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *outboxPublisher) record(published outboxPublish) error {

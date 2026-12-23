@@ -196,6 +196,8 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// SettingValueInvalid is a settings write with a missing or invalid value.
+	SettingValueInvalid = Condition{"setting value invalid"}
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
@@ -306,6 +308,11 @@ var (
 	// issue. Each is answered again by the same write once the other has landed, so its answer
 	// releases the request key rather than being kept for a repeat under it.
 	OutageNotYet = Condition{"outage write the project's state does not take yet"}
+	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
+	// issue creation is enforced and the deployment grants that project no outage issue
+	// (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). It writes nothing and releases the request key, so
+	// the same join opens the issue once the grant is on.
+	OutageIssueWithoutGrant = Condition{"outage issue opened under issue-create enforcement without the project's outage grant"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -366,8 +373,6 @@ var (
 	QuoteAmbiguous = Condition{"quote ambiguous"}
 	// RouteMoved is a comment whose issue's delivery route changed while it was being written.
 	RouteMoved = Condition{"delivery route changed"}
-	// MessageTargetMoved is a message whose target changed while its delivery was being recorded.
-	MessageTargetMoved = Condition{"message target changed"}
 	// DeleteRacedSend is a delete of a post whose pending send its own sender moved while the
 	// delete was being written.
 	DeleteRacedSend = Condition{"send moved under a delete"}

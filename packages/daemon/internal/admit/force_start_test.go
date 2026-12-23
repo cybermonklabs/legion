@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 const forceTarget, forceOther, forceHolder, forceRoot = "LEGION-950", "LEGION-949", "LEGION-948", "LEGION-940"
@@ -243,11 +245,12 @@ func TestForceStartRefusesAndNamesAPrerequisite(t *testing.T) {
 		}},
 		{name: "cleanup reservation", code: "TREE_CLEANUP", change: func(t *testing.T, p *pgxpool.Pool, _ *Admission) {
 			seedLifecycle(t, p, forceTarget)
-			inTx(t, p, func(tx pgx.Tx) {
-				if _, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", forceTarget, treelifecycle.AuthorityWorkflow); err != nil {
-					t.Fatal(err)
-				}
-			})
+			if err := store.TransactScoped(t.Context(), countedFixturePool(p), "reserve tree cleanup", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", forceTarget, treelifecycle.AuthorityWorkflow)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

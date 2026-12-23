@@ -1,28 +1,3 @@
-/**
- * The row of each keyed write of `DispatchClient` (each POST and PATCH): what the method's callers
- * read of its 2xx answer, which `#writePayload` checks before any caller reads it. Dispatch answers a
- * write's 2xx only after the write committed, so a 2xx that names the call's key back and is not
- * this row is a landing whose answer was lost (`ANSWER_LOST`), never a failure of the call. A 2xx
- * that names no key back is no answer of the call's, whatever it holds.
- *
- * A row names only members a caller reads, and each in the form the route answers it in the
- * OpenAPI document the server generates (`packages/contracts/schemas/dispatch-openapi.json`):
- * required where the route always answers it, nullable where the route may answer null. A member a
- * caller reads only behind a guard of its own (`??`, `=== undefined`, an explicit refusal) is
- * named as optional: its absence is what that caller already handles, and a row stricter than
- * Dispatch's true answer would turn a good answer into `ANSWER_LOST`. A row keeps every member it
- * does not name, at every depth (`z.looseObject`), and the caller reads the answer as it came.
- * `__tests__/dispatch-write-rows.test.ts` drives every method against the least and the most
- * answer its route declares, and holds every row to that rule.
- *
- * Where `@legion/contracts` declares a member in the form the route answers, the row takes that
- * declaration (`issueFields`, `askFields`, `commentFields`, `messageFields`, `artifactFields`,
- * `versionFields`, `ArchitectureSourceSchema`, `ExternalLinkSchema`, `InboundActorSchema`).
- * Those declarations are the bus payloads' rows, and where a payload's form is not the route's (a
- * list the route answers as `null` when empty, a closed set of words the route answers as any
- * string), the row writes the route's form. No `@legion/contracts` schema holds a whole write's
- * answer: the answer types are generated from the OpenAPI document as TypeScript types alone.
- */
 import {
   ArchitectureSourceSchema,
   artifactFields,
@@ -71,22 +46,12 @@ function writeObject<Shape extends Record<string, z.ZodType>>(shape: Shape) {
   return z.looseObject({ ...shape, ...writeRecipientFields });
 }
 
-/** The components of an issue as `architectureGuidance` and `componentsChange` read them. The
- *  route answers `ids` as `null` when empty, where the payload's `IssueComponentsSchema` has a
- *  list, and `mode` as any string. */
 const components = z.looseObject({
   mode: z.string(),
   ids: z.array(z.string()).nullish(),
   reason: z.string().nullish(),
 });
 
-/** A write's `advice`, as `renderAdvice` reads it (`dispatch-commands/advice.ts`) where no `try`
- *  of the caller's own catches what it throws; the route answers `WriteAdvice` on an issue's
- *  write and `DocumentWriteAdvice` on a project document's, which carries no `issue_status`,
- *  `session_writes_since_human` or `your_open_asks`. `decision_blocks` is read only as
- *  `=== 0`, which an absent count leaves unprinted. Its `suggestions`, `declined_asks` and
- *  `decision_block_checks` are read inside a `try` that prints a line of its own for any shape
- *  (`related-check.ts`), so the row names none of them. */
 const advice = z
   .looseObject({
     decision_blocks: z.number().int().optional(),
@@ -130,20 +95,14 @@ const advice = z
   })
   .optional();
 
-/** The advice of a write whose caller renders it inside `otherAdviceLines`, which prints one line
- *  of its own for advice it cannot show (`issueCommand`, `askCommand`, `docEditCommand`): that
- *  `try` is the caller's guard, so the row names the member and none of its members. */
 const caughtAdvice = z.unknown().optional();
 
-/** An ask as `askCommand`, `editAskCommand` and `askOwnerDetails` read it. */
 const ask = {
   id: askFields.id,
   issue_key: askFields.issue_key,
   artifact_id: askFields.artifact_id,
 };
 
-/** An ask's write: `askCommand` reads the question, the urgency, whom it waits on and the advice
- *  too. The route answers `urgency` as any string, where the payload has the set of urgencies. */
 const askWrite = writeObject({
   ...ask,
   question: askFields.question,
@@ -152,27 +111,20 @@ const askWrite = writeObject({
   advice: caughtAdvice,
 });
 
-/** A comment's write as `commentCommand` reads it on a document of a project, where the details
- *  name the document rather than an issue. */
 const documentComment = {
   id: commentFields.id,
   ask_waiting_on: z.string().optional(),
   advice,
 };
 
-/** A suggestion as `suggestCommand` reads it: its id alone. */
 const suggestion = writeObject({ id: commentFields.id });
 
-/** A comment as `commentOwnerResult` reads it after a write on that one comment: its id and its
- *  owner, the issue or the document. */
 const commentOwner = writeObject({
   id: commentFields.id,
   issue_key: commentFields.issue_key,
   artifact_id: commentFields.artifact_id,
 });
 
-/** One architecture source as `architectureSyncLines` reads it; the payload's declaration is the
- *  route's form. */
 const {
   repo,
   branch,
@@ -190,15 +142,11 @@ const architectureSource = z.looseObject({
   components: sourceComponents,
 });
 
-/** An upload's stored document and version, as `textWithPictures` reads them for a picture. */
 const pictureUpload = {
   artifact: z.looseObject({ slug: artifactFields.slug }),
   version: z.looseObject({ number: versionFields.number }),
 };
 
-/** An upload's stored document as `artifactCommand` reads it, the picture's `slug` among its
- *  members. `primary` is read as `primary || name === "spec.md"`, which an absent flag leaves to
- *  the name. The route answers `role` as any string, where the payload has the set of roles. */
 const uploadedDocument = {
   id: artifactFields.id,
   slug: artifactFields.slug,
@@ -208,51 +156,27 @@ const uploadedDocument = {
   issue_key: artifactFields.issue_key.optional(),
 };
 
-/** The person or session a review or a retraction names, as `actorText` reads it. */
 const actor = InboundActorSchema;
 
-/** The rows of the POSTs that store nothing, each marked where `WRITE_ROWS` holds it
- *  (`storesNothing`), the one place the flag is kept: Dispatch's parse and render of a text
- *  (`markdownRoundTrip` and `fileRoundTrip`, `POST /api/v1/markdown/round-trip` and
- *  `POST /api/v1/markdown/file-round-trip`: their handlers, `postMarkdownRoundTrip` and
- *  `postFileRoundTrip`, parse and render the text and answer it, and call no store), the
- *  related-item check (`related`, `POST /api/v1/projects/{key}/related`: its
- *  handler's `answerRelated` runs `relatedCheck` with `record` unset, so no related_checks record
- *  is written), a result's dry run (`dryRunResult`, a validation-only preview,
- *  `POST /api/v1/issues/{key}/results/dry-run`: its handler, `dryRunCheckResult`, records nothing
- *  and appends no event), and a status change's dry run (`dryRunStatusChange`,
- *  `POST /api/v1/issues/{key}/status-change` with `dry_run`: `changeIssueStatusFrom` answers it
- *  from the plan its planning transaction made, which it rolls back, and runs no step). */
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
-/** `row`, marked as the row of a route that stores nothing (`rowStores`). */
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
 }
 
-/** Whether the route whose 2xx `row` reads stores what it is sent. A 2xx of one that stores
- *  nothing and gives no answer made nothing, so it is no landing (`DispatchClient.#writePayload`). */
 export function rowStores(row: z.ZodType): boolean {
   return !STORE_NOTHING.has(row);
 }
 
-/** A priority an issue advances and a link it carries, in the payload's forms (`issueFields`,
- *  `ExternalLinkSchema`), whose items refuse a member they do not name: here each keeps it, as
- *  every row does. */
 const advance = z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape);
 const externalLink = z.looseObject(ExternalLinkSchema.unwrap().shape);
 
-/** What a write of `needs_add` or `needs_remove` did to the issue's blocked-by links, as Dispatch
- *  answers it (`needs_change`): the keys the write added and the keys it removed. The blocker
- *  commands read each list behind a `?? []` of their own. */
 const needsChange = z.looseObject({
   added: z.array(z.string()).nullish(),
   removed: z.array(z.string()).nullish(),
 });
 
-/** An issue as `issueUpdateCommand` reads the answer of its PATCH (`WRITE_ROWS.updateIssue`), and
- *  the blocker commands (`dispatch-commands/blockers.ts`) read the answer of theirs. */
 const updatedIssue = writeObject({
   key: issueFields.key,
   status: issueFields.status,
@@ -268,25 +192,16 @@ const updatedIssue = writeObject({
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
   needs: issueFields.needs.nullish(),
-  /** Absent from the answer to a write that names neither `needs_add` nor `needs_remove`, and
-   *  from every answer of a Dispatch older than those members, which the blocker commands refuse
-   *  (`needsChangeFrom`). */
   needs_change: needsChange.optional(),
   advances: z.array(advance).nullable().optional(),
   external_links: z.array(externalLink).nullish(),
   advice,
 });
 
-/** The members of an issue update's answer the blocker commands read beside the issue's own. */
 export type IssueNeedsAnswer = Pick<z.infer<typeof updatedIssue>, "needs" | "needs_change">;
 
 export const WRITE_ROWS = {
   forceStart: ForceStartResponseSchema,
-  /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
-   *  prints it where no check was made), so the row names it. It reads `components` only inside
-   *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It
-   *  reads `repo` and `due_date` behind a check of their own (`refuseUnsavedRepository`,
-   *  `refuseUnsavedDueDate`), which says what an answer without them means, so both are optional. */
   issue: writeObject({
     key: issueFields.key,
     title: issueFields.title,
@@ -299,20 +214,13 @@ export const WRITE_ROWS = {
   markdownRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   fileRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
   related: storesNothing(z.looseObject({ outcome: z.string() })),
-  /** `issueUpdateCommand` reads the key and the status on every path, and each other member only
-   *  where the call wrote it. The blocker commands also read `needs_change`, behind their own
-   *  older-server check, and the whole list as `needs` or `blocked_by`, behind their own `?? []`. */
   updateIssue: updatedIssue,
-  /** The same write where the call wrote `components`: `componentsChange` reads them with no guard
-   *  of its own, so this row requires them (`DispatchClient.updateIssue` picks it). */
   updateIssueComponents: updatedIssue.extend({ components }),
   claimIssue: writeObject({
     status: issueFields.status,
     claim: z.looseObject({ at: z.string() }).nullable(),
     legion_managed_status: z.boolean().optional(),
   }),
-  /** `statusChangeCommand` reads each changed issue's key, status and parent, and the named
-   *  issue's status and the URLs of its links, the links behind a `?? []` of its own. */
   changeIssueStatus: writeObject({
     changed: z
       .array(
@@ -328,8 +236,6 @@ export const WRITE_ROWS = {
       external_links: z.array(externalLink).nullish(),
     }),
   }),
-  /** `checkStatusChange` reads nothing of a dry run's answer but that it is no refusal: any object
-   *  Dispatch answers is the row. */
   dryRunStatusChange: storesNothing(z.looseObject({})),
   ask: askWrite,
   artifactAsk: askWrite,
@@ -338,11 +244,6 @@ export const WRITE_ROWS = {
     ...ask,
     resolution: z.looseObject({ reason: z.string() }).optional(),
   }),
-  /** An answer as `answerCommand` reads it: the ask's state, and the answer Dispatch recorded,
-   *  which it prints - whose it is, the session or token that made it (`act`, whose members
-   *  `actorActText` reads behind guards of its own), the labels it chose and its text. The route
-   *  answers `selected` as `null` where it chose none, and `answer` as null on an ask with none,
-   *  which the command refuses. */
   answerAsk: writeObject({
     ...ask,
     state: z.string(),
@@ -363,14 +264,11 @@ export const WRITE_ROWS = {
     created_at: z.string(),
     default_assignee: z.string().optional(),
   }),
-  /** Dispatch answers a project with no source 404 `SOURCE_NOT_FOUND`, so a 2xx holds one. */
   syncArchitectureSources: z.union([
     z.array(architectureSource),
     writeObject({ value: z.array(architectureSource) }),
   ]),
   syncArchitectureSource: architectureSource.extend(writeRecipientFields),
-  /** `requestApprovalCommand` reads `approval` where the answer holds no ask, which the route
-   *  always answers, and its `by` through `?.`. */
   requestApproval: writeObject({
     version: z.number().int(),
     coverage: z.array(z.string()).nullish(),
@@ -385,8 +283,6 @@ export const WRITE_ROWS = {
     approval: z.looseObject({ by: z.looseObject({ id: z.string() }).nullish() }),
   }),
   planApprove: writeObject({ version: z.number().int() }),
-  /** `deployCommand` prints the recorded build: its program, commit, time, source, recorder and
-   *  link, and the whole answer under `--json`. */
   recordDeploy: writeObject({
     deploy: z.looseObject({
       program: z.string(),
@@ -435,12 +331,10 @@ export const WRITE_ROWS = {
   artifactSuggest: suggestion,
   resolveComment: commentOwner,
   reopenComment: commentOwner,
-  /** `acceptSuggestionCommand` also reads `lost`, which it says nothing of where it is absent. */
   acceptSuggestion: commentOwner.extend({ lost: z.boolean().nullish() }),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,
   message: writeObject({ id: messageFields.id, advice }),
-  /** `editMessageCommand` reads the id and the issue, which it refuses when null. */
   editMessage: writeObject({ id: messageFields.id, issue_key: messageFields.issue_key }),
   agentMessage: writeObject({
     id: messageFields.id,
@@ -456,7 +350,6 @@ export const WRITE_ROWS = {
     in_reply_to: messageFields.in_reply_to.optional(),
     duplicate: z.boolean().optional(),
   }),
-  /** `postDeliveryReply` reads nothing of the answer: any object Dispatch answers is the row. */
   deliveryReply: writeObject({}),
   acceptMessageDelivery: writeObject({
     message_id: z.string(),
@@ -473,9 +366,7 @@ export const WRITE_ROWS = {
     token: z.string().optional(),
     advice: caughtAdvice,
   }),
-  /** No caller of `nameArtifactVersion` reads its answer: any object Dispatch answers is the row. */
   nameArtifactVersion: writeObject({}),
-  /** `artifactRenameCommand` names the document by its id, its slug and its new name. */
   renameArtifact: writeObject({
     id: artifactFields.id,
     slug: artifactFields.slug,
@@ -498,8 +389,6 @@ export const WRITE_ROWS = {
     version: pictureUpload.version,
     advice,
   }),
-  /** `artifactRestoreCommand` prints the restored document by its name and slug, and names its
-   *  owner from the call's own arguments. */
   restoreArtifact: z.looseObject({
     id: artifactFields.id,
     slug: artifactFields.slug,

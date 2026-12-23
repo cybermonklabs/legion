@@ -1,18 +1,3 @@
-// Every keyed write of the client (`#write`, `#writeAnswer`, `#upload`: each POST and PATCH) reads
-// its 2xx into the row its callers read (`dispatch-write-rows.ts`) by one rule, which turns on
-// whether the 2xx names the call's `Idempotency-Key` back, as Dispatch's keyed layer does on every
-// answer it gives a keyed write (each POST and PATCH). A 2xx that names it back is Dispatch's: its
-// row is the answer, and a body that gives no row is a landing whose answer was lost
-// (`ANSWER_LOST`). Any other 2xx, one that names no key back or another request's, is not
-// Dispatch's answer to the call, whatever it holds, so the write's outcome is unknown. A route that
-// stores nothing made nothing either way. A row check stricter than Dispatch's true answer would
-// turn a good answer into a landing, so each method is driven here against the answers its
-// route's operation declares in the OpenAPI document the server generates (`test/route-answers.ts`
-// reads it): two instances of each 2xx schema, the least one the schema admits (every optional
-// member absent, every nullable member null, every list empty) and the most one (every member
-// present, none null, every list holding one item), each an answer the route declares. The answers
-// the other tests' stubs serve for a keyed write come from `routeAnswer`, which holds each to its
-// route's schema.
 import { describe, expect, test } from "bun:test";
 import {
   type Actor,
@@ -40,20 +25,14 @@ const actor = { kind: "session", id: "session-rows" } as Actor;
 const content = { name: "notes.md", content: "# Notes\n", actor };
 
 interface WriteRowCase {
-  /** The `DispatchClient` method, the key of its row in `WRITE_ROWS`. */
   readonly method: keyof typeof WRITE_ROWS;
-  /** The operation of the OpenAPI document the method sends. */
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
-  /** Branches of a status's answer this method's request is never answered with, and why. */
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
-  /** An operation the client sends first, answered with no route, so the call falls back. */
   readonly noRouteFirst?: string;
-  /** What tells this case from another of the same method and route. */
   readonly variant?: string;
 }
 
-/** The methods no caller reads the answer of, whose row is any object: `{}` is their row. */
 const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
   deliveryReply: true,
   nameArtifactVersion: true,
@@ -447,15 +426,8 @@ const CASES: readonly WriteRowCase[] = [
   },
 ];
 
-/** Which key a stand-in's 2xx names back: the request's own, as Dispatch's keyed layer does,
- *  none, as a Dispatch with no keyed layer or something in Dispatch's place does, or another. */
 type Echo = "this" | "none" | "other";
 
-/** A Dispatch that answers the case's route with `status` and `body` under `type`, behind a keyed
- *  layer that names back the key `echo` says (`keyedLayer`: the call's own on every answer it
- *  gives the route, none, or another request's, which the stand-in names itself), with the headers
- *  `extra` adds, recording each request it was sent. Its fallback's first route has no route for
- *  it: the router answers that, before the layer. */
 function dispatchAnswering(
   row: WriteRowCase,
   status: number,
@@ -495,9 +467,6 @@ function dispatchAnswering(
   return { sent, client };
 }
 
-/** What the call made of the answer: the answer, the landing's code, an outcome it cannot know,
- *  the answer missing from a call that stores nothing, the answer Dispatch kept no copy of for a
- *  call that stores nothing, or the error. */
 async function outcome(
   row: WriteRowCase,
   status: number,
@@ -521,9 +490,6 @@ async function outcome(
   }
 }
 
-/** What a 2xx that is not the call's answer is: for a route that stores, a landing whose answer
- *  was lost where the 2xx is Dispatch's own (it names the key back), and an outcome the call
- *  cannot know where it is not; for a route that stores nothing, a missing answer either way. */
 function noAnswer(
   row: WriteRowCase,
   echo: Echo
@@ -532,11 +498,7 @@ function noAnswer(
   return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
 }
 
-/** Each path inside `schema` at which an object refuses a member it does not name (a
- *  `z.strictObject`, whose catchall is `never`), against the rule that a row keeps each one. A
- *  kind it does not open is refused, naming it: it could hold such an object. */
 function strictPaths(schema: z.core.$ZodType, at: string): string[] {
-  // `$ZodTypes` is zod's union of its own types, which a switch on the definition's type narrows.
   const def = (schema as z.core.$ZodTypes)._zod.def;
   switch (def.type) {
     case "object":
@@ -564,7 +526,6 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
     case "prefault":
     case "catch":
       return strictPaths(def.innerType, at);
-    // A value that holds no member holds no closed object.
     case "string":
     case "number":
     case "boolean":
@@ -607,8 +568,6 @@ test("accept sends optional timing as flat fields on the existing v1 request", a
 });
 
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
-  // A newer Dispatch may answer a member the row does not name, at any depth, and an older client
-  // must still read the answer as its own: a row that refused it would print a landing.
   test("no row refuses a member it does not name, at any depth", () => {
     const strict = Object.entries(WRITE_ROWS).flatMap(([method, row]) => strictPaths(row, method));
     expect(strict).toEqual([]);
@@ -681,9 +640,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     }
   });
 
-  // The walk above opens every kind a row is built of, and reads a value that holds no member as
-  // holding no closed object. A kind it does not open (a tuple, a lazy schema) could hold one, so
-  // it is refused by name rather than read as clean.
   test("the walk refuses a kind it does not open, naming it", () => {
     for (const [kind, schema] of [
       ["tuple", z.tuple([z.strictObject({ id: z.string() })])],
@@ -718,13 +674,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     });
   });
 
-  // The review, plan-review and approval-request writes read Dispatch's answer through loose rows
-  // (`reviewArtifact`, `planApprove`, `requestApproval`), so a member a later Dispatch adds to a
-  // review, or to the approval a request's answer carries, reaches the caller, and every member a
-  // row names is still required. Each answer is one Dispatch's own route gave
-  // (`packages/contracts/fixtures/approval-readers/write-answers.json`): a person's review of the
-  // version they read, a plan review's approval, an approval request that opened, and one on a
-  // document whose approval stands, which carries that approval and its reviewer.
   test("review and approval answers retain unknown additive members", async () => {
     const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
     for (const { method, answer, status } of [
@@ -754,10 +703,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     }
   });
 
-  // `issueCommand` reads the create's `due_date` to say a day was not saved, and
-  // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
-  // answers none, and that answer is still the call's: the command says itself what it means. A
-  // due date in a form no Dispatch answers is no answer of the call's.
   test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
     for (const method of ["issue", "updateIssue"] as const) {
       const row = CASES.find((written) => written.method === method);
@@ -843,11 +788,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
     const least = instance(first.schema, "least");
-    // Dispatch's keyed layer names the key back on every answer it gives a keyed write
-    // (`TestEveryKeyedAnswerNamesItsKey`, packages/envoy/internal/dispatch/api/
-    // request_keys_test.go), so its own least answer naming no key back came from something in its
-    // place: it is no answer of the call's, whatever it holds, and the client compares none of it
-    // with what the call sent. A route that stores nothing made nothing either way.
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({
@@ -866,11 +806,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         ...noAnswer(row, "other"),
       });
     });
-    // Dispatch keeps an answer up to 1 MiB; a repeat under the key of a larger one is a replayed
-    // 2xx reading ANSWER_NOT_KEPT (`keyedAnswerKept`, request_keys.go). A route that stores
-    // nothing made nothing, so it is no landing there: the call is asked once more under a new
-    // key (`#writingNothing`), and the same replay to that ask is a DispatchAnswerNotKeptError. It
-    // is a landing only where the route stores.
     const notKept: { landed?: DispatchLandedCode; notKept?: string } = rowStores(
       WRITE_ROWS[row.method]
     )
@@ -894,9 +829,6 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         ...notKept,
       });
     });
-    // A 409 KEY_COMMITTED that names the key back says Dispatch committed the write under it and
-    // kept no answer: a landing where the route stores, and by the same rule as the 2xx path, the
-    // missing answer where it stores nothing.
     const committed: { landed?: DispatchLandedCode; missing?: string } = rowStores(
       WRITE_ROWS[row.method]
     )
@@ -918,15 +850,10 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         ["an HTML page", "text/html", "<html><body>not json</body></html>"],
         ["an empty body", "application/json", ""],
         ["JSON null", "application/json", "null"],
-        // `{}` is the row of a method no caller reads the answer of, so it is that call's answer
-        // where it names the key back, and no answer where it names none.
         ...(READS_NOTHING[row.method] && echo === "this"
           ? []
           : [["the JSON {}", "application/json", "{}"]]),
       ] as const) {
-        // A body that is empty or not JSON-typed is no answer Dispatch writes to a keyed write
-        // (`foreign-2xx`, write-outcome.ts), whatever key it names back, so it is read as one that
-        // names none; JSON that is not the row, named back, is a landing whose answer was lost.
         const expected =
           body === "" || type !== "application/json" ? noAnswer(row, "none") : noAnswer(row, echo);
         const reads =

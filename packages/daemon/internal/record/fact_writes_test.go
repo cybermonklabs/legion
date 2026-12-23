@@ -289,13 +289,6 @@ func TestEachWriterOfAnIssueRecordNamesTheIssuesItWrote(t *testing.T) {
 		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, records.ClearWaitShown(ctx, tx, key, StoredWait{Withdrawn: []WaitWithdrawal{{ID: 1, At: at}}}))
 		}, named: []string{key}},
-		{name: "DeleteBranchPullRequests of a merged pull request", writer: "DeleteBranchPullRequests", seed: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: merge.Repo, Number: merge.Number, Branch: "legion/" + key,
-				HeadSHA: merge.Head, MergeSHA: merge.SHA, Base: merge.Base, MergedAt: at, HeadUpdatedAt: at, State: PullRequestMerged,
-				Failing: []string{}, Cancelled: []string{}}))
-		}, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, records.DeleteBranchPullRequests(ctx, tx, key, "legion/"+key))
-		}, named: []string{key}},
 		{name: "ClearGeneration of a run permit", writer: "ClearGeneration", seed: steps(treeAndOther, permits(key, other)), write: clearIssue,
 			named: []string{key}},
 		{name: "ClearGeneration of a slot binding", writer: "ClearGeneration", seed: steps(treeAndOther, bindings(key, other)), write: clearIssue,

@@ -101,7 +101,14 @@ func forceLostPlan(t *testing.T, pool *pgxpool.Pool) {
 		version := record.PlanVersion{Issue: forceTarget, Generation: 1, Version: 1, ArtifactID: "lost-role-plan", Source: record.PlanSourceOwner, GivenBy: architectClaim(t, forceRoot), GivenAt: fixedNow}
 		tasks := []record.PlanTask{{Issue: forceTarget, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: record.TaskWaiting}}
 		steps := []record.PlanStep{{Issue: forceTarget, Generation: 1, Task: "a", Position: 1, Role: "checker", Type: "testing"}, {Issue: forceTarget, Generation: 1, Task: "a", Position: 2, Role: "implementer", Type: "implementation"}}
-		if err := record.NewStore().PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+		records := record.NewStore()
+		if err := records.PutPlan(t.Context(), tx, version, tasks, steps); err != nil {
+			t.Fatal(err)
+		}
+		if err := records.PutPlanRoles(t.Context(), tx, forceTarget, 1, 1, []record.PlanRole{{
+			Issue: forceTarget, Generation: 1, PlanVersion: 1, Role: "checker",
+			Type: "testing", Model: "unlisted-model", Prompt: "Check the widget.",
+		}}); err != nil {
 			t.Fatal(err)
 		}
 	})

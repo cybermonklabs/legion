@@ -67,6 +67,8 @@ type runAt struct {
 // slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 // owesSlot says a held retro may need its permitted run's row back (SlotOwedInFact).
 // beforeSettle reads the standing the admission pass used before settlement writes change it.
+// backward is the task of each issue whose move back the fact requests (requestBack), "" where
+// the request names none.
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -80,6 +82,7 @@ type factRuns struct {
 	endedRuns     map[string]bool
 	carried       map[string][]record.Defect
 	slotStarts    []string
+	backward      map[string]string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -127,6 +130,23 @@ func (runs *factRuns) endOf(run runAt) StepEnd {
 		return end
 	}
 	return stepStopped
+}
+
+// requestBack marks the fact as the move back of task of issue a worker or the owner requested
+// (Engine.backward): the workflow core enters that move with no report, as it enters a return it
+// makes on its own, and its send_back names TriggerBackward (EnterStep, requestedBack).
+func (runs *factRuns) requestBack(issue, task string) {
+	if runs.backward == nil {
+		runs.backward = map[string]string{}
+	}
+	runs.backward[issue] = task
+}
+
+// requestedBack says whether the fact requests the move back of task id of issue (requestBack),
+// where the request names that task or none.
+func (runs *factRuns) requestedBack(issue, id string) bool {
+	task, ok := runs.backward[issue]
+	return ok && (task == "" || task == id)
 }
 
 // OpenFact answers ctx carrying what the engine keeps of one fact while its handlers apply it: the

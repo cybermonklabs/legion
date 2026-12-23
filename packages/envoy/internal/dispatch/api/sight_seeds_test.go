@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -102,6 +103,12 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("%s %s: %d %s", method, path, written.Code, written.Body.String())
 		}
 	}
+	caller := model.Actor{Kind: "user", ID: "alice", Proven: true, Credential: &model.Credential{Scopes: []string{model.ScopeForceStart}}}
+	request, err := tour.served.recordForceStart(t.Context(), issue.Key, caller, caller.Recorded(), "cookie")
+	if err != nil {
+		t.Fatalf("record a Force start request for HIDDEN's issue: %v", err)
+	}
+	f.walkValues["GET /api/v2/issues/{key}/force-start-requests/{request_id} {request_id}"] = request.RequestID
 	// Only the project's own Legion daemon publishes its controller, with a broker credential the
 	// tour does not mint, so the row is stored as a publication leaves it.
 	seedExec(t, tour.database, "name HIDDEN's controller", `insert into project_controllers

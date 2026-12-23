@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -62,7 +63,7 @@ func TestForceStartPreparationReadsTheAuthoritativeRequestOutsideTheFactLock(t *
 		}
 	}))
 	defer server.Close()
-	fact, err := PrepareForceStart(t.Context(), pool, record.NewStore(), dispatch.New(server.URL, nil), "CAPTURE", ForceStart{Issue: "CAPTURE-3", RequestID: forceRequestID, RequestSeq: 7})
+	fact, err := PrepareForceStart(t.Context(), pool, record.NewStore(), dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport), "CAPTURE", ForceStart{Issue: "CAPTURE-3", RequestID: forceRequestID, RequestSeq: 7})
 	if err != nil || fact.Request == nil || fact.Request.Actor.ID != request.Actor.ID || fact.Request.Actor.Act.SessionProven || reads.Load() != 2 {
 		t.Fatalf("authoritative preparation = %+v, %v; reads=%d", fact, err, reads.Load())
 	}
@@ -75,7 +76,7 @@ func TestForceStartPreparationKeepsTransportFailureUnknown(t *testing.T) {
 		http.Error(w, `{"code":"UNAVAILABLE"}`, http.StatusServiceUnavailable)
 	}))
 	defer server.Close()
-	fact, err := PrepareForceStart(t.Context(), pool, record.NewStore(), dispatch.New(server.URL, nil), "CAPTURE", ForceStart{Issue: "CAPTURE-3", RequestID: forceRequestID})
+	fact, err := PrepareForceStart(t.Context(), pool, record.NewStore(), dispatch.New(server.URL, dispatchtest.Contract, server.Client().Transport), "CAPTURE", ForceStart{Issue: "CAPTURE-3", RequestID: forceRequestID})
 	if err == nil || fact.Refusal != nil || fact.Request != nil {
 		t.Fatalf("transport failure fabricated authority or refusal: %+v %v", fact, err)
 	}

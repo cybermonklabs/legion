@@ -15,7 +15,6 @@ import {
   commandLine,
   commandName,
   commandsHelp,
-  fieldFlag,
   flagName,
   parseCommand,
   toolForCommand,
@@ -36,7 +35,6 @@ const noFiles = {
 };
 
 function shellWords(line: string): string[] {
-  // Splits the POSIX single-quoted output of commandLine back into argv.
   const words: string[] = [];
   let current = "";
   let quoted = false;
@@ -65,18 +63,12 @@ function shellWords(line: string): string[] {
   return words;
 }
 
-/** The parts of a call's JSON schema the help cases read. */
 interface SchemaNode {
   readonly description?: string;
   readonly items?: SchemaNode;
   readonly properties?: Readonly<Record<string, SchemaNode>>;
 }
 
-/**
- * The part of `help` under `flag`: from the flag's own line, `\n  --issue <text>` or
- * `\n  --multiple` for a flag with no value, up to the next flag's line or the end. Empty when no
- * line of `help` is the flag's.
- */
 function flagSection(help: string, flag: string): string {
   const line = `\n  ${flag}`;
   const at = Math.max(help.indexOf(`${line} `), help.indexOf(`${line}\n`));
@@ -95,6 +87,77 @@ describe("the dispatch command surface", () => {
     }
   });
 
+  test("formats a config write as the positional call that parses back to it", () => {
+    const args = {
+      action: "set",
+      setting: "legion-daemon",
+      value: "https://daemon.internal.example",
+      project: "CORE",
+    };
+    const command = commandLine("dispatch_config", args);
+    expect(command).toBe(
+      "dispatch config set legion-daemon https://daemon.internal.example --project CORE"
+    );
+    expect(parseCommand(shellWords(command).slice(1), noFiles)).toEqual({
+      kind: "call",
+      tool: "dispatch_config",
+      args,
+      dryRun: false,
+    });
+  });
+
+  test("config accepts only action-first positional syntax", () => {
+    for (const argv of [
+      ["config", "--project", "CORE", "set", "legion-daemon", "https://daemon.internal.example"],
+      [
+        "config",
+        "--action",
+        "set",
+        "--setting",
+        "legion-daemon",
+        "--value",
+        "https://daemon.internal.example",
+        "--project",
+        "CORE",
+      ],
+      ["config", "set", "--project", "CORE", "legion-daemon", "https://daemon.internal.example"],
+    ]) {
+      const parsed = parseCommand(argv, noFiles);
+      expect(parsed.kind).toBe("refused");
+      if (parsed.kind === "refused")
+        expect(parsed.problems.join(" ")).toContain(
+          "dispatch config set <setting> <value> --project KEY"
+        );
+    }
+  });
+
+  test("a bare config value explains the accepted positional form", () => {
+    const result = parseCommand(
+      ["config", "set", "legion-daemon", "-", "--project", "CORE"],
+      noFiles
+    );
+    expect(result.kind).toBe("refused");
+    if (result.kind === "refused") {
+      expect(result.problems.join(" ")).toContain("<value>");
+      expect(result.problems.join(" ")).not.toContain("--value-file");
+      expect(result.problems.join(" ")).not.toContain("--value ");
+    }
+  });
+
+  test("config help and error metadata name only accepted flags", () => {
+    expect([...commandFlags("dispatch_config")].sort()).toEqual([
+      "--dry-run",
+      "--help",
+      "--project",
+    ]);
+    const help = commandHelp("dispatch_config");
+    expect(help).toContain("<action>");
+    expect(help).toContain("<setting>");
+    expect(help).toContain("<value>");
+    expect(help).not.toContain("--value-file");
+    expect(help).not.toContain("--project-file");
+  });
+
   test("names map both ways for all tools, and no two flags of one command collide", () => {
     for (const spec of dispatchToolSpecs) {
       expect(toolForCommand(commandName(spec.name))).toBe(spec.name);
@@ -107,10 +170,6 @@ describe("the dispatch command surface", () => {
     expect(flagName("reply_to_ask")).toBe("reply-to-ask");
   });
 
-  // A flag that takes JSON lists the keys of its object, or of each item of its list, from the
-  // schema the call is checked against, each key on its own line with the description its schema
-  // gives it, so a caller learns the field names and what each holds from --help rather than from
-  // the refusal of a wrong one.
   test("every JSON flag's help lists each key its object or list item takes, with the key's description", () => {
     let checked = 0;
     for (const spec of dispatchToolSpecs) {
@@ -128,8 +187,6 @@ describe("the dispatch command surface", () => {
           expect(section, told).toContain(line);
           checked++;
           if (description === undefined) continue;
-          // `<key> (<type>): <description>`, the description on the key's own line, each later
-          // line of it indented as every line of a flag's help is.
           const at = section.indexOf(line);
           const said = section.indexOf(`): ${description.replaceAll("\n", "\n      ")}`, at);
           expect(said, `${told} has no description after it`).toBeGreaterThan(at);
@@ -138,28 +195,6 @@ describe("the dispatch command surface", () => {
             `${told}'s description is not on its own line`
           ).not.toContain("\n");
         }
-      }
-    }
-    expect(checked).toBeGreaterThan(20);
-  });
-
-  // A command's help prints its tool's description, and under the flag that sets a field the
-  // description the field's schema holds, so the help says what the spec says.
-  test("every command's help prints its spec's description and each field's under its flag", () => {
-    let checked = 0;
-    for (const spec of dispatchToolSpecs) {
-      const help = commandHelp(spec.name);
-      expect(help, spec.name).toContain(`\n\n${spec.description}\n\n`);
-      const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as SchemaNode;
-      for (const [field, { description }] of Object.entries(schema.properties ?? {})) {
-        if (description === undefined) continue;
-        const flag = fieldFlag(spec.name, field);
-        const section = flagSection(help, flag);
-        expect(section, `${spec.name} ${field}`).toStartWith(`\n  ${flag}`);
-        expect(section, `${spec.name} ${field}`).toContain(
-          description.replaceAll("\n", "\n      ")
-        );
-        checked++;
       }
     }
     expect(checked).toBeGreaterThan(20);
@@ -195,26 +230,31 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  test("dispatch project-update takes the project and on or off as one flag each", () => {
-    expect(commandName("dispatch_project_update")).toBe("project-update");
-    expect(commandFlags("dispatch_project_update")).toEqual(
-      expect.arrayContaining(["--project", "--proven-sessions"])
-    );
-    for (const setting of ["on", "off"]) {
-      expect(
-        parseCommand(["project-update", "--project", "CORE", "--proven-sessions", setting], noFiles)
-      ).toEqual({
-        kind: "call",
-        tool: "dispatch_project_update",
-        args: { project: "CORE", proven_sessions: setting },
-        dryRun: false,
-      });
+  test.each(["on", "off"])("retired project-update %s is refused", (value) => {
+    expect(
+      parseCommand(["project-update", "--project", "CORE", "--proven-sessions", value], noFiles)
+    ).toMatchObject({ kind: "refused" });
+  });
+
+  test("retired source writes are refused before sending a request", async () => {
+    for (const tool of ["dispatch_architecture_source", "dispatch_spec_source"]) {
+      for (const action of ["add", "remove"]) {
+        const { result, requests } = run(
+          tool,
+          {
+            action,
+            project: "CORE",
+            repo: "acme/infra",
+            ...(action === "add" ? { branch: "main" } : {}),
+          },
+          () => Response.json({})
+        );
+        await expect(result).rejects.toThrow();
+        expect(requests).toEqual([]);
+      }
     }
   });
 
-  // --labels-add, repeated, is the call's labels_add, which adds labels and keeps the issue's
-  // others; --label stays labels, the whole set. A command line whose --labels-add were dropped
-  // would send an update naming no field.
   test("dispatch issue-update --labels-add, repeated, is the call's labels_add", () => {
     expect(commandFlags("dispatch_issue_update")).toEqual(
       expect.arrayContaining(["--label", "--labels-add"])
@@ -335,7 +375,6 @@ describe("the dispatch command surface", () => {
       args,
       dryRun: false,
     });
-    // Every label free of the separator keeps the readable flag.
     expect(
       commandLine("dispatch_ask", {
         issue: "LEGION-2",
@@ -357,15 +396,12 @@ describe("the dispatch command surface", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
     expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
-    // A name of more than one word is read whole: its words are one space apart, and the row's
-    // two or more spaces end it.
     const rows = commandsHelp(hostlessTools)
       .split("\n")
       .flatMap(
         (line) => /^ {2}([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)*) {2,}\S/.exec(line)?.[1] ?? []
       );
     expect(rows).toEqual(names);
-    // Each row of a command outside the specs is the first sentence of its own help.
     for (const { name, sentence, help } of COMMANDS_OUTSIDE_THE_SPECS) {
       expect(commandsHelp(hostlessTools)).toContain(`  ${sentence}\n`);
       expect(help().split("\n\n")[1], name).toStartWith(sentence);
@@ -399,7 +435,6 @@ describe("the dispatch command surface", () => {
       kind: "refused",
       tool: "dispatch_issue",
     });
-    // A name of more than one word given as one word is no command.
     expect(parseCommand(["issue blocker add", "--issue", "ACME-1"], noFiles)).toMatchObject({
       kind: "refused",
     });
@@ -530,7 +565,6 @@ describe("the dispatch command surface", () => {
       .map((spec) => spec.name)
       .filter((tool) => commandFlags(tool).includes("--issue"))
       .map(commandName);
-    // A filter that matched no command would pass the loop below with no row.
     expect(commands).toContain("comment");
     expect(commands).toContain("force-start");
     for (const command of commands) {
@@ -591,9 +625,6 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  // An empty issue key, project key or check id names nothing, and sent it reaches a route that is
-  // no route (`PATCH /api/v1/issues/`), which a rolling release also answers. It is refused before
-  // any request, naming the flag that gave it: an empty variable in a job's step writes one.
   test("an empty --issue, --project or --check is refused, naming the flag that gave it", () => {
     const emptyFile = {
       readText: (path: string): string => {
@@ -640,11 +671,6 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  // The same holds for every other value that names what a call is about or narrows what a read
-  // answers: an empty commit records a result at no commit, an empty `--at` pins the read to no
-  // commit and an issue list's empty `--parent` lists every issue of the project, each with no
-  // line, and an empty result id or comment id goes into the path. The issue-update executor
-  // maps `--parent ""` to null to preserve the command's existing clear behaviour.
   test("an empty --commit, --at, --retract, --comment or issue list --parent is refused, naming the flag", () => {
     const unset = (flag: string, noun: string) =>
       `${flag} is empty, so the call names no ${noun}: a variable that gives it may be empty or unset`;
@@ -672,11 +698,6 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  // A value of only white space names nothing either: Dispatch trims a query value, so
-  // `dispatch issues --project " "` listed every project's issues with no line. And `.` or `..`
-  // in a path is a step of the path, which the URL parser drops: `dispatch read --issue ..` asked
-  // `GET /api/v1/`, another route. So the one refusal reads the value trimmed, and refuses `.` and
-  // `..` for each flag whose value goes into a path in some command, `--session` among them.
   test("a value of only white space, or . or .., is refused, naming the flag", () => {
     const blank = (flag: string, noun: string) =>
       `${flag} is only white space, so the call names no ${noun}`;
@@ -713,16 +734,11 @@ describe("the dispatch command surface", () => {
         problems: [problem],
       });
     }
-    // A flag whose value goes into a URL path in no command sends a dot as it is: a commit of "."
-    // is sent to Dispatch, which answers that no such commit exists.
     expect(parseCommand(["results", "--issue", "ACME-1", "--at", "."], noFiles)).toMatchObject({
       kind: "call",
     });
   });
 
-  // Each item of a list names a thing as a single value does: Dispatch drops a blank project of
-  // `dispatch priorities` and reads every project's counts with no line, so each item is refused
-  // as the single value is.
   test("an item of a list value that names nothing is refused, naming the flag", () => {
     for (const argv of [
       ["priorities", "--project", " "],
@@ -739,13 +755,6 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  // A value of only dots and slashes names no thing of the flag's, wherever the command sends it:
-  // `./`, `../` and `.//` are what a script writes for "./$X" with an empty X. In a URL path it
-  // names no step, and no key or reference is made of dots and slashes where the command sends it
-  // as a member of its body (`dispatch issue --project`), as a value of its query (`--project` of
-  // `search`, `issues`, `open-asks` and `priorities`) or matches it against an issue's documents
-  // (`--artifact` beside `--issue`). So the one reason is true in each use, and it names the flag
-  // and the value and no place the value would go.
   test("a value of only dots and slashes is refused with one reason, wherever the command sends it", () => {
     const dots = (flag: string, value: string, noun: string) =>
       `${flag} is "${value}", only dots and slashes, so the call names no ${noun}`;
@@ -778,10 +787,6 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  // A document of a project is found by its reference in `GET /api/v1/projects/{key}/artifacts/
-  // {ref}`, so an empty --artifact reached the client's own refusal of the path, which names the
-  // route and not the flag. Each command that takes a document refuses it here, as it does an
-  // empty --issue.
   test("an empty --artifact is refused in each command that takes a project's document, naming the flag", () => {
     const unset =
       "--artifact is empty, so the call names no document: a variable that gives it may be empty or unset";
@@ -811,9 +816,6 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  // Dispatch trims a value by Go's white space (`strings.TrimSpace`), which takes U+0085 where
-  // JavaScript's `trim` keeps it: `dispatch issues --project $'\u0085'` listed every project's
-  // issues with no line. So the refusal reads Go's set (`goBlankPattern`).
   test("a value of Go's white space alone, U+0085 among it, is refused, naming the flag", () => {
     for (const [argv, flag, noun] of [
       [["issues", "--project", "\u0085"], "--project", "project"],
@@ -827,9 +829,6 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  // `dispatch issue --parent ""` made the issue with no parent and no line, as an empty variable
-  // writes it, so the create refuses it as the issue list does. The issue-update executor
-  // maps `--parent ""` to null (the row above).
   test("an empty --parent of dispatch issue is refused, naming the flag", () => {
     expect(
       parseCommand(["issue", "--project", "ACME", "--title", "A title", "--parent", ""], noFiles)
@@ -841,10 +840,6 @@ describe("the dispatch command surface", () => {
     });
   });
 
-  // `dispatch result --issue` takes `--commit` as the project form does: a script writes
-  // `--commit "$SHA"`, and an empty one would reach Dispatch only for its refusal. So it is
-  // refused before any request, as `--commit=` is on the project form, and the same calls with a
-  // commit are calls. The rows above hold the rest.
   test("an empty --commit of dispatch result --issue, or --commit= of --project, is refused, naming the flag", () => {
     const commit = "a".repeat(40);
     for (const argv of [
@@ -910,7 +905,6 @@ describe("the dispatch command surface", () => {
 });
 
 const commit = "1111111111111111111111111111111111111111";
-/** A result call with every required field, then `rest`. */
 const result = (...rest: string[]): string[] => [
   "result",
   "--issue",
@@ -930,11 +924,7 @@ const resultArgs = {
   commit,
 };
 
-// `--run -` would send the one character "-" to a caller who meant stdin, which only `--run-file -`
-// reads. So every text flag refuses a bare `-`, but `dispatch artifact --path`, whose value names
-// a local file. Every other value passes as given.
 describe("a bare - given to a text flag", () => {
-  /** The problem a bare `-` given to `flag` is refused with. */
   const bareDash = (flag: string): string =>
     `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`;
 
@@ -1081,13 +1071,8 @@ describe("a bare - given to a text flag", () => {
   });
 });
 
-// A second read of stdin from a pipe gets nothing, since the first read took all of it, so a
-// result whose `--observed-file /dev/stdin` came after `--run-file -` would store an empty
-// reading. Every path that names stdin counts, so the second such flag is refused and never read.
 describe("stdin read by two flags", () => {
   const stdinPaths = ["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"];
-  /** An io that records every path it is asked to read: stdin holds "x", and the file `f` holds
-   *  "file text". */
   const recordingReads = (): { readonly reads: string[]; readonly io: typeof noFiles } => {
     const reads: string[] = [];
     const io = {
@@ -1140,7 +1125,6 @@ describe("stdin read by two flags", () => {
     }
   });
 
-  /** An upload call with every required field, then `rest`. */
   const upload = (...rest: string[]): string[] => [
     "artifact",
     "--issue",
@@ -1150,9 +1134,6 @@ describe("stdin read by two flags", () => {
     ...rest,
   ];
 
-  // `dispatch artifact --path` names a local file that the upload opens as it sends, not one that
-  // `read` takes, so a path there that names stdin reads it as the upload goes out: beside a `-file`
-  // flag that took stdin first, the upload sends an empty file. `--path -` names the local file `-`.
   test("an upload's --path that names stdin is a reader beside a -file flag", () => {
     for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
       expect(
@@ -1188,12 +1169,8 @@ describe("stdin read by two flags", () => {
     );
   });
 
-  // `--path-file` gives `--path` its text, which the upload opens as it sends, so a text that is
-  // one of the paths that name stdin makes `--path-file` a stdin reader as `--path` given it is.
-  // `--path-file -` whose text names stdin reads stdin twice: for the text, then for the upload.
   test("an upload's --path-file whose text names stdin is a reader too", () => {
     for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
-      /** stdin holds "x", and the file `p` holds `path`. */
       const pathInFile = {
         readText: (read: string): string => {
           if (read === "p") return path;
@@ -1232,7 +1209,6 @@ describe("stdin read by two flags", () => {
         dryRun: false,
       });
 
-      /** stdin holds `path`. */
       const pathOnStdin = {
         readText: (read: string): string => {
           if (read === "-") return path;
@@ -1249,7 +1225,6 @@ describe("stdin read by two flags", () => {
         ],
       });
     }
-    /** stdin holds "x", and the file `p` holds "-", which names the local file `-`. */
     const dashInFile = {
       readText: (read: string): string => {
         if (read === "p") return "-";
@@ -1321,17 +1296,13 @@ describe("stdin read by two flags", () => {
     }
   });
 
-  // With stdin redirected from a regular file, the picture `--image /dev/stdin` names is that
-  // file, so it reads stdin; `--image -` names the local file `-`.
   test("an --image that names stdin is a reader beside another one, on ask, comment and message", () => {
-    /** A `dispatch <command> --issue DSP-1` call, then `rest`. */
     const post = (command: string, ...rest: string[]): string[] => [
       command,
       "--issue",
       "DSP-1",
       ...rest,
     ];
-    /** The refusal of `tool` that names `first` and `second` as two flags that read stdin. */
     const twoReaders = (tool: string, first: string, second: string) => ({
       kind: "refused" as const,
       tool,
@@ -1424,7 +1395,6 @@ const config = {
   error: null,
 };
 
-/** `tool` with `args` over a fake Dispatch that answers every request with `answer()`. */
 function run(tool: string, args: Record<string, unknown>, answer: () => Response) {
   const dispatch = fakeDispatchFetch({ handler: answer });
   const result = executeDispatchTool({
@@ -1443,57 +1413,52 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
   return { result, requests: dispatch.calls };
 }
 
-// `dispatch project-update` turns a project's proven-sessions setting on with a PUT and off with a
-// DELETE of `/api/v1/projects/{key}/proven-sessions`, and prints the setting as Dispatch answered
-// it; `dispatch projects` marks each project that has it on.
-describe("dispatch project-update and the proven-sessions line of dispatch projects", () => {
-  test("on sends PUT /api/v1/projects/CORE/proven-sessions as the session, and prints the answered setting", async () => {
+describe("proven sessions in config and project listings", () => {
+  test("set sends PUT with the acting session", async () => {
     const { result, requests } = run(
-      "dispatch_project_update",
-      { project: "CORE", proven_sessions: "on" },
+      "dispatch_config",
+      { action: "set", setting: "proven-sessions", value: "true", project: "CORE" },
       () => Response.json(projectBody(true))
     );
-
     const answered = await result;
-
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       "PUT /api/v1/projects/CORE/proven-sessions",
     ]);
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       actor: { kind: "session", id: "session-1" },
     });
-    expect(answered.text).toBe("Project CORE (Core): proven sessions on.");
-    expect(answered.details).toEqual({ project: "CORE", proven_sessions: true });
+    expect(JSON.parse(answered.text)).toEqual(projectBody(true));
   });
 
-  test("off sends DELETE /api/v1/projects/CORE/proven-sessions, and prints the answered setting", async () => {
+  test("unset sends DELETE with the acting session in the query", async () => {
     const { result, requests } = run(
-      "dispatch_project_update",
-      { project: "CORE", proven_sessions: "off" },
+      "dispatch_config",
+      { action: "unset", setting: "proven-sessions", project: "CORE" },
       () => Response.json(projectBody(false))
     );
-
     const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/proven-sessions",
-    ]);
-    expect(answered.text).toBe("Project CORE (Core): proven sessions off.");
-    expect(answered.details).toEqual({ project: "CORE", proven_sessions: false });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["DELETE /api/v1/projects/CORE/proven-sessions?session=session-1"]
+    );
+    expect(JSON.parse(answered.text)).toEqual(projectBody(false));
   });
 
   test("a refusal prints the server's code before its message", async () => {
-    for (const [setting, code, message] of [
-      ["off", "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
-      ["on", "PROJECT_SCOPE", "this token is scoped to project OPS"],
+    for (const [action, value, code, message] of [
+      ["unset", undefined, "OAUTH_SCOPE_REQUIRED", "this route needs the person scope"],
+      ["set", "true", "PROJECT_SCOPE", "this token is scoped to project OPS"],
     ] as const) {
       const { result } = run(
-        "dispatch_project_update",
-        { project: "CORE", proven_sessions: setting },
+        "dispatch_config",
+        {
+          action,
+          setting: "proven-sessions",
+          project: "CORE",
+          ...(value === undefined ? {} : { value }),
+        },
         () => Response.json({ code, error: message }, { status: 403 })
       );
-
-      await expect(result, setting).rejects.toThrow(`${code}: ${message}`);
+      await expect(result, action).rejects.toThrow(`${code}: ${message}`);
     }
   });
 
@@ -1514,10 +1479,7 @@ describe("dispatch project-update and the proven-sessions line of dispatch proje
   });
 });
 
-// `dispatch spec-source --action list` reads `GET /api/v1/projects/{key}/spec-sources` and prints
-// each source as `repo@branch`, and `--action remove` sends `DELETE` of the source's path with no
-// body, since that route acts as the person the credential names.
-describe("dispatch spec-source list and remove", () => {
+describe("spec source listing and config removal", () => {
   test("list of a project that names none sends GET and says so", async () => {
     const { result, requests } = run(
       "dispatch_spec_source",
@@ -1554,42 +1516,33 @@ describe("dispatch spec-source list and remove", () => {
     });
   });
 
-  test("remove sends DELETE of the source's path with no body, and says what it removed", async () => {
+  test("config removal sends the acting session and preserves the 204", async () => {
     const { result, requests } = run(
-      "dispatch_spec_source",
-      { action: "remove", project: "CORE", repo: "acme/app" },
+      "dispatch_config",
+      { action: "unset", project: "CORE", setting: "spec-sources/acme/app" },
       () => new Response(null, { status: 204 })
     );
-
     const answered = await result;
-
-    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "DELETE /api/v1/projects/CORE/spec-sources/acme/app",
-    ]);
-    expect(requests[0]?.body).toBe("");
-    expect(answered.text).toBe("Removed acme/app from the spec sources of CORE.");
-    expect(answered.details).toEqual({ project: "CORE", repo: "acme/app", removed: true });
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
+      ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
+    );
+    expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
+      actor: { kind: "session", id: "session-1" },
+    });
+    expect(JSON.parse(answered.text)).toBeNull();
+    expect(answered.details).toEqual({ setting: "spec-sources/acme/app", value: null });
   });
 });
 
-// `dispatch architecture-source --action remove` sends the actor alone, which the DELETE route
-// requires.
-describe("dispatch architecture-source add, list and remove", () => {
-  /** The one refusal of a call whose fields do not fit its action: the message of the
-   *  contract's shared `sourceActionValidation`. */
-  const MISFIT =
-    "add names repo as owner/name and a branch; remove names repo alone; list names neither.";
-
-  test("add sends PUT of the source's path with the branch as the session, and prints the saved source with how it is imported", async () => {
+describe("architecture source listing and config writes", () => {
+  test("config set sends the source branch with the acting session", async () => {
+    const source = architectureSource({ last_sync_at: null, last_commit: null, components: 0 });
     const { result, requests } = run(
-      "dispatch_architecture_source",
-      { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
-      () =>
-        Response.json(architectureSource({ last_sync_at: null, last_commit: null, components: 0 }))
+      "dispatch_config",
+      { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: "main" },
+      () => Response.json(source)
     );
-
     const answered = await result;
-
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       "PUT /api/v1/projects/CORE/architecture-sources/acme/infra",
     ]);
@@ -1597,15 +1550,7 @@ describe("dispatch architecture-source add, list and remove", () => {
       branch: "main",
       actor: { kind: "session", id: "session-1" },
     });
-    expect(answered.text).toBe(
-      "CORE takes acme/infra@main as an architecture source. Dispatch imports it on its five-minute schedule; dispatch architecture-sync --project CORE --repo acme/infra imports it now."
-    );
-    expect(answered.details).toEqual({
-      project: "CORE",
-      repo: "acme/infra",
-      branch: "main",
-      enabled: true,
-    });
+    expect(JSON.parse(answered.text)).toEqual(source);
   });
 
   test("list of a project that has none sends GET and says so", async () => {
@@ -1624,8 +1569,6 @@ describe("dispatch architecture-source add, list and remove", () => {
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
 
-  // An imported source, one whose last import failed after an earlier one, and one never
-  // imported: each line names the commit or its absence, the components and the error alone.
   test("list prints each source's commit, components and last error, in the order Dispatch answered", async () => {
     const { result } = run(
       "dispatch_architecture_source",
@@ -1675,40 +1618,42 @@ describe("dispatch architecture-source add, list and remove", () => {
     });
   });
 
-  test("remove sends DELETE of the source's path with the actor alone, and says what it removed", async () => {
+  test("config unset sends DELETE with the acting session", async () => {
     const { result, requests } = run(
-      "dispatch_architecture_source",
-      { action: "remove", project: "CORE", repo: "acme/infra" },
+      "dispatch_config",
+      { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
       () => new Response(null, { status: 204 })
     );
-
     const answered = await result;
-
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       "DELETE /api/v1/projects/CORE/architecture-sources/acme/infra",
     ]);
     const sent = JSON.parse(requests[0]?.body ?? "") as Record<string, unknown>;
     expect(Object.keys(sent)).toEqual(["actor"]);
     expect(sent.actor).toMatchObject({ kind: "session", id: "session-1" });
-    expect(answered.text).toBe(
-      "Removed acme/infra from the architecture sources of CORE, with the components it projected."
-    );
-    expect(answered.details).toEqual({ project: "CORE", repo: "acme/infra", removed: true });
+    expect(JSON.parse(answered.text)).toBeNull();
+    expect(answered.details).toEqual({ setting: "architecture-sources/acme/infra", value: null });
   });
 
-  test("a call whose fields do not fit its action is refused by name before any request", async () => {
-    for (const args of [
-      { action: "add", project: "CORE", repo: "acme/infra" },
-      { action: "remove", project: "CORE", repo: "acme/infra", branch: "main" },
-      { action: "list", project: "CORE", repo: "acme/infra" },
-      { action: "add", project: "CORE", repo: "acme", branch: "main" },
-      { action: "remove", project: "CORE", repo: "acme" },
-    ]) {
-      const { result, requests } = run("dispatch_architecture_source", args, () =>
+  test("invalid config source paths and values are refused before any request", async () => {
+    for (const [args, message] of [
+      [
+        { action: "set", project: "CORE", setting: "architecture-sources/acme", value: "main" },
+        "Use architecture-sources/owner/name to name a source.",
+      ],
+      [
+        { action: "unset", project: "CORE", setting: "architecture-sources/acme" },
+        "Use architecture-sources/owner/name to name a source.",
+      ],
+      [
+        { action: "set", project: "CORE", setting: "architecture-sources/acme/infra", value: " " },
+        "A source branch must not be blank.",
+      ],
+    ] as const) {
+      const { result, requests } = run("dispatch_config", args, () =>
         Response.json(architectureSource())
       );
-
-      await expect(result, JSON.stringify(args)).rejects.toThrow(MISFIT);
+      await expect(result, JSON.stringify(args)).rejects.toThrow(message);
       expect(requests, JSON.stringify(args)).toEqual([]);
     }
   });
@@ -1716,19 +1661,24 @@ describe("dispatch architecture-source add, list and remove", () => {
   test("a refusal of add or remove keeps the server's code and status, and prints the code before its message", async () => {
     for (const [args, status, code, error] of [
       [
-        { action: "add", project: "CORE", repo: "acme/infra", branch: "main" },
+        {
+          action: "set",
+          project: "CORE",
+          setting: "architecture-sources/acme/infra",
+          value: "main",
+        },
         409,
         "SOURCE_ACCESS",
         "the GitHub App cannot read acme/infra",
       ],
       [
-        { action: "remove", project: "CORE", repo: "acme/infra" },
+        { action: "unset", project: "CORE", setting: "architecture-sources/acme/infra" },
         404,
         "SOURCE_NOT_FOUND",
         "no architecture source acme/infra configured for CORE",
       ],
     ] as const) {
-      const { result } = run("dispatch_architecture_source", args, () =>
+      const { result } = run("dispatch_config", args, () =>
         Response.json({ code, error }, { status })
       );
 

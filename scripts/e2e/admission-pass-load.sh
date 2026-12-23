@@ -155,9 +155,6 @@ fail() {
   exit 1
 }
 
-# upload copies one arm's output, as it is produced, to LOAD_OUT_URL (a gs:// prefix), where the
-# Job's worker keeps nothing after the pod ends; with no LOAD_OUT_URL the output stays under
-# LOAD_WORK alone.
 upload() {
   local dir=$1 name=$2
   [ -n "${LOAD_OUT_URL:-}" ] || return 0
@@ -167,8 +164,6 @@ upload() {
 
 pids=()
 pg_data=''
-# PostgreSQL's unix socket goes in a short directory of its own, which cleanup removes: a unix
-# socket path holds at most 107 bytes, and a long LOAD_WORK puts $work/sock past it.
 pg_socket_dir=$(umask 077 && mktemp -d /tmp/apl-pg.XXXXXXXX) ||
   fail "prerequisites: could not create a private PostgreSQL socket directory in /tmp"
 cleanup() {
@@ -188,15 +183,10 @@ done
 
 head=$(git -C "$source_dir" rev-parse "$LOAD_HEAD^{commit}")
 mark "admission-pass-load $mode: head $head, scale $scale, delay ${delay}ms, Y $live_issues_y, X $pass_read_x, source $source_dir"
-# PostgreSQL's port for every arm. PostgreSQL can take neither a held socket nor port 0 with a
-# report, so the port is fixed, held by no other proof, and below the machine's ephemeral port
-# range (lib/port-range.sh): a gVisor pod's range is 16000-65535, and a port inside it can be held
-# by a client socket of the run itself, which fails the server's bind.
 pg_port=15100
 ports_below_ephemeral_range "admission pass load" "$pg_port" ||
   fail "PostgreSQL's port $pg_port lies inside the ephemeral port range (above)"
 
-# Each arm's tree is its commit's archive, so neither arm reads the other's files.
 tree_of() {
   local commit=$1 dir=$2
   rm -rf "$dir"
@@ -204,9 +194,6 @@ tree_of() {
   git -C "$source_dir" archive "$commit" | tar -x -C "$dir"
 }
 
-# patch_tree applies the patch FILE to the arm's tree DIR, or refuses the arm by name, naming the
-# files of FILE's diff that the arm's tree does not hold; git apply works outside a repository, and
-# the ceiling keeps it from taking a repository that holds LOAD_WORK for the tree's own.
 patch_tree() {
   local file=$1 dir=$2 what=$3 arm absent
   arm=$(basename "$dir")
@@ -217,8 +204,6 @@ patch_tree() {
   }
 }
 
-# files_absent lists the files FILE's diff changes that the tree DIR does not hold, comma
-# separated, and nothing where it holds every one of them.
 files_absent() {
   local file=$1 dir=$2 path
   while read -r path; do
@@ -226,8 +211,6 @@ files_absent() {
   done < <(sed -n 's|^--- a/||p' "$file" | sort -u) | paste -sd, - | sed 's/,/, /g'
 }
 
-# The temporary refresh timing line, in the non-test Go sources alone: the readers' tests and the
-# fixtures hold its text too.
 instrumented() {
   if grep -rqF --include='*.go' --exclude='*_test.go' 'daemon: live records refresh timing (temporary)' "$1/packages/daemon/internal/daemon"; then echo yes; else echo no; fi
 }
@@ -241,10 +224,6 @@ if [ -n "$turn_patch" ]; then
   [ -f "$turn_patch" ] || fail "prerequisites: LOAD_TURN_PATCH names no file: $turn_patch"
   turn_patch=$(cd "$(dirname "$turn_patch")" && pwd)/$(basename "$turn_patch")
 fi
-# turn_patch_of is the turn patch file an arm applies: the one LOAD_TURN_PATCH names, which both
-# arms take, or, by default, the patch of that arm's own tree. The patch instruments the tree it
-# lives in, and the arms are two commits whose instrumented sources differ, so one checkout's patch
-# does not fit the other arm.
 turn_patch_of() {
   if [ -n "$turn_patch" ]; then
     echo "$turn_patch"
@@ -253,8 +232,6 @@ turn_patch_of() {
   fi
 }
 declare -A turn_hashes=()
-# take_turn_patch applies ARM's turn patch to its tree, where LOAD_TURN_PATCH_ARMS names ARM, and
-# keeps its sha256 for the arm's ARM line.
 take_turn_patch() {
   local arm=$1 file
   turn_hashes[$arm]=none
@@ -264,7 +241,6 @@ take_turn_patch() {
   turn_hashes[$arm]=$(sha256sum "$file" | awk '{print $1}')
   patch_tree "$file" "$work/$arm" "the turn patch"
 }
-# turn_of is the sha256 of the turn patch an arm ran with, none where it ran without one.
 turn_of() {
   echo "${turn_hashes[$1]:-none}"
 }
@@ -274,7 +250,6 @@ if [ "$rank_arms" != none ]; then
   rank_patch=$(cd "$(dirname "$rank_patch")" && pwd)/$(basename "$rank_patch")
   rank_hash=$(sha256sum "$rank_patch" | awk '{print $1}')
 fi
-# rank_of is the rank patch's sha256 an arm runs with, none where it runs without one.
 rank_of() {
   if [ "$rank_hash" != none ] && [[ " $rank_arms " == *" $1 "* ]]; then echo "$rank_hash"; else echo none; fi
 }
@@ -282,8 +257,6 @@ tree_of "$head" "$work/head"
 patch_tree "$sleep_patch" "$work/head" "the read sleeps patch"
 take_turn_patch head
 [ "$(rank_of head)" = none ] || patch_tree "$rank_patch" "$work/head" "the rank patch"
-# c-hot-tree's daemon logs each acknowledgement (the rig's acknowledgement record) unless
-# LOAD_ACK_RECORD=off, the control that leaves every envelope with no fact without a completion.
 ack_hash=none
 if [ "$mode" = c-hot-tree ] && [ "${LOAD_ACK_RECORD:-on}" != off ]; then
   ack_patch="$here/admission-pass-load-ack.patch"
@@ -305,8 +278,6 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
     patch_tree "$(cd "$(dirname "$LOAD_BASE_PATCH")" && pwd)/$(basename "$LOAD_BASE_PATCH")" "$work/base" "the instrumentation patch"
   fi
   echo "ARM base commit=$base sleep-patch=$sleep_hash turn-patch=$(turn_of base) rank-patch=$(rank_of base) patch=$patch_hash instrumented=$(instrumented "$work/base")"
-  # Both arms run on one schema: the seed is written with the head's writers into a database the
-  # head's migrations made, and the base daemon migrates it at its boot.
   migrations=packages/daemon/internal/store/migrations
   if ! diff -r -q "$work/base/$migrations" "$work/head/$migrations" >/dev/null; then
     echo "VERDICT not-run the two arms' migrations differ ($migrations), so one seed cannot serve both"
@@ -314,7 +285,6 @@ if [ -z "$base_reports" ] && [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-
   fi
 fi
 
-# The builds: the driver and the OMP stand-in from the head once, each arm's legion from its tree.
 mark "build the driver"
 go -C "$work/head/packages/daemon" test -c -tags e2e -o "$work/bin/driver.test" ./internal/daemon || fail "build: the driver did not build"
 go -C "$work/head/packages/daemon" build -o "$work/bin/omp-standin" ./internal/runtime/tmux/testdata/omp-standin.go || fail "build: the stand-in did not build"
@@ -343,8 +313,6 @@ else
 fi
 mark "nats-server $("$nats_bin" --version)"
 
-# run_arm ARM TEST DIR runs the driver's TEST for ARM into DIR, on a PostgreSQL 18 and a
-# nats-server of the run's own, both started fresh and stopped after it.
 run_arm() {
   local arm=$1 test_name=$2 dir=$3 port=$pg_port status=0 nats_port commit=$head
   [ "$arm" = head ] || commit=$base
@@ -373,9 +341,6 @@ run_arm() {
   mark "$arm: $test_name, PostgreSQL on $port, JetStream on $nats_port, output $dir"
   local upload_pid=''
   if [ -n "${LOAD_OUT_URL:-}" ]; then
-    # Keep raw evidence while the processes run, not only after the arm ends: a Spot reclaim
-    # otherwise loses the arm's measurements together with its pod. bash runs the TERM trap once
-    # the upload under way ends, so the arm's own last upload never races one cut short.
     (
       trap 'exit 0' TERM
       while :; do
@@ -387,8 +352,6 @@ run_arm() {
     upload_pid=$!
     pids+=("$upload_pid")
   fi
-  # The driver runs in its package's directory, as go test runs a test, so it reads the committed
-  # event mix from its testdata.
   (cd "$work/head/packages/daemon/internal/daemon" &&
     LEGION_E2E_NATS_URL="nats://127.0.0.1:$nats_port" LEGION_TEST_PG_DSN="$admin" \
       ADMISSION_LOAD_LEGION="$work/bin/legion-$arm" ADMISSION_LOAD_ARM="$arm" ADMISSION_LOAD_STANDIN="$work/bin/omp-standin" \
@@ -417,7 +380,6 @@ run_arm() {
   upload "$dir" "$(basename "$(dirname "$dir")")-$(basename "$dir")"
 }
 
-# judge runs the driver's judge over the reports under DIR and prints its lines.
 judge() {
   (cd "$work/head/packages/daemon/internal/daemon" &&
     ADMISSION_LOAD_REPORTS="$1" ADMISSION_LOAD_CHECKS="${checks[*]}" "$work/bin/driver.test" -test.count=1 -test.run '^TestAdmissionPassLoadJudge$') |
@@ -437,8 +399,6 @@ test_of() {
 
 checks=("$mode")
 [ "$mode" != measure ] || checks=(c-coalesce c-same-decisions c-keeps-up)
-# Each check's run keeps its own directory (its daemon's log, its series, its statements); the
-# judge reads every report of an arm from one directory, reports/<arm>/.
 for arm in "${arms[@]}"; do
   mkdir -p "$out/reports/$arm"
   for check in "${checks[@]}"; do
@@ -452,8 +412,6 @@ if [ -n "$base_reports" ]; then
   mkdir -p "$out/reports/base"
   cp -R "$base_reports/." "$out/reports/base/"
 elif [ "$mode" != c-keeps-up-9x ] && [ "$mode" != c-hot-tree ]; then
-  # The base's reports alone, each <check>.json at the tar's root, for a later run of the head
-  # arm alone (LOAD_BASE_REPORTS, the Job's BASE_REPORTS=<RUN>/base-reports.tgz).
   upload "$out/reports/base" base-reports
 fi
 : >"$out/judge.log"

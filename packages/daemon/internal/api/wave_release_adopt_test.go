@@ -558,6 +558,14 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newAdoptionHarness(t, 1)
 			tc.seed(a)
+			// Refusing the release must leave the child unchanged after startup has already
+			// adopted the permits of runs still in flight.
+			if err := store.Transact(t.Context(), a.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, _, err := a.records.CutOverRunPermits(ctx, tx, testDispatchProject, time.Now())
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
 			before := a.record(tc.child)
 
 			if message := refused(t, a.release(tc.child), http.StatusConflict, tc.code); !strings.Contains(message, tc.child) || !strings.Contains(message, tc.reason) {
@@ -1067,7 +1075,9 @@ func TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns(t *t
 	const parked, member, mergedMember, otherTree, liveRoot, liveMember, handedRoot = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-720", "LEGION-730", "LEGION-731", "LEGION-740"
 	const memberDoc, liveMemberDoc, mergedMemberDoc, handedRootDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d03", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d04",
 		"8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d05", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d06"
-	a := newAdoptionHarness(t, 2)
+	// The refusal cases below leave live runs in other trees. Leave room for the adopted
+	// member's first admission even while those runs keep their permits.
+	a := newAdoptionHarness(t, 4)
 	lingered := time.Now().Add(-time.Hour)
 	a.recordIssue(record.Issue{Key: parked, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: parked, Project: testDispatchProject, Title: parked,
 		Phase: phase.Done, Generation: 3, Status: "backlog", DispatchStatus: "backlog", HandedOver: true, Rank: "C", LastDispatchSeq: 1, LingerUntil: &lingered})

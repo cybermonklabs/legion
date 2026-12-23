@@ -99,6 +99,13 @@ func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture))
 	seedMember(t, rig.database, rig.deps, sightControl, "full", sightHidden)
 	seedMember(t, rig.database, rig.deps, sightOutsider, "full", "")
 	seedMember(t, rig.database, rig.deps, sightRestricted, "restricted", sightSeen)
+	// Exercise visibility after the Force start scope check, without changing each caller's
+	// project access. A missing scope would refuse every issue before the visibility check.
+	for _, login := range []string{sightControl, sightOutsider, sightRestricted} {
+		if _, err := rig.database.SeedForceStartOwner(t.Context(), login); err != nil {
+			t.Fatal(err)
+		}
+	}
 	fixture.hiddenNoLonger = func(t *testing.T) {
 		t.Helper()
 		accessWrite(t, rig.database, "make HIDDEN public", func(tx pgx.Tx) error {

@@ -19,6 +19,7 @@ func TestForceStartResponseSchemasKeepOutcomeArmsDistinct(t *testing.T) {
 	contract := &tourContract{location: location, compiler: compiler, compiled: map[string]*jsonschema.Schema{}}
 	create := contract.schemaAt(t, "paths", "/api/v2/issues/{key}/force-start-requests", "post", "responses", "201", "content", "application/json", "schema")
 	decision := contract.schemaAt(t, "paths", "/api/v2/issues/{key}/force-start-requests/{request_id}/state", "put", "responses", "200", "content", "application/json", "schema")
+	recipients := map[string]any{"known": false, "items": []any{}, "event_ids": []any{float64(42)}}
 	for _, row := range []struct {
 		name   string
 		state  string
@@ -29,6 +30,9 @@ func TestForceStartResponseSchemasKeepOutcomeArmsDistinct(t *testing.T) {
 		{"started generation", "started", map[string]any{"generation": float64(3)}, true},
 		{"refused", "refused", map[string]any{"code": "DESIGN_GATE_CLOSED", "message": "design approval is required"}, true},
 		{"pending", "pending", nil, true},
+		{"started with write recipients", "started", map[string]any{"write_recipients": recipients}, true},
+		{"refused with write recipients", "refused", map[string]any{"code": "DESIGN_GATE_CLOSED", "message": "design approval is required", "write_recipients": recipients}, true},
+		{"pending with write recipients", "pending", map[string]any{"write_recipients": recipients}, true},
 		{"refused without prerequisite", "refused", nil, false},
 		{"refused without message", "refused", map[string]any{"code": "DESIGN_GATE_CLOSED"}, false},
 		{"refused without code", "refused", map[string]any{"message": "design approval is required"}, false},

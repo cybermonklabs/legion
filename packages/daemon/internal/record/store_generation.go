@@ -371,7 +371,8 @@ func runStatements(where, phases string) []string {
 	return []string{
 		// An open pull request is kept across a new generation, but the last one's reading of it is
 		// not: its checks settlement is of a head nobody has judged since, and the
-		// review round's decision goes with the phases below, and so does its head run, whose
+		// review round's decision goes with the phases below, and so does the direct review a push
+		// could still apply (PullRequest.DirectReview) and its head run, whose
 		// replay would put the old generation's judgement back. Its pushes stay, each a fact about
 		// two commits, and so does its newest review, which orders every review it will have, and
 		// the checks its base branch requires, which belong to the base, not the generation. So
@@ -392,7 +393,7 @@ func runStatements(where, phases string) []string {
 		// open reads none of them (loadSettledHeads).
 		"update pull_requests set " +
 			"head_run = null, planned_red = false, checked_head = '', failing = '[]'::jsonb, cancelled = '[]'::jsonb, " +
-			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null where " + where,
+			"check_runs = '[]'::jsonb, statuses = '[]'::jsonb, merge_forward = null, forward_read = null, review_decision = null, direct_review = null where " + where,
 		// The issue's links stay: they are Dispatch's, and outlive a run. What the old run told of
 		// them goes (PullRequestLink.ToldAt), so the new run tells its architect of each link that
 		// holds its close once again, and so does the mark of the old run's clear's read

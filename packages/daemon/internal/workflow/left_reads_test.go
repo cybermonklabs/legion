@@ -179,10 +179,12 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 }
 
 // projectKeyedKinds are the kinds whose issue column holds the bare project key, so no row of them
-// is one issue's.
+// is one issue's. A worker event's row is on the daemon project's lane (internal/daemon's
+// queueWorkerEvent), whatever issue its events name.
 var projectKeyedKinds = []record.OutboxKind{
 	record.OutboxKindGatedStepsPublish, record.OutboxKindProjectControllerPublish,
 	record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot,
+	record.OutboxKindWorkerEvent,
 }
 
 // issueKeyedKinds is every kind of every lane (record.OutboxLanes) but projectKeyedKinds, sorted.

@@ -148,12 +148,12 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			// This listener keeps the sandbox fixture's loopback API for scripted
 			// roles, but verifies the full daemon's actual broker credential.
 			d.listener.stop()
-			d.listenerEnv = []string{
+			listenerEnv := []string{
 				"ENVOY_AGENT_SECRETS_URL=" + r.broker.broker.URL,
 				"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + r.broker.file("listener-account-token", r.broker.broker.ListenerToken),
 				"ENVOY_PUBLIC_URL=" + d.listener.url,
 			}
-			d.listener = startIdleRigListenerOn(t, url, "idlerig", d.listener.socket, d.listener.port, d.listenerEnv...)
+			d.listener = startIdleRigListenerOn(t, url, "idlerig", d.listener.socket, d.listener.port, listenerEnv...)
 			r.broker.dispatch.stop()
 			r.broker.dispatch.env = append(r.broker.dispatch.env, "ENVOY_URL="+d.listener.url)
 			r.broker.dispatch.start()

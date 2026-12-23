@@ -86,6 +86,8 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 			Status: "done", Title: heldBeneath, Parent: inRetro, Rank: "C"}, engine)
 		assertHeldForChildren(t, pool, inRetro, "while its tree lingers")
 
+		// Leave room for the root to reopen, but not for the member's new run.
+		admission.cap = 2
 		reopenFinishingTree(t, pool, admission, engine)
 
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {

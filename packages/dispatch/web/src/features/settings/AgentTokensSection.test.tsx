@@ -939,6 +939,7 @@ const LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   person: "Act as you",
   approve: "Approve and control credentials",
   p0: "Set P0",
+  settings: "Change settings",
   "issue-create": "Create issues",
   "force-start": "Force start",
   read: "Read only",
@@ -946,7 +947,7 @@ const LABELS: Readonly<Record<DispatchTokenScope, string>> = {
 
 /** Each word the New token dialog offers, by the label of its box, in the dialog's order. */
 const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
-  ["person", "approve", "p0", "issue-create", "force-start", "read"] as const
+  ["person", "approve", "p0", "settings", "issue-create", "force-start", "read"] as const
 ).map((scope) => [scope, LABELS[scope]] as const);
 
 /** The Set P0 box for `subject`, or null where none is drawn: the box is drawn only once whoami
@@ -972,12 +973,11 @@ function drawnIssueCreateBox(subject: string): Promise<HTMLInputElement> {
   });
 }
 
-/** The New token dialog's boxes drawn now, in dialog order. Set P0, Create issues and Force start
- * appear only once whoami names their scopes. Every other box must be drawn from the start. */
+/** The dialog draws each explicit scope only once whoami names it. */
 function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn =
-      id === "p0" || id === "issue-create" || id === "force-start"
+      id === "p0" || id === "settings" || id === "issue-create" || id === "force-start"
         ? screen.queryByRole<HTMLInputElement>("checkbox", { name: `${label} (new token)` })
         : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
@@ -1045,6 +1045,26 @@ function answerWhoami(
   );
   return { asked: () => asked, release: () => gate.resolve() };
 }
+
+test("the New token dialog's Change settings starts unticked and cannot coexist with read only", async () => {
+  const user = userEvent.setup();
+  answerWhoami({ scopes: ["person", "approve", "p0", "settings"] });
+  const restore = renderSection();
+  try {
+    await openNewToken(user);
+    const settings = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: "Change settings (new token)",
+    });
+    expect(settings.checked).toBe(false);
+    await user.click(settings);
+    expect(settings.checked).toBe(true);
+    await user.click(box("Read only", "new token"));
+    expect(settings.checked).toBe(false);
+    expect(box("Read only", "new token").checked).toBe(true);
+  } finally {
+    restore();
+  }
+});
 
 // The New token dialog's state table, one test per checkbox press. Read only excludes Approve,
 // Set P0 and Create issues in both directions; clearing Act as you keeps independent scopes.

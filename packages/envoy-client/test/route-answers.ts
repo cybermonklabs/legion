@@ -1,13 +1,3 @@
-// The answers Dispatch's routes declare, read from the OpenAPI documents the server generates
-// (`packages/contracts/schemas/dispatch-openapi.json`, and `dispatch-openapi-v2.json` for a route
-// under /api/v2/, which `envoy-dispatch openapi --check` keeps equal to the Go route table).
-// `instance` writes the least or the most answer a schema admits, which
-// `src/__tests__/dispatch-write-rows.test.ts` drives every keyed write with.
-// `routeAnswer` is the answer a test's fake Dispatch serves for a keyed write: its route's least
-// answer with the members the test names, held to the route's schema, so a stub answers what
-// Dispatch can answer and fails the test that serves it on the commit that changes the route's
-// answer. `src/__tests__/route-answers.test.ts` tests both. The other packages' tests take it as
-// `@legion/envoy-client/test/route-answers`.
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020";
 
@@ -39,35 +29,26 @@ function readDocument(file: string, id: string): OpenApiDocument {
 const document = readDocument("dispatch-openapi.json", "dispatch");
 const v2Document = readDocument("dispatch-openapi-v2.json", "dispatch-v2");
 
-/** One generated document and the validator that holds it, under the `$id` a JSON pointer into it
- *  starts with. */
 interface Version {
   readonly id: string;
   readonly document: OpenApiDocument;
   readonly ajv: Ajv2020;
 }
 
-/** `held`, read by a validator under `id`. The schema is reached by a JSON pointer into the
- *  document, as `stub-recordings.test.ts` of `packages/dispatch` reaches it, so every `$ref`
- *  resolves into the document's components. */
 function holding(id: string, held: OpenApiDocument): Version {
   const ajv = new Ajv2020({ allErrors: true, strict: false, validateFormats: false });
   ajv.addSchema({ $id: id, ...held });
   return { id, document: held, ajv };
 }
 
-/** The /api/v1 and /api/v2 documents, each with its validator. */
 const V1 = holding("dispatch", document);
 const V2 = holding("dispatch-v2", v2Document);
 
-/** The document `route` is read in: the /api/v2 one for a route under /api/v2/, the /api/v1 one
- *  for every other route. */
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
   return path.startsWith("/api/v2/") ? V2 : V1;
 }
 
-/** `schema` with its `$ref` followed into the document's components. */
 function resolved(schema: Schema): Schema {
   const ref = schema.$ref;
   if (typeof ref !== "string") return schema;
@@ -79,11 +60,8 @@ function resolved(schema: Schema): Schema {
 
 export type Extent = "least" | "most";
 
-/** Past this depth the most instance stops adding optional members, so a schema that holds
- *  itself (a display tree's children) ends. */
 const MOST_DEPTH = 6;
 
-/** A value of a string schema: its first enum value, else one of its format. */
 function stringOf(schema: Schema): string {
   if (Array.isArray(schema.enum)) return String(schema.enum[0]);
   switch (schema.format) {
@@ -100,10 +78,6 @@ function stringOf(schema: Schema): string {
   }
 }
 
-/** The least instance of `raw` (every optional member absent, every nullable member null, every
- *  list empty) or the most one (every member present, none null, every list holding one item).
- *  An instance is one answer, so it refuses a union of two branches that are not null: the
- *  table would try one of them alone, and `answersOf` splits an answer's top into its branches. */
 export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   const schema = resolved(raw);
   if ("const" in schema) return schema.const;
@@ -169,8 +143,6 @@ export function instance(raw: Schema, extent: Extent, depth = 0): unknown {
   }
 }
 
-/** The operation of `route` (`"POST /api/v1/issues/{key}/comments"`, as the document writes it),
- *  in the document of its version (`versionOf`). */
 function operationOf(route: string, version = versionOf(route)) {
   const [method, path] = route.split(" ") as [string, string];
   const operation = version.document.paths[path]?.[method.toLowerCase()];
@@ -178,8 +150,6 @@ function operationOf(route: string, version = versionOf(route)) {
   return { method: method.toLowerCase(), path, operation };
 }
 
-/** The JSON schema `route` declares for its `status`, in the document of its version
- *  (`versionOf`). */
 function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
   const answer = operationOf(route, version).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
@@ -189,8 +159,6 @@ function answerSchema(route: string, status: number, version = versionOf(route))
   return schema;
 }
 
-/** Each answer the operation declares for a 2xx: the status, and each top-level branch of its
- *  schema apart (a reply route answers a reply or the delivery it settled). */
 export function answersOf(route: string): { status: number; branch: number; schema: Schema }[] {
   const out: { status: number; branch: number; schema: Schema }[] = [];
   const declared = Object.keys(operationOf(route).operation.responses).filter((status) =>
@@ -207,7 +175,6 @@ export function answersOf(route: string): { status: number; branch: number; sche
   return out;
 }
 
-/** Whether `path` is an instance of the route template `template`. */
 export function onRoute(template: string, path: string): boolean {
   const wanted = template.split("/");
   const got = path.split("/");
@@ -217,11 +184,6 @@ export function onRoute(template: string, path: string): boolean {
   );
 }
 
-/**
- * The route a request of `method` to `path` (its pathname) is on, as the document writes it
- * (`"POST /api/v1/issues/{key}/asks"`), or undefined where the document holds none. Where two
- * templates match, the one with more literal segments is the route, as the server's mux picks it.
- */
 export function routeOf(method: string, path: string): string | undefined {
   const literal = (template: string) =>
     template.split("/").filter((segment) => !segment.startsWith("{")).length;
@@ -234,12 +196,6 @@ export function routeOf(method: string, path: string): string | undefined {
   return templates[0] === undefined ? undefined : `${method.toUpperCase()} ${templates[0]}`;
 }
 
-/**
- * The status and the body a stand-in of Dispatch answers a keyed write of `method` to `path` with,
- * where it has no answer of its own for that write: the route's first declared 2xx and its least
- * answer (`instance`, an object or a list as the route declares), so the write reads its row as it
- * reads Dispatch's. Undefined where the document holds no such route.
- */
 export function leastAnswerFor(
   method: string,
   path: string
@@ -251,14 +207,10 @@ export function leastAnswerFor(
   return { status: first.status, body: instance(first.schema, "least") };
 }
 
-/** Each way `body` is not an answer `route` declares for `status`, as Ajv words it; none for an
- *  answer it declares. A route under /api/v2/ is read in the /api/v2 document (`versionOf`). */
 export function answerErrors(route: string, status: number, body: unknown): string[] {
   const version = versionOf(route);
-  // Throws first, naming the route and the status, for an operation that declares no JSON body.
   answerSchema(route, status, version);
   const { method, path } = operationOf(route, version);
-  // A JSON pointer's step escapes `~` and `/` (RFC 6901).
   const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
   const validate = version.ajv.getSchema(
     `${version.id}#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`
@@ -268,8 +220,6 @@ export function answerErrors(route: string, status: number, body: unknown): stri
   return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
 }
 
-/** The branches `raw` stands for once null is set aside: each branch of its union that is not
- *  null (a union inside a branch read the same way), or `raw` itself. */
 function branchesOf(raw: Schema): Schema[] {
   const schema = resolved(raw);
   const branches = (schema.anyOf ?? schema.oneOf) as Schema[] | undefined;
@@ -277,8 +227,6 @@ function branchesOf(raw: Schema): Schema[] {
   return branches.filter((branch) => resolved(branch).type !== "null").flatMap(branchesOf);
 }
 
-/** The object schemas one branch stands for: the branch, or each part of its `allOf`. A member is
- *  declared by one of them. */
 function objectParts(branch: Schema | undefined): Schema[] {
   if (branch === undefined) return [];
   const schema = resolved(branch);
@@ -286,17 +234,12 @@ function objectParts(branch: Schema | undefined): Schema[] {
   return [schema];
 }
 
-/** The schema one of `parts` declares the member `name` with, or undefined. */
 function declaredIn(parts: readonly Schema[], name: string): Schema | undefined {
   return parts
     .map((part) => (part.properties as Record<string, Schema> | undefined)?.[name])
     .find((declared) => declared !== undefined);
 }
 
-/** The branch of `raw` that `value` is read against, since an answer is one branch of a union and
- *  not members of two: the first branch that declares each member `value` holds, else the one
- *  that declares the most of its own members (the first of those), so a refusal names what the
- *  nearest branch does not declare. */
 function branchFor(raw: Schema, value: unknown): Schema | undefined {
   const branches = branchesOf(raw);
   if (branches.length <= 1) return branches[0];
@@ -311,10 +254,6 @@ function branchFor(raw: Schema, value: unknown): Schema | undefined {
   return branches[declared.indexOf(Math.max(...declared))];
 }
 
-/** The least instance of the object `raw` declares, with `members` laid over it: a member that
- *  is an object into the least instance of the object that member declares (also where the least
- *  answer holds null for it), any other value in its place. Of a union, the branch `members` are
- *  read against (`branchFor`). */
 function laidOver(raw: Schema, members: unknown): unknown {
   if (typeof members !== "object" || members === null || Array.isArray(members)) return members;
   const parts = objectParts(branchFor(raw, members));
@@ -329,16 +268,10 @@ function laidOver(raw: Schema, members: unknown): unknown {
   return out;
 }
 
-/** The first member `value` holds, at any depth, that `raw` does not declare, as a dotted path; or
- *  undefined. An object schema that names no properties, or takes others (`additionalProperties`),
- *  declares every member, and each item of a list is read against the list's items. Of a union,
- *  `value` is read against one branch (`branchFor`), so a member that only another branch
- *  declares is undeclared. */
 function undeclaredMember(raw: Schema, value: unknown, at: string): string | undefined {
   return undeclaredIn(branchFor(raw, value), value, at);
 }
 
-/** `undeclaredMember` within one branch. */
 function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): string | undefined {
   const parts = objectParts(branch);
   if (Array.isArray(value)) {
@@ -367,13 +300,6 @@ function undeclaredIn(branch: Schema | undefined, value: unknown, at: string): s
   return undefined;
 }
 
-/**
- * The answer of `route` that a test's fake Dispatch serves for a keyed write: the least answer the
- * route declares for `status` (its one 2xx when it declares one), with `members` laid over it. It
- * throws when a member is one the route does not declare (no object schema of the document is
- * closed, so the schema check alone would pass it), and when the result is not an answer the
- * route declares, naming each way it is not, so a stub cannot hold an answer Dispatch cannot give.
- */
 export function routeAnswer<T = Record<string, unknown>>(
   route: string,
   members: Record<string, unknown>,

@@ -245,6 +245,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.tickEntrySweep(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	group.Go(func() error {
+		w.tickWorkerLane(pg.Worker(running, pg.ClassSupervise))
+		return nil
+	})
 	if w.rates != nil {
 		group.Go(func() error {
 			w.rates.run(running)

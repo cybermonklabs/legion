@@ -32,7 +32,7 @@ func applyOwnersCall(t *testing.T, pool *pgxpool.Pool, admission *Admission, id 
 	t.Helper()
 	result, err := applyRankedFact(t, context.Background(), pool, "api", id, asRead(t, pool, fact), admission.engine, admission)
 	if err != nil || result.Refusal != nil || result.Unspent || result.Duplicate {
-		t.Fatalf("apply %s = %+v (%v), want it taken", id, result, err)
+		t.Fatalf("apply %s = %+v (refusal %+v, error %v), want it taken", id, result, result.Refusal, err)
 	}
 }
 

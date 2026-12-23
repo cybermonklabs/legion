@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // Every move of the table that leaves a step names the end of the run it leaves: the result the
@@ -220,7 +221,7 @@ func TestASettleThatStartsAHeldRetroOwesItsSlot(t *testing.T) {
 			}
 			bootBefore(t, pool, engine)
 			var owed bool
-			if _, err := intake.ApplyFact(t.Context(), pool, "api", "child-done", intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion",
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "child-done", intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion",
 				Seq: 2, Type: "issue.updated", Status: "done", Title: heldParentChild, Parent: root.Key, Rank: "V"},
 				engine, admissionStub{}, slotOwedAtSettle{owed: &owed}); err != nil {
 				t.Fatal(err)

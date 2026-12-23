@@ -1337,6 +1337,8 @@ func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawM
 		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
 	case "message.answered", "message.created", "message.delivery", "message.edited":
 		add(payload, "payload", "body", pmdoc.DisplayBody)
+	case "issue.force_start_requested", "issue.force_start_decided":
+		// Admission operations carry request metadata and a plain refusal reason, not post text.
 	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
 		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
 		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",

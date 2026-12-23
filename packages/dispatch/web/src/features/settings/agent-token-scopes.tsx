@@ -1,4 +1,8 @@
-import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_EXPLICIT_ONLY_SCOPES,
+  DISPATCH_TOKEN_SCOPES,
+  isExplicitOnlyScope,
+} from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
 import type { DispatchTokenScope } from "../../api/types";
@@ -8,6 +12,7 @@ import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-cl
 import {
   ACT_AS_YOU,
   APPROVE,
+  CHANGE_SETTINGS,
   type DispatchScopeChoice,
   FORCE_START,
   ISSUE_CREATE,
@@ -29,37 +34,33 @@ export const WRITING_SCOPES: readonly DispatchScopeChoice<WritingTokenScope>[] =
   ACT_AS_YOU,
   APPROVE,
   SET_P0,
+  CHANGE_SETTINGS,
   ISSUE_CREATE,
   FORCE_START,
 ];
 
 /** Every word the New token dialog offers, in the order it shows them (`DISPATCH_TOKEN_SCOPES`). */
 export const MINT_SCOPES: readonly DispatchScopeChoice<DispatchTokenScope>[] = [
-  ACT_AS_YOU,
-  APPROVE,
-  SET_P0,
-  ISSUE_CREATE,
-  FORCE_START,
+  ...WRITING_SCOPES,
   READ_ONLY,
 ];
 
-/** Draw Set P0, Create issues and Force start only once whoami confirms the current caller holds
- * their scopes. A pending or failed read offers none of them. An existing token keeps its held
- * scopes when other choices change (`scopesAfterChoice`). */
+/** Draw an explicit-only scope only after whoami confirms the caller holds it. The Edit dialog
+ * keeps a token's existing scopes even when it does not offer a box for them. */
 export function offeredScopes<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
-  held: readonly string[] | undefined
+  callerScopes: readonly string[] | undefined
 ): readonly DispatchScopeChoice<Id>[] {
   return offered.filter(
-    ({ id }) =>
-      (id !== SET_P0.id && id !== ISSUE_CREATE.id && id !== FORCE_START.id) ||
-      held?.includes(id) === true
+    ({ id }) => !isExplicitOnlyScope(id) || callerScopes?.includes(id) === true
   );
 }
 
-/** What the New token dialog starts and resets to, matching Dispatch's current default mint:
- * `person` and `approve`. Set P0, Create issues and Force start each require an explicit tick. */
-export const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = ["person", "approve"];
+/** What the New token dialog starts and resets to, matching Dispatch's default mint: the writing
+ *  token scopes without the ones a maker must name (`DISPATCH_EXPLICIT_ONLY_SCOPES`). */
+export const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = WRITING_TOKEN_SCOPES.filter(
+  (scope) => !isExplicitOnlyScope(scope)
+);
 
 /** The words a token holds, `p0` and `read` among them. The route table carries them as plain
  *  strings; `DISPATCH_TOKEN_SCOPES` is the closed list each is one of, so a word this build does
@@ -71,11 +72,9 @@ export function heldScopes(scopes: readonly string[] | null): DispatchTokenScope
 }
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
- * after them each word of `held` it does not draw, kept as it is. Until whoami names an optional
- * scope, Edit hides its box but keeps the scope when another box changes. Ticking Approve ticks
- * Act as you. Clearing Act as you clears Approve but leaves Set P0, Create issues and Force start.
- * Read only excludes those three scopes and Approve in both directions. Each press is taken, and
- * the other boxes follow it. */
+ * after them each word of `held` it does not draw. Ticking Approve ticks Act as you, while
+ * clearing Act as you leaves the independent scopes alone. Read only excludes Approve and every
+ * explicit-only scope in both directions. */
 function scopesAfterChoice<Id extends DispatchTokenScope>(
   offered: readonly DispatchScopeChoice<Id>[],
   held: readonly Id[],
@@ -89,14 +88,10 @@ function scopesAfterChoice<Id extends DispatchTokenScope>(
       next.add("person");
       next.delete("read");
     }
-    if (scope === SET_P0.id || scope === ISSUE_CREATE.id || scope === FORCE_START.id) {
-      next.delete(READ_ONLY.id);
-    }
-    if (scope === READ_ONLY.id) {
+    if (isExplicitOnlyScope(scope)) next.delete("read");
+    if (scope === "read") {
       next.delete("approve");
-      next.delete(SET_P0.id);
-      next.delete(ISSUE_CREATE.id);
-      next.delete(FORCE_START.id);
+      for (const explicit of DISPATCH_EXPLICIT_ONLY_SCOPES) next.delete(explicit);
     }
   } else {
     next.delete(scope);
@@ -190,6 +185,7 @@ const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   p0: SET_P0.label,
   person: ACT_AS_YOU.label,
   read: READ_ONLY.label,
+  settings: CHANGE_SETTINGS.label,
 };
 
 /** The scopes `held` as the token list shows them: one short label each, on one line, in the

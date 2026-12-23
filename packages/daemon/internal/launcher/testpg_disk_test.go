@@ -83,7 +83,7 @@ else
     exec /usr/bin/locale "$@"
 fi
 `
-		if err := os.WriteFile(filepath.Join(path, "locale"), []byte(locale), 0o555); err != nil {
+		if err := testexec.WriteFile(filepath.Join(path, "locale"), []byte(locale), 0o555); err != nil {
 			t.Fatal(err)
 		}
 	}

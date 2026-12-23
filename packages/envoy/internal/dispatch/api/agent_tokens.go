@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -142,9 +143,9 @@ func (s *server) agentTokensOf(ctx context.Context, owner string) ([]model.Agent
 // /api/v2/me/agent-tokens (createAgentTokenV2).
 type createAgentTokenInput struct {
 	Name string `json:"name" required:"true"`
-	// Scopes is the complete requested set, including explicit grants. Omitting it takes the
-	// caller's defaults, excluding p0, issue-create and force-start. Read may accompany only person.
-	Scopes *[]string `json:"scopes" enum:"person,approve,p0,issue-create,force-start,read"`
+	// Scopes is the full requested set. Omission takes the caller's default mintable scopes
+	// without explicit-only scopes; an empty array grants none. Read may accompany only person.
+	Scopes *[]string `json:"scopes" enum:"person,approve,p0,settings,issue-create,force-start,read"`
 	// Projects is the projects the new token lists, each one the request's credential sees
 	// (tokenProjects). Omitted, null and an empty array alike list none; a restricted member's
 	// token lists at least one, and a read-only token lists none.
@@ -260,7 +261,7 @@ func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 // updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
 // No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
-	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,issue-create,force-start"`
+	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,settings,issue-create,force-start"`
 }
 
 // updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
@@ -444,10 +445,11 @@ func tokenScopes(w http.ResponseWriter, r *http.Request, requested *[]string, cr
 	}
 	if slices.Contains(scopes, model.ScopeRead) &&
 		(slices.Contains(scopes, model.ScopeApprove) || slices.Contains(scopes, model.ScopeP0) ||
-			slices.Contains(scopes, model.ScopeIssueCreate) || slices.Contains(scopes, model.ScopeForceStart)) {
+			slices.Contains(scopes, model.ScopeSettings) || slices.Contains(scopes, model.ScopeIssueCreate) ||
+			slices.Contains(scopes, model.ScopeForceStart)) {
 		writeError(w, r, apicode.TokenScopesInput, fmt.Sprintf(
-			"a token holding %s holds it alone or beside %s, never beside %s, %s, %s or %s: those scopes permit writes",
-			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeIssueCreate, model.ScopeForceStart))
+			"a token holding %s holds it alone or beside %s, never beside %s, %s, %s, %s or %s: those scopes permit writes",
+			model.ScopeRead, model.ScopePerson, model.ScopeApprove, model.ScopeP0, model.ScopeSettings, model.ScopeIssueCreate, model.ScopeForceStart))
 		return nil, false
 	}
 	return scopes, true
@@ -465,22 +467,19 @@ func withoutForceStart(scopes []string) []string {
 // mintDefaultScopes is the ordinary browser mint's immutable default, independent of vocabulary.
 var mintDefaultScopes = []string{model.ScopePerson, model.ScopeApprove}
 
-// callerScopes is a new token's default: its maker's ordinary scopes, never p0, issue-create or
-// force-start. Each requires an explicit choice on every mint, even when the maker holds it.
+// callerScopes is a new token's default mintable set, excluding explicit-only grants and scopes
+// the token APIs cannot store.
 func callerScopes(credential *model.Credential) []string {
 	if credential == personCredential {
 		return mintDefaultScopes
 	}
-	scopes := credential.Scopes
-	if !slices.ContainsFunc(scopes, notByDefault) {
-		return scopes
+	excluded := func(scope string) bool {
+		return slices.Contains(contracts.DispatchExplicitOnlyScopes, scope) || !slices.Contains(tokenWords, scope)
 	}
-	return slices.DeleteFunc(slices.Clone(scopes), notByDefault)
-}
-
-// notByDefault reports a scope a token gets only where its mint or edit names it.
-func notByDefault(scope string) bool {
-	return scope == model.ScopeP0 || scope == model.ScopeIssueCreate || scope == model.ScopeForceStart
+	if !slices.ContainsFunc(credential.Scopes, excluded) {
+		return credential.Scopes
+	}
+	return slices.DeleteFunc(slices.Clone(credential.Scopes), excluded)
 }
 
 // setTokenForceStart changes only the explicit grant. A repeated grant preserves its original

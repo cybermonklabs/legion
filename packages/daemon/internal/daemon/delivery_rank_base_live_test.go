@@ -40,32 +40,10 @@ import (
 // them, runs under rankRun and ends at the default span.
 const rankFixtureSpan = testwait.Span(30 * time.Minute)
 
-// rankRun runs argv in dir and answers its trimmed output, failing t where it fails or has not
-// ended by the end of the default span (testwait.Context).
-func rankRun(t *testing.T, dir string, argv ...string) string {
-	t.Helper()
-	return rankRunWithin(t, nil, dir, argv)
-}
-
 // rankRunLong is rankRun at rankFixtureSpan.
 func rankRunLong(t *testing.T, dir string, argv ...string) string {
 	t.Helper()
 	return rankRunWithin(t, []testwait.Span{rankFixtureSpan}, dir, argv)
-}
-
-// rankRunWithin is rankRun under testwait.Context of spans, which begins as argv starts. A child
-// argv leaves holding the output, such as a build that a script the span killed had started, has
-// a second after argv exits or the span ends; then its pipe is closed and t fails.
-func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []string) string {
-	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t, spans...), argv[0], argv[1:]...)
-	cmd.WaitDelay = time.Second
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
-	}
-	return strings.TrimSpace(string(out))
 }
 
 // rankGo runs go with args in dir, with env added to the test's own, at rankFixtureSpan as
@@ -83,15 +61,6 @@ func rankGo(t *testing.T, dir string, env []string, args ...string) {
 	if _, err := testgo.Output(cmd); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func rankWriteFile(t *testing.T, name, body string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 // buildBase takes explicit prebuilt inputs when supplied. The standalone proof keeps its

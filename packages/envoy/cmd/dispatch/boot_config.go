@@ -344,6 +344,11 @@ type bootConfig struct {
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
 	ArchitectureImportAtStart bool
+	// DeliveryCommit is what every write that makes a delivery does inside its transaction,
+	// after its write batch and before its commit: "hold", which logs one line and blocks until
+	// the request ends, "rollback", which fails there, and "" for the commit every deployment
+	// makes. Only DISPATCH_TEST_DELIVERY_COMMIT, under the test hooks, sets it.
+	DeliveryCommit string
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
 	MergeBotFast bool
@@ -370,6 +375,10 @@ type bootConfig struct {
 	IssueCreateScope bool
 	// ForceStartOwner is the one person whose explicit grant deployment configuration seeds.
 	ForceStartOwner string
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS read (outageIssueProjects): the
+	// project keys whose proven daemon opens its outage issue while IssueCreateScope is on
+	// (api.Deps.OutageIssueProjects); none when unset.
+	OutageIssueProjects []string
 	// LegionStateTokenDir is DISPATCH_LEGION_STATE_TOKEN_DIR, trimmed: the directory of the
 	// read-only bearers the Legion state intake's whole reads present, a file per project key
 	// (legion.StartIntake, daemon API contract entry 20261130025255). It is read at each whole

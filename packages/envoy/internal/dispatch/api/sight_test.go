@@ -109,7 +109,13 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					mux := http.NewServeMux()
 					mux.Handle(route.Method+" "+route.Pattern, fixture.rig.served.routeHandler(probed))
 					response := httptest.NewRecorder()
-					mux.ServeHTTP(response, sightRequest(route, path, login))
+					request := sightRequest(route, path, login)
+					if route.ForceStartPublisher {
+						// The probe substitutes the handler and measures visibility, not the
+						// separate daemon authority check for a keyed publication.
+						request.Header.Del(contracts.IdempotencyKeyHeader)
+					}
+					mux.ServeHTTP(response, request)
 					refused := sightWalkWant(route, login, hiddenPrivate)
 					switch {
 					case refused && short && route.Sight == sightPath:

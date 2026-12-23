@@ -59,16 +59,6 @@ type releasedDaemon struct {
 }
 
 func (p *releasedDaemon) note(format string, args ...any) { fmt.Printf("   "+format+"\n", args...) }
-func rankRun(t *testing.T, dir string, argv ...string) string {
-	t.Helper()
-	cmd := exec.CommandContext(t.Context(), argv[0], argv[1:]...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
-	}
-	return strings.TrimSpace(string(out))
-}
 func rankWriteFile(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -76,6 +66,28 @@ func rankWriteFile(t *testing.T, name, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// rankRun runs argv in dir and answers its trimmed output, failing t where it fails or has not
+// ended by the end of the default span (testwait.Context).
+func rankRun(t *testing.T, dir string, argv ...string) string {
+	t.Helper()
+	return rankRunWithin(t, nil, dir, argv)
+}
+
+// rankRunWithin is rankRun under testwait.Context of spans, which begins as argv starts. A child
+// argv leaves holding the output, such as a build that a script the span killed had started, has
+// a second after argv exits or the span ends; then its pipe is closed and t fails.
+func rankRunWithin(t *testing.T, spans []testwait.Span, dir string, argv []string) string {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t, spans...), argv[0], argv[1:]...)
+	cmd.WaitDelay = time.Second
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", strings.Join(argv, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // registerGateDocument has issue's root architect register the issue's primary document at version

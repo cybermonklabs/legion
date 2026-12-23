@@ -44,8 +44,7 @@ func TestARootTheOperatorHoldsNamesTheOperatorsHoldInItsWaitingReason(t *testing
 		return "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
 			"It is " + place + " of 5 issues with no priority that have not started, in Dispatch's delivery rank."
 	}
-	const fallback = "Dispatch serves no delivery-rank route, so the line takes the order before the reader release: " +
-		"priority first, then the work that came back, then new starts by board rank."
+	const fallback = "Dispatch serves no delivery-rank route. New runs wait for a current delivery rank decision; permitted continuations do not."
 	for _, tc := range []struct {
 		name string
 		rank record.RankState

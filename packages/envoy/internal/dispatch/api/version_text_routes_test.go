@@ -294,6 +294,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/events", class: noVersion, handler: "(*server).listEventLogV2"},
 	// readIssueEventPagesV2 reads issues and events (seq, type, created_at, actor), no payload.
 	{route: "GET /api/v2/events/pages", class: noVersion, handler: "(*server).listEventPagesV2"},
+	{route: "GET /api/v2/force-start-grants", class: noVersion, handler: "(*server).getForceStartGrants"},
 	{route: "GET /api/v2/going-actions", class: noVersion, handler: "(*server).listGoingActionsV2"},
 	{route: "GET /api/v2/going-requests/{id}/stream", class: noVersion, handler: "(*server).streamGoingAnswer"},
 	{route: "GET /api/v2/going-runs/{id}", class: noVersion, handler: "(*server).getGoingRun"},
@@ -315,6 +316,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v2/issues/{key}/coverage", class: noVersion, handler: "(*server).getIssueCoverageV2"},
 	{route: "GET /api/v2/issues/{key}/decisions", class: returnsVersionText | parsesStoredVersion, handler: "(*server).listIssueDecisionsV2"},
 	{route: "GET /api/v2/issues/{key}/events", class: noVersion, handler: "(*server).listIssueEventsV2"},
+	{route: "GET /api/v2/issues/{key}/force-start-requests/{request_id}", class: noVersion, handler: "(*server).getForceStart"},
 	{route: "GET /api/v2/issues/{key}/handoffs", class: noVersion, handler: "(*server).listIssueHandoffsV2"},
 	{route: "GET /api/v2/issues/{key}/map", class: noVersion, handler: "(*server).getIssueMap"},
 	{route: "GET /api/v2/issues/{key}/messages", class: noVersion, handler: "(*server).listIssueMessagesV2"},

@@ -1,15 +1,15 @@
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -2706,7 +2706,7 @@
+@@ -2756,7 +2756,7 @@
  		lacked := -1
- 		if err == nil {
- 			lacked = slices.IndexFunc(scopes, func(scope string) bool {
+ 		if err == nil && !(route.OAuthAlternative == controllerRule && provesControllerSession(actor)) {
+ 			lacked = slices.IndexFunc(route.OAuthScopes, func(scope string) bool {
 -				return !actor.Credential.Holds(scope)
 +				return !actor.Credential.Holds(scope) && !(actor.Credential.Holds(model.ScopeIssueCreate) && (scope == model.ScopePerson || scope == model.ScopeApprove) && r.Method == http.MethodPost && (r.URL.Path == "/api/v1/me/agent-tokens" || r.URL.Path == "/api/v2/me/agent-tokens"))
  			})
  		}
  		timed.stop()
-@@ -3162,7 +3162,8 @@
+@@ -3212,7 +3212,8 @@
  		s.writeAuthenticationError(w, r, err)
  		return model.Actor{}, false
  	}
