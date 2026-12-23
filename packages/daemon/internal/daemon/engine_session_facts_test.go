@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/engineevent"
@@ -25,6 +26,8 @@ import (
 func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	w, _, requested := newEngineRequestFixture(t)
 	ctx := pg.Worker(t.Context(), pg.ClassFacts)
+	now := time.Now().UTC()
+	w.now = func() time.Time { return now }
 	const issue = "TEST-215"
 	c := supervise.Claim{Token: "legion-test-test-215-implementer", Project: "test", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 4}
 	wanted := record.SessionAttempt{ID: "00000000-0000-4000-8000-000000000003", Issue: issue, Revision: 10,
@@ -83,6 +86,8 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 	}))
 	defer server.Close()
 	w.dispatch = dispatch.New(server.URL, 1, nil)
+	w.outbox.pool, w.outbox.records, w.outbox.dispatch = w.pool, w.records, w.dispatch
+	w.outbox.dispatchProject, w.outbox.log, w.outbox.now = w.dispatchProject, w.log, w.now
 	start, err := w.prepareEngineLaunch(ctx, c)
 	if err != nil || start.AttemptID != wanted.ID || start.SessionID == "" {
 		t.Fatalf("prepared attempt: %+v, error %v", start, err)
@@ -118,6 +123,17 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision.Store(11)
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.PutEngineIssue(ctx, tx, record.EngineIssue{IssueKey: issue, Project: "TEST",
+			Status: "in_progress", Revision: 11, RunEpoch: 2, Mode: "a2", ModeEpoch: 1, Legion: true, AppliedEventSeq: 10})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := w.outbox.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.recordEngineReceipt(ctx, c); err != nil {
 		t.Fatal(err)
 	}
@@ -139,6 +155,9 @@ func TestEngineLaunchBindsStartingBeforeReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := w.recordEngineEnd(ctx, c, record.SessionEnded, "voluntary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.outbox.RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if len(facts) != 1 {

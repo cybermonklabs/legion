@@ -50,7 +50,9 @@ func TestEngineRequestOutboxRetriesTheSameCommittedRequest(t *testing.T) {
 			committed := make(map[string]string)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body, err := io.ReadAll(r.Body)
-				var req struct{ RequestID string `json:"request_id"` }
+				var req struct {
+					RequestID string `json:"request_id"`
+				}
 				if r.Method != http.MethodPost || r.URL.Path != "/api/v2/issues/"+engineRequestTestIssue+"/architect-authority" ||
 					err != nil || json.Unmarshal(body, &req) != nil {
 					t.Errorf("wrong engine request: %s %s, body %q, error %v", r.Method, r.URL.Path, body, err)
