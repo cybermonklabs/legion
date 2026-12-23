@@ -488,7 +488,11 @@ func TestARestartJudgesAReplayByItsOwnHandover(t *testing.T) {
 		{name: "a crash before its row and any model request", script: "script queued,started,init,echo:lost,gate:go,row,assistant,completed,result:self:1",
 			killed: func(r *rig) bool { return takes(r) == 2 }, replay: true, ownRow: true},
 		{name: "its row in the restored transcript", script: "script queued,started,init,echo,row,gate:go",
-			killed:        func(r *rig) bool { return takes(r) == 2 && ownRows(r.t, rigTranscript(r), dispatchUUID) == 1 },
+			// The bridge takes the replay by its echo or by its row, whichever it reads first. Where it
+			// reads the row first, the echo that follows records a second take while no sync covers the
+			// row (provesRowTake), so the journal holds one or two takes of the replay beside the first
+			// life's.
+			killed:        func(r *rig) bool { return takes(r) >= 2 && ownRows(r.t, rigTranscript(r), dispatchUUID) == 1 },
 			rowBeforeKill: true, ownRow: true, why: "the restored transcript holds it or a turn it began"},
 		{name: "a response of its capture after it", script: "script queued,started,init,echo:lost,model,gate:go",
 			killed: func(r *rig) bool { return strings.Contains(r.recorded(), `model 200 {"ok":true}`) },
