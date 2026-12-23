@@ -173,7 +173,8 @@ private theorem attachedOwnsFrame (s : RuleRunner.State) (i : IssueId) {mode : O
     simp only [RuleRunner.NativeState.afterAttachedMode, cfg, Option.isSome_some, ite_true,
       NativeDrain.State.followAttached]
     split
-    · rfl
+    · unfold NativeDrain.State.setControl
+      rw [NativeDrain.State.switchAttachedGrantsKeepsControl]
     · exact congrFun (NativeDrain.State.switchAttachedGrantsKeepsControl _ _ _ _ _) j
   rw [rowWrite] at current
   by_cases same : j = i
@@ -246,7 +247,7 @@ private theorem gapOwnsFrame {s t : RuleRunner.State} {p e limits}
   case reconnect => exact ownsStableUnderControl (by simp [RuleRunner.NativeState.captureGap, cfg]; rfl) (sameModeRowsOfEquality rfl)
   case skipSnapshot => contradiction
   case retire =>
-    have actual : TimedFleet.Step _ .daemon (.base (.engine (.engine (.attemptEnded _)))) _ := by assumption
+    expose_names
     exact ownsStableUnderControl (by simp [RuleRunner.NativeState.captureGap, cfg]; rfl)
       (sameModeRowsOfEquality (writesOnlyOwnedFacts actual (.core .issue) (by decide)))
 

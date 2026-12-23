@@ -44,7 +44,7 @@ private theorem admissionLease {s t : Admission.State} {p e} (step : Admission.S
     refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
     · intro res present
       rcases List.mem_cons.mp present with rfl | held
-      · simp [put, new]
+      · simp [put]
       · simpa [put, freeId held] using old.request res held
     · intro a aIn b bIn key
       rcases List.mem_cons.mp aIn with rfl | aOld <;> rcases List.mem_cons.mp bIn with rfl | bOld
@@ -109,12 +109,22 @@ private theorem admissionLease {s t : Admission.State} {p e} (step : Admission.S
           · simp [Issue.active, triage] at active
       exact ⟨res, List.mem_filter.mpr ⟨present, by simp [different]⟩, keyed, paid⟩
 
+private theorem transportLeaseTarget {s t u : Admission.State}
+    (carry : LeaseStep s t) (held : u.occupied = t.occupied) (asked : u.requests = t.requests)
+    (answered : u.replies = t.replies) : LeaseStep s u := by
+  intro old
+  obtain ⟨next, still⟩ := carry old
+  refine ⟨⟨?_, ?_, ?_⟩, ?_⟩
+  · simpa only [held, asked] using next.request
+  · simpa only [held] using next.uniqueIssue
+  · simpa only [asked, answered] using next.replyRoute
+  · simpa only [AdmittedAt, held, answered] using still
+
 private theorem fleetLease {s t : Fleet.State} {p e} (step : Fleet.Step s p e t) : LeaseStep s.admission t.admission := by
   cases step <;> try exact keepsLeaseTables rfl rfl rfl
   case admission =>
     expose_names
-    have carry := admissionLease move
-    exact carry
+    exact transportLeaseTarget (admissionLease move) rfl rfl rfl
 
 private theorem timedLease {s t : TimedFleet.State} {p e} (step : TimedFleet.Step s p e t) :
     LeaseStep s.fleet.admission t.fleet.admission :=
@@ -170,8 +180,7 @@ private theorem nativeLease {s t : RuleRunner.State} {p e} (move : RuleRunner.St
     case delivery => contradiction
     case finalized =>
       expose_names
-      have before := finalizationLease recorded
-      exact before
+      exact transportLeaseTarget (finalizationLease recorded) rfl rfl rfl
   case finalization => exact finalizationLease (by assumption)
   case eligibility =>
     rcases ‹(_ ∧ _) ∨ (_ ∧ _)› with ⟨_, rfl⟩ | ⟨_, rfl⟩

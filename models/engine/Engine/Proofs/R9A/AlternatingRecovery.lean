@@ -2120,7 +2120,7 @@ private theorem backoffTimeoutEdge (merge : OpaqueMerge.State) :
   let s := backoffTicked merge
   let t := (backoffFailed merge).fleet
   have timeout : TimedFleet.Step s.fleet .daemon (.timeout 3) t :=
-    .timeout _ _ pendingTicket ⟨rfl, rfl, rfl⟩ (by decide)
+    .timeout _ _ pendingTicket ⟨rfl, rfl, rfl⟩ (Nat.le_refl 1)
   have permits : Original.permitsNativeFleet s (.timeout 3) t :=
     ⟨trivial, rfl, RuleRunner.State.noProtectedReady rfl⟩
   have drain : Original.permitsDrainFleet s (.timeout 3) t := by
@@ -2150,11 +2150,14 @@ theorem releaseCanOpenBeforeActualBackoffIsDue (merge : OpaqueMerge.State) :
     tickEdge rfl rfl rfl rfl rfl
   have endInput : RuleRunner.Step Original (backoffFailed merge) .daemon (.releaseEndInput 1) (backoffEndInput merge) :=
     .releaseEndInput _ _
-  have begin := RuleRunner.Path.next (pendingIntentPrefix merge) (backoffSendEdge merge)
-  have paused := RuleRunner.Path.next begin (backoffPauseEdge merge)
-  have failed := RuleRunner.Path.next (RuleRunner.Path.next paused tick) (backoffTimeoutEdge merge)
+  have begin : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (backoffSent merge) :=
+    .next (pendingIntentPrefix merge) (backoffSendEdge merge)
+  have paused : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (backoffPaused merge) :=
+    .next begin (backoffPauseEdge merge)
+  have failed : RuleRunner.Path Original (tracked (grantLaunchState merge 0) (baseCursor merge)) (backoffFailed merge) :=
+    .next (.next paused tick) (backoffTimeoutEdge merge)
   let row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
-  refine ⟨_, _, .next failed endInput, backoffFinishEdge merge, rfl, ?_, by decide⟩
+  refine ⟨_, _, .next failed endInput, backoffFinishEdge merge, rfl, ?_, by change 1 < 2; decide⟩
   refine ⟨?_, ?_, ⟨row, rfl, rfl, rfl, rfl, rfl⟩⟩
   · refine ⟨row, ⟨3, root, ⟨1, 0⟩, .needsGrant⟩, List.mem_cons_self .., rfl, rfl, rfl, Or.inl rfl,
       ?_, Or.inr ⟨⟨0, 2⟩, rfl⟩⟩
