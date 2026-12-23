@@ -107,10 +107,7 @@ func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 	putRecord(t, s, h, func(st *State) {
 		st.SettledEmitted = true
 		st.EmittedCount = 1
-		st.SettledHash = st.Hash()
 		st.LastEventAt = fake.Now().Add(-time.Minute).UnixMilli()
-		st.Webhook = true
-		st.WebhookAt = st.LastEventAt
 	})
 	return getState(t, s, h.owner, h.repo, h.number, h.sha)
 }
@@ -251,7 +248,7 @@ func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
 }
 
 // A completed check suite that names no pull request goes onto the records of its commit as a
-// listed one would: the suite is recorded, the record re-armed, and its webhook mark kept.
+// listed one would: the suite is recorded and the record re-armed.
 func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -275,9 +272,6 @@ func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 	}
 	if st.SettledEmitted || st.Generation <= before.Generation {
 		t.Fatalf("the record of %s is settled=%t at generation %d, want it re-armed past generation %d", h.key(), st.SettledEmitted, st.Generation, before.Generation)
-	}
-	if !st.Webhook || st.WebhookAt != before.WebhookAt {
-		t.Fatalf("the held suite moved the record's mark to %t at %d, want it kept at %d", st.Webhook, st.WebhookAt, before.WebhookAt)
 	}
 }
 
@@ -370,39 +364,4 @@ func waitDropped(t *testing.T, s *Store, key string) {
 		row, _ := copyHolds(s, key)
 		return row, !row
 	})
-}
-
-// A held write leaves the record's webhook mark as it finds it: a record Dispatch's read made
-// stays unmarked, so Dispatch's pass keeps reading its head on its own wait, and a record a
-// webhook wrote keeps the time of that mark.
-func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
-	conn, cleanup := connectNATS(t)
-	defer cleanup()
-	fake := standingFake()
-	s := openStore(t, conn, WithClock(stampsOn(t, fake)))
-	read := head{"acme", "widgets", "7", heldCommit}
-	webhook := head{"acme", "widgets", "8", heldCommit}
-	if _, err := s.recordRuns(t.Context(), []contracts.CIObservation{read.check("build", 801, "completed", "success", "2026-12-17T03:00:00Z")}); err != nil {
-		t.Fatalf("record the head Dispatch read: %v", err)
-	}
-	if err := recordCheck(s, webhook.owner, webhook.repo, webhook.number, webhook.sha, "build", "802", "https://example-host/runs/802", "completed", "success", "2026-12-17T03:00:00Z"); err != nil {
-		t.Fatalf("record the webhook's run: %v", err)
-	}
-	for _, h := range []head{read, webhook} {
-		waitCached(t, s, h.key(), func(cached State) bool { return len(cached.Checks) == 1 })
-	}
-	marked := getState(t, s, webhook.owner, webhook.repo, webhook.number, webhook.sha)
-	if !marked.Webhook || marked.WebhookAt == 0 {
-		t.Fatalf("the webhook's record is marked %t at %d, want the mark and its time", marked.Webhook, marked.WebhookAt)
-	}
-	fake.Advance(time.Minute)
-	if _, err := s.RecordHeld(t.Context(), heldRun("acme", "widgets", heldCommit)); err != nil {
-		t.Fatalf("record the run onto the held records: %v", err)
-	}
-	if st := getState(t, s, read.owner, read.repo, read.number, read.sha); st.Webhook || st.WebhookAt != 0 {
-		t.Fatalf("a held write marked the record Dispatch's read made: webhook=%t at %d, want it unmarked", st.Webhook, st.WebhookAt)
-	}
-	if st := getState(t, s, webhook.owner, webhook.repo, webhook.number, webhook.sha); !st.Webhook || st.WebhookAt != marked.WebhookAt {
-		t.Fatalf("a held write moved the webhook record's mark to %t at %d, want it kept at %d", st.Webhook, st.WebhookAt, marked.WebhookAt)
-	}
 }

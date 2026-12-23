@@ -60,17 +60,6 @@ func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	return st, entry.Revision()
 }
 
-// recordRunsPut is when the bucket last put recordRunsHead's record, read as recordRunsStored reads
-// it: the Created a carriage of the record answers where it carries the head (Carriage.Created).
-func recordRunsPut(t *testing.T, s *Store) time.Time {
-	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
-	if err != nil {
-		t.Fatalf("read the record: %v", err)
-	}
-	return entry.Created()
-}
-
 // A head's runs are one write, and every rule a run meets written alone holds inside it: a queued
 // run never replaces the same run finished (observationMayReplace), an older run never replaces a
 // newer one of its name (checkRunIDIsOlder), and a run the record lacks is recorded. The write
@@ -224,7 +213,6 @@ func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, 
 		*st = recorded
 		st.SettledEmitted = true
 		st.EmittedCount = 1
-		st.SettledHash = recorded.Hash()
 		st.LastEventAt = fake.Now().Add(-time.Minute).UnixMilli()
 	})
 	return recordRunsStored(t, s)
@@ -235,10 +223,10 @@ func settleRecordRunsHead(t *testing.T, s *Store, fake *clocktest.Fake) (State, 
 // than a workflow_dispatch run's failed job of the same name, and either may arrive first. In both
 // orders the record keeps the skipped run as the check, the highest id as for every check, and the
 // failed run as its concluded run (Check.Concluded), and the second run's write is a change like
-// any other: it moves the snapshot, re-arms the settled head, clears its settled hash and restarts
-// its quiet period. The settlement names the skipped run in check_runs and in the skipped group,
-// and no failure in failed or failing_checks, exactly as without the concluded run, which it names
-// in concluded_runs with its group alone. The failed run delivered again changes nothing.
+// any other: it moves the snapshot, re-arms the settled head and restarts its quiet period. The
+// settlement names the skipped run in check_runs and in the skipped group, and no failure in failed
+// or failing_checks, exactly as without the concluded run, which it names in concluded_runs with
+// its group alone. The failed run delivered again changes nothing.
 func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 	for _, order := range []struct {
 		name          string
@@ -250,14 +238,14 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := stampFake()
+			s := openStampingStore(t, conn, fake)
 			recordAll(t, s, recordRunsCheck("build", 100, "completed", "success", "2026-11-22T00:03:00Z"), order.first)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
 			recordAll(t, s, order.second)
 			st, written := recordRunsStored(t, s)
-			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted || st.SettledHash != "" ||
+			if written <= revision || st.Hash() == settled.Hash() || st.SettledEmitted ||
 				st.Generation != settled.Generation+1 || st.LastEventAt != fake.Now().UnixMilli() {
 				t.Fatalf("run %d did not change the record as a change does: before %+v, after %+v", order.second.CheckRunID, settled, st)
 			}

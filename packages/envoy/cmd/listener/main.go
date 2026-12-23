@@ -1560,6 +1560,7 @@ func main() {
 	// meets them.
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
+	warnIgnoredEnv(logger, "ENVOY_CI_VERIFY", "the listener publishes each CI settlement once its suites are whole; Dispatch no longer answers verify requests")
 	// Before any NATS connect, so a listener the writer hold refuses still names its mode. The line
 	// also carries ENVOY_STREAMS_OPERATOR_MADE as it was set, null when unset, which the cutover's
 	// mode check reads beside the naming mode.
@@ -1926,18 +1927,9 @@ func main() {
 	var renames ghrename.Renames
 	if webhookCfg.GitHub != nil {
 		renames = webhookCfg.GitHub.RepositoryRenames
-		verify, err := ciVerifySetting(os.Getenv(ciVerifyEnv))
-		if err != nil {
-			log.Fatal(err)
-		}
-		if verify {
-			logger.Info(ciVerifyEnv + "=on: a CI settlement is published only after Dispatch's CI reconcile has read the head from GitHub after the listener asked")
-		} else {
-			logger.Info(ciVerifyEnv + "=off: a CI settlement is published from the webhooks alone, with no GitHub read before it")
-		}
 		mergeWindowApp := webhookCfg.GitHub.MergeWindowAppID
 		if mergeWindowApp != "" {
-			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head that waits on its verify answer", slog.String("app_id", mergeWindowApp))
+			logger.Info(webhook.MergeWindowAppEnvVar+" set: a merge-window check run of this App is the merge window's own, and takes no claim away from a head", slog.String("app_id", mergeWindowApp))
 		} else {
 			logger.Info(webhook.MergeWindowAppEnvVar + " unset: a merge-window check run re-arms a head's CI record as any other run does")
 		}
@@ -1948,7 +1940,7 @@ func main() {
 			logger.Info(webhook.MergeBotAppEnvVar + " unset: a merge-bot check run re-arms a head's CI record as any other run does")
 		}
 		ciStore, err = openExisting(awaitBuckets, func() (*cistore.Store, error) {
-			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithVerify(verify), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
+			return cistore.Open(starting, client.Conn, logger, cistore.WithReplicas(cfg.NATSReplicas), cistore.WithTTL(bus.CIStateBucketMaxAge), cistore.WithMergeWindowApp(mergeWindowApp), cistore.WithMergeBotApp(mergeBotApp))
 		})
 		if err != nil {
 			log.Fatalf("open the CI store: %v", err)

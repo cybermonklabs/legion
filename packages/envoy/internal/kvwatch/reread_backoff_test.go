@@ -23,7 +23,7 @@ var backoff = kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}
 // backoff keeps no subscription while the re-read waits, so no subscription's end tells it of the
 // close, and every later re-read would meet the same connection, which nats.go never opens again.
 // So NeedsRead says it needs a read once the connection is closed, before the re-read meets it (a
-// caller that repairs on NeedsRead, cistore.VerifyWatch's listing, makes it again at once), the
+// caller that repairs on NeedsRead makes it again at once), the
 // end is recorded (Err), no re-read is armed again, and a Rewatch on another connection reads the
 // bucket.
 func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {

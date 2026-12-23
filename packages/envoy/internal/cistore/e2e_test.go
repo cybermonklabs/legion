@@ -34,11 +34,11 @@ const (
 	loopTick     = time.Second
 )
 
-// loopClock is the fake clock a row's CI store, the writers beside it and its summary loop run on
-// (cistore.WithClock, cistore.WithWriterClock), and the counter of the passes that loop ended
-// (cistore.SummaryPasses, for cistore.WithSummaryObserver). It stands at start, a whole second,
-// until the row moves it, so each record written before the row moves it is stamped at start,
-// where the loop's grid starts too.
+// loopClock is the fake clock a row's CI store and its summary loop run on (cistore.WithClock),
+// and the counter of the passes that loop ended (cistore.SummaryPasses, for
+// cistore.WithSummaryObserver). It stands at start, a whole second, until the row moves it, so
+// each record written before the row moves it is stamped at start, where the loop's grid starts
+// too.
 type loopClock struct {
 	fake   *clocktest.Fake
 	start  time.Time

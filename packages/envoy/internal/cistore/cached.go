@@ -24,54 +24,32 @@ type cachedRecord struct {
 	// stored is when the bucket stored that record, in Unix milliseconds on the server's clock, and
 	// 0 where the entry named no time: the bucket's MaxAge expires the record from the bucket with
 	// no marker, and the copy drops the row for it (Store.expired).
-	stored           int64
-	Generation       uint64
-	LastEventAt      int64
-	SettledEmitted   bool
-	Overflowed       bool
-	Schema           int
-	Claim            *SettlementClaim
-	VerifiedRev      uint64
-	VerifyRetryAt    int64
-	VerifyHeldRev    uint64
-	VerifyHeldStream int64
-	VerifyHeldAt     int64
+	stored         int64
+	Generation     uint64
+	LastEventAt    int64
+	SettledEmitted bool
+	Overflowed     bool
+	Schema         int
+	Claim          *SettlementClaim
 	// ready is SettlementReady of the record.
 	ready bool
-	// waiting is waitsOnAnEnd of a record a webhook wrote (State.Webhook): it holds a check run
-	// that has not finished or a suite that holds it, the holds a lost end webhook leaves and a
-	// read of GitHub can mend. A record without the webhook mark is never waiting: Dispatch's pass
-	// reads its head again on a wait of its own, so a read request would read it twice.
-	waiting bool
-	// stopped says the record's VerifyStopped is its own snapshot: the episode of that snapshot was
-	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
-	// (verifyStopped).
-	stopped bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
 }
 
 // cachedOf is the row of st, the record at revision.
 func cachedOf(st State, revision uint64) cachedRecord {
-	snapshot := st.snapshot()
 	return cachedRecord{
-		CIHead:           st.head(),
-		Revision:         revision,
-		Generation:       st.Generation,
-		LastEventAt:      st.LastEventAt,
-		SettledEmitted:   st.SettledEmitted,
-		Overflowed:       st.Overflowed,
-		Schema:           st.Schema,
-		Claim:            st.Claim,
-		VerifiedRev:      st.VerifiedRev,
-		VerifyRetryAt:    st.VerifyRetryAt,
-		VerifyHeldRev:    st.VerifyHeldRev,
-		VerifyHeldStream: st.VerifyHeldStream,
-		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            SettlementReady(st),
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
-		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		snapshot:         snapshot,
+		CIHead:         st.head(),
+		Revision:       revision,
+		Generation:     st.Generation,
+		LastEventAt:    st.LastEventAt,
+		SettledEmitted: st.SettledEmitted,
+		Overflowed:     st.Overflowed,
+		Schema:         st.Schema,
+		Claim:          st.Claim,
+		ready:          SettlementReady(st),
+		snapshot:       st.snapshot(),
 	}
 }
 
@@ -93,26 +71,4 @@ func decodeRecord(entry kvwatch.Entry) (cachedRecord, bool, error) {
 		row.stored = entry.Created.UnixMilli()
 	}
 	return row, true, nil
-}
-
-// waitsOnAnEnd reports whether st holds its head on something GitHub ends: a check run that has
-// not finished (terminal), or a suite that holds it (suiteHolds). An overflowed record waits on
-// nothing a read could bring, since it never settles; neither does a record whose checks have all
-// finished but carry no run id, nor one that holds no check at all.
-func waitsOnAnEnd(st State) bool {
-	if st.Overflowed {
-		return false
-	}
-	for _, check := range st.Checks {
-		switch classify(check) {
-		case catRunning, catQueued:
-			return true
-		}
-	}
-	for _, suite := range st.Suites {
-		if suiteHolds(suite) {
-			return true
-		}
-	}
-	return false
 }
