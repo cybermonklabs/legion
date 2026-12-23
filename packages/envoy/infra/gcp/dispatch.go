@@ -51,6 +51,9 @@ const (
 
 	defaultAzureFederationAudience = "api://AzureADTokenExchange"
 
+	dispatchAnswererAzure    = "azure"
+	dispatchAnswererEndpoint = "endpoint"
+
 	defaultDispatchAppCPU    = "1"
 	defaultDispatchAppMemory = "4Gi"
 
@@ -238,6 +241,16 @@ type DispatchArgs struct {
 	AzureEmbedEndpoint        pulumi.StringInput `pulumi:"azureEmbedEndpoint,optional"`
 	AzureEmbedDeployment      pulumi.StringInput `pulumi:"azureEmbedDeployment,optional"`
 	AzureEmbedTokensPerMinute *int               `pulumi:"azureEmbedTokensPerMinute,optional"`
+
+	AzureChatEndpoint        pulumi.StringInput `pulumi:"azureChatEndpoint,optional"`
+	AzureChatDeployment      pulumi.StringInput `pulumi:"azureChatDeployment,optional"`
+	AzureChatApiVersion      *string            `pulumi:"azureChatApiVersion,optional"`
+	AzureChatScope           *string            `pulumi:"azureChatScope,optional"`
+	AzureChatTokensPerMinute *int               `pulumi:"azureChatTokensPerMinute,optional"`
+
+	ChatEndpoint    pulumi.StringInput `pulumi:"chatEndpoint,optional"`
+	ChatModel       *string            `pulumi:"chatModel,optional"`
+	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
 	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
 
@@ -500,6 +513,15 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 	if args.AzureFederationAudience != nil && bus.HoldsSeed(*args.AzureFederationAudience) {
 		return "azureFederationAudience", true
 	}
+	if args.AzureChatApiVersion != nil && bus.HoldsSeed(*args.AzureChatApiVersion) {
+		return "azureChatApiVersion", true
+	}
+	if args.AzureChatScope != nil && bus.HoldsSeed(*args.AzureChatScope) {
+		return "azureChatScope", true
+	}
+	if args.ChatModel != nil && bus.HoldsSeed(*args.ChatModel) {
+		return "chatModel", true
+	}
 	if args.ExistingCluster != nil {
 		if bus.HoldsSeed(args.ExistingCluster.Name) {
 			return "existingCluster.name", true
@@ -592,6 +614,7 @@ type dispatchSettings struct {
 	disruption                                  dispatchDisruption
 	azure                                       dispatchAzure
 	eventStore                                  bool
+	answerer                                    dispatchAnswerer
 	existingCluster                             *DispatchClusterArgs
 	existingDatabaseInstance                    bool
 	databaseName, databaseUser                  string
@@ -637,8 +660,8 @@ type dispatchAzure struct {
 func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	keyless := args.AzureTenantId != nil || args.AzureClientId != nil
 	azure := dispatchAzure{embedder: args.AzureEmbedEndpoint != nil, keyless: keyless}
-	if args.AzureEmbedEndpoint == nil {
-		if err := refuseDispatchInputsWithout("azureEmbedEndpoint", "the Azure sign-in is the embedder's, read when it is on Azure", []dispatchInput{
+	if args.AzureEmbedEndpoint == nil && args.AzureChatEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureEmbedEndpoint or azureChatEndpoint", "the Azure sign-in is shared, read by whichever of the embedder and the answerer is on Azure", []dispatchInput{
 			{"azureTenantId", args.AzureTenantId != nil},
 			{"azureClientId", args.AzureClientId != nil},
 			{"azureFederationAudience", args.AzureFederationAudience != nil},
@@ -689,6 +712,90 @@ func newDispatchAzure(args *DispatchArgs) (dispatchAzure, error) {
 	azure.key = !keyless
 	azure.tokensPerMinute = *args.AzureEmbedTokensPerMinute
 	return azure, nil
+}
+
+type dispatchAnswerer struct {
+	place           string
+	tokensPerMinute int
+	apiVersion      string
+	scope           string
+	model           string
+}
+
+func newDispatchAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
+	if args.AzureChatEndpoint == nil {
+		if err := refuseDispatchInputsWithout("azureChatEndpoint", "every azureChat input configures the Azure answerer, which the endpoint turns on", []dispatchInput{
+			{"azureChatDeployment", args.AzureChatDeployment != nil},
+			{"azureChatApiVersion", args.AzureChatApiVersion != nil},
+			{"azureChatScope", args.AzureChatScope != nil},
+			{"azureChatTokensPerMinute", args.AzureChatTokensPerMinute != nil},
+		}); err != nil {
+			return dispatchAnswerer{}, err
+		}
+	}
+	if args.ChatEndpoint == nil {
+		if err := refuseDispatchInputsWithout("chatEndpoint", "every chat input configures the endpoint answerer, which the endpoint turns on", []dispatchInput{
+			{"chatModel", args.ChatModel != nil},
+			{"chatTokenSecret", args.ChatTokenSecret != nil},
+		}); err != nil {
+			return dispatchAnswerer{}, err
+		}
+	}
+	if args.AzureChatEndpoint != nil && args.ChatEndpoint != nil {
+		return dispatchAnswerer{}, core.InputErrorf("chatEndpoint", "chatEndpoint is set with azureChatEndpoint: one deployment names one answerer, so set exactly one")
+	}
+	switch {
+	case args.AzureChatEndpoint != nil:
+		return newDispatchAzureAnswerer(args, keyless)
+	case args.ChatEndpoint != nil:
+		return newDispatchEndpointAnswerer(args)
+	}
+	return dispatchAnswerer{}, nil
+}
+
+func newDispatchAzureAnswerer(args *DispatchArgs, keyless bool) (dispatchAnswerer, error) {
+	answerer := dispatchAnswerer{place: dispatchAnswererAzure}
+	if args.AzureChatTokensPerMinute == nil {
+		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute is required when azureChatEndpoint is set: the deployment's tokens-per-minute quota, which Dispatch paces its answers by")
+	}
+	if *args.AzureChatTokensPerMinute <= 0 {
+		return dispatchAnswerer{}, core.InputErrorf("azureChatTokensPerMinute", "azureChatTokensPerMinute %d must be a positive integer", *args.AzureChatTokensPerMinute)
+	}
+	answerer.tokensPerMinute = *args.AzureChatTokensPerMinute
+	if args.AzureChatDeployment == nil {
+		return dispatchAnswerer{}, core.InputErrorf("azureChatDeployment", "azureChatDeployment is required when azureChatEndpoint is set: the chat deployment's name, which each request sends as its model")
+	}
+	if !keyless {
+		return dispatchAnswerer{}, core.InputErrorf("azureChatEndpoint", "azureChatEndpoint needs the keyless Azure sign-in: azureTenantId with azureClientId, since the Azure chat form takes no API key")
+	}
+	if args.AzureChatApiVersion != nil {
+		if *args.AzureChatApiVersion == "" {
+			return dispatchAnswerer{}, core.InputErrorf("azureChatApiVersion", "azureChatApiVersion is empty; leave it unset for a request that sends no api-version")
+		}
+		answerer.apiVersion = *args.AzureChatApiVersion
+	}
+	if args.AzureChatScope != nil {
+		if *args.AzureChatScope == "" {
+			return dispatchAnswerer{}, core.InputErrorf("azureChatScope", "azureChatScope is empty; leave it unset for the scope Dispatch asks for by default")
+		}
+		answerer.scope = *args.AzureChatScope
+	}
+	return answerer, nil
+}
+
+func newDispatchEndpointAnswerer(args *DispatchArgs) (dispatchAnswerer, error) {
+	answerer := dispatchAnswerer{place: dispatchAnswererEndpoint}
+	if args.ChatTokenSecret == nil {
+		return dispatchAnswerer{}, core.InputErrorf("chatTokenSecret", "chatTokenSecret is required when chatEndpoint is set: the Secret Manager secret whose value is the bearer token every call presents")
+	}
+	if args.ChatModel == nil {
+		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is required when chatEndpoint is set: the model each request names")
+	}
+	if *args.ChatModel == "" {
+		return dispatchAnswerer{}, core.InputErrorf("chatModel", "chatModel is empty; it is the model each request names")
+	}
+	answerer.model = *args.ChatModel
+	return answerer, nil
 }
 
 type dispatchRollingUpdate struct {
@@ -844,6 +951,14 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"azureTenantId", args.AzureTenantId != nil},
 		{"azureClientId", args.AzureClientId != nil},
 		{"azureFederationAudience", args.AzureFederationAudience != nil},
+		{"azureChatEndpoint", args.AzureChatEndpoint != nil},
+		{"azureChatDeployment", args.AzureChatDeployment != nil},
+		{"azureChatApiVersion", args.AzureChatApiVersion != nil},
+		{"azureChatScope", args.AzureChatScope != nil},
+		{"azureChatTokensPerMinute", args.AzureChatTokensPerMinute != nil},
+		{"chatEndpoint", args.ChatEndpoint != nil},
+		{"chatModel", args.ChatModel != nil},
+		{"chatTokenSecret", args.ChatTokenSecret != nil},
 		{"consumerNames", args.ConsumerNames != ""},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
@@ -1642,6 +1757,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if err := refuseDispatchEventStore(args.EventStore); err != nil {
 		return dispatchSettings{}, err
 	}
+	answerer, err := newDispatchAnswerer(args, azure.keyless)
+	if err != nil {
+		return dispatchSettings{}, err
+	}
 
 	s := dispatchSettings{
 		frontDoor:       frontDoor,
@@ -1716,6 +1835,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.mergeGroupCancel = mergeGroupCancel
 	s.azure = azure
 	s.eventStore = args.EventStore != nil
+	s.answerer = answerer
 	if args.DatabaseVersion != nil {
 		if *args.DatabaseVersion == "" {
 			return dispatchSettings{}, core.InputErrorf("databaseVersion", "databaseVersion is empty; leave it unset for %s", defaultDispatchDatabaseVersion)

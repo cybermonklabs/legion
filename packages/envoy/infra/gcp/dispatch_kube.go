@@ -262,6 +262,7 @@ func envVars(env []string) corev1.EnvVarArray {
 
 const (
 	dispatchAzureKeyVolume          = "azure-embed-key"
+	dispatchChatTokenVolume         = "chat-token"
 	dispatchLegionStateTokensVolume = "legion-state-tokens"
 )
 
@@ -309,6 +310,10 @@ func (s dispatchSettings) mountedSecrets() dispatchMountedSecrets {
 	if s.azure.key {
 		mounted = append(mounted, dispatchMountedSecret{input: "azureEmbedKeySecret", volume: dispatchAzureKeyVolume,
 			files: oneFile("key", func(a *DispatchArgs) pulumi.StringInput { return a.AzureEmbedKeySecret })})
+	}
+	if s.answerer.place == dispatchAnswererEndpoint {
+		mounted = append(mounted, dispatchMountedSecret{input: "chatTokenSecret", volume: dispatchChatTokenVolume,
+			files: oneFile("token", func(a *DispatchArgs) pulumi.StringInput { return a.ChatTokenSecret })})
 	}
 	if len(s.legionStateTokens) > 0 {
 		mounted = append(mounted, dispatchMountedSecret{input: "legionStateTokens", volume: dispatchLegionStateTokensVolume,
@@ -763,6 +768,29 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String("/var/run/secrets/azure-embed"), ReadOnly: pulumi.Bool(true)})
 		appVolumes = append(appVolumes, key.csiVolume(s))
 		appGrants = append(appGrants, database.azureKeyAccessor)
+	}
+	if s.answerer.place == dispatchAnswererAzure {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererAzure),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.AzureChatEndpoint, dispatch, "azureChatEndpoint")},
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_CHAT_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureChatDeployment, dispatch, "azureChatDeployment")},
+			valueEnv("DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", strconv.Itoa(s.answerer.tokensPerMinute)))
+		if s.answerer.apiVersion != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_CHAT_API_VERSION", s.answerer.apiVersion))
+		}
+		if s.answerer.scope != "" {
+			appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_CHAT_SCOPE", s.answerer.scope))
+		}
+	}
+	if s.answerer.place == dispatchAnswererEndpoint {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ANSWERER", dispatchAnswererEndpoint),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_CHAT_ENDPOINT"), Value: refuseDispatchSeed(args.ChatEndpoint, dispatch, "chatEndpoint")},
+			valueEnv("DISPATCH_CHAT_MODEL", s.answerer.model))
+	}
+	if token, ok := secrets.byVolume(dispatchChatTokenVolume); ok {
+		appEnv = append(appEnv, valueEnv("DISPATCH_CHAT_TOKEN_FILE", "/var/run/secrets/chat-token/token"))
+		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(token.volume), MountPath: pulumi.String("/var/run/secrets/chat-token"), ReadOnly: pulumi.Bool(true)})
+		appVolumes = append(appVolumes, token.csiVolume(s))
+		appGrants = append(appGrants, database.chatTokenAccessor)
 	}
 	if tokens, ok := secrets.byVolume(dispatchLegionStateTokensVolume); ok {
 		appEnv = append(appEnv, valueEnv("DISPATCH_LEGION_STATE_TOKEN_DIR", dispatchLegionStateTokenDir),

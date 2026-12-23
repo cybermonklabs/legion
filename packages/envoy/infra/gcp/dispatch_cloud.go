@@ -51,6 +51,7 @@ type dispatchDatabase struct {
 	seedAccessor              *secretmanager.SecretIamMember
 	listenerSeedAccessor      *secretmanager.SecretIamMember
 	azureKeyAccessor          *secretmanager.SecretIamMember
+	chatTokenAccessor         *secretmanager.SecretIamMember
 	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
@@ -341,6 +342,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
+	var chatTokenAccessor *secretmanager.SecretIamMember
+	if s.answerer.place == dispatchAnswererEndpoint {
+		chatTokenAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-chat-token-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.ChatTokenSecret, dispatch, "chatTokenSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+		if err != nil {
+			return nil, err
+		}
+	}
 	var legionStateTokenAccessors []*secretmanager.SecretIamMember
 	for i, key := range s.legionStateTokens {
 		accessor, err := secretmanager.NewSecretIamMember(ctx, s.hostname+"-legion-state-token-"+strings.ToLower(key)+"-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.LegionStateTokens[i].Secret, dispatch, "legionStateTokens"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
@@ -353,7 +361,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
+		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 

@@ -1000,16 +1000,16 @@ service-account token for the audience `azureFederationAudience` (plain; unset,
 `api://AzureADTokenExchange`), valid for an hour and rotated before it runs out, into the volume
 `azure-federation` at `/var/run/secrets/azure-federation/token`, which
 `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` names, and Dispatch exchanges it with Microsoft Entra for an
-access token on every renewal. Those three variables are the embedder's keyless sign-in, so
-`azureEmbedEndpoint` accepts `azureTenantId`, `azureClientId` and `azureFederationAudience`, and
-without it each is refused. The endpoint, the
-deployment, the key secret's path and the two ids
-are Pulumi inputs and may be another resource's outputs (an Azure program's, for the endpoint and
-the identity). Every replica gets the same values, which Dispatch requires: one deployment runs
-one embedder configuration, and a model change on Azure takes a new `azureEmbedDeployment`, since
-the vectors' identity names the deployment, not the model (`docs/site/src/content/docs/dispatch/server/search.md`,
-"Search"). Without `azureEmbedEndpoint`, Dispatch embeds on Bedrock as it always did, and nothing
-of the embedder's own inputs renders.
+access token on renewal. Either `azureEmbedEndpoint` or `azureChatEndpoint` can use that sign-in.
+Without `azureEmbedEndpoint`, the embedder stays on Bedrock. The endpoint, deployment name,
+key secret path and Azure IDs can come from other resources. Use a new `azureEmbedDeployment`
+when changing the embedding model, because the vectors identify the deployment, not the model
+([Search](../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+
+For a Dispatch image that supports the older answerer, set one form: Azure's `azureChatEndpoint`,
+`azureChatDeployment` and `azureChatTokensPerMinute` with the keyless sign-in (and optional
+`azureChatApiVersion` and `azureChatScope`), or `chatEndpoint`, `chatModel` and `chatTokenSecret`
+for an OpenAI-shaped endpoint. The latter mounts the token from Secret Manager for the app alone.
 
 `legionStateTokens` lists the read-only bearers Dispatch's Legion state intake presents when it
 reads a project's Legion daemon whole (`GET /legion/v1/state?view=observed`), which a daemon
@@ -1108,7 +1108,7 @@ and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
 of the Azure embedder's group, any `azureEmbed` input without `azureEmbedEndpoint`, an endpoint
 without `azureEmbedTokensPerMinute` or with one below 1, both credential forms or neither,
 `azureTenantId` or `azureClientId` without the other, an `azureFederationAudience` without them or
-empty, and any of the three without `azureEmbedEndpoint`.
+empty, and any of the three without `azureEmbedEndpoint` or `azureChatEndpoint`.
 
 With the tailnet group otherwise complete, the component refuses these before registering
 anything:

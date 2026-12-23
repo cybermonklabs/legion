@@ -327,11 +327,16 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	}
 	require.NotContains(t, dispatch.InputProperties, "notificationsRetention")
 	require.NotContains(t, dispatch.InputProperties, "azureEmbedKey")
-	for _, input := range []string{
-		"azureChatEndpoint", "azureChatDeployment", "azureChatApiVersion", "azureChatScope",
-		"azureChatTokensPerMinute", "chatEndpoint", "chatModel", "chatTokenSecret",
+	for _, input := range []struct{ name, typ string }{
+		{"mergeBotRunnerGoogleServiceAccount", "string"},
+		{"azureChatEndpoint", "string"}, {"azureChatDeployment", "string"},
+		{"azureChatApiVersion", "string"}, {"azureChatScope", "string"},
+		{"azureChatTokensPerMinute", "integer"},
+		{"chatEndpoint", "string"}, {"chatModel", "string"}, {"chatTokenSecret", "string"},
 	} {
-		require.NotContains(t, dispatch.InputProperties, input)
+		require.Equal(t, input.typ, dispatch.InputProperties[input.name].Type, input.name)
+		require.Equal(t, input.name == "chatTokenSecret", dispatch.InputProperties[input.name].Secret, input.name)
+		require.NotContains(t, dispatch.RequiredInputs, input.name)
 	}
 	require.Equal(t, "integer", dispatch.InputProperties["pprofPort"].Type)
 	require.False(t, dispatch.InputProperties["pprofPort"].Secret)

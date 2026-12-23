@@ -32,14 +32,10 @@ go_library(
 _DOCKER_CASES = "^Test(DockerCancellationRemovesOnlyItsOwnedContainer|IntegrationDockerMountReadsARootHoldingAColon)$$"
 
 _TSC_GROUPS = {
-    "tools_tsc_test": [
-        "TestIntegrationTsc",
-        "TestIntegrationTscCompositeProgramWithAReference",
-    ],
-    "tools_tsc_no_check_test": [
-        "TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged",
-        "TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound",
-    ],
+    "tools_tsc_test": ["TestIntegrationTsc"],
+    "tools_tsc_composite_test": ["TestIntegrationTscCompositeProgramWithAReference"],
+    "tools_tsc_no_check_test": ["TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged"],
+    "tools_tsc_no_check_error_test": ["TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound"],
     "tools_tsc_paths_test": [
         "TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength",
         "TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength",
