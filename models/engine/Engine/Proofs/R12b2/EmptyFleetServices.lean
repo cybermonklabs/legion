@@ -25,7 +25,7 @@ structure NoQueuedFleetWork (f : TimedFleet.State) where
   noReleaseActor : f.releaseActor = none
   noGrant : ∀ id, f.fleet.grants id = none
   noWork : ∀ id, f.fleet.workRequests id = none
-  noTerminal : ∀ id, f.fleet.finalRequests id = none
+  terminalSettled : ∀ id req, f.fleet.finalRequests id = some req → f.fleet.finalReplies id ≠ none
 
 def DaemonFleetNeed (e : TimedFleet.Event) : Prop :=
   DaemonHandler e ∨ match e with | .start .. | .base (.work (.enqueue ..)) => True | _ => False
@@ -151,9 +151,7 @@ private theorem noDispatchBase {f : TimedFleet.State} (empty : NoQueuedFleetWork
   case terminal action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     cases move
-    cases ‹TerminalStep _ _ _ _› <;>
-      (obtain ⟨_, _, found⟩ : ∃ id req, f.fleet.finalRequests id = some req := ⟨_, _, by assumption⟩
-       rw [empty.noTerminal] at found; cases found)
+    cases ‹TerminalStep _ _ _ _› <;> expose_names <;> exact empty.terminalSettled _ _ sent pending
   case engine action =>
     cases action <;> try simp [DispatchFleetNeed, DispatchHandler] at selected
     case engine event =>

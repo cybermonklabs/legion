@@ -256,17 +256,24 @@ private theorem submitNativeStep (v : Variant) (merge : OpaqueMerge.State) :
   exact .fleet _ (.native step) (by intro i h; have same := Option.some.inj h; subst i; exact ⟨x, rfl, rfl, rfl⟩)
     rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ guard
 
+private theorem fenceNativeStep (v : Variant) (merge : OpaqueMerge.State) :
+    RuleRunner.Step { mode := v } (nativeQueued merge) .dispatch (.mode (.fence .a1)) (nativeFence merge) :=
+  .mode _ (.fence _ .a2 .a1 (available (by decide : Process.running ≠ .crashed)) rfl (by decide))
+    rfl ⟨_, rfl, rfl, rfl⟩ ⟨⟨.a2, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+private theorem crashNativeStep (v : Variant) (merge : OpaqueMerge.State) :
+    RuleRunner.Step { mode := v } (nativeFence merge) .dispatch (.mode .crash) (crash (nativeFence merge)) :=
+  .mode _ (.crash _ (available (by decide : Process.running ≠ .crashed))) rfl ⟨_, rfl, rfl, rfl⟩
+    ⟨trivial, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
+private theorem bootNativeStep (v : Variant) (merge : OpaqueMerge.State) :
+    RuleRunner.Step { mode := v } (crash (nativeFence merge)) .dispatch (.mode .boot) (nativeRecovered merge) :=
+  .mode _ (.boot _ rfl) rfl ⟨_, rfl, rfl, rfl⟩ ⟨trivial, fun _ => ⟨rfl, rfl, rfl⟩⟩
+
 private theorem nativeRecoveryPrefix (v : Variant) (merge : OpaqueMerge.State) :
-    RuleRunner.Path { mode := v } (bootState merge) (nativeRecovered merge) := by
-  have fenced : RuleRunner.Step { mode := v } (nativeQueued merge) .dispatch (.mode (.fence .a1)) (nativeFence merge) :=
-    .mode _ (.fence _ .a2 .a1 (available (by decide : Process.running ≠ .crashed)) rfl (by decide))
-      rfl ⟨_, rfl, rfl, rfl⟩ ⟨⟨.a2, rfl⟩, fun _ => ⟨rfl, rfl, rfl⟩⟩
-  have crashed : RuleRunner.Step { mode := v } (nativeFence merge) .dispatch (.mode .crash) (crash (nativeFence merge)) :=
-    .mode _ (.crash _ (available (by decide : Process.running ≠ .crashed))) rfl ⟨_, rfl, rfl, rfl⟩
-      ⟨trivial, fun _ => ⟨rfl, rfl, rfl⟩⟩
-  have booted : RuleRunner.Step { mode := v } (crash (nativeFence merge)) .dispatch (.mode .boot) (nativeRecovered merge) :=
-    .mode _ (.boot _ rfl) rfl ⟨_, rfl, rfl, rfl⟩ ⟨trivial, fun _ => ⟨rfl, rfl, rfl⟩⟩
-  exact .next (.next (.next (.next (.next .initial (createStep v merge)) (submitNativeStep v merge)) fenced) crashed) booted
+    RuleRunner.Path { mode := v } (bootState merge) (nativeRecovered merge) :=
+  .next (.next (.next (.next (.next .initial (createStep v merge)) (submitNativeStep v merge))
+    (fenceNativeStep v merge)) (crashNativeStep v merge)) (bootNativeStep v merge)
 
 private theorem cancelNativeStep (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (nativeRecovered merge) .dispatch (.drain (.cancel 0 nativeAddress))
@@ -543,7 +550,7 @@ private theorem opaqueSettlementFacts (fault : Bool) (merge : OpaqueMerge.State)
     Contracts.Proofs.R12b2.NoQueuedNativeWork (opaqueStaleSettled fault merge n recover) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun key since => settledNoChoice fault merge n key since recover,
     fun i => (settledNativeNotDrained fault merge n i recover).1, ?_⟩
-  · cases recover <;> cases fault <;> constructor <;> intros <;> rfl
+  · cases recover <;> cases fault <;> constructor <;> intros <;> first | rfl | contradiction
   all_goals cases recover <;> cases fault <;> first | rfl | (intro _; rfl) | (intro _ _; rfl) | decide
 
 private def staleView (fault : Bool) (merge : OpaqueMerge.State) (recover : Bool) (n : Nat) :
@@ -970,6 +977,206 @@ theorem exactOpaqueCrashDrain (merge : OpaqueMerge.State) : r12_26_crashSkipsDra
 #print axioms exactOpaqueCrashDrain
 
 #print axioms bootedNativeRecoveryDrain
+
+private def refuseNative : TimedFleet.Event := .base (.terminal (.answer 6))
+
+private def nativeFinished (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  if fault then finish (nativeRecovered merge) else finish (cancelledNative (nativeRecovered merge))
+
+private def nativeAfterSwitch (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  if fault then followingTick (nativeFinished true merge) else nativeFinished false merge
+
+private def nativeRefused (fault : Bool) (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := nativeAfterSwitch fault merge
+  let f := s.fleet
+  let next := f.afterBase (.terminal (.answer 6)) { f.fleet with
+    finalReplies := put f.fleet.finalReplies 6 (some .refused)
+    refusalActs := put f.fleet.refusalActs 6 (some 0) }
+  { s with fleet := next, native := s.native.captureFleet f refuseNative next }
+
+private theorem nativeRefuseStep (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
+    RuleRunner.Step { mode := v } (nativeAfterSwitch fault merge) .dispatch (.fleet refuseNative)
+      (nativeRefused fault merge) := by
+  let s := nativeAfterSwitch fault merge
+  let t := (nativeRefused fault merge).fleet
+  have notReady : ¬ nativeRequest.ready (world s) := by
+    rintro ⟨x, found, _, _, _, epoch, _⟩
+    have changed : x.modeEpoch = 1 := by
+      have xAt : (world s).dispatch.issues 0 = some { row := row, stepless := false, modeEpoch := 1 } := by
+        cases fault <;> rfl
+      cases Option.some.inj (found.symm.trans xAt)
+      rfl
+    change (0 : Nat) = x.modeEpoch at epoch
+    omega
+  have step : TimedFleet.Step s.fleet .dispatch refuseNative t := by
+    exact .base s.fleet .dispatch (.terminal (.answer 6)) _
+      (.terminal s.fleet.fleet .dispatch (.answer 6) _
+        (.refuse s.fleet.fleet.terminal 6 nativeRequest (by cases fault <;> rfl) (by cases fault <;> rfl) notReady) trivial)
+      trivial trivial
+  have keep : s.keepsMode t := by
+    intro i attached
+    have same : i = 0 := by cases fault <;> exact (Option.some.inj attached).symm
+    subst i
+    cases fault <;> exact ⟨_, rfl, rfl, rfl⟩
+  have guard : (show Rules from { mode := v }).permitsDrainFleet s refuseNative t := by
+    have cfg : s.native.limits = some {} := by cases fault <;> rfl
+    unfold RuleRunner.Rules.permitsDrainFleet
+    rw [cfg]
+    refine ⟨fun _ x h => ⟨x, h, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro i ⟨kind, id⟩ impossible
+      cases kind <;> try cases impossible
+      have atWrongAddress : ¬ (6 = id ∧ s.fleet.fleet.finalReplies id = none ∧ t.fleet.finalReplies id = some .committed) := by
+        rintro ⟨rfl, _, wrote⟩
+        cases fault <;> cases wrote
+      change (decide (6 = id ∧ s.fleet.fleet.finalReplies id = none ∧ t.fleet.finalReplies id = some .committed) &&
+        (s.fleet.fleet.finalRequests id).any (fun req => decide (req.key.issue = i))) = true at impossible
+      rw [decide_eq_false atWrongAddress] at impossible
+      cases impossible
+  have gap : s.gap = none := by cases fault <;> rfl
+  have timing : (show Rules from { mode := v }).permitsNativeFleet s refuseNative t := by cases fault <;> exact ⟨trivial, trivial⟩
+  exact .fleet s (.native step) (RuleRunner.State.keepsModeAtOfKeepsMode keep) gap
+    trivial (Or.inl rfl) timing guard
+
+private def nativeRef : RuleRunner.RequestRef := .terminal 6
+private def nativeRefusal : RuleRunner.ReplyPayload := .terminal .refused
+private def senderOffered : RuleRunner.SenderState := { offered := put (fun _ => none) nativeRef (some ()) }
+private def senderArrived : RuleRunner.SenderState :=
+  { senderOffered with arrived := put senderOffered.arrived nativeRef (some ()) }
+private def senderReceived : RuleRunner.SenderState :=
+  { reply := put (fun _ => none) nativeRef (some nativeRefusal)
+    offered := put senderArrived.offered nativeRef none
+    arrived := put senderArrived.arrived nativeRef none
+    expired := put senderArrived.expired nativeRef none }
+
+private theorem nonWorkNativeRef (id : Nat) : nativeRef ≠ .work id := fun h => by cases h
+
+/-- After either switch, the stale terminal request is refused by the actual
+Dispatch handler and the matched Envoy reply is offered, delivered and received. -/
+theorem nativeRecoverySettlesTerminal (v : Variant) (fault : Bool) (merge : OpaqueMerge.State) :
+    RuleRunner.Step { mode := v } (nativeAfterSwitch fault merge) .dispatch (.fleet refuseNative)
+      (nativeRefused fault merge) ∧
+    RuleRunner.SenderStep (nativeRefused fault merge) {} .dispatch (.offer nativeRef) senderOffered ∧
+    RuleRunner.SenderStep (nativeRefused fault merge) senderOffered .agent (.arrive nativeRef) senderArrived ∧
+    RuleRunner.SenderStep (nativeRefused fault merge) senderArrived .agent (.receive nativeRef) senderReceived := by
+  have recorded : RuleRunner.RequestRecorded (nativeRefused fault merge) nativeRef := by
+    cases fault <;> intro impossible <;> cases impossible
+  have durable : RuleRunner.DurableReply (nativeRefused fault merge) nativeRef = some nativeRefusal := by
+    cases fault <;> rfl
+  refine ⟨nativeRefuseStep v fault merge, .offer _ _ nonWorkNativeRef recorded ?_ rfl rfl,
+    .arrive _ _ nonWorkNativeRef rfl rfl rfl, .receive _ _ _ nonWorkNativeRef recorded durable rfl rfl rfl⟩
+  rw [durable]
+  intro h; cases h
+
+#print axioms nativeRecoverySettlesTerminal
+
+private def nativeRecoveryState (fault : Bool) (merge : OpaqueMerge.State) : Nat → RuleRunner.State
+  | 0 => bootState merge
+  | 1 => created merge
+  | 2 => nativeQueued merge
+  | 3 => nativeFence merge
+  | 4 => crash (nativeFence merge)
+  | 5 => nativeRecovered merge
+  | 6 => if fault then nativeFinished true merge else cancelledNative (nativeRecovered merge)
+  | 7 => nativeAfterSwitch fault merge
+  | _ => nativeRefused fault merge
+
+private def nativeRecoveryLabel (fault : Bool) : Nat → RuleRunner.Event
+  | 0 => .fleet create
+  | 1 => .fleet submitNative
+  | 2 => .mode (.fence .a1)
+  | 3 => .mode .crash
+  | 4 => .mode .boot
+  | 5 => if fault then .mode (.finishSwitch 1 .a1) else .drain (.cancel 0 nativeAddress)
+  | 6 => if fault then .fleet .tick else .mode (.finishSwitch 1 .a1)
+  | 7 => .fleet refuseNative
+  | 8 => .sender (.offer nativeRef)
+  | 9 => .sender (.arrive nativeRef)
+  | _ => .sender (.receive nativeRef)
+
+private def nativeRecoveryOwner (fault : Bool) : Nat → Part
+  | 1 | 9 | 10 => .agent
+  | 6 => if fault then .daemon else .dispatch
+  | _ => .dispatch
+
+private def nativeRecoverySender : Nat → RuleRunner.SenderState
+  | 9 => senderOffered
+  | 10 => senderArrived
+  | 11 => senderReceived
+  | _ => {}
+
+private def nativeRecoverySenderLabel : Nat → Option RuleRunner.SenderAction
+  | 8 => some (.offer nativeRef)
+  | 9 => some (.arrive nativeRef)
+  | 10 => some (.receive nativeRef)
+  | _ => none
+
+private theorem nativeIndexedEdges (merge : OpaqueMerge.State) (n : Nat) (inside : n < 11) :
+    ComposedStep Original (nativeRecoveryState false merge n) (nativeRecoverySender n) (nativeRecoveryOwner false n)
+        (nativeRecoveryLabel false n) (nativeRecoverySenderLabel n) (nativeRecoveryState false merge (n + 1))
+        (nativeRecoverySender (n + 1)) ∧
+    ComposedStep recoveryFault (nativeRecoveryState true merge n) (nativeRecoverySender n) (nativeRecoveryOwner true n)
+        (nativeRecoveryLabel true n) (nativeRecoverySenderLabel n) (nativeRecoveryState true merge (n + 1))
+        (nativeRecoverySender (n + 1)) := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
+  · exact ⟨⟨createStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨createStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨submitNativeStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨submitNativeStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨fenceNativeStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨fenceNativeStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨crashNativeStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨crashNativeStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨bootNativeStep .original merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨bootNativeStep .uncheckedRecoveryDrain merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨cancelNativeStep merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨skipsNativeFinish merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · have keeps : (nativeFinished true merge).keepsMode (nativeFinished true merge).fleet := by
+      intro issue attached
+      have same := Option.some.inj attached
+      subst issue
+      exact ⟨_, rfl, rfl, rfl⟩
+    exact ⟨⟨nativeCleanFinish merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨attachedTick _ keeps rfl rfl rfl, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨nativeRefuseStep .original false merge, rfl, Or.inr (Or.inl trivial)⟩,
+      ⟨nativeRefuseStep .uncheckedRecoveryDrain true merge, rfl, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨rfl, ⟨rfl, (nativeRecoverySettlesTerminal .original false merge).2.1⟩, Or.inr (Or.inl trivial)⟩,
+      ⟨rfl, ⟨rfl, (nativeRecoverySettlesTerminal .uncheckedRecoveryDrain true merge).2.1⟩, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨rfl, ⟨rfl, (nativeRecoverySettlesTerminal .original false merge).2.2.1⟩, Or.inr (Or.inl trivial)⟩,
+      ⟨rfl, ⟨rfl, (nativeRecoverySettlesTerminal .uncheckedRecoveryDrain true merge).2.2.1⟩, Or.inr (Or.inl trivial)⟩⟩
+  · exact ⟨⟨rfl, ⟨rfl, (nativeRecoverySettlesTerminal .original false merge).2.2.2⟩, Or.inr (Or.inl trivial)⟩,
+      ⟨rfl, ⟨rfl, (nativeRecoverySettlesTerminal .uncheckedRecoveryDrain true merge).2.2.2⟩, Or.inr (Or.inl trivial)⟩⟩
+  · omega
+
+theorem indexedNativeCrashDrain (merge : OpaqueMerge.State) :
+    ∃ (good : Prefix Original 11) (bad : Prefix recoveryFault 11),
+      (∀ n ≤ 5, good.state n = bad.state n ∧ good.sender n = bad.sender n) ∧
+      (∀ n < 5, good.owner n = bad.owner n ∧ good.event n = bad.event n ∧ good.senderEvent n = bad.senderEvent n) ∧
+      good.state 0 = bootState merge ∧ (bad.state 5).modeIssue = some 0 ∧
+      (bad.state 5).mode.effects 6 = none ∧
+      ((bad.state 5).native.drain.rows 0).effects nativeAddress = some nativeEffect ∧
+      ((bad.state 5).native.drain.rows 0).dispositions nativeAddress = none ∧
+      good.event 6 = .mode (.finishSwitch 1 .a1) ∧
+      ((good.state 6).native.drain.rows 0).dispositions nativeAddress = some .cancelled ∧
+      bad.event 5 = .mode (.finishSwitch (bad.state 5).mode.epoch .a1) ∧
+      ((bad.state 6).native.drain.rows 0).dispositions nativeAddress = none := by
+  let a : Prefix Original 11 :=
+    ⟨nativeRecoveryState false merge, nativeRecoverySender, nativeRecoveryOwner false, nativeRecoveryLabel false,
+      nativeRecoverySenderLabel, fun n early => (nativeIndexedEdges merge n early).1⟩
+  let b : Prefix recoveryFault 11 :=
+    ⟨nativeRecoveryState true merge, nativeRecoverySender, nativeRecoveryOwner true, nativeRecoveryLabel true,
+      nativeRecoverySenderLabel, fun n early => (nativeIndexedEdges merge n early).2⟩
+  refine ⟨a, b, ?_, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  · intro n early
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl⟩ | omega
+  · intro n early
+    rcases n with _ | _ | _ | _ | _ | n <;> first | exact ⟨rfl, rfl, rfl⟩ | omega
+  · change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0)
+      .dispositions nativeAddress = none
+    rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)] <;> rfl
+
+#print axioms indexedNativeCrashDrain
 
 #print axioms bootedOpaqueStaleStart
 #print axioms bootedOpaqueCrashDrain

@@ -385,6 +385,61 @@ theorem bootedNativeStaleSendRefutesModeFence (merge : OpaqueMerge.State) :
       (projectedModeReceipt r badInputs 6 0 (.send 3) intent rfl rfl).mpr ⟨rfl, rfl⟩
     exact ⟨effect, unstampedReceiptRefutesModeFence (row := fencedRow) rfl (Nat.lt_succ_self 0) rfl effect⟩
 
+private def authorizedCancellation (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := fenced merge
+  let d := s.native.drain
+  { s with native := { s.native with drain := d.setRows 0 {
+      d.rows 0 with startCancellation := put (d.rows 0).startCancellation 3 (some 1) } } }
+
+private def cancelledStart (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := authorizedCancellation merge
+  let d := s.native.drain
+  { s with
+    fleet := NativeDrain.retireStart s.fleet 3 ticket
+    native := { s.native with drain := d.setRows 0 ((d.rows 0).dispose (.start, 3) .cancelled) } }
+
+private theorem preSendAuthorizesCancellation (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (fenced merge) .dispatch (.drain (.authorizeStartCancellation 0 3))
+      (authorizedCancellation merge) := by
+  let s := fenced merge
+  have edge : NativeDrain.Step s.native.drain s.fleet .dispatch (.authorizeStartCancellation 0 3)
+      (authorizedCancellation merge).native.drain s.fleet :=
+    .authorizeStartCancellation _ _ 0 3 intent ticket
+      ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl rfl rfl
+  exact .drain s rfl edge (by intro _ noneIsSome; cases noneIsSome) (Or.inr (Or.inl rfl))
+
+private theorem preSendCancels (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (authorizedCancellation merge) .daemon (.drain (.cancelStart 0 3))
+      (cancelledStart merge) := by
+  let s := authorizedCancellation merge
+  have edge : NativeDrain.Step s.native.drain s.fleet .daemon (.cancelStart 0 3)
+      (cancelledStart merge).native.drain (cancelledStart merge).fleet :=
+    .cancelStart _ _ 0 3 intent ticket ⟨(by decide : OpaqueModeDrain.Process.running ≠ .crashed), .a2, .a1, rfl⟩
+      ⟨⟨rfl, rfl, rfl, by decide⟩, rfl⟩ rfl ⟨rfl, rfl, rfl⟩ rfl rfl
+  exact .drain s rfl edge (by intro _ noneIsSome; cases noneIsSome) (Or.inr (Or.inl rfl))
+
+/-- Original and mutant leave the same stale unsent intent by real edges:
+the original ends it through typed cancellation, while the mutant sends it. -/
+theorem nativeSendForkWithActualCancellation (merge : OpaqueMerge.State) :
+    ∃ cut marked cancelled bad : RuleRunner.State,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) cut ∧
+      RuleRunner.Path unchecked (RuleRunner.grantLaunchState merge 0) cut ∧
+      cut.native.limits = some {} ∧ (cut.native.drain.rows 0).effects (.start, 3) = some intent ∧
+      (world cut).dispatch.issues 0 = some fencedRow ∧ intent.epoch < fencedRow.modeEpoch ∧
+      RuleRunner.Step Original cut .dispatch (.drain (.authorizeStartCancellation 0 3)) marked ∧
+      RuleRunner.Step Original marked .daemon (.drain (.cancelStart 0 3)) cancelled ∧
+      (cancelled.native.drain.rows 0).dispositions (.start, 3) = some .cancelled ∧
+      (world cancelled).daemon.runtimeOutbox 3 = none ∧
+      RuleRunner.Step unchecked cut .daemon (.fleet (.send 3)) bad ∧
+      (bad.native.drain.rows 0).receipts (.start, 3) = some intent.epoch := by
+  exact ⟨fenced merge, authorizedCancellation merge, cancelledStart merge, applied merge,
+    .next (launchPrefix merge 5 (by decide)) (fence Original merge),
+    .next (uncheckedPrefix merge 5 (by decide)) (fence unchecked merge),
+    rfl, rfl, rfl, Nat.lt_succ_self 0, preSendAuthorizesCancellation merge, preSendCancels merge,
+    rfl, rfl, uncheckedSend merge, rfl⟩
+
+#print axioms nativeSendForkWithActualCancellation
 #print axioms bootedStaleStartGrantQueue
 #print axioms bootedNativeStaleSendFork
 #print axioms bootedNativeStaleSendRefutesModeFence
