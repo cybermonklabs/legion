@@ -10,14 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The numbers of the numbered entries are written where every reader with no Go toolchain reads
-// them: `released-contracts.json`, a JSON list of SupportedContracts' frozen list
-// (frozenContracts), the numbered entries from ServingFloor up, in strictly ascending order. Its
-// greatest number is L, to which `scripts/daemon-contract.sh`, `daemonContract()` of
-// packages/contracts and `legion-pins` add the count of entry fixtures to read a commit's
-// contract, and each of them refuses a file of another form. The list never moves, so neither
-// does the file; a new entry changes neither.
 func TestReleasedContractsGolden(t *testing.T) {
+	t.Parallel()
 	if greatest := frozenContracts[len(frozenContracts)-1]; greatest != LastNumberedContract {
 		t.Errorf("the frozen list ends at %d, want L (%d)", greatest, LastNumberedContract)
 	}
@@ -40,19 +34,8 @@ func TestReleasedContractsGolden(t *testing.T) {
 	golden(t, "released-contracts.json", frozenContracts)
 }
 
-// The closed set of causes a claim can fail under is two hand-kept lists — the constants of
-// `supervise.FailureCause` and the `LEGION_FAILURE_CAUSES` enum of
-// `packages/contracts/src/legion-api.ts`, which `failure.cause` and `pendingCause` are read
-// through — and a word added to the Go list alone would make every strict plugin refuse the
-// whole state body. So the Go roster is written where the contracts suite reads it, as the
-// numbered contracts above are: this golden, which `legion-api.test.ts` holds equal to that enum,
-// word for word and in order. A cause added to supervise leaves this fixture stale, and the
-// fixture written again (`go test ./internal/api/ -update`) then fails the contracts case until
-// the enum names the word too.
-//
-// The eight words are written out here beside it, so a constant renamed on the Go side — which
-// would otherwise rewrite the fixture with nobody reading the diff — fails here by its own name.
 func TestFailureCausesGolden(t *testing.T) {
+	t.Parallel()
 	want := []supervise.FailureCause{"launch_refused", "died", "never_registered", "stale_plugin",
 		"prompt_retires_exhausted", "provider_error", "cyber_policy", "assigned_head_moved", "unrecorded"}
 	if !slices.Equal(supervise.FailureCauses, want) {

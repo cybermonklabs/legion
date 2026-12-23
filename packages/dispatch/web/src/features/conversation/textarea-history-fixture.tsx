@@ -8,19 +8,10 @@ import { resetTextareaHistory, useTextareaHistory } from "./textarea-history";
 import { textareaListNewline } from "./textarea-list-keys";
 import { textareaListKey } from "./textarea-list-tab";
 
-// The boxes `textarea-history.test.tsx` draws a box's undo history in, and the browser's own
-// events its rows send where user-event has no form for them.
-
-/** A file's reference, as an upload adds it to a draft. */
 export const REFERENCE = "[log.txt](dispatch://CORE-1/artifact/log-txt@v1)";
 
-/** Another file's reference. */
 export const SECOND = "[trace.txt](dispatch://CORE-1/artifact/trace-txt@v1)";
 
-/** A box as a host draws one: its text is the host's, which the box's change writes, rewritten
- *  as the host takes it (`normalize`) where the host rewrites it, and the list keys' edits
- *  (`textareaListKey`, `textareaListNewline`) where the host makes them (`listKeys`), as
- *  `MentionField` does. */
 function Box({
   draft,
   field,
@@ -64,9 +55,6 @@ function Box({
   );
 }
 
-/** One box, with what its page does around it: a file's reference that lands (`Attach`, as an
- *  upload's settle adds it), two that land before the page draws either (`Attach two`), a send
- *  that empties the draft, and a control elsewhere. */
 export function Page({ initial = "" }: { initial?: string }): ReactNode {
   const [text, setText] = useState(initial);
   const field = useRef<HTMLTextAreaElement | null>(null);
@@ -97,9 +85,6 @@ export function Page({ initial = "" }: { initial?: string }): ReactNode {
   );
 }
 
-/** Two boxes of one shared draft, as an ask's answer stands in its card and in the margin, and a
- *  file's reference that each box's host adds while the reader is elsewhere, the margin's noted
- *  first, which the page draws in one commit (`Land`). */
 export function SharedDraft(): ReactNode {
   const [text, setText] = useState("");
   const card = useRef<HTMLTextAreaElement | null>(null);
@@ -122,10 +107,6 @@ export function SharedDraft(): ReactNode {
   );
 }
 
-/** One box, or two boxes of one shared draft, whose host replaces the whole draft with an empty
- *  one (`Clear`), as unchecking Other empties an ask's answer: the host says so to the box's
- *  history (`resetTextareaHistory`). `Clear and close` also takes the card's box away with the
- *  write, and `Land` adds a file's reference noted as an edit of the margin's own. */
 export function ClearedDraft({ shared }: { shared: boolean }): ReactNode {
   const [text, setText] = useState("");
   const [cardShown, setCardShown] = useState(true);
@@ -169,15 +150,11 @@ export function ClearedDraft({ shared }: { shared: boolean }): ReactNode {
   );
 }
 
-/** A title's box, whose host takes what it holds as one line by `normalize`, as the issue's title
- *  (`IssueTitleRow`) and a priority's (`InPlaceField`) take theirs. */
 export function OneLine({ normalize }: { normalize: (text: string) => string }): ReactNode {
   const [text, setText] = useState("");
   return <Box label="Title" normalize={normalize} onText={setText} text={text} />;
 }
 
-/** A comment's box, whose host makes the list keys' edits (`textareaListKey`,
- *  `textareaListNewline`). */
 export function ListDraft({ initial }: { initial: string }): ReactNode {
   const [text, setText] = useState(initial);
   return <Box label="Draft" listKeys onText={setText} text={text} />;
@@ -191,7 +168,6 @@ export function selection(field: HTMLTextAreaElement): [number, number] {
   return [field.selectionStart, field.selectionEnd];
 }
 
-/** `field`'s selection and the end it moves from. */
 export function directedSelection(field: HTMLTextAreaElement): [number, number, string] {
   return [field.selectionStart, field.selectionEnd, field.selectionDirection];
 }
@@ -213,8 +189,6 @@ export function announce(field: HTMLTextAreaElement, inputType: string): void {
   fireEvent(field, new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType }));
 }
 
-/** Writes `text` into `field` as an edit of the browser's own writes it, past React's record of
- *  the value, and selects `[start, end)` after it, with no event. */
 export function browserWrite(
   field: HTMLTextAreaElement,
   text: string,
@@ -230,9 +204,6 @@ export function report(field: HTMLTextAreaElement, inputType: string): void {
   fireEvent(field, new InputEvent("input", { bubbles: true, inputType }));
 }
 
-/** The browser's `insertText` command, which happy-dom lacks: it edits the box that holds the
- *  focus, writes past React's record of the value so the host hears it, and puts the caret after
- *  the text it wrote before it fires `input`, as the browser does. */
 function insertText(_command: string, _ui: boolean, text = ""): boolean {
   const field = document.activeElement;
   if (!(field instanceof HTMLTextAreaElement)) return false;
@@ -243,8 +214,6 @@ function insertText(_command: string, _ui: boolean, text = ""): boolean {
   return true;
 }
 
-/** Runs `row` with the page given the browser's `insertText` command (`insertText`), so that an
- *  edit of the app's own is a native edit, as in a browser. */
 export async function withInsertText(row: () => Promise<void>): Promise<void> {
   Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
   try {
@@ -254,9 +223,6 @@ export async function withInsertText(row: () => Promise<void>): Promise<void> {
   }
 }
 
-/** Types `keys` with the given queueing delay: each key `pressedAgo` names was pressed that many
- *  milliseconds before the pinned clock's handling time. Its keydown stamp is set on the
- *  document before the box's own listeners hear it. */
 export async function typeLate(
   user: UserEvent,
   keys: string,
@@ -278,9 +244,6 @@ export async function typeLate(
   }
 }
 
-/** Text moved inside a box from the end of `abc XYZ` to its start, in each order of events an
- *  engine can make it in: the deletion first, the insertion first, or both changes before either
- *  `input`. */
 export const MOVES: [string, (field: HTMLTextAreaElement) => void][] = [
   [
     "its deletion first",

@@ -518,12 +518,13 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // (lifeCheckEvery). The wait between a connect's tries runs on WithDialClock's clock, so a test that
 // holds this one still keeps no connect from trying again; a stored publish (publishStoredEnvelope,
 // publishStoredRaw) keeps its bound on WithPublishAcknowledgementClock's clock, the credential
-// wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's and a publish
-// window's on WithWindowClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which
-// reports each wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the
-// code has armed it, rather than wait it out. It is exported for the tests of the programs that
-// connect through this package, as WithKeepInterval is: no deployment sets it, and no caller
-// outside a test may.
+// wait's own waits stay on WithStartClock's, the keeper's period on WithKeepClock's, a publish
+// window's on WithWindowClock's, and FetchCI's wait for a CI pull's end (its wait and ciPullMargin)
+// on WithPullClock's. nil keeps clock.Real. A test hands it a clocktest.Fake, which reports each
+// wait the client arms (Armed, AwaitArmedAt), and moves the fake past a wait once the code has
+// armed it, rather than wait it out. It is exported for the tests of the programs that connect
+// through this package, as WithKeepInterval is: no deployment sets it, and no caller outside a test
+// may.
 func WithClock(c clock.Clock) DialOption {
 	return func(o *connectOpts) { o.clock = c }
 }
