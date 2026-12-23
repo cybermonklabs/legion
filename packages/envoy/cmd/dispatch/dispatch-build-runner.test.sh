@@ -73,7 +73,9 @@ case $shard_case in
   dedicated)
     [[ ! -v TEST_TOTAL_SHARDS && ! -v TEST_SHARD_INDEX && $* = "-test.run ^$dedicated_test\$" ]] ;;
   regular)
-    [[ $TEST_TOTAL_SHARDS = 4 && $TEST_SHARD_INDEX = 3 && $* = "-test.skip ^$dedicated_test\$" ]] ;;
+    [[ $TEST_TOTAL_SHARDS = 4 && $TEST_SHARD_INDEX = 3 && $* = "-test.skip ^($dedicated_test)\$" ]] ;;
+  regular-many)
+    [[ $TEST_TOTAL_SHARDS = 4 && $TEST_SHARD_INDEX = 3 && $* = '-test.skip ^(TestDedicatedExample|TestOtherDedicatedExample)$' ]] ;;
   default)
     [[ $TEST_TOTAL_SHARDS = 5 && $TEST_SHARD_INDEX = 4 && $# = 0 ]] ;;
   unsharded)
@@ -82,14 +84,24 @@ esac
 SCRIPT
 chmod +x "$work/list-inner" "$work/shard-wrapper"
 sharded() { bash "$runner" --wrapper "$work/shard-wrapper" "$1"; }
-shard_case=default TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TEST= sharded "$work/list-inner"
-shard_case=unsharded TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=0 DISPATCH_TWOBUILD_DEDICATED_TEST=$dedicated_test sharded "$work/list-inner"
-shard_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TEST=$dedicated_test sharded "$work/list-inner"
+shard_case=default TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TESTS= sharded "$work/list-inner"
+shard_case=unsharded TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=0 DISPATCH_TWOBUILD_DEDICATED_TESTS=$dedicated_test sharded "$work/list-inner"
+shard_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TESTS=$dedicated_test sharded "$work/list-inner"
 [[ -f $TEST_SHARD_STATUS_FILE ]]
-shard_case=regular TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TEST=$dedicated_test sharded "$work/list-inner"
+shard_case=regular TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 DISPATCH_TWOBUILD_DEDICATED_TESTS=$dedicated_test sharded "$work/list-inner"
 if shard_case=dedicated TEST_SHARD_INDEX=0 TEST_TOTAL_SHARDS=5 \
-   DISPATCH_TWOBUILD_DEDICATED_TEST=TestDoesNotExist sharded /bin/true > "$work/no-dedicated-test" 2>&1; then
+   DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDoesNotExist sharded /bin/true > "$work/no-dedicated-test" 2>&1; then
   echo 'a dedicated shard without its test was accepted' >&2
   exit 1
 fi
 grep -qF 'the inner declares no dedicated test named TestDoesNotExist' "$work/no-dedicated-test"
+shard_case=regular-many TEST_SHARD_INDEX=5 TEST_TOTAL_SHARDS=6 \
+  DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicatedExample,TestOtherDedicatedExample sharded "$work/list-inner"
+shard_case=dedicated dedicated_test=TestOtherDedicatedExample TEST_SHARD_INDEX=1 TEST_TOTAL_SHARDS=6 \
+  DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicatedExample,TestOtherDedicatedExample sharded "$work/list-inner"
+if shard_case=default TEST_SHARD_INDEX=4 TEST_TOTAL_SHARDS=5 \
+   DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicatedExample,TestDedicatedExample sharded "$work/list-inner" > "$work/duplicate-dedicated-test" 2>&1; then
+  echo 'a dedicated case was assigned twice' >&2
+  exit 1
+fi
+grep -qF 'usage: dispatch-build-test.sh' "$work/duplicate-dedicated-test"

@@ -118,25 +118,32 @@ fi
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
 
-# A long real-clock scenario can use its own shard. Preserve the ordinary Go partition
-# across the other shards, except that they must not run the dedicated case.
-dedicated=${DISPATCH_TWOBUILD_DEDICATED_TEST:-}
+# Give each named case a shard of its own. The others partition the remaining cases.
+dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
-  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+$ &&
+  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+(,Test[A-Za-z0-9_]+)*$ &&
     $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
-  ((TEST_TOTAL_SHARDS > 1 && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
+  IFS=, read -r -a cases <<< "$dedicated"
+  count=${#cases[@]}
+  ((TEST_TOTAL_SHARDS > count && TEST_SHARD_INDEX < TEST_TOTAL_SHARDS)) || usage
+  declare -A seen=()
+  for name in "${cases[@]}"; do
+    [[ ! -v seen[$name] ]] || usage
+    seen[$name]=1
+  done
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
-  if ((TEST_SHARD_INDEX == 0)); then
+  if ((TEST_SHARD_INDEX < count)); then
+    name=${cases[TEST_SHARD_INDEX]}
     unset TEST_TOTAL_SHARDS TEST_SHARD_INDEX TEST_SHARD_STATUS_FILE
-    listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^$dedicated\$")
-    if [[ $'\n'$listed$'\n' != *$'\n'$dedicated$'\n'* ]]; then
-      echo "dispatch-build-test.sh: the inner declares no dedicated test named $dedicated" >&2
+    listed=$(GO_TEST_WRAP=0 "$inner" -test.list "^$name\$")
+    if [[ $'\n'$listed$'\n' != *$'\n'$name$'\n'* ]]; then
+      echo "dispatch-build-test.sh: the inner declares no dedicated test named $name" >&2
       exit 1
     fi
-    filter=(-test.run "^$dedicated\$")
+    filter=(-test.run "^$name\$")
   else
-    export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - 1)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - 1))
-    filter=(-test.skip "^$dedicated\$")
+    export TEST_TOTAL_SHARDS=$((TEST_TOTAL_SHARDS - count)) TEST_SHARD_INDEX=$((TEST_SHARD_INDEX - count))
+    filter=(-test.skip "^(${dedicated//,/|})\$")
   fi
 fi
 exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"

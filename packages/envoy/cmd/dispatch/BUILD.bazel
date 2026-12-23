@@ -1198,11 +1198,11 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TEST = "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick,TestTwoBuildsPassMessagesBothWays",
     ),
     inner = ":dispatch_twobuild_testhooks_inner",
     services = ["postgres"],
-    shard_count = 5,
+    shard_count = 7,
     tag = "twobuild",
     # One isolated shard used 95.1 CPU seconds over 21.7 wall seconds, 4.38 cores
     # (build run 20261223T022042Z-7fa6010d78e9-b953). Round to five cores.
@@ -1288,11 +1288,11 @@ dispatch_build_test(
     env = dict(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
-        DISPATCH_TWOBUILD_DEDICATED_TEST = "TestTwoBuildsPassMessagesBothWays",
+        DISPATCH_TWOBUILD_DEDICATED_TESTS = "TestTwoBuildsPassMessagesBothWays,TestTwoBuildsReadAndEditEachOthersDocuments",
     ),
     inner = ":dispatch_twobuild_testhooks_inner",
     services = ["postgres"],
-    shard_count = 3,
+    shard_count = 5,
     tag = "twobuild",
     tags = [
         "cpu:2",
