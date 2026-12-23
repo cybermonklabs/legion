@@ -183,8 +183,6 @@ func TestACIOrLiveCheckCannotBeCarried(t *testing.T) {
 			t.Parallel()
 			r := newCarryRig(t, ":::check{#k1 "+row.attributes+"}\nThe check passes.\n:::\n")
 			if row.name == "CI job" {
-				// Let the declaration settle before seeding the result that the
-				// manual route would not allow against a CI check.
 				awaitSettledDocuments(t, r.database)
 				check := readResults(t, r.handler, carryIssue).Checks[0]
 				seedExec(t, r.database, "the CI source pass", `

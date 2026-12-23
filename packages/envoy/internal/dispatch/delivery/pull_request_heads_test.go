@@ -1849,7 +1849,6 @@ func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
 	push.EventAt, push.FromEvent, push.Before = &pushed, true, formerH1
 	write(push)
 
-	// The other spelling can still hold a former head from before the reopen.
 	if _, err := pool.Exec(ctx, `
 		insert into pull_request_former_heads (repo, number, head_sha, event_at)
 		values ($1, $2, $3, $4), ($1, $2, $5, $6)
@@ -1886,7 +1885,6 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
 	surviving, dropped := collidingSpellings(t, ctx, pool, number, t0)
 
-	// An older writer could record the merge under the spelling this write drops.
 	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
 		dropped, number, formerH0, pushed); err != nil {
 		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)

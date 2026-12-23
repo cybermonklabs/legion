@@ -81,8 +81,6 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-// prepareResultCarry uses only stored evidence, so the record can check it under the same locks
-// that protect the check revision and retractions. The dry run uses the same rule without locks.
 func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
@@ -100,7 +98,6 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 			"%s and %s are not known heads of the same open or merged pull request of %s; run the check and record a new result", from, input.Commit, check.IssueKey)
 	}
 
-	// Carry always compares a named commit, never a branch or a deployment's current state.
 	atSource := displaymodel.CheckBlock{
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256,
 		When: docs.CheckWhenBeforeMerge,
