@@ -407,7 +407,7 @@ func rolePushRevsetRows() []rolePushArgsRow {
 // `ancestors(C, D)` is a number that starts the id of a hidden commit whose change has one visible
 // commit, and jj reads it as a number. A write in @ that no command has snapshotted reaches the
 // remote, and so it does where the commit id is one @ had before a rewrite of @ hid it. `::C` has
-// a test of its own, TestARevisionWhoseIDsPassALoweredBoundGetsItsPrimaryForm.
+// rows of its own in jj_push_revision_test.go.
 func TestACommitIDInsideARevsetSendsTheRewrittenCommit(t *testing.T) {
 	t.Parallel()
 	rolePushRunArgs(t, "", rolePushRevsetRows())
