@@ -33,6 +33,16 @@ private theorem noRow {κ α : Type} {table : κ → Option α} {id : κ} {x : �
   rw [absent] at present
   cases present
 
+private theorem noAdmissionRelease {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
+    {p id t} (move : Admission.Step (fleet s).admission p (.release id) t) : False := by
+  cases move with
+  | release r held reason =>
+    obtain ⟨notRefused, live⟩ := quiet.occupiedLive r held
+    rcases reason with ⟨why, refused⟩ | ⟨row, found, reason⟩
+    · exact notRefused why refused
+    · obtain ⟨epoch, status⟩ := live row found
+      simp [epoch, status] at reason
+
 private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
     {part label next} (move : Fleet.Step (fleet s) part label next)
     (need : RequiredTimed (.base label)) : False := by
@@ -49,13 +59,7 @@ private theorem noTimedBase {s : RuleRunner.State} (quiet : TimedOffersQuiet s)
       exact quiet.grantsSettled _ _ (by assumption) (by assumption)
     case release =>
       cases move
-      cases ‹Admission.Step _ _ _ _›
-      rename_i canRelease
-      obtain ⟨noRefusal, rowLive⟩ := quiet.occupiedLive _ (by assumption)
-      rcases canRelease with ⟨why, refused⟩ | ⟨row, found, reason⟩
-      · exact noRefusal why refused
-      · obtain ⟨epoch, status⟩ := rowLive row found
-        simp [epoch, status] at reason
+      exact noAdmissionRelease quiet ‹Admission.Step _ _ _ _›
   | work a =>
     cases a <;> try (simp [RequiredTimed, DaemonHandler, DispatchHandler] at need)
     case answer =>
