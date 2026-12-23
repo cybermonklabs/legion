@@ -2604,6 +2604,45 @@ private def replacedReleaseChoice (s : RuleRunner.State) : RuleRunner.State :=
   { s with fleet := { s.fleet with
     fleet := s.fleet.afterFailure 3 ⟨key, .architect, s.fleet.now⟩ .endedWithoutAct } }
 
+private def readerFrame (s : RuleRunner.State) :=
+  (s.native.workers, s.native.drain, s.native.duties, s.native.firstDeliveryAt)
+
+private theorem captureKeepsReaderFrame (s : RuleRunner.State) (t : TimedFleet.State) {e : TimedFleet.Event}
+    (passive : e = .tick ∨ e = .base (.engine (.engine (.nudgeArchitect 30)))) :
+    readerFrame (capture s e t) = readerFrame s := by
+  have rows : (s.native.drain.afterFleet s.fleet e t).rows = s.native.drain.rows := by
+    funext i
+    apply NativeDrain.afterFleet_other
+    rintro ⟨kind, id⟩
+    rcases passive with rfl | rfl <;> cases kind <;> exact ⟨rfl, rfl⟩
+  have drain : s.native.drain.afterFleet s.fleet e t = s.native.drain := by
+    change { s.native.drain with rows := (s.native.drain.afterFleet s.fleet e t).rows } = _
+    rw [rows]
+  rcases passive with rfl | rfl <;> cases cfg : s.native.limits <;>
+    simp [readerFrame, capture, NativeState.captureFleet, NativeState.afterFleet, NativeState.captureWorkerEnd,
+      NativeDuties.State.captureFleet, cfg, drain]
+
+private theorem steppedClockReaderFrame (s : RuleRunner.State) (n : Nat) :
+    readerFrame (steppedClock s n) = readerFrame s := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    change readerFrame (elapsed (steppedClock s n)) = _
+    exact (captureKeepsReaderFrame _ _ (.inl rfl)).trans ih
+
+private theorem nudgedClockReaderFrame (s : RuleRunner.State) :
+    readerFrame (elapsed (nudgedReleaseState s s.fleet.now)) = readerFrame s :=
+  (captureKeepsReaderFrame _ _ (.inl rfl)).trans (captureKeepsReaderFrame _ _ (.inr rfl))
+
+private theorem choiceReaderOrigin (merge : OpaqueMerge.State) (since : Nat) :
+    let s := readReleaseChoice merge since
+    s.native.workers.retained (30, since + 1) = none ∧
+    s.native.duties.reads (.work 30, 3) = some key ∧
+    s.native.firstDeliveryAt (.work 30, 3) = some 0 ∧
+    s.native.drain.control 0 = none ∧
+    (s.native.drain.rows 0).effects (.start, 3) = some ⟨3, .start, .a2, 0⟩ := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 private theorem replaceReleaseChoice (merge : OpaqueMerge.State) (since : Nat) :
     let prior := steppedClock (readReleaseChoice merge since) (since + 1)
     let nudged := nudgedReleaseState prior prior.fleet.now
@@ -2629,12 +2668,13 @@ private theorem replaceReleaseChoice (merge : OpaqueMerge.State) (since : Nat) :
   have hasNudge : (world due).daemon.nudged 30 = some prior.fleet.now := by
     change put (world prior).daemon.nudged 30 (some prior.fleet.now) 30 = some prior.fleet.now
     simp [put]
-  have current : due.fleet.current key := by
+  have issueSeen : (world due).dispatch.issues 0 = some issue := by
     have found (n : Nat) : (world (steppedClock (readReleaseChoice merge since) n)).dispatch.issues 0 = some issue := by
       induction n with
       | zero => rfl
       | succ _ ih => exact ih
-    exact ⟨issue, found _, rfl, .inl rfl⟩
+    exact found _
+  have current : due.fleet.current key := ⟨issue, issueSeen, rfl, .inl rfl⟩
   have authority : (world due).daemon.architectAuthority key = some 3 := by
     have preserved (n : Nat) : (world (steppedClock (readReleaseChoice merge since) n)).daemon.architectAuthority key =
       some 3 := by
@@ -2652,15 +2692,41 @@ private theorem replaceReleaseChoice (merge : OpaqueMerge.State) (since : Nat) :
     have known : (world due).daemon.personWaits key.issue = none := waits _
     rw [known] at found
     cases found
-  have noRetained : due.native.workers.retained (30, since + 1) = none := by
-    have retained (n : Nat) :
-        (steppedClock (readReleaseChoice merge since) n).native.workers.retained (30, since + 1) = none := by
-      induction n with
-      | zero => rfl
-      | succ _ ih => exact ih
-    exact retained _
+  have retained := choiceReaderOrigin merge since
+  have captures : readerFrame due = readerFrame (readReleaseChoice merge since) :=
+    (nudgedClockReaderFrame prior).trans (steppedClockReaderFrame _ _)
+  have noRetained : due.native.workers.retained (30, since + 1) = none :=
+    (congrArg (fun fields => fields.1.retained (30, since + 1)) captures).trans retained.1
+  have reader : due.native.duties.reads (.work 30, 3) = some key :=
+    (congrArg (fun fields => fields.2.2.1.reads (.work 30, 3)) captures).trans retained.2.1
+  have delivery : due.native.firstDeliveryAt (.work 30, 3) = some 0 :=
+    (congrArg (fun fields => fields.2.2.2 (.work 30, 3)) captures).trans retained.2.2.1
+  have stamp : (due.native.drain.rows 0).effects (.start, 3) = some ⟨3, .start, .a2, 0⟩ :=
+    (congrArg (fun fields => (fields.2.1.rows 0).effects (.start, 3)) captures).trans retained.2.2.2.2
+  have control : due.native.drain.control 0 = none :=
+    (congrArg (fun fields => fields.2.1.control 0) captures).trans retained.2.2.2.1
+  have issued : (NativeDrain.world due.fleet).dispatch.issues 0 = some issue := issueSeen
+  have owns : nativeDeciderOwns due.native.drain due.fleet key := by
+    refine ⟨issue, issued, rfl, rfl, ?_, ?_⟩ <;>
+      (unfold NativeDrain.State.ledger; rw [control, issued]; rfl)
+  have epoch : (due.native.drain.ledger due.fleet 0).epoch = 0 := by
+    unfold NativeDrain.State.ledger
+    rw [control, issued]
+    rfl
+  have authorized : Original.permitsSilentReplacement due key 3 := by
+    left
+    refine ⟨owns, ?_⟩
+    change (due.native.drain.rows 0).effects (.start, 3) =
+      some ⟨3, .start, .a2, (due.native.drain.ledger due.fleet 0).epoch⟩
+    rw [epoch]
+    exact stamp
+  have enough : max prior.fleet.now 0 + ({} : NativeTiming.Limits).replace 0 ≤ due.fleet.now := by
+    change max prior.fleet.now 0 + 1 ≤ prior.fleet.now + 1
+    rw [Nat.max_zero]
+    exact Nat.le_refl _
   exact ⟨livePauseTick _ _ nudgedFrame, .replaceSilent _ 30 3 ⟨key, since, since + 1⟩ {} prior.fleet.now
-    ready debt unacted current ⟨authority, live⟩ hasNudge noWait (Nat.le_refl _) noRetained⟩
+    ready debt unacted current ⟨authority, live⟩ hasNudge noWait (.inl ⟨0, reader, delivery, enough⟩) noRetained
+    authorized⟩
 
 /-- After the real delivery and nudge, the obliged architect can be
 replaced by the native due handler, with a real final tick. -/
