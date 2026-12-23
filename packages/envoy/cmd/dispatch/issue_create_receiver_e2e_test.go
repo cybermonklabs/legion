@@ -40,8 +40,9 @@ const receiverMigration = "20261211035406"
 
 // TestIssueCreateReceiverLive drives real binaries and the repository CLI. The earlier server
 // alone populates agent_tokens through its API; no store helper migrates this database first.
+//
+//nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
-	// Not parallel: the invalid-setting case holds startup to an explicit wall-clock bound.
 	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
