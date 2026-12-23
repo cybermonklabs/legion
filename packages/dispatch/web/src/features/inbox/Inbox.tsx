@@ -4623,7 +4623,11 @@ function InboxBody({
                       <>
                         <PaneDivider onWidthChange={setListWidth} width={listWidth} />
                         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only reads where the focus has already gone, so the column needs no role of its own. */}
-                        <div className="min-h-0 min-w-0" onBlur={forgetPaneReturn} ref={holdPane}>
+                        <div
+                          className={`min-h-0 min-w-0 ${show === "done" ? "[&_[data-ask-answer-result]+time]:whitespace-nowrap" : ""}`}
+                          onBlur={forgetPaneReturn}
+                          ref={holdPane}
+                        >
                           {readingPane}
                         </div>
                       </>
