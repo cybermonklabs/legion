@@ -17,19 +17,22 @@ private theorem replaceMerge {s t : RuleRunner.State} {p e}
   case admission =>
     exact .admission _ (by assumption) (by assumption) (by assumption)
       (RuleRunner.originalPermitsFleetEvent rfl _ _) (by assumption) (by assumption) (by assumption)
-  case gap => exact .gap _ (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption)
+  case gap =>
+    refine .gap _ (by assumption) (by assumption) (by assumption) ?_ (by assumption) (by assumption)
+    cases ‹GapControls.Event› <;> first | exact Or.inl rfl | trivial
   case request => exact .request _ (by assumption) (by assumption)
   case parent =>
     exact .parent _ (by assumption) (by assumption) (by assumption)
-      (RuleRunner.originalPermitsFleetEvent rfl _ _) (by assumption) (by assumption) (by assumption)
+      (RuleRunner.originalPermitsFleetEvent rfl _ _) (by assumption) (by assumption)
   case ingress => exact .ingress _ _ (by assumption)
   case acceptReady =>
     exact .acceptReady _ _ _ _ (by assumption) (by assumption) (by assumption) (by assumption)
       (by assumption) (by assumption) (by assumption) (by assumption)
   case discardReady => exact .discardReady _ _ (by assumption) (by assumption)
   case applyStop => exact .applyStop _ _ (by assumption)
-  case expireQueue => exact .expireQueue _ _ _ (by assumption) (by assumption) (by assumption)
-    (by assumption) (by assumption) (by assumption)
+  case expireQueue =>
+    exact .expireQueue { s with merge := other } _ _ (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption)
   case workerClock => exact .workerClock _ _ (by assumption) (by assumption) (by assumption)
   case workerDueSource => exact .workerDueSource _ (by assumption) (by assumption)
   case replaceSilent =>
@@ -68,15 +71,20 @@ theorem retrySafe (r : Runner Original) : RetrySafe r := by
   obtain ⟨cursor, before, receipt, timeout, same⟩ := RuleRunner.requestRetryUsesUnansweredSameId step
   exact ⟨cursor, before, same.symm, receipt, timeout⟩
 
+private theorem reconnectFrame {s t : RuleRunner.State} {p mark}
+    (step : RuleRunner.Step Original s p (.gap (.reconnect mark)) t) :
+    ∃ before after, s.gap = some before ∧ t.gap = some after ∧
+      mark = before.published ∧ after.acknowledged = mark ∧ after.observed = GapControls.Snapshot.read s.fleet := by
+  cases step
+  cases ‹GapControls.Step _ _ _ _ _› with
+  | reconnect _ => exact ⟨_, _, by assumption, rfl, rfl, rfl, rfl⟩
+  | skipSnapshot mutant _ => cases mutant
+
 theorem replaySnapshot (r : Runner Original) : ReplaySnapshot r := by
   intro n mark label
   have step := r.nativeStepAt n _ label (by intro a bad; cases bad)
   rw [policyOriginal] at step
-  cases step with
-  | gap tracked move _ _ _ _ =>
-    cases move with
-    | reconnect _ => exact ⟨_, _, tracked, rfl, rfl, rfl, rfl⟩
-    | skipSnapshot mutant _ => cases mutant
+  exact reconnectFrame step
 
 #print axioms noGitRead
 #print axioms retrySafe
