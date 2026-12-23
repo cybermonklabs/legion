@@ -596,8 +596,8 @@ jobs:
                           ($landing[0] | reverse) as $landed |
                           select(any($staging[0][]; .head == $member)) |
                           {base: $base, member: $member, contiguous:
-                            ($landed | all(.[]; .run == $run)) and
-                            (($landed | map(del(.run, .sha))) == $staging[0][0:($landed | length)])}
+                            (($landed | all(.[]; .run == $run)) and
+                             (($landed | map(del(.run, .sha))) == $staging[0][0:($landed | length)]))}
                         ')
                       break
                     fi
