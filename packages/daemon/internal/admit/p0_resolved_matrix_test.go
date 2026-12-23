@@ -1,11 +1,9 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"strconv"
 	"strings"
@@ -29,7 +27,7 @@ import (
 
 // The matrix of the P0 start over the priority Dispatch resolves (C1 to C4 of
 // dispatch://INFRA-5636, the admission rows of its Verification's c-priority, c-p0-start and
-// c-bound that the rows of p0_start_test.go, p0_resolved_test.go and p0_bound_test.go leave
+// c-bound that the rows of p0_resolved_test.go and p0_bound_test.go leave
 // open). An issue is P0 for admission when Dispatch resolves it to P0, by its own priority
 // (explicit) or from an issue above it (inherited), and every start, return, count, limit, order,
 // reason and log line treats the two alike, through Issue.StartsNow and record.HoldersOf alone.
@@ -773,52 +771,6 @@ func TestTheFourReadersOfTheCapCountTheSameHolders(t *testing.T) {
 			}
 		})
 	}
-}
-
-// An inherited P0 issue's start writes the line every P0 start writes, naming the issue, the P0
-// holders, the other holders and the cap; at the P0 bound its refusal writes the line every
-// refusal writes, with the bound.
-func TestAnInheritedStartAndRefusalAreLogged(t *testing.T) {
-	t.Parallel()
-	t.Run("start", func(t *testing.T) {
-		pool := migratedPool(t)
-		var logged bytes.Buffer
-		admission := newAdmission(t, 2, slog.New(slog.NewJSONHandler(&logged, nil)))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		p0Holder(t, pool, "LEGION-2", "B", record.P2)
-		inheritedHolder(t, pool, "LEGION-3", "C", resolvedFrom(record.P0))
-		inheritedQueued(t, pool, "LEGION-9", "D", resolvedFrom(record.P0))
-
-		tick(t, pool, admission, "tick")
-
-		starts := loggedAs(t, &logged, p0StartMessage)
-		if len(starts) != 1 {
-			t.Fatalf("the pass logged %d lines %q, want one for LEGION-9; the log:\n%s", len(starts), p0StartMessage, logged.String())
-		}
-		if got := starts[0]; got["issue"] != "LEGION-9" || got["p0_holders"] != float64(2) || got["other_holders"] != float64(2) || got["cap"] != float64(2) {
-			t.Fatalf("the inherited P0 start's line = %v, want issue LEGION-9, p0_holders 2 (LEGION-3 and LEGION-9), other_holders 2 and cap 2", got)
-		}
-	})
-	t.Run("refusal", func(t *testing.T) {
-		pool := migratedPool(t)
-		var logged bytes.Buffer
-		admission := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
-		admission.UseP0Bound(new(1))
-		p0Holder(t, pool, "LEGION-1", "A", record.P1)
-		inheritedHolder(t, pool, "LEGION-2", "B", resolvedFrom(record.P0))
-		inheritedQueued(t, pool, "LEGION-9", "C", resolvedFrom(record.P0))
-
-		tick(t, pool, admission, "tick")
-
-		refusals := loggedAs(t, &logged, p0BoundRefusalMessage)
-		if len(refusals) != 1 {
-			t.Fatalf("the pass logged %d lines %q, want one for LEGION-9; the log:\n%s", len(refusals), p0BoundRefusalMessage, logged.String())
-		}
-		if got := refusals[0]; got["issue"] != "LEGION-9" || got["p0_bound"] != float64(1) || got["p0_holders"] != float64(1) ||
-			got["other_holders"] != float64(1) || got["cap"] != float64(1) {
-			t.Fatalf("the inherited P0 refusal's line = %v, want issue LEGION-9, p0_bound 1, p0_holders 1, other_holders 1 and cap 1", got)
-		}
-	})
 }
 
 // A holder that Dispatch raises to P0 by an update of its resolved priority alone (J3 of

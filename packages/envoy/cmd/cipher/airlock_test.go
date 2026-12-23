@@ -797,11 +797,6 @@ func TestPrepareAirlockFallsBackToTheTemporaryDirectory(t *testing.T) {
 // command verifies each of its direct calls against. The uid in the first element is what keeps
 // a plain "agent-secrets" another user made from being the directory this run writes in. A base
 // the session named itself is the session's own, so it carries no uid.
-//
-// The row names the system temporary directory by setting this process's own TMPDIR, which is
-// where os.TempDir reads it, rather than calling os.TempDir itself: a test file of this module
-// that calls it is one internal/testtmp's placement check refuses, since that is how a test
-// comes to place a directory wherever it runs.
 func TestTheSharedTemporaryRootNamesThisUser(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv of TMPDIR).
 	joined := func(environ []string) string {
