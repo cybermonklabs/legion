@@ -37,11 +37,11 @@ body: |-
   for the other. A live socket's first check starts only once its upgrade has resolved its caller,
   so no check cuts a slow read of that caller; the upgrade's own read can still refuse it (a second
   read answered as late as the first, or a read past its 10 s bound).
-  The checks run beside the viewer gate's read, so a check that refuses while that read waits
-  refuses the upgrade with the refusal a request gets (`401 NO_IDENTITY`, `TOKEN_REVOKED`,
-  `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no answer in time (within 3 s, or by a
-  broker check's deadline) with `500 INTERNAL`. A joined identity read whose answer comes
-  5 s or more after the read began is read again rather than handed on, and the caller is refused
+  The checks run beside the viewer gate's read and the following read of the page's build, so a
+  check that refuses while either read waits refuses the upgrade with the refusal a request gets
+  (`401 NO_IDENTITY`, `TOKEN_REVOKED`, `BROKER_TOKEN_NOT_ACTIVE` and the like), and one with no
+  answer in time (within 3 s, or by a broker check's deadline) with `500 INTERNAL`. A joined
+  identity read whose answer comes 5 s or more after the read began is read again rather than handed on, and the caller is refused
   when that second read answers as late too, a socket's check by a close for a reopen; an answer
   that refuses the credential is handed on whatever its age. A personal token whose time left, as
   the database measured it, has run out by the time its lookup's answer is used is refused
@@ -63,6 +63,7 @@ body: |-
   `Retry-After: 1` (logging the failure class alone) instead of `503 BROKER_UNAVAILABLE`.
   `/metrics` now serves the histogram `envoy_dispatch_auth_duration_seconds{credential}` timing
   each request's and socket upgrade's credential resolution and access gates by credential kind,
+  including a broker token's fresh introspection before its upgrade is admitted,
   on the route table, `GET /auth/whoami`, `POST /auth/logout`, the RUM forward and the GitHub proxy;
   a request that resolves no credential and runs no gate is not observed.
 time: 2026-12-02T14:01:38Z
