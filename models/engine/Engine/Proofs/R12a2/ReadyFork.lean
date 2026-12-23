@@ -126,7 +126,7 @@ private def bumped (merge : OpaqueMerge.State) : RuleRunner.State :=
 private theorem tickEarly (merge : OpaqueMerge.State) :
     RuleRunner.Step earlyTimeout (buffered merge) .daemon (.fleet .tick) (bumped merge) :=
   .fleet _ (.native (.tick _)) (by intro _ impossible; cases impossible) rfl trivial
-    (.inr (by simp [ParentCapacityControls.removedRule])) ⟨rfl, trivial⟩
+    (.inl rfl) ⟨rfl, trivial⟩
     (noQueueOrReceipt (.inl rfl) rfl)
 
 private def failedFleet (merge : OpaqueMerge.State) : TimedFleet.State :=
@@ -297,6 +297,7 @@ private theorem keepReadyOrdinary {s t : RuleRunner.State} {p e}
     exact .admission _ actual mode gap permit parent (allowed _ native) drain
   | parent actual mode gap permit native drain =>
     exact .parent _ actual mode gap permit (allowed _ native) drain
+  | dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
 
 private theorem timeoutBootGrant (merge : OpaqueMerge.State) (n : Nat) (before : n < 5) :
     RuleRunner.Step earlyTimeout (grantLaunchState merge n) (grantLaunchOwner n) (grantLaunchEvent n)
