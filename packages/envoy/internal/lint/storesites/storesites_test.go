@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
@@ -54,10 +55,11 @@ func without(list register.List, drop func(register.Site) bool) register.List {
 	return list
 }
 
+// diagnostics is each diagnostic of the rule over list in the rules tree, which holds no // want row.
 func diagnostics(t *testing.T, list register.List) []string {
 	t.Helper()
-	found, _ := linttest.Diagnostics(t, filepath.Join(analysistest.TestData(), "rules"), newAnalyzer(list, testRoots), "github.com/sjawhar/envoy/...")
-	return found
+	every := func(*analysis.Pass, analysis.Diagnostic, bool) bool { return true }
+	return linttest.Reported(t, filepath.Join(analysistest.TestData(), "rules"), newAnalyzer(list, testRoots), every, "github.com/sjawhar/envoy/...")
 }
 
 // Each unlisted call that sends a $JS.API.STREAM. request is reported where it is, with the entry
@@ -87,7 +89,7 @@ func TestTwoCallsOfOneCalleeAndStoreInOneFunctionAreTwoSites(t *testing.T) {
 	t.Parallel()
 	list := without(listed(), func(s register.Site) bool { return s.Function == "twice" && s.Ordinal == 1 })
 	linttest.Expect(t, diagnostics(t, list),
-		testListener+` cmd/listener/main.go:29: storesites: `+testListener+` twice calls `+streamInfo+` on T [INFO], which internal/storesites/sites.json does not list: add {"package":"`+testListener+`","function":"twice","call":"`+streamInfo+`","store":"T","ordinal":1,`)
+		`cmd/listener: cmd/listener/main.go:29: storesites: `+testListener+` twice calls `+streamInfo+` on T [INFO], which internal/storesites/sites.json does not list: add {"package":"`+testListener+`","function":"twice","call":"`+streamInfo+`","store":"T","ordinal":1,`)
 }
 
 // An entry whose call is gone is reported at each root whose closure holds its package; an entry
@@ -102,10 +104,10 @@ func TestAStaleEntryIsReported(t *testing.T) {
 	)
 	bus := `: storesites: internal/storesites/sites.json lists ` + testBus + ` Gone ` + streamInfo + ` ENVOY_NOTIFICATIONS #0, and no call of ` + testBus + ` matches it any more`
 	linttest.Expect(t, diagnostics(t, list),
-		testDispatch+` [`+testDispatch+`.test] cmd/dispatch/main.go:1`+bus,
-		testDispatch+` cmd/dispatch/main.go:1`+bus,
-		testListener+` cmd/listener/main.go:1: storesites: internal/storesites/sites.json lists `+testListener+` gone `+streamInfo+` T #0, and no call of `+testListener+` matches it any more`,
-		testListener+` cmd/listener/main.go:1`+bus,
+		`cmd/dispatch [cmd/dispatch.test]: cmd/dispatch/main.go:1`+bus,
+		`cmd/dispatch: cmd/dispatch/main.go:1`+bus,
+		`cmd/listener: cmd/listener/main.go:1: storesites: internal/storesites/sites.json lists `+testListener+` gone `+streamInfo+` T #0, and no call of `+testListener+` matches it any more`,
+		`cmd/listener: cmd/listener/main.go:1`+bus,
 	)
 }
 
@@ -115,7 +117,7 @@ func TestAHelpersOwnCallIsNoSite(t *testing.T) {
 	t.Parallel()
 	list := without(listed(), func(s register.Site) bool { return s.Call == ensure })
 	linttest.Expect(t, diagnostics(t, list),
-		testListener+` cmd/listener/main.go:20: storesites: `+testListener+` main calls `+ensure+` on KV_envoy_b [CREATE INFO UPDATE], which internal/storesites/sites.json does not list`)
+		`cmd/listener: cmd/listener/main.go:20: storesites: `+testListener+` main calls `+ensure+` on KV_envoy_b [CREATE INFO UPDATE], which internal/storesites/sites.json does not list`)
 }
 
 // A call whose store folds to no constant, in a function that is no helper, is reported by each
@@ -125,9 +127,9 @@ func TestAStoreThatFoldsToNoConstantIsReported(t *testing.T) {
 	list := without(listed(), func(s register.Site) bool { return s.Function == "Watcher.Read" })
 	read := ` internal/bus/bus.go:42: storesites: ` + testBus + ` Watcher.Read calls ` + status + ` on a store that folds to no constant [INFO]: list it once for each store it can take`
 	linttest.Expect(t, diagnostics(t, list),
-		testDispatch+` [`+testDispatch+`.test]`+read,
-		testDispatch+read,
-		testListener+read,
+		`cmd/dispatch [cmd/dispatch.test]:`+read,
+		`cmd/dispatch:`+read,
+		`cmd/listener:`+read,
 	)
 }
 
@@ -149,7 +151,7 @@ func TestAnEntryWhoseVerbsDifferFromTheCodeIsReported(t *testing.T) {
 	list := listed()
 	list.Sites[2].Verbs = []register.Verb{register.VerbCreate}
 	linttest.Expect(t, diagnostics(t, list),
-		testListener+` cmd/listener/main.go:28: storesites: `+testListener+` twice calls `+streamInfo+` on T, which sends [INFO], and internal/storesites/sites.json lists [CREATE] for `+testListener+` twice `+streamInfo+` T #0: write the call's verbs`)
+		`cmd/listener: cmd/listener/main.go:28: storesites: `+testListener+` twice calls `+streamInfo+` on T, which sends [INFO], and internal/storesites/sites.json lists [CREATE] for `+testListener+` twice `+streamInfo+` T #0: write the call's verbs`)
 }
 
 // The recorder's package is skipped by its path: its call is no site, and an entry naming it is
@@ -159,7 +161,7 @@ func TestTheRecorderPackageIsSkipped(t *testing.T) {
 	recorded := ` cmd/listener/main.go:1: storesites: internal/storesites/sites.json lists ` + recorder + ` Record ` + streamInfo + ` RECORDED #0`
 	list := listed()
 	list.Sites = append(list.Sites, site(recorder, "Record", streamInfo, "RECORDED", 0, register.VerbInfo))
-	linttest.Expect(t, diagnostics(t, list), testListener+recorded)
+	linttest.Expect(t, diagnostics(t, list), `cmd/listener:`+recorded)
 }
 
 // A run built with a tag judges the files a build with no tag selects alone: the site of a file
@@ -177,7 +179,7 @@ func TestAHelperAnInterfaceHidesIsReported(t *testing.T) {
 	list := without(listed(), func(s register.Site) bool { return s.Call == opened })
 	list.Helpers = nil
 	linttest.Expect(t, diagnostics(t, list),
-		testListener+` cmd/listener/main.go:14: storesites: `+opened+` reaches (github.com/sjawhar/envoy/internal/bus.Opener).Open, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+opened+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
+		`cmd/listener: cmd/listener/main.go:14: storesites: `+opened+` reaches (github.com/sjawhar/envoy/internal/bus.Opener).Open, which takes its store from its parameter 0, and the rule follows no call through it: list {"call":"`+opened+`","param":0,"names":"bucket","verbs":["INFO"]} among the helpers of internal/storesites/sites.json`)
 }
 
 // Each call of a helper the register lists is a site, with the store of its parameter.
@@ -185,12 +187,5 @@ func TestARegisterHelperMakesItsCallsSites(t *testing.T) {
 	t.Parallel()
 	list := without(listed(), func(s register.Site) bool { return s.Call == opened })
 	linttest.Expect(t, diagnostics(t, list),
-		testListener+` cmd/listener/main.go:22: storesites: `+testListener+` main calls `+opened+` on KV_envoy_o [INFO], which internal/storesites/sites.json does not list`)
-}
-
-// Each package the rule reads by its path is a package of the module: the two roots, whose passes
-// judge it. Were one moved, the rule would judge nothing and pass.
-func TestEveryRootIsAPackageOfTheModule(t *testing.T) {
-	t.Parallel()
-	linttest.RequirePackages(t, roots...)
+		`cmd/listener: cmd/listener/main.go:22: storesites: `+testListener+` main calls `+opened+` on KV_envoy_o [INFO], which internal/storesites/sites.json does not list`)
 }

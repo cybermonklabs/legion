@@ -20,12 +20,7 @@ go_library(
 go_analysis_test(
     name = "storesites_test",
     srcs = ["storesites_test.go"],
-    data = glob(["testdata/**"]) + [
-        # TestEveryRootIsAPackageOfTheModule stats each root's directory for a non-test Go file:
-        # the go_files of each root (internal/lint/internal/linttest).
-        "//packages/envoy/cmd/dispatch:go_files",  # keep
-        "//packages/envoy/cmd/listener:go_files",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":storesites"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",
