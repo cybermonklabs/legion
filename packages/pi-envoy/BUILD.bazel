@@ -71,6 +71,7 @@ _OMP_MEDIUM = [
     "extensions/card-delivery-omp.test.ts",
     "extensions/session-answers-prefix-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
+    "extensions/stale-asks-lifecycle-omp.test.ts",
 ]
 
 bun_test(
