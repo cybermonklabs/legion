@@ -328,6 +328,33 @@ theorem stableModeEpochKeepsNativeOwnership (r : Runner Original) {limits : Limi
     obtain ⟨stepMode, samePhase, stamp⟩ := ownsFrameAt r (n + d) cfg key.issue old row found after eq stepless phase epoch
     exact ⟨row, after, keyed, stepMode, samePhase, stamp⟩
 
+/-- A native decider keeps authority on a finite interval with the same run
+and mode epoch. Nothing is assumed about the state after the last sample. -/
+theorem boundedModeEpochKeepsNativeOwnership (r : Runner Original) {limits : Limits}
+    (cfg : (r.state 0).native.limits = some limits) (n finish : Nat) (key : EscalationKey) (modeEpoch : Nat)
+    (owns : RuleRunner.nativeDeciderOwns (r.state n).native.drain (timed (r.state n)) key)
+    (current : ∀ m, n ≤ m → m ≤ finish → (timed (r.state m)).current key)
+    (notChanged : ∀ m, n ≤ m → m ≤ finish → ∀ row, (world (r.state m)).dispatch.issues key.issue = some row →
+      row.modeEpoch = modeEpoch) :
+    ∀ m, n ≤ m → m ≤ finish → RuleRunner.nativeDeciderOwns (r.state m).native.drain (timed (r.state m)) key := by
+  have holds (d : Nat) : n + d ≤ finish →
+      RuleRunner.nativeDeciderOwns (r.state (n+d)).native.drain (timed (r.state (n+d))) key := by
+    induction d with
+    | zero => intro _; exact owns
+    | succ d prior =>
+      intro bound
+      obtain ⟨old, found, _, stepless, phase, epoch⟩ := prior (by omega)
+      obtain ⟨row, after, keyed, _⟩ := current (n+d+1) (by omega) bound
+      have same := (notChanged (n+d+1) (by omega) bound row after).trans
+        (notChanged (n+d) (by omega) (by omega) old found).symm
+      obtain ⟨stepMode, samePhase, stamp⟩ := ownsFrameAt r (n+d) cfg key.issue old row found after same stepless phase epoch
+      exact ⟨row, after, keyed, stepMode, samePhase, stamp⟩
+  intro m later bound
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le later
+  exact holds d bound
+
+#print axioms boundedModeEpochKeepsNativeOwnership
+
 #print axioms stableModeEpochKeepsNativeOwnership
 
 #print axioms attachedOwnsFrame
