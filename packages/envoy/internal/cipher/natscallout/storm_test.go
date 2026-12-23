@@ -17,7 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -230,92 +232,153 @@ func TestACalloutStormAfterAServerRestartAdmitsEveryConnection(t *testing.T) {
 // own channel, until the user it was admitted as expires; the server then closes it. Once the
 // service answers again it reconnects with the live token its client holds by then, and receives
 // again.
+//
+// The server arms a user's expiry once, at admission, so a message on ses_a's connection, whose
+// user expires with its two-second token, would have to reach it inside those two seconds. The
+// row asks it for none before its expiry: the hub's own connect and disconnect events, which a
+// user of its system account receives, show ses_a's connection admitted and then closed for its
+// user's expiry, not before it; ses_b's connection, whose user lives ten minutes, receives while
+// the service is stopped and stays open through ses_a's expiry. ses_a's token lives two seconds
+// from its introspection, and the broker answers it live only until then, so no setup step spends
+// that life and its reconnect is refused once it has expired.
 func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testing.T) {
 	t.Parallel()
+	const name = "ses_a, its user expiring with its two-second token"
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
-	url := testnats.StartWithCallout(t, keys, static)
+	systemSeed, systemKey := testnats.User(t)
+	url := startCalloutServerWithSystemUser(t, keys, systemKey, static)
 	a := newSession(t, "ses_a", 15*time.Minute)
 	renewed := *a
 	renewed.token = "renewed-access-token-of-ses_a"
-	read := introspector(a, &renewed)
-	// The callout reads the expiry on another goroutine. Publish it before dialing so
-	// the hub, callout, and publisher startup do not use up the short session life.
-	armed := make(chan struct{})
+	b := newSession(t, "ses_b", 15*time.Minute)
+	read := introspector(b, &renewed)
+	var expiry atomic.Int64
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
-		<-armed
-		return read(ctx, token)
+		if token != a.token {
+			return read(ctx, token)
+		}
+		expiry.CompareAndSwap(0, time.Now().Add(2*time.Second).Unix())
+		answer := a.answer
+		answer.ExpiresAt = expiry.Load()
+		answer.Active = time.Now().Before(time.Unix(answer.ExpiresAt, 0))
+		return answer, nil
 	}}
 	service := startService(t, url, keys, deps, Decide)
 	pub, err := testnats.ConnectSeed(t, url, staticSeed)
 	require.NoError(t, err)
 	defer pub.Close()
+	connects, disconnects := watchHubEvents(t, url, systemSeed)
+	// receivesOn is a message to id's own channel, published by pub and received on conn's
+	// subscription own.
+	receivesOn := func(conn *nats.Conn, own *nats.Subscription, id string) func(payload string) {
+		return func(payload string) {
+			t.Helper()
+			// A round trip on conn first: after a reconnect nats.go has written the subscription
+			// again, but the server reads conn's socket and pub's on goroutines of their own, so
+			// without it the publish can reach the server before the subscription does and go to
+			// no one.
+			require.NoError(t, conn.Flush())
+			require.NoError(t, pub.Publish(bus.DeliverSubject(id), []byte(payload)))
+			require.NoError(t, pub.Flush())
+			msg, err := own.NextMsgWithContext(testwait.Context(t))
+			require.NoError(t, err, "%s received nothing on its own channel", id)
+			require.Equal(t, payload, string(msg.Data))
+		}
+	}
+
+	var farDisconnected atomic.Int64
+	far, err := nats.Connect(url, sessionOption(b.key, func() string { return b.token }, nil), nats.Timeout(10*time.Second), nats.NoReconnect(),
+		nats.DisconnectErrHandler(func(*nats.Conn, error) { farDisconnected.Add(1) }))
+	require.NoError(t, err)
+	defer far.Close()
+	farOwn, err := far.SubscribeSync(bus.DeliverSubject(b.id))
+	require.NoError(t, err)
+	require.NoError(t, far.Flush())
+	receives := receivesOn(far, farOwn, b.id)
 
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) }, nil)
 	var disconnected, reconnected atomic.Int64
-	a.answer.ExpiresAt = time.Now().Add(2 * time.Second).Unix()
-	close(armed)
-	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
+	nc, err := nats.Connect(url, option, nats.Name(name), nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
 		nats.ReconnectWait(200*time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnected.Add(1) }),
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
+	// No flush: its round trip would have to beat the user's expiry. nats.go writes the
+	// subscription again at the reconnect, and the receive after it flushes first.
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
-	require.NoError(t, nc.Flush())
-	receives := func(payload string) {
-		t.Helper()
-		// A round trip on nc first: after a reconnect nats.go has written the subscription again,
-		// but the server reads nc's socket and pub's on goroutines of their own, so without it the
-		// publish can reach the server before the subscription does and go to no one.
-		require.NoError(t, nc.Flush())
-		require.NoError(t, pub.Publish(bus.DeliverSubject(a.id), []byte(payload)))
-		require.NoError(t, pub.Flush())
-		msg, err := own.NextMsgWithContext(testwait.Context(t))
-		require.NoError(t, err, "ses_a received nothing on its own channel")
-		require.Equal(t, payload, string(msg.Data))
-	}
+	admission := nextHubEvent(t, "the hub's connect event for ses_a's connection", connects, func(event hubEvent) bool {
+		return event.Client.Name == name
+	})
 
 	service.Close()
 	receives("while the service is stopped")
-	require.True(t, nc.IsConnected())
-	require.Zero(t, disconnected.Load(), "the open connection was dropped when the service stopped")
+	require.True(t, far.IsConnected())
+	require.Zero(t, farDisconnected.Load(), "the open connection was dropped when the service stopped")
 
+	ended := nextHubEvent(t, "the hub closing ses_a's connection when its user expires", disconnects, func(event hubEvent) bool {
+		return event.Client.ID == admission.Client.ID
+	})
+	require.Equal(t, hubExpiredReason, ended.Reason, "the hub closed ses_a's connection for a reason other than its user's expiry")
+	require.False(t, ended.Time.Before(time.Unix(expiry.Load(), 0)), "the hub closed ses_a's connection at %s, before its user expired at %s",
+		ended.Time, time.Unix(expiry.Load(), 0))
 	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
 		return disconnected.Load() > 0
 	})
 	require.False(t, nc.IsConnected(), "the connection outlived its user")
+	require.True(t, far.IsConnected(), "ses_b's connection, whose user lives ten minutes, closed while the service was stopped")
+	require.Zero(t, farDisconnected.Load(), "ses_b's connection, whose user lives ten minutes, was dropped while the service was stopped")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
 	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
 		return reconnected.Load() > 0 && nc.IsConnected()
 	})
-	receives("after the service is back")
+	receivesOn(nc, own, a.id)("after the service is back")
 }
 
 // A session's user expires ten minutes after its decision however long its token lives, and the
-// server closes the connection then: a connection whose token the broker no longer holds live
-// carries messages both ways until that expiry and none after, since its reconnect is decided
-// again and refused. The auth service's clock (Deps.Now) runs ten minutes less userLeft behind the
-// wall clock, which the server reads the user's expiry by, so those ten minutes end userLeft after
-// the decision; the client signs each proof on the service's clock, which the proof's issue time
-// is checked against. The token lives an hour, so its own expiry decides nothing here. The row
-// reads the user's expiry from the service's decision, and waits for the close with no bound of its
-// own, since how long past that expiry the close comes is nats-server's timer on a loaded machine.
-// Control: a user that expires with its token is decided an hour out, and the row fails at its
-// decision.
+// server closes the connection then: the connection carries nothing past that expiry, since its
+// reconnect is decided again and refused once the broker no longer holds the token live. The auth
+// service's clock (Deps.Now) runs ten minutes less userLeft behind the wall clock while it decides
+// ses_a's near connection, so those ten minutes end userLeft after that decision on the wall clock
+// the server reads the user's expiry by; the client signs each proof on the service's clock, which
+// the proof's issue time is checked against. The token lives an hour, so its own expiry decides
+// nothing here. The broker stops holding it live as the service decides the near connection, so
+// that connection's reconnect is refused however soon the server closes it.
+//
+// The server arms the user's expiry once, at admission, so a message on the near connection would
+// have to reach it inside userLeft. The row sends that connection nothing it must receive, and
+// reads what no expiry can overtake: the hub's own connect and disconnect events, which a user of
+// its system account receives; the user the service admitted the near connection as, decoded from
+// the answer the hub received (watchAnswers); and ses_a's far connection, decided on the wall clock
+// so that its user expires ten real minutes out, which carries messages both ways once the token is
+// not live, and receives the message to ses_a after the near connection closed, which the near one
+// does not. Each wait ends at the test's give-up, since how long past the expiry the close comes is
+// nats-server's timer on a loaded machine. Control: a user that expires with its token is decided
+// an hour out, and the row fails at its decision.
 func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testing.T) {
 	t.Parallel()
 	const userLeft = 5 * time.Second
+	const nearName = "ses_a, its user expiring userLeft after its decision"
 	keys := testnats.NewCalloutKeys(t)
 	static, staticSeed := publisher(t)
-	url := testnats.StartWithCallout(t, keys, static)
+	readerSeed, readerKey := testnats.User(t)
+	reader := testnats.StaticUser{NKey: readerKey, Publish: []string{"_INBOX.>"}, Subscribe: []string{authSubject, "$SYS._INBOX.>"}}
+	systemSeed, systemKey := testnats.User(t)
+	url := startCalloutServerWithSystemUser(t, keys, systemKey, static, reader)
 	a := newSession(t, "ses_a", time.Hour)
-	serviceNow := func() time.Time { return time.Now().Add(userLeft - 10*time.Minute) }
+	var near atomic.Bool
+	serviceNow := func() time.Time {
+		if near.Load() {
+			return time.Now().Add(userLeft - 10*time.Minute)
+		}
+		return time.Now()
+	}
 	var revoked atomic.Bool
 	var askedAfterRevoke atomic.Int64
 	live := introspector(a)
@@ -328,7 +391,8 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 		return live(ctx, token)
 	}}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)
-		if err == nil {
+		if err == nil && near.Load() {
+			revoked.Store(true)
 			select {
 			case decided <- decision:
 			default:
@@ -345,10 +409,24 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 	require.NoError(t, err)
 	require.NoError(t, watcher.Flush())
 
+	far, err := nats.Connect(url, sessionOptionAt(a.key, func() string { return a.token }, nil, serviceNow),
+		nats.Name("ses_a, its user expiring ten minutes after its decision"), nats.Timeout(10*time.Second), nats.NoReconnect())
+	require.NoError(t, err)
+	defer far.Close()
+	farDelivered := make(chan *nats.Msg, 8)
+	_, err = far.ChanSubscribe(bus.DeliverSubject(a.id), farDelivered)
+	require.NoError(t, err)
+	require.NoError(t, far.Flush())
+
+	connects, disconnects := watchHubEvents(t, url, systemSeed)
+	admittedAs := watchAnswers(t, url, readerSeed, keys)
+
+	near.Store(true)
 	closed := make(chan time.Time, 1)
 	var reconnected atomic.Int64
+	toNearAfter := make(chan *nats.Msg, 8)
 	dialed := time.Now()
-	nc, err := nats.Connect(url, sessionOptionAt(a.key, func() string { return a.token }, nil, serviceNow),
+	nc, err := nats.Connect(url, sessionOptionAt(a.key, func() string { return a.token }, nil, serviceNow), nats.Name(nearName),
 		nats.IgnoreAuthErrorAbort(), nats.Timeout(10*time.Second), nats.MaxReconnects(-1),
 		nats.ReconnectWait(100*time.Millisecond),
 		nats.DisconnectErrHandler(func(*nats.Conn, error) {
@@ -360,44 +438,166 @@ func TestASessionsConnectionCarriesNothingPastTenMinutesFromItsDecision(t *testi
 		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
 	require.NoError(t, err)
 	defer nc.Close()
+	// No flush: its round trip would have to beat the user's expiry. The far connection's messages
+	// reach this subscription too while it is open, so it keeps only the one sent after the expiry.
+	_, err = nc.Subscribe(bus.DeliverSubject(a.id), func(msg *nats.Msg) {
+		if string(msg.Data) == "to ses_a, after" {
+			toNearAfter <- msg
+		}
+	})
+	require.NoError(t, err)
 	// The decision came between the dial and Connect's return, so its user's expiry, that moment's
 	// ten minutes on the service's clock, is userLeft past it on the wall clock: no sooner than
 	// dialed+userLeft and no later than expired. The answer writes it in whole seconds, so the
 	// server's close comes no sooner than a second before dialed+userLeft.
 	expired := time.Now().Add(userLeft)
 	soonest := dialed.Add(userLeft - time.Second)
-	decision := testwait.Receive(t, "the decision that admitted ses_a's connection", decided)
+	admission := nextHubEvent(t, "the hub's connect event for ses_a's near connection", connects, func(event hubEvent) bool {
+		return event.Client.Name == nearName
+	})
+	decision := testwait.Receive(t, "the decision that admitted ses_a's near connection", decided)
 	require.False(t, decision.Expires.Before(dialed.Add(userLeft)) || decision.Expires.After(expired),
 		"ses_a's user expires at %s, outside the ten minutes on the service's clock from its decision, %s to %s on the wall clock",
 		decision.Expires, dialed.Add(userLeft), expired)
-	delivered := make(chan *nats.Msg, 8)
-	_, err = nc.ChanSubscribe(bus.DeliverSubject(a.id), delivered)
-	require.NoError(t, err)
-	require.NoError(t, nc.Flush())
+	admitted := admittedAs(nearName)
+	require.Equal(t, decision.Expires.Unix(), admitted.Expires, "the user the service admitted ses_a's near connection as expires at %s, its decision at %s",
+		time.Unix(admitted.Expires, 0), decision.Expires)
 	inbox := nats.NewInbox()
 
-	// The broker stops holding the token live; the open connection still carries both ways, since
-	// the server asks nothing again before the user expires.
-	revoked.Store(true)
-	require.NoError(t, nc.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, before")))
-	require.NoError(t, nc.Flush())
+	// The far connection still carries both ways, since the server asks nothing again before its
+	// user expires.
+	require.NoError(t, far.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, before")))
+	require.NoError(t, far.Flush())
 	require.Equal(t, "from ses_a, before", string(testwait.Receive(t, "ses_a's publish before its user expires", heard).Data))
 	require.NoError(t, watcher.Publish(bus.DeliverSubject(a.id), []byte("to ses_a, before")))
 	require.NoError(t, watcher.Flush())
-	require.Equal(t, "to ses_a, before", string(testwait.Receive(t, "the message to ses_a before its user expires", delivered).Data))
-	require.True(t, time.Now().Before(soonest), "the exchange before the user's expiry ended past its soonest moment, so it shows nothing of that expiry")
+	require.Equal(t, "to ses_a, before", string(testwait.Receive(t, "the message to ses_a before its user expires", farDelivered).Data))
 
-	at := testwait.Receive(t, "the server closing ses_a's connection at its user's expiry, ten minutes from its decision", closed)
-	require.False(t, at.Before(soonest), "the server closed the connection at %s, before its user's ten minutes ended", at)
+	ended := nextHubEvent(t, "the hub's disconnect event for ses_a's near connection, at its user's expiry ten minutes from its decision", disconnects, func(event hubEvent) bool {
+		return event.Client.ID == admission.Client.ID
+	})
+	require.Equal(t, hubExpiredReason, ended.Reason, "the hub closed ses_a's near connection for a reason other than its user's expiry")
+	require.False(t, ended.Time.Before(soonest), "the server closed the connection at %s, before its user's ten minutes ended", ended.Time)
+	at := testwait.Receive(t, "ses_a's near connection hearing the server close it", closed)
+	require.False(t, at.Before(soonest), "ses_a's near connection heard the server close it at %s, before its user's ten minutes ended", at)
 	testwait.Eventually(t, "ses_a's reconnect decided again", func() bool { return askedAfterRevoke.Load() > 0 })
 	_ = nc.Publish(bus.SessionReplySubject(inbox, a.id), []byte("from ses_a, after"))
 	require.NoError(t, watcher.Publish(bus.DeliverSubject(a.id), []byte("to ses_a, after")))
 	require.NoError(t, watcher.Flush())
+	require.Equal(t, "to ses_a, after", string(testwait.Receive(t, "the message to ses_a after its near connection's user expired, on its far connection", farDelivered).Data))
 	const why = "a message to or from a session the hub no longer connects goes to nobody, and no state the test reads records a delivery that did not happen"
-	testwait.Quiet(t, "the message to ses_a after its user expired", delivered, time.Second, why)
+	testwait.Quiet(t, "the message to ses_a after its user expired, on its near connection", toNearAfter, time.Second, why)
 	testwait.Quiet(t, "ses_a's publish after its user expired", heard, time.Second, why)
 	require.Zero(t, reconnected.Load(), "the hub admitted ses_a's reconnect with a token the broker no longer holds live")
 	require.False(t, nc.IsConnected(), "ses_a's connection is open past its user's expiry")
+}
+
+// startCalloutServerWithSystemUser is testnats.StartWithCallout with system, an nkey user of the
+// hub's system account, the one account nats-server publishes its connect and disconnect events
+// in. The callout's auth_users lists it, or the hub would send its connect to the auth service:
+// a callout that names no allowed accounts covers every account (server/auth.go).
+func startCalloutServerWithSystemUser(t *testing.T, keys testnats.CalloutKeys, system string, static ...testnats.StaticUser) string {
+	t.Helper()
+	const authUsers = "auth_users: [ "
+	config := testnats.CalloutConfig(keys, static...)
+	if count := strings.Count(config, authUsers); count != 1 {
+		t.Fatalf("testnats.CalloutConfig holds %q %d times, want once:\n%s", authUsers, count, config)
+	}
+	config = strings.Replace(config, authUsers, fmt.Sprintf("%s%q, ", authUsers, system), 1)
+	config += fmt.Sprintf("accounts {\n  SYS {\n    users = [ { nkey: %q } ]\n  }\n}\nsystem_account: SYS\n", system)
+	_, url := testnats.StartConfig(t, config, []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	return url
+}
+
+// hubEvent is what the tests here read of a connect or disconnect event the hub publishes in its
+// system account (nats-server's ConnectEventMsg and DisconnectEventMsg, server/events.go).
+type hubEvent struct {
+	Time   time.Time `json:"timestamp"`
+	Client struct {
+		ID   uint64 `json:"id"`
+		Name string `json:"name"`
+	} `json:"client"`
+	Reason string `json:"reason"`
+}
+
+// hubExpiredReason is the reason a hub's disconnect event gives for a connection it closed at its
+// user's expiry (nats-server's AuthenticationExpired, server/monitor.go).
+const hubExpiredReason = "Authentication Expired"
+
+// watchHubEvents connects as the user of the hub's system account whose seed is systemSeed
+// (startCalloutServerWithSystemUser) and answers every connect and every disconnect event the hub
+// publishes for a client of the global account from then on.
+func watchHubEvents(t *testing.T, url, systemSeed string) (connects, disconnects *testwait.Stream[*nats.Msg]) {
+	t.Helper()
+	system, err := testnats.ConnectSeed(t, url, systemSeed)
+	require.NoError(t, err)
+	t.Cleanup(system.Close)
+	connects, disconnects = &testwait.Stream[*nats.Msg]{}, &testwait.Stream[*nats.Msg]{}
+	_, err = system.Subscribe(fmt.Sprintf("$SYS.ACCOUNT.%s.CONNECT", config.GlobalNATSAccount), connects.Add)
+	require.NoError(t, err)
+	_, err = system.Subscribe(fmt.Sprintf("$SYS.ACCOUNT.%s.DISCONNECT", config.GlobalNATSAccount), disconnects.Add)
+	require.NoError(t, err)
+	require.NoError(t, system.Flush())
+	return connects, disconnects
+}
+
+// nextHubEvent waits for the first unread event of events that matches.
+func nextHubEvent(t *testing.T, what string, events *testwait.Stream[*nats.Msg], match func(hubEvent) bool) hubEvent {
+	t.Helper()
+	var event hubEvent
+	testwait.Next(t, what, events, func(msg *nats.Msg) bool {
+		event = hubEvent{}
+		require.NoError(t, json.Unmarshal(msg.Data, &event), "the hub's event on %s: %s", msg.Subject, msg.Data)
+		return match(event)
+	})
+	return event
+}
+
+// watchAnswers connects as the reader, a static user the hub lets subscribe to the authorization
+// subject and its reply inboxes, before the client it is asked about connects. The function it
+// answers reads the user the auth service admitted the client named name as, from what the hub
+// sent the reader: the request whose client the hub names name, opened with the service's curve
+// key, then the answer on that request's reply subject, which the service sealed with the same
+// key to the server's, so the pair opens it. Both subscriptions fill one channel, in the order the
+// hub sent them, so the answer never comes before its request.
+func watchAnswers(t *testing.T, url, readerSeed string, keys testnats.CalloutKeys) func(name string) *jwt.UserClaims {
+	t.Helper()
+	xkey, err := nkeys.FromSeed([]byte(keys.XKeySeed))
+	require.NoError(t, err)
+	conn, err := testnats.ConnectSeed(t, url, readerSeed)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	sent := make(chan *nats.Msg, 64)
+	for _, subject := range []string{authSubject, "$SYS._INBOX.>"} {
+		_, err := conn.ChanSubscribe(subject, sent)
+		require.NoError(t, err)
+	}
+	require.NoError(t, conn.Flush())
+	return func(name string) *jwt.UserClaims {
+		t.Helper()
+		defer conn.Close()
+		var reply, serverXKey string
+		for {
+			msg := testwait.Receive(t, "the auth service's answer to "+name, sent)
+			switch {
+			case reply == "" && msg.Subject == authSubject:
+				request, key, err := openRequest(xkey, msg)
+				require.NoError(t, err, "the hub's authorization request does not open with the service's curve key")
+				if request.ClientInformation.Name == name {
+					reply, serverXKey = msg.Reply, key
+				}
+			case reply != "" && msg.Subject == reply:
+				opened, err := xkey.Open(msg.Data, serverXKey)
+				require.NoError(t, err, "the service's answer to %s does not open with its curve key and the server's", name)
+				response, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
+				require.NoError(t, err)
+				require.Empty(t, response.Error, "the service refused %s", name)
+				user, err := jwt.DecodeUserClaims(response.Jwt)
+				require.NoError(t, err)
+				return user
+			}
+		}
+	}
 }
 
 // countConnections counts how many of conns are connected and how many are closed for good.

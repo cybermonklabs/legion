@@ -22,9 +22,12 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   An armed verifier's default client has no `Client.Timeout`; the arm holds through the read of the answer's body and is released when the introspection returns.
   `TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers` keeps the bound itself, with no arm.
 
-- Give `secrets.SlackLogin.WaitArm` `testwait.BoundArm(t)` when the test's stand-in Slack holds a refresh, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does.
-  The arm replaces the bound of each attempt of the refresh (`mintAttemptTimeout`, 5 s) with the test's give-up, through the read of the answer's body.
-  Every other minter's attempts keep that bound, and `TestAppOperationsGiveUpOnAStalledGitHubAfterOneAttempt` measures it, with no arm.
+- Give `secrets.SlackLogin.WaitArm` `testwait.BoundArm(t)` when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does.
+  The arm replaces six bounds with the test's give-up: each attempt of the refresh (`mintAttemptTimeout`, 5 s), through the read of the answer's body; the whole refresh (25 s); a mint's wait for another broker's refresh (15 s); the settle of a refresh that ended without a pair (5 s); the record of a refreshed pair's team and user (5 s); and each auth.test check of a token (5 s, and `mintAttemptTimeout` for its one attempt).
+  Every other minter's attempts keep `mintAttemptTimeout`: they run `mintAttempt` with no arm.
+  `TestSlackLoginInFlightElsewhereAnswersWithoutACall` keeps the wait's bound, shortened to a second, with no arm.
+  `TestSlackLoginDoesNotRetryHTTP429WhenSourceLockUsesAttemptBudget` keeps the refresh's bound on a `clocktest.Fake` it moves, since a retry is sent only when the time that bound leaves holds a whole attempt: its arm is the fake's `WithTimeout`, and `Retry.Now` is the fake's.
+  Its arm reports the deadline it arms on the fake, which the fake's own context does not report, because the refresh reads that deadline to decide.
 
 - Give a Dispatch process that a test starts `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the test holds a call at its stand-in listener until a fact it waits on, as `TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient` does.
   The process gives it to its listener client as `envoy.WithCallDeadline`, which a client the test builds itself takes directly: each call's window then ends at the test's give-up, and the transport keeps net/http's default dial and handshake bounds.
