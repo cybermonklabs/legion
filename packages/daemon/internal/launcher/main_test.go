@@ -138,7 +138,7 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`unshare … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
+// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
 // quoted value's spaces among them; options that already ends so is returned as it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
@@ -183,7 +183,7 @@ func helperCopyRefusal() error {
 //
 // So a test waits for a child it re-entered to end with no bound of its own (cmd.Wait,
 // CombinedOutput), or with one that ends after the child's own deadline (runAsPIDOne's ends 30 s
-// after its helper's): the child's -test.timeout ends it, its alarm's
+// before this test's deadline, after its helper's): the child's -test.timeout ends it, its alarm's
 // goroutine dump in its output, and each child of its own that is re-entered ends before it, so
 // its failure, its cleanups and its alarm all reach the test while the test still waits, within
 // reentrySpan of the child's start. A bound of the test's own there, waitBound say, would give up

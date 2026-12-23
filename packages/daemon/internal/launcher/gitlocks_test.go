@@ -339,8 +339,8 @@ func newGatedProc(t *testing.T, pids ...int) *gatedProc {
 // reaperBound (the waits on PID 1's reaper, whose span is testwait.DefaultSpan), and 15 s at the
 // leak-check PID 1 helper's wait for an install, whose span is 15 s longer, so it gives up after
 // the waits on the reaper. Each hands back a bound already spent where waitBound fails t, and each
-// site names its end in its own failure. runAsPIDOne's wait for unshare ends 30 s after its
-// helper's own deadline, so the helper's report reaches it before it gives up. A re-entered
+// site names its end in its own failure. runAsPIDOne's wait for sudo has no span: its backstop,
+// 30 s before the test binary's deadline, must end after its helper's own deadline. A re-entered
 // process is given a -test.timeout that ends reentrySpan from its start, or reentryMargin before
 // its starter's own deadline where that is sooner (reentry), or helperDeadlineGap before it for
 // runAsPIDOne's helpers, so waitBound there ends before the starter's own waitBound where the

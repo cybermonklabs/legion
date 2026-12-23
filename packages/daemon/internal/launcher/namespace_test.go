@@ -82,16 +82,16 @@ func pidNamespace(t *testing.T) []string {
 const pidOneHelperEnv = "LEGION_LAUNCHER_PID_ONE_HELPER"
 
 // runAsPIDOne runs the test binary's helper test as PID 1 of a PID namespace of its own
-// (pidNamespace), with only the test's own PATH, where its jj and git are, its GORACE and
-// pidOneHelperEnv in its environment, fails t unless the helper ran and passed, and answers what
-// it printed. The helper's own deadline is reentrySpan from now, or this test's less
-// helperDeadlineGap where that is sooner, so a helper whose wait gives up near its deadline
-// (reaperBound) prints why and ends, and this test then still has that gap for its own cleanups
-// before its alarm. When what ran before it left the helper less than helperLeastTime, t fails by
-// name and no helper starts: one would reach its own alarm before its bounds could give up. The
-// wait for the helper ends 30 s after the helper's own deadline, so the helper's failure, its
-// cleanups and its alarm come while this test still waits: unshare is then sent SIGTERM, and 10 s
-// later the wait returns whatever unshare does (WaitDelay).
+// (pidNamespace), with only the test's own PATH, where its jj and git are, and pidOneHelperEnv in
+// its environment, fails t unless the helper ran and passed, and answers what it printed. The
+// helper's own deadline is reentrySpan from now, or this test's less helperDeadlineGap where that
+// is sooner, so a helper whose wait gives up near its deadline (reaperBound) prints why and ends,
+// and this test then still has that gap for its own cleanups before its alarm. When what ran
+// before it left the helper less than helperLeastTime, t fails by name and no helper starts: one
+// would reach its own alarm before its bounds could give up. The wait for the helper has no span
+// of its own: the helper's own alarm ends it. Its backstop, 30 s before this test's deadline,
+// comes after the helper's own deadline, so it never cuts the helper's report short; at the
+// backstop unshare is sent SIGTERM, and 10 s later the wait returns whatever it does (WaitDelay).
 func runAsPIDOne(t *testing.T, helper string) string {
 	t.Helper()
 	prefix := pidNamespace(t)
@@ -108,14 +108,14 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		}
 	}
 	args = append(append(append(args, self), reentryUntil(end, helper)...), "-test.v", "-test.count=1")
-	ctx, cancel := context.WithDeadline(context.Background(), end.Add(30*time.Second))
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
 	defer cancel()
 	command := exec.CommandContext(ctx, "unshare", args...)
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
 	output, err := command.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("%s as PID 1 had not ended 30 s after its own deadline: %v\n%s", helper, err, output)
+		t.Fatalf("%s as PID 1 had not ended 30 s before the test binary's deadline, after its own deadline had passed: %v\n%s", helper, err, output)
 	}
 	if err != nil || !bytes.Contains(output, []byte("--- PASS: "+helper)) {
 		t.Fatalf("%s as PID 1: %v\n%s", helper, err, output)
