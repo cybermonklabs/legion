@@ -760,6 +760,8 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 func (route apiRoute) operationCodes() []apicode.Code {
 	codes := slices.Concat(route.handlerRefusalCodes(),
 		[]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8})
+	// The service-token gate in front of every route (decideServiceToken) answers a service-account
+	// token that no list admits, on a public route too.
 	if route.Auth == authPublic {
 		codes = append(codes, apicode.Unauthorized)
 	}

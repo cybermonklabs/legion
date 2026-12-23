@@ -337,6 +337,8 @@ func plantedSourceAccess(t *testing.T) {
 	bootstrap, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, bootstrap, project)
 
+	// GitHub's client drops the body's message when it builds these sentinels, so the test injects
+	// the wrapped error at the transport.
 	base, err := url.Parse(options.githubAPIBase)
 	if err != nil {
 		t.Fatal(err)
@@ -437,6 +439,8 @@ func TestAListenerFailureAnswersAFixedMessage(t *testing.T) {
 		logged := captureDefaultLog(t)
 		response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
 		message := refusalWithoutPlantedText(t, response, logged, http.StatusBadGateway, "ENVOY_UNSUBSCRIBE_FAILED")
+		// The listener client drops a non-200 unsubscribe body, and its own diagnostic is not the
+		// API's message either.
 		if strings.Contains(message, "POST /v1/interests/unsubscribe returned") {
 			t.Errorf("unsubscribe repeated the listener client's error: %q", message)
 		}

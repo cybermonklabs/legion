@@ -405,10 +405,12 @@ func refusalWords[T error](err, sentinel error) (string, bool) {
 }
 
 type errorAnswer struct {
-	outer      http.ResponseWriter
-	header     http.Header
-	status     int
-	body       bytes.Buffer
+	outer  http.ResponseWriter
+	header http.Header
+	status int
+	body   bytes.Buffer
+	// code and callStatus come from the writer, not the body, so ANSWER_NOT_KEPT keeps the status
+	// of the answer it could not keep.
 	code       apicode.Code
 	callStatus int
 }
