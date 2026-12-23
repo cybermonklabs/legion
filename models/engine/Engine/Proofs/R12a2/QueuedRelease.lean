@@ -4154,10 +4154,16 @@ private theorem firstActiveRetry (merge : OpaqueMerge.State) :
   have held : ReleaseRetry.RetryCut gap key 4 issue := (firstOriginalRetryCut merge 0).1
   have delivery : sent.fleet.pending 4 (pulseTicket sent) ∧ sent.fleet.sent 4 = some () :=
     firstRetryInFlight merge
-  have active : ActiveRetry (originalBeginsQueued sent 3) 3 4 :=
-    activeRetryFromSent (s := sent) (last := 2) held.configured held.unattached held.ungapped held.quiet rfl
-      (firstRetryQueued merge 0) delivery.1 delivery.2 (Nat.le_refl 1) (fun _ => rfl)
-  exact active
+  have cfg : sent.native.limits = some {} := held.configured
+  have detached : sent.modeIssue = none := held.unattached
+  have ungapped : sent.gap = none := held.ungapped
+  have quiet : sent.native.pendingInput = none := held.quiet
+  have ready : (fleet sent).release = .ready 2 := rfl
+  have cap : sent.fleet.backoffCap ≤ 1 := Nat.le_refl 1
+  have saved : ∀ j, sent.native.savedReady j = none := by intro j; rfl
+  change ActiveRetry (originalBeginsQueued sent 3) 3 4
+  exact activeRetryFromSent cfg detached ungapped quiet ready (firstRetryQueued merge 0)
+    delivery.1 delivery.2 cap saved
 
 theorem configuredOriginalTimeoutCycle (merge : OpaqueMerge.State) :
     let s := originalReleasePrefixState merge 29
@@ -4483,12 +4489,18 @@ private theorem launchAddressAfterIntent (merge : OpaqueMerge.State) {j : Sessio
     bootCaptureNoOther _ _ _ (.started key) other
   exact started.trans (admitted.trans (reserved.trans (eligible.trans (opened.trans rfl))))
 
+private theorem sameDrainStartAddress (s t : NativeState) (j : SessionId)
+    (same : s.drain = t.drain) : startAddress s j = startAddress t j := by
+  unfold startAddress
+  rw [same]
+
 private theorem readChoiceKeepsOtherAddresses (merge : OpaqueMerge.State) {j : SessionId} (other : j ≠ 3) :
     let d := (readReleaseChoice merge 0).native.drain.rows 0
     d.effects (.start, j) = none ∧ d.effects (.executionGrant, j) = none ∧
       d.receipts (.start, j) = none ∧ d.dispositions (.start, j) = none := by
   have frame : startAddress (readReleaseChoice merge 0).native j = (none, none, none, none) := calc
-    _ = startAddress (connectedAtPause merge).native j := rfl
+    _ = startAddress (connectedAtPause merge).native j :=
+      sameDrainStartAddress _ _ j rfl
     _ = startAddress (readyAtPause merge).native j := readyKeepsOtherAddress merge other
     _ = startAddress (drainedPause merge).native j := rfl
     _ = startAddress (sent merge).native j := bootCaptureNoOther _ _ _ (.paused 2) other
@@ -6188,8 +6200,17 @@ private theorem originalTailSavedReady (merge : OpaqueMerge.State) (n id : Nat) 
   have bound : phase < 16 := Nat.mod_lt _ (by decide)
   change (originalRoundState merge q phase).native.savedReady id = none
   rcases phase with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | phase
-  all_goals first | exact starts | exact (tick s).trans starts | exact timeout.trans ((tick s).trans starts) |
-    exact after | exact endFrame | exact gapFrame | exact allocateFrame | exact sendFrame | omega
+  all_goals
+    first
+    | exact starts
+    | exact (tick s).trans starts
+    | exact timeout.trans ((tick s).trans starts)
+    | exact after
+    | exact endFrame
+    | exact gapFrame
+    | exact allocateFrame
+    | exact sendFrame
+    | omega
 
 private theorem originalTailNoDecision (merge : OpaqueMerge.State) (n id : Nat) :
     (world ((originalReleaseTail merge).state n)).agents.decisions id = none :=
