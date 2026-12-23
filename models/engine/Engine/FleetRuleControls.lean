@@ -20,6 +20,7 @@ inductive Variant where
   | restartsDeadlineOnActivity
   | restartsWorkerProgressOnHeartbeat
   | dropsSilentReplacement
+  | ignoresSpentWorkerBudget
   | ignoresReadyPriority | delaysStopIntake
   | dropsDutyReceipt
   | acceptsSelfPass

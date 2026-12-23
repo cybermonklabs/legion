@@ -752,7 +752,10 @@ inductive Step (rules : Rules) : State → Part → Event → State → Prop whe
       (configured : s.native.limits = some limits)
       (move : NativeWorker.Step limits s.native.spent s.native.sessionProvenance
         s.native.workers s.fleet p event workers next)
-      (keepsMode : s.keepsMode (rules.afterWorkerClock next event)) :
+      (keepsMode : s.keepsMode (rules.afterWorkerClock next event))
+      (enabled : (if rules.fleet = .ignoresSpentWorkerBudget then
+        match event with | .exhaust _ => False | _ => True
+        else True) := by trivial) :
       Step rules s p (.workerClock event) {
         s with fleet := rules.afterWorkerClock next event, native := { s.native with workers } }
   | workerDueSource (s : State) {p event source next}
