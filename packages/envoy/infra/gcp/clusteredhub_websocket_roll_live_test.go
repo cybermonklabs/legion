@@ -488,10 +488,19 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, conn.FlushTimeout(10*time.Second))
-		registerRollSession(t, listenerPort, session.id)
-		name, ok := bus.SessionConsumerName(session.id)
-		require.True(t, ok)
-		testnats.AwaitConsumerCopies(t, js, bus.Stream, name, 3)
+	}
+	if !t.Run("register sessions", func(t *testing.T) {
+		for _, session := range sessions {
+			t.Run(session.id, func(t *testing.T) {
+				t.Parallel()
+				registerRollSession(t, listenerPort, session.id)
+				name, ok := bus.SessionConsumerName(session.id)
+				require.True(t, ok)
+				testnats.AwaitConsumerCopies(t, js, bus.Stream, name, 3)
+			})
+		}
+	}) {
+		return
 	}
 
 	control := sessions[0]
@@ -583,7 +592,7 @@ func TestClusteredNatsHubWebsocketSequentialRollDurability(t *testing.T) {
 			firstRestart = restartedAt
 		}
 		server.Start(t)
-		cluster.AwaitReady(t)
+		testnats.AwaitStreamCopies(t, js, bus.Stream, len(cluster.Servers))
 		address, _ := rollWebsocketAddress(t, server)
 		route.set(i, address)
 		var first map[string]time.Time
