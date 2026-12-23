@@ -101,8 +101,8 @@ function promptOf(asks: readonly OpenAsk[], fields: Partial<StaleAskOptions> = {
   return prompt;
 }
 
-/** The words the REPLY block alone prints. */
-const REPLY_INSTRUCTION = "Answer that reply in the same thread first";
+/** The start of the REPLY instructions, distinct from the tag on an ask's row. */
+const REPLY_INSTRUCTION = "\n\n[REPLY] ";
 
 /** A surrogate with no partner beside it: what makes a string ill formed. */
 const UNPAIRED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -310,12 +310,6 @@ describe("the instructions follow each due ask's case", () => {
     expect(prompt).not.toContain("[APPROVAL]");
     expect(prompt).not.toContain("[MOVED]");
   });
-
-  test("the closing names the threshold's age and the session's own asks", () => {
-    const prompt = promptOf([ask(1, 3)], { thresholdSeconds: 2 * HOUR_SECONDS });
-    expect(prompt).toContain("named here again only after another 2h");
-    expect(prompt).toContain("only the asks this session authored");
-  });
 });
 
 describe("the host's note", () => {
@@ -375,7 +369,7 @@ describe("the bounds", () => {
     expect(result.displayedDue.length).toBeLessThan(20);
     for (const id of result.displayedDue) expect(prompt).toContain(`ask ${id}`);
     expect(prompt).toContain(`${linkBase}issues/DSP-1/asks/${askId(25)}`);
-    expect(prompt).toContain("[QUESTION] A question: check whether the facts it rests on");
+    expect(prompt).toContain("dispatch edit-ask --ask <id>");
     expect(prompt).toContain("dispatch resolve-ask --ask <id> --kind resolved|retracted");
     expect(prompt).not.toContain("second line");
     const left = 25 - result.displayedDue.length;

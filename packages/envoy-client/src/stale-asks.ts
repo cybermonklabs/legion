@@ -152,37 +152,31 @@ const CASE_ORDER: readonly StaleAskCase[] = ["REPLY", "MOVED", "QUESTION", "APPR
  */
 const CASE_INSTRUCTIONS: Readonly<Record<StaleAskCase, string>> = {
   REPLY:
-    "[REPLY] The person replied in the ask's thread, so the ask waits on you. Answer that reply in " +
-    "the same thread first: `dispatch comment --issue <KEY> --reply-to-ask <id> --body '<your " +
-    "answer>'`, or, for an ask on a project document, `dispatch comment --project <PROJECT> " +
-    "--artifact <document> --reply-to-ask <id> --body '<your answer>'` (`dispatch comment --help` " +
-    "says more). Then handle the ask as its other tag says.",
+    "[REPLY] Answer the person's reply in the ask's thread first. " +
+    "For an issue ask, use `dispatch comment --issue <KEY> --reply-to-ask <id> --body '<your answer>'`. " +
+    "For a project document, use `dispatch comment --project <PROJECT> --artifact <document> " +
+    "--reply-to-ask <id> --body '<your answer>'`. Then follow the ask's other tag.",
   MOVED:
-    "[MOVED] An approval request that waits on you with no reply from the person: a document it " +
-    "names moved past the version the person was asked to approve. A reply in its thread does not " +
-    "hand it back to the person; `dispatch request-approval` for the same document set does, once " +
-    "the person has agreed to every point, as [APPROVAL] says. If it is no longer needed, close it " +
-    "with `dispatch resolve-ask` instead.",
+    "[MOVED] Use [APPROVAL] to return the request to the person. Close it if it is no longer needed. " +
+    "A newer document version moved it to you. A reply in its thread does not hand it back.",
   QUESTION:
-    "[QUESTION] A question: check whether the facts it rests on still hold. If they changed, " +
-    "rewrite it in place with `dispatch edit-ask --ask <id>` and at least one changed field: " +
-    "`--question '<text>'`, `--option '<label>: <description>'` (once per option) or " +
-    "`--options-json '<json>'`, or `--urgency low|med|high|blocking`. If it is no longer needed, " +
-    "close it with `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`: " +
-    "resolved where you found the answer, retracted where it is moot. If its facts still hold, " +
-    "leave it open.",
+    "[QUESTION] Leave the question open if it is still needed and the facts still hold. " +
+    "If the facts changed and you still need an answer, use `dispatch edit-ask --ask <id>`. " +
+    "Change at least one field: `--question '<text>'`, `--option '<label>: <description>'` once per " +
+    "option, `--options-json '<json>'`, or `--urgency low|med|high|blocking`. " +
+    "If the question is no longer needed, use `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`. " +
+    "Use `resolved` if you found the answer or `retracted` if the answer no longer matters.",
   APPROVAL:
-    "[APPROVAL] An approval request: Dispatch refuses any rewording of one, so leave its text as " +
-    "it is. Check the version of each document it names against the version the person was asked " +
-    "to approve, and change a document only where it needs it, with `dispatch doc-edit`; a change " +
-    "moves the request to you. A request that waits on you goes back to the person only through " +
-    "`dispatch request-approval --summary '<what changed>'` for the same document set, once the " +
-    "person has agreed to every point: `--issue <KEY>` for an issue's spec, with " +
-    "`--include-verification` where the request carried the Verification document; `--issue <KEY> " +
-    "--artifact <document>` for another document of the issue; `--project <PROJECT> --artifact " +
-    "<document>` for a project document. If it is no longer needed, close it with `dispatch " +
-    "resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`. If it still holds as " +
-    "asked, leave it open.",
+    "[APPROVAL] Compare the current versions of the named documents with the versions the person was asked to approve. " +
+    "Dispatch refuses changes to the request text. Use `dispatch doc-edit` only for needed document changes. " +
+    "A document change moves the request to you. " +
+    "Return a request that waits on you only after the person agrees to every point. " +
+    "Use only `dispatch request-approval --summary '<what changed>'` for the same document set. " +
+    "For an issue spec, use `--issue <KEY>`. Add `--include-verification` if the request included Verification. " +
+    "For another issue document, use `--issue <KEY> --artifact <document>`. " +
+    "For a project document, use `--project <PROJECT> --artifact <document>`. " +
+    "If the request is no longer needed, use `dispatch resolve-ask --ask <id> --kind resolved|retracted --reason '<why>'`. " +
+    "Leave it open if it still holds as asked.",
 };
 
 /** How a Codex session runs the commands the reminder names, worded after claude-envoy's
@@ -356,18 +350,14 @@ function headerText(dueCount: number, askCount: number, thresholdSeconds: number
   return (
     "Before you end this turn, check the old asks you have open in Dispatch. " +
     `Of the ${askCount} open ${askCount === 1 ? "ask" : "asks"} this session authored, ` +
-    `${dueCount} ${verb} at least ${openAskAge(thresholdSeconds)} old and due for a check: for ` +
-    "each, decide whether to rewrite it, hand it back, close it or leave it open, following the " +
-    "cases its tag names below."
+    `${dueCount} ${verb} at least ${openAskAge(thresholdSeconds)} old and due for a check. ` +
+    "Follow the tags on each due ask."
   );
 }
 
-/** What the reminder ends with: when an ask left open is named again, and whose asks these are. */
+/** When an ask left open can appear again. */
 function closingText(thresholdSeconds: number): string {
-  return (
-    "An ask you leave open because its facts still hold is named here again only after another " +
-    `${openAskAge(thresholdSeconds)}. This list holds only the asks this session authored.`
-  );
+  return `A due ask listed here is due again after another ${openAskAge(thresholdSeconds)} if it stays open.`;
 }
 
 /** The line counting the asks the bounds left out, `dueCount` of them due. */
@@ -389,9 +379,7 @@ function composePrompt(
   cases: ReadonlySet<StaleAskCase>
 ): string {
   const list = [
-    ...(dueLines.length === 0
-      ? []
-      : ["Due for a check, each tagged with the cases below that apply to it:", ...dueLines]),
+    ...(dueLines.length === 0 ? [] : ["Due for a check:", ...dueLines]),
     ...(otherLines.length === 0 ? [] : ["Your other open asks, not due now:", ...otherLines]),
     ...(overflow === undefined ? [] : [overflow]),
   ];
