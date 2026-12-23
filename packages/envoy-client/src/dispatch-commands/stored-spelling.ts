@@ -1,6 +1,7 @@
 import { PATH_KEEPS_BYTES, pathKeepsBytesOf, runOf } from "@legion/contracts";
 import {
   type DirectiveAttribute,
+  decodeDirectiveAttribute,
   type TypedOpener,
   typedFenceBrace,
   typedOpenerAt,
@@ -21,14 +22,35 @@ function headedOpener(line: string): HeadedOpener | undefined {
   return undefined;
 }
 
+function sameAttributeValue(given: DirectiveAttribute, stored: DirectiveAttribute): boolean {
+  if (given.text === stored.text) return true;
+  const keyEnd = given.name.length;
+  return (
+    given.text.startsWith('="', keyEnd) &&
+    stored.text.startsWith('="', keyEnd) &&
+    decodeDirectiveAttribute(given.text.slice(keyEnd + 2, -1)) ===
+      decodeDirectiveAttribute(stored.text.slice(keyEnd + 2, -1))
+  );
+}
+
 function attributesByName(
   attributes: readonly DirectiveAttribute[]
-): ReadonlyMap<string, string> | undefined {
-  const byName = new Map(attributes.map((attribute) => [attribute.name, attribute.text]));
+): ReadonlyMap<string, DirectiveAttribute> | undefined {
+  const byName = new Map<string, DirectiveAttribute>();
+  for (const attribute of attributes) byName.set(attribute.name, attribute);
   return byName.size === attributes.length ? byName : undefined;
 }
 
-function inStoredOrder(given: HeadedOpener, stored: HeadedOpener): string | undefined {
+interface AlignedOpener {
+  readonly line: string;
+  readonly reordered: boolean;
+}
+
+function inStoredOrder(
+  given: HeadedOpener | undefined,
+  stored: HeadedOpener | undefined
+): AlignedOpener | undefined {
+  if (given === undefined || stored === undefined) return undefined;
   const written = attributesByName(given.attributes);
   if (
     written === undefined ||
@@ -38,20 +60,15 @@ function inStoredOrder(given: HeadedOpener, stored: HeadedOpener): string | unde
     return undefined;
   }
   let line = `${given.head}${given.gaps[0] ?? ""}`;
+  let reordered = false;
   for (const [index, attribute] of stored.attributes.entries()) {
-    const text = written.get(attribute.name);
-    if (text === undefined) return undefined;
+    const source = written.get(attribute.name);
+    if (source === undefined) return undefined;
+    reordered ||= source !== given.attributes[index];
+    const text = sameAttributeValue(source, attribute) ? attribute.text : source.text;
     line += `${text}${given.gaps[index + 1] ?? ""}`;
   }
-  return `${line}}`;
-}
-
-function onlyReordered(
-  given: HeadedOpener | undefined,
-  held: string,
-  stored: HeadedOpener | undefined
-): boolean {
-  return given !== undefined && stored !== undefined && inStoredOrder(given, stored) === held;
+  return { line: `${line}}`, reordered };
 }
 
 function reorderedBlockLine(line: number, opener: HeadedOpener): string {
@@ -60,7 +77,7 @@ function reorderedBlockLine(line: number, opener: HeadedOpener): string {
   return `This upload put the attributes of ${named} (line ${line}) in the order Dispatch stores: ${order}.`;
 }
 
-function attributesReordered(given: string, stored: string): string[] | undefined {
+function attributeOrderNotices(given: string, stored: string): string[] | undefined {
   const written = withoutFinalLineFeed(given).split("\n");
   const holds = withoutFinalLineFeed(stored).split("\n");
   if (written.length !== holds.length) return undefined;
@@ -69,14 +86,10 @@ function attributesReordered(given: string, stored: string): string[] | undefine
     const wrote = written[index];
     if (wrote === held) continue;
     const opener = headedOpener(held);
-    if (
-      wrote === undefined ||
-      opener === undefined ||
-      !onlyReordered(headedOpener(wrote), held, opener)
-    ) {
-      return undefined;
-    }
-    lines.push(reorderedBlockLine(index + 1, opener));
+    if (wrote === undefined || opener === undefined) return undefined;
+    const aligned = inStoredOrder(headedOpener(wrote), opener);
+    if (aligned?.line !== held) return undefined;
+    if (aligned.reordered) lines.push(reorderedBlockLine(index + 1, opener));
   }
   return lines;
 }
@@ -163,10 +176,11 @@ function attributeDifference(
   const written = attributesByName(given.attributes);
   if (written === undefined) return undefined;
   for (const attribute of stored.attributes) {
-    const text = written.get(attribute.name);
-    if (text === undefined) return `Dispatch adds the attribute ${attribute.text} to line ${line}`;
-    if (text !== attribute.text) {
-      return `line ${line} holds the attribute ${text}, which Dispatch stores as ${attribute.text}`;
+    const source = written.get(attribute.name);
+    if (source === undefined)
+      return `Dispatch adds the attribute ${attribute.text} to line ${line}`;
+    if (!sameAttributeValue(source, attribute)) {
+      return `line ${line} holds the attribute ${source.text}, which Dispatch stores as ${attribute.text}`;
     }
   }
   const held = new Set(stored.attributes.map((attribute) => attribute.name));
@@ -181,19 +195,18 @@ function lineDifference(
   wrote: string,
   given: HeadedOpener | undefined,
   held: string,
-  stored: HeadedOpener | undefined
+  stored: HeadedOpener | undefined,
+  aligned: AlignedOpener | undefined
 ): string {
   if (given === undefined || stored === undefined) {
     return `line ${line} ${wordDifference(lineWords(wrote, undefined), lineWords(held, undefined))}`;
   }
   const attribute = attributeDifference(line, given, stored);
   if (attribute !== undefined) return attribute;
-  const reordered = inStoredOrder(given, stored);
-  if (reordered !== undefined && reordered !== wrote) {
-    const words = lineWords(reordered, headedOpener(reordered));
-    return `line ${line}, with its attributes put in the order Dispatch stores, ${wordDifference(words, lineWords(held, stored))}`;
-  }
-  return `line ${line} ${wordDifference(lineWords(wrote, given), lineWords(held, stored))}`;
+  const source = aligned?.line ?? wrote;
+  const words = lineWords(source, source === wrote ? given : headedOpener(source));
+  const order = aligned?.reordered ? ", with its attributes put in the order Dispatch stores," : "";
+  return `line ${line}${order} ${wordDifference(words, lineWords(held, stored))}`;
 }
 
 function firstStoredDifference(given: string, stored: string): string {
@@ -212,8 +225,9 @@ function firstStoredDifference(given: string, stored: string): string {
     if (wrote !== undefined && held !== undefined) {
       const givenOpener = headedOpener(wrote);
       const storedOpener = headedOpener(held);
-      if (onlyReordered(givenOpener, held, storedOpener)) continue;
-      return lineDifference(line + 1, wrote, givenOpener, held, storedOpener);
+      const aligned = inStoredOrder(givenOpener, storedOpener);
+      if (aligned?.line === held) continue;
+      return lineDifference(line + 1, wrote, givenOpener, held, storedOpener, aligned);
     }
   }
   return "the stored text differs from the text given";
@@ -257,8 +271,8 @@ export function storedUpload(
   if (withoutFinalLineFeed(stored) === withoutFinalLineFeed(given)) {
     return { sent: given, reordered: [] };
   }
-  const reordered = attributesReordered(given, stored);
+  const reordered = attributeOrderNotices(given, stored);
   return reordered === undefined
     ? { refusal: storedTextProblem(given, stored, name) }
-    : { sent: stored, reordered };
+    : { sent: reordered.length === 0 ? given : stored, reordered };
 }

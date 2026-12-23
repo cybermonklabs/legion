@@ -1788,6 +1788,36 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
+  test.each([
+    ["an escaped copy of the same command", "true && true", "true &amp;&amp; true", 0],
+    ["escaped redirection signs", "echo <in >out", "echo &lt;in &gt;out", 0],
+    ["another spelling of a literal reference", "echo &#38;amp;", "echo &amp;amp;", 0],
+    ["named references in the same command", "echo &copy; &example;", "echo © &amp;example;", 0],
+    ["a different command", "true && true", "true &amp;&amp; false", 2],
+    ["one fewer layer of escaping", "echo &amp;amp;", "echo &amp;", 2],
+  ])("inline upload with %s", async (_, givenRun, storedRun, exit) => {
+    const document = (command: string) =>
+      `# Checks\n\n:::check{#c-run surface="cli" run="${command}" when="before_merge" negative_control="Run false."}\nThe check.\n:::\n`;
+    const given = document(givenRun);
+    const stored = document(storedRun);
+    roundTrip = () => Response.json({ markdown: stored });
+
+    const result = await run(UPLOAD, omp, given);
+    const uploads = requests.filter(
+      (request) => request.method === "POST" && request.path === "/api/v1/issues/DSP-1/artifacts"
+    );
+
+    expect(result.code, result.stdout).toBe(exit);
+    if (exit === 0) {
+      expect(result.stdout).toContain(" as version 1");
+      expect(result.stdout).not.toContain("in the order Dispatch stores");
+      expect(uploads).toMatchObject([{ body: { content: given } }]);
+    } else {
+      expect(result.stdout).toContain(`which Dispatch stores as run="${storedRun}"`);
+      expect(uploads).toEqual([]);
+    }
+  });
+
   test("an upload's dry run refuses a text past the document limit in UTF-8 bytes as the call does, sending nothing", async () => {
     expect(PAST_DOCUMENT_LIMIT.length).toBeLessThan(MARKDOWN_DOCUMENT_MAX_BYTES);
     expect(Buffer.byteLength(PAST_DOCUMENT_LIMIT, "utf8")).toBeGreaterThan(

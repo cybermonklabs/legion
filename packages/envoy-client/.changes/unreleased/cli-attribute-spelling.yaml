@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  `dispatch artifact` accepts inline Markdown when Dispatch changes how a typed block's attributes are escaped without changing their values. For example, Dispatch can store `run="true && true"` as `run="true &amp;&amp; true"` without causing the command to reject the text.
+time: 2026-12-23T14:15:38Z
