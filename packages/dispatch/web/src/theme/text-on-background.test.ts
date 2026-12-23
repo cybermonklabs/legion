@@ -240,7 +240,9 @@ for (const statement of classesFile.statements) {
     } else if (ts.isTemplateExpression(initializer)) {
       value = initializer.head.text;
       for (const { expression, literal } of initializer.templateSpans) {
-        const part = ts.isIdentifier(expression) ? classStrings.get(expression.text) : undefined;
+        let part: string | undefined;
+        if (ts.isStringLiteralLike(expression)) part = expression.text;
+        if (ts.isIdentifier(expression)) part = classStrings.get(expression.text);
         if (part === undefined) {
           throw new Error(`Could not resolve ${expression.getText(classesFile)} in ${name.text}`);
         }
