@@ -1,10 +1,12 @@
 import Engine.NativeDrainControls
 import Engine.Proofs.R12b2.Violations
+import Engine.Proofs.R12b2.ClockPolicy
 
 namespace Engine.V7.Proofs.R12b2.Cascade
 
-open Engine.V6 Contracts
+open Engine.V6 Contracts Contracts.FairContinuation
 open RuleRunner (grantLaunchState grantLaunchStep grantLaunchOwner grantLaunchEvent)
+open Contracts.Proofs.R12b2 (appendNative)
 
 private def childKey : EscalationKey := ⟨0, 0⟩
 private def rootKey : EscalationKey := ⟨1, 0⟩
@@ -276,6 +278,20 @@ theorem architectReadyFromBoot (merge : OpaqueMerge.State) :
   .next (.next (launch merge 6 (by decide)) (intakeReady Original merge)) (takeReady Original merge)
 
 #print axioms architectReadyFromBoot
+
+private def architectLaunchPrefix (merge : OpaqueMerge.State) : Prefix Original 6 :=
+  ⟨grantLaunchState merge, fun _ => {}, grantLaunchOwner, grantLaunchEvent, fun _ => none, by
+    intro n early
+    refine ⟨grantLaunchStep merge n early, rfl, ?_⟩
+    rcases n with _ | _ | _ | _ | _ | _ | n <;> first | exact Or.inr (Or.inl trivial) | omega⟩
+
+def architectReadyPrefix (merge : OpaqueMerge.State) : Prefix Original 8 :=
+  let inbound := appendNative (architectLaunchPrefix merge) .daemon (.ingress (.ready 3)) (ready merge)
+    (intakeReady Original merge) (Or.inr (Or.inl trivial))
+  appendNative inbound .daemon (.acceptReady 3) (architectReadyState merge) (takeReady Original merge)
+    (Or.inr (Or.inr ⟨.ready 3, rfl, Or.inl rfl⟩))
+
+#print axioms architectReadyPrefix
 
 private theorem reachesStop (merge : OpaqueMerge.State) :
     RuleRunner.Path Original (grantLaunchState merge 0) (submitted merge) :=

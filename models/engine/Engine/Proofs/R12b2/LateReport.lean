@@ -2,8 +2,9 @@ import Engine.Proofs.R12b2.WorkerLaunch
 
 namespace Engine.V7.Proofs.R12b2.LateReport
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet Contracts.FairContinuation
 open WorkCommit (workKey workRequest)
+open Contracts.Proofs.R12b2 (appendNative)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
@@ -191,5 +192,17 @@ theorem bootedLateReportFork (merge : OpaqueMerge.State) :
     rfl, rfl, rfl, rfl, originalRefuses merge, lateAccepted merge, rfl, rfl, rfl⟩
 
 #print axioms bootedLateReportFork
+
+def reportRefusalPrefix (merge : OpaqueMerge.State) : Prefix Original 20 :=
+  let authoredCut := appendNative (WorkerLaunch.runningPrefix merge) .agent (.fleet authorLabel)
+    (authored merge) (authorStep merge) (Or.inr (Or.inl trivial))
+  let queuedCut := appendNative authoredCut .daemon (.fleet enqueueLabel)
+    (enqueued merge) (enqueueStep merge) (Or.inr (Or.inl trivial))
+  let endedCut := appendNative queuedCut .daemon (.fleet endLabel)
+    (ended merge) (endStep merge) (Or.inr (Or.inl trivial))
+  appendNative endedCut .dispatch (.fleet answerLabel) (capture (ended merge) answerLabel (denied (ended merge).fleet))
+    (originalRefuses merge) (Or.inr (Or.inl trivial))
+
+#print axioms reportRefusalPrefix
 
 end Engine.V7.Proofs.R12b2.LateReport

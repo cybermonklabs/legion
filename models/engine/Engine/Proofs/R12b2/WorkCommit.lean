@@ -2,8 +2,9 @@ import Engine.Proofs.R12b2.ArchitectSilence
 
 namespace Engine.V7.Proofs.R12b2.WorkCommit
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet Contracts.FairContinuation
 open RuleRunner (grantLaunchState)
+open Contracts.Proofs.R12b2 (appendNative)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
@@ -135,5 +136,15 @@ theorem committedWorkFromBoot (merge : OpaqueMerge.State) :
       (queueStep merge)) (answerStep merge), rfl, rfl⟩
 
 #print axioms committedWorkFromBoot
+
+def committedPrefix (merge : OpaqueMerge.State) : Prefix Original 12 :=
+  let authoredCut := appendNative (ArchitectSilence.architectChoicePrefix merge) .agent (.fleet authorLabel)
+    (authored merge) (authorStep merge) (Or.inr (Or.inl trivial))
+  let queuedCut := appendNative authoredCut .daemon (.fleet enqueueLabel)
+    (enqueued merge) (queueStep merge) (Or.inr (Or.inl trivial))
+  appendNative queuedCut .dispatch (.fleet answerLabel) (committedState merge)
+    (answerStep merge) (Or.inr (Or.inl trivial))
+
+#print axioms committedPrefix
 
 end Engine.V7.Proofs.R12b2.WorkCommit

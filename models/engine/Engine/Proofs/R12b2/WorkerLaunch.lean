@@ -2,8 +2,9 @@ import Engine.Proofs.R12b2.WorkCommit
 
 namespace Engine.V7.Proofs.R12b2.WorkerLaunch
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet Contracts.FairContinuation
 open WorkCommit (committedState committedWorkFromBoot workKey workRequest)
+open Contracts.Proofs.R12b2 (appendNative)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
@@ -170,6 +171,18 @@ theorem runningWorkerFromBoot (merge : OpaqueMerge.State) :
   exact ⟨.next (.next (.next (.next fromBoot (workerIntent merge)) (sendWorker merge)) (.ingress _ _ rfl))
     (accepts merge), rfl, rfl, rfl, rfl⟩
 
+def runningPrefix (merge : OpaqueMerge.State) : Prefix Original 16 :=
+  let intentCut := appendNative (WorkCommit.committedPrefix merge) .daemon (.fleet (.worker key 7))
+    (pending merge) (workerIntent merge) (Or.inr (Or.inl trivial))
+  let sentCut := appendNative intentCut .daemon (.fleet (.send 7))
+    (sent merge) (sendWorker merge) (Or.inr (Or.inl trivial))
+  let readyCut := appendNative sentCut .daemon (.ingress (.ready 7))
+    (buffered merge) (.ingress _ _ rfl) (Or.inr (Or.inl trivial))
+  appendNative readyCut .daemon (.acceptReady 7) (runningState merge) (accepts merge)
+    (Or.inr (Or.inr ⟨.ready 7, rfl, Or.inl rfl⟩))
+
+#print axioms runningPrefix
+
 theorem firstWorkerDispatchFromBoot (merge : OpaqueMerge.State) :
     ∃ before, RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
       RuleRunner.Step Original before .daemon (.acceptReady 7) (runningState merge) ∧
@@ -241,6 +254,14 @@ theorem bootedRepeatDispatchFork (merge : OpaqueMerge.State) :
     cases impossible
 
 #print axioms bootedRepeatDispatchFork
+
+def duplicateDiscardPrefix (merge : OpaqueMerge.State) : Prefix Original 18 :=
+  let replayCut := appendNative (runningPrefix merge) .daemon (.ingress (.ready 7))
+    (replayBuffered merge) (.ingress _ _ rfl) (Or.inr (Or.inl trivial))
+  appendNative replayCut .daemon (.discardReady 7) (replayDiscarded merge) (discardsDuplicate merge)
+    (Or.inr (Or.inr ⟨.ready 7, rfl, Or.inr (Or.inl rfl)⟩))
+
+#print axioms duplicateDiscardPrefix
 
 #print axioms runningWorkerFromBoot
 

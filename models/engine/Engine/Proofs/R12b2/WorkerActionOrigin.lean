@@ -2,7 +2,7 @@ import Engine.Contracts
 
 namespace Engine.V7.Proofs.R12b2
 
-open Engine.V6 Contracts
+open Engine.V6 Contracts TimedFleet
 
 private theorem writeWorkKeepsEarlier {row authority writer key req old next}
     (written : V3.writeWork row authority writer key req old = some next) :
@@ -33,7 +33,7 @@ theorem worldOriginalWorkAssignmentPersists {before after : World} {p e}
   cases step <;> try exact known
   case commitWork =>
     expose_names
-    change (if issue = owed.key.issue then record else s.dispatch.work issue) key = some work
+    change (if issue = owed.key.issue then record else before.dispatch.work issue) key = some work
     by_cases same : issue = owed.key.issue
     · subst issue
       rw [ite_eq_left rfl]
@@ -51,12 +51,15 @@ request. Other core moves preserve that ticket's original assignment. -/
 theorem coreKeepsExactWorkerTickets {before after : World} {p e}
     (step : Move before p e after) (precise : ExactWorkerTickets before) : ExactWorkerTickets after := by
   have assignment := worldOriginalWorkAssignmentPersists step
-  cases step <;> try (intro id turn stored; obtain ⟨a, b, c, work⟩ := precise id turn stored;
-    exact ⟨a, b, c, assignment _ _ _ work⟩)
+  cases step <;> try
+    (intro id turn stored
+     have old : before.daemon.workerTickets id = some turn := stored
+     obtain ⟨a, b, c, work⟩ := precise id turn old
+     exact ⟨a, b, c, assignment _ _ _ work⟩)
   case intentWorker =>
     expose_names
     intro i turn stored
-    change put s.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) i = some turn at stored
+    change put before.daemon.workerTickets id (some ⟨key, request, work, id, x.modeEpoch⟩) i = some turn at stored
     by_cases same : i = id
     · subst i
       rw [put, ite_eq_left rfl] at stored
@@ -76,7 +79,7 @@ theorem coreDispatchUsesPendingWorker {before after : World} {p e issue request}
       before.dispatch.work issue request = some turn.work ∧ turn.work.worker = turn.attempt ∧
       before.daemon.attempts turn.attempt = some a ∧ a.role = .worker ∧ a.phase = .pending ∧
       after.daemon.attempts turn.attempt = some { a with phase := .running } := by
-  obtain ⟨turn, scoped, req, wrote⟩ := receipt
+  obtain ⟨turn, atScope, req, wrote⟩ := receipt
   cases step <;> try (have wrong := congrArg List.length wrote; simp at wrong)
   case receiveRunning =>
     expose_names
@@ -95,8 +98,8 @@ theorem coreDispatchUsesPendingWorker {before after : World} {p e issue request}
         have same : stamped = turn := (List.cons.inj (by simpa [Daemon.emitWorkerTurn, role, found] using wrote)).1
         subst stamped
         obtain ⟨idEq, workerEq, _, assigned⟩ := precise id turn found
-        have sameIssue : turn.key.issue = issue := congrArg EscalationKey.issue scoped
-        refine ⟨a, turn, congrArg V6.Event.receiveRunning idEq.symm, scoped, req, ?_, workerEq.trans idEq.symm,
+        have sameIssue : turn.key.issue = issue := congrArg EscalationKey.issue atScope
+        refine ⟨a, turn, congrArg V6.Event.receiveRunning idEq.symm, atScope, req, ?_, workerEq.trans idEq.symm,
           ?_, role, pending, ?_⟩
         · simpa only [sameIssue, req] using assigned
         · simpa only [idEq] using intent
@@ -117,7 +120,7 @@ private theorem noReuseAtFresh {s : Table SessionId Attempt} {selected : Session
   by_cases hit : id = selected
   · subst id
     cases fresh.symm.trans found
-  · exact ⟨a, by simpa only [put, if_neg hit] using found, consumed⟩
+  · exact ⟨a, by simpa only [put, ite_eq_right hit] using found, consumed⟩
 
 private theorem writeConsumed {s : Table SessionId Attempt} {selected : SessionId} {next : Attempt}
     (settled : next.phase ≠ .pending) : NonPending s (put s selected (some next)) := by
@@ -125,7 +128,7 @@ private theorem writeConsumed {s : Table SessionId Attempt} {selected : SessionI
   by_cases hit : id = selected
   · subst id
     exact ⟨next, by simp [put], settled⟩
-  · exact ⟨a, by simpa only [put, if_neg hit] using found, consumed⟩
+  · exact ⟨a, by simpa only [put, ite_eq_right hit] using found, consumed⟩
 
 private def WorkerReceipt (s t : World) (i : IssueId) (req : V3.RequestKey) : Prop :=
   ∃ w a, s.dispatch.work i req = some w ∧
@@ -169,15 +172,18 @@ private theorem coreWorkerFrame {s t : World} {p e} (move : Move s p e t) : Work
 
 private theorem lowerWorkerFrame {s t : Engine.V7.State} {p e} (move : Engine.V7.Step s p e t) :
     WorkerFrame s.world t.world := by
-  cases move <;> first
-  | exact coreWorkerFrame (by assumption)
-  | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
-  | exact frameWithoutReceipt rfl rfl (noReuseAtFresh (by assumption) _) rfl
-  | exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl
+  cases move <;> try
+    (first | exact coreWorkerFrame (by assumption)
+           | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
+           | exact frameWithoutReceipt rfl rfl (noReuseAtFresh (by assumption) _) rfl
+           | exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl)
+  case workerIntent =>
+    exact coreWorkerFrame (Move.intentWorker _ _ _ _ _ _ (by assumption) (by assumption)
+      (by assumption) (by assumption) (by assumption) (by assumption) (by assumption) (by assumption))
 
 private theorem admissionWorkerFrame {s t : Admission.State} {p e} (move : Admission.Step s p e t)
     (allowed : Fleet.allowAdmission e) : WorkerFrame s.world t.world := by
-  cases move <;> first | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl | contradiction
+  cases move <;> try (first | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl | contradiction)
   case answer =>
     unfold Admission.State.answer
     split <;> try exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
@@ -222,7 +228,9 @@ private theorem dutyWorkerFrame {s t f next z z' p e} (move : NativeDuties.Step 
   cases move <;> try exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
   case delivery =>
     cases ‹NativeDuties.Duty› <;> exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
-  case finalized => exact trainWorkerFrame (‹NativeFinalization.Step _ _ _ _ _ _›)
+  case finalized =>
+    have frame := trainWorkerFrame (‹NativeFinalization.Step _ _ _ _ _ _›)
+    exact ⟨frame.work, frame.tickets, frame.consumed, frame.receipt⟩
 
 private theorem originalWorkerFrame {s t : RuleRunner.State} {p e}
     (move : RuleRunner.Step Original s p e t) : WorkerFrame (world s) (world t) := by
@@ -243,13 +251,16 @@ private theorem originalWorkerFrame {s t : RuleRunner.State} {p e}
     have frame := coreWorkerFrame (‹Move _ _ (.receiveRunning _) _›)
     unfold NativeTiming.acceptReady
     split <;> exact ⟨frame.work, frame.tickets, frame.consumed, frame.receipt⟩
+  case redeliverReady =>
+    have impossible := ‹Original.fleet = .redeliversWorkerFirstTurn›
+    cases impossible
   case applyStop stop buffered =>
     refine frameWithoutReceipt rfl rfl ?_ rfl
     intro id a found used
     by_cases older : NativeTiming.retires (Original.stopFromView s stop) a
     · refine ⟨{ a with phase := .ended }, ?_, by intro h; cases h⟩
-      rw [NativeTiming.applyStopExactly _ _ _ _ found, if_pos older]
-    · exact ⟨a, by rw [NativeTiming.applyStopExactly _ _ _ _ found, if_neg older], used⟩
+      rw [NativeTiming.applyStopExactly _ _ _ _ found, ite_eq_left older]
+    · exact ⟨a, by rw [NativeTiming.applyStopExactly _ _ _ _ found, ite_eq_right older], used⟩
   case expireQueue => exact frameWithoutReceipt rfl rfl (writeConsumed (by intro h; cases h)) rfl
   case workerClock => cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _› <;> first
     | exact frameWithoutReceipt rfl rfl (noPhaseChange rfl) rfl
@@ -309,6 +320,7 @@ private theorem workPersists (r : Runner Original) {n m i req w} (later : n ≤ 
     (assignment : (world (r.state n)).dispatch.work i req = some w) :
     (world (r.state m)).dispatch.work i req = some w := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction offset with
   | zero => exact assignment
   | succ offset prior => exact (workerFrameAt r (n + offset)).work i req w prior
@@ -317,6 +329,7 @@ private theorem consumedPersists (r : Runner Original) {n m id a} (later : n ≤
     (found : (world (r.state n)).daemon.attempts id = some a) (used : a.phase ≠ .pending) :
     ∃ next, (world (r.state m)).daemon.attempts id = some next ∧ next.phase ≠ .pending := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+  clear later
   induction offset with
   | zero => exact ⟨a, found, used⟩
   | succ offset prior =>

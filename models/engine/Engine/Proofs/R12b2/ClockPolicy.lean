@@ -178,6 +178,37 @@ theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → 
     exact ⟨(fl.2 n).2.2.2.1, (fr.2 n).2.2.2.1, (fl.2 n).2.2.1, (fr.2 n).2.2.1,
       (fl.2 n).2.2.2.2.1, (fr.2 n).2.2.2.2.1⟩
 
+/-- Extend a configured finite prefix by one real edge, retaining both
+pre-cut state histories. The appended edge supplies its own urgency proof. -/
+def appendCut {rules : Rules} {cut : Nat} (base : Prefix rules cut)
+    (owner : Part) (event : RuleRunner.Event) (senderLabel : Option RuleRunner.SenderAction) (next : Cut)
+    (edge : ComposedStep rules (base.state cut) (base.sender cut) owner event senderLabel next.state next.sender) :
+    Prefix rules (cut + 1) where
+  state n := if n ≤ cut then base.state n else next.state
+  sender n := if n ≤ cut then base.sender n else next.sender
+  owner n := if n < cut then base.owner n else owner
+  event n := if n < cut then base.event n else event
+  senderEvent n := if n < cut then base.senderEvent n else senderLabel
+  valid n inside := by
+    by_cases early : n < cut
+    · have current := Nat.le_of_lt early
+      have following := Nat.succ_le_of_lt early
+      simpa only [ite_eq_left current, ite_eq_left early, ite_eq_left following] using base.valid n early
+    · have atCut : n = cut := by omega
+      subst n
+      simpa only [ite_eq_left (Nat.le_refl cut), ite_eq_right (Nat.lt_irrefl cut),
+          ite_eq_right (by omega : ¬ cut + 1 ≤ cut)]
+        using edge
+
+def appendNative {rules : Rules} {cut : Nat} (base : Prefix rules cut)
+    (owner : Part) (event : RuleRunner.Event) (next : RuleRunner.State)
+    (move : RuleRunner.Step rules (base.state cut) owner event next)
+    (selected : RuleRunner.NativeUrgency.permits rules (base.state cut) event) : Prefix rules (cut + 1) :=
+  appendCut base owner event none ⟨next, base.sender cut⟩ ⟨move, rfl, selected⟩
+
+#print axioms appendCut
+#print axioms appendNative
+
 #print axioms settledTickPolicy
 #print axioms joinSettledPair
 

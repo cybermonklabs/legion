@@ -2,7 +2,7 @@ import Engine.Proofs.R12b2.Cascade
 
 namespace Engine.V7.Proofs.R12b2.ArchitectSilence
 
-open Engine.V6 Contracts TimedFleet
+open Engine.V6 Contracts TimedFleet Contracts.FairContinuation
 open RuleRunner (grantLaunchState)
 
 private def key : EscalationKey := ⟨0, 0⟩
@@ -73,6 +73,12 @@ theorem architectChoiceFromBoot (merge : OpaqueMerge.State) :
   .next (Cascade.architectReadyFromBoot merge) (openStep merge)
 
 #print axioms architectChoiceFromBoot
+
+def architectChoicePrefix (merge : OpaqueMerge.State) : Prefix Original 9 :=
+  Contracts.Proofs.R12b2.appendNative (Cascade.architectReadyPrefix merge) .dispatch (.openChoice key 9)
+    (architectChoiceState merge) (openStep merge) (Or.inr (Or.inl trivial))
+
+#print axioms architectChoicePrefix
 
 private def captured (s : RuleRunner.State) (e : TimedFleet.Event) (f : TimedFleet.State) : RuleRunner.State :=
   { s with fleet := f, native := s.native.captureFleet s.fleet e f }
