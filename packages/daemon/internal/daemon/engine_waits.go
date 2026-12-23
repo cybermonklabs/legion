@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -46,6 +47,12 @@ func (w *workflowRuntime) runEngineWaits(ctx context.Context) {
 }
 
 func (w *workflowRuntime) engineWaitPass(ctx context.Context) (*time.Time, error) {
+	firstTurns := w.deliverEngineFirstTurns(ctx)
+	deadline, err := w.settleEngineWaits(ctx)
+	return deadline, errors.Join(firstTurns, err)
+}
+
+func (w *workflowRuntime) settleEngineWaits(ctx context.Context) (*time.Time, error) {
 	if err := w.recordEngineWaitFacts(ctx); err != nil {
 		return nil, err
 	}
@@ -103,24 +110,50 @@ func (w *workflowRuntime) deliverEngineWake(ctx context.Context, wait record.Eng
 	if !found || attempt.State != record.SessionWanted || attempt.SessionID != wait.SessionID {
 		return nil
 	}
-	sender, ok := w.outbox.notices.(interface {
-		Send(context.Context, notify.Message) error
-	})
-	if !ok {
-		return fmt.Errorf("cannot address waiting session %s without the Envoy sender", wait.SessionID)
-	}
-	if err := sender.Send(ctx, notify.Message{
-		Target:         wait.SessionID,
-		SourceSession:  dispatch.DaemonSession(w.dispatchProject),
-		Text:           "Your wait ended. Read your work record in Dispatch.",
-		IdempotencyKey: "engine-wait:" + wait.AttemptID + ":" + wait.ID,
-		LiveOnly:       true,
-	}); err != nil {
+	if err := w.sendEngineTurn(ctx, wait.SessionID, "engine-wait:"+wait.AttemptID+":"+wait.ID,
+		"Your wait ended. Read your work record in Dispatch."); err != nil {
 		return err
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.DeliverEngineWake(ctx, tx, wait, w.clockNow())
 	})
+}
+
+func (w *workflowRuntime) sendEngineTurn(ctx context.Context, session, key, text string) error {
+	sender, ok := w.outbox.notices.(interface {
+		Send(context.Context, notify.Message) error
+	})
+	if !ok {
+		return fmt.Errorf("cannot address session %s without the Envoy sender", session)
+	}
+	return sender.Send(ctx, notify.Message{
+		Target: session, SourceSession: dispatch.DaemonSession(w.dispatchProject),
+		Text: text, IdempotencyKey: key, LiveOnly: true,
+	})
+}
+
+func (w *workflowRuntime) deliverEngineFirstTurns(ctx context.Context) error {
+	var turns []record.EngineFirstTurn
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		turns, err = record.ReadyEngineFirstTurns(ctx, tx, w.dispatchProject)
+		return err
+	}); err != nil {
+		return err
+	}
+	var result error
+	for _, turn := range turns {
+		if err := w.sendEngineTurn(ctx, turn.SessionID, "engine-first-turn:"+turn.AttemptID,
+			"Begin the work described under Your work in your session instructions."); err != nil {
+			result = errors.Join(result, err)
+			continue
+		}
+		err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.MarkEngineFirstTurn(ctx, tx, turn, w.clockNow())
+		})
+		result = errors.Join(result, err)
+	}
+	return result
 }
 
 func (w *workflowRuntime) recordEngineWaitFacts(ctx context.Context) error {
