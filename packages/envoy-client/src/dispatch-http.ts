@@ -2799,11 +2799,11 @@ export class DispatchClient {
     return this.#json("DELETE", ["api", "v1", "projects", project, "proven-sessions"]);
   }
 
-  async updateProjectDefaultMode(project: string, mode: "a1" | "a2") {
+  async updateProjectDefaultMode(project: string, mode: "a1" | "a2", provenSessions?: boolean) {
     const answer = await this.sendRoute(
       "PATCH",
       `/api/v2/projects/${encodeURIComponent(project)}`,
-      JSON.stringify({ default_mode: mode })
+      JSON.stringify({ default_mode: mode, proven_sessions: provenSessions })
     );
     return WRITE_ROWS.updateProjectDefaultMode.parse("payload" in answer ? answer.payload : null);
   }

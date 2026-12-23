@@ -28,6 +28,7 @@ import (
 // withheldPrivateProject is the reason envoy_private_frames_withheld_total counts a frame under
 // that is of a private project the session's token does not name.
 const withheldPrivateProject = "private_project_not_named"
+const withheldEngineFeed = "engine_feed"
 
 // withheldFrameUnread is the reason envoy_private_frames_withheld_total counts a frame under, on a
 // session's agent subject, whose topic or role mark no read can tell (readRoleFrame's
@@ -62,7 +63,7 @@ func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
 	// The engine feed is for the daemon, even when a session's stored wildcard reaches it.
 	if contracts.IsDispatchEngineTopic(msg.Subject) {
-		return frameDrops(withheldPrivateProject)
+		return frameDrops(withheldEngineFeed)
 	}
 	if m.private == nil {
 		return framePasses()

@@ -1158,6 +1158,8 @@ func DispatchRecordSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.record." + project + "." + issueKey + "." + typ
 }
 
+const DispatchEngineTopicPrefix = "notifications.dispatch.engine."
+
 func DispatchEngineSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.engine." + project + "." + issueKey + "." + typ
 }
