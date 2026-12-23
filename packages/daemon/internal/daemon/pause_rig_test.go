@@ -664,6 +664,8 @@ func (r *pauseDaemonRig) advanceTicked(trace *rigTrace, d time.Duration) {
 		return false
 	})
 	r.awaitWakeTick(trace, moved)
+	// Each caller reads what must not have happened once this span has passed.
+	testwait.Holds(2*pauseRigTick, testwait.Poll, func() bool { return false })
 }
 
 func (r *pauseDaemonRig) awaitWakeTick(trace *rigTrace, at time.Time) {

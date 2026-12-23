@@ -251,7 +251,8 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		if writes := steps(t, g.writes(), name); len(writes) != 0 {
 			t.Fatalf("wrote %v over the Sandbox being deleted, want nothing written before it is gone", writes)
 		}
-		deleted := len(result) == 0
+		// A wait-out that gives up early, or ends before the Sandbox is gone, returns inside this span.
+		deleted := !testwait.Holds(150*time.Millisecond, testwait.Poll, func() bool { return len(result) > 0 })
 		if deleted {
 			if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
 				t.Fatal(err)

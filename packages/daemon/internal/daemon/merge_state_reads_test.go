@@ -192,6 +192,9 @@ func (rig *readRig) endedWithNoRead(t *testing.T) {
 	if got := rig.reads.Load(); got > mark {
 		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", got, mark)
 	}
+	if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.reads.Load() > mark }) {
+		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", rig.reads.Load(), mark)
+	}
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none standing behind the end", waiting, running)
 	}
@@ -520,6 +523,9 @@ func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", got)
 	}
+	if testwait.Holds(20*w.mergeStateRetry, testwait.Poll, func() bool { return reads.Load() != 0 }) {
+		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", reads.Load())
+	}
 }
 
 func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
@@ -618,6 +624,9 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 	laddersReturned(t, "the ladders that made the reads to return")
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
+	}
+	if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.reads.Load() != reads }) {
+		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", rig.reads.Load(), reads, why)
 	}
 	if follows := rig.follows(t); len(follows) != 0 {
 		t.Fatalf("the reads after the ladder logged %v, want none", follows)
@@ -862,6 +871,9 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		laddersReturned(t, "the ladder of main's batch that climbed to return")
 		if got := rig.reads.Load(); got != 2 {
 			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", got)
+		}
+		if testwait.Holds(2*mergeStateFollowWaits*rig.w.mergeStateWait(), testwait.Poll, func() bool { return rig.reads.Load() != 2 }) {
+			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", rig.reads.Load())
 		}
 		if follows := rig.follows(t); len(follows) != 0 {
 			t.Fatalf("the reads after the ladder logged %v, want none", follows)
