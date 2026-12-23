@@ -514,6 +514,17 @@ func Presented(r *http.Request) (string, bool) {
 // Its error is one of the sentinels above, and the Caller it answers is only ever one the broker
 // called live and whose proof verified.
 func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) {
+	return v.verify(ctx, r, false)
+}
+
+// VerifyForAdmission also checks that the not-held answer is still good when
+// the listener has finished recording the proof. That work has its own timeout
+// and must not extend AffirmativeCacheTTL, the listener's part of the hold bound.
+func (v *Verifier) VerifyForAdmission(ctx context.Context, r *http.Request) (Caller, error) {
+	return v.verify(ctx, r, true)
+}
+
+func (v *Verifier) verify(ctx context.Context, r *http.Request, checkStanding bool) (Caller, error) {
 	token, entry, caller, err := v.live(ctx, r, true)
 	if err != nil {
 		return Caller{}, err
@@ -523,7 +534,19 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 	if _, err := v.strategy.ValidateResourceAccess(ctx, signed, token, answer.Thumbprint, false); err != nil {
 		return Caller{}, v.refused(err, signed, answer.Thumbprint)
 	}
-	return caller, nil
+	if !checkStanding || caller.Held || entry.until.After(v.now()) {
+		return caller, nil
+	}
+	// Ask the broker, not the cache, and keep the proof's original key
+	// binding. Checking the proof itself again would spend it twice.
+	fresh, err := v.introspect(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	if fresh.Active && fresh.Thumbprint != answer.Thumbprint {
+		return Caller{}, ErrKeyMismatch
+	}
+	return sessionCaller(fresh, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
 }
 
 // Recheck asks the broker directly, without a cached answer or a second use of
@@ -598,6 +621,9 @@ func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, 
 	_, entry, caller, err := v.live(ctx, r, false)
 	if err != nil {
 		return Caller{}, time.Time{}, err
+	}
+	if !entry.kept {
+		return caller, time.Time{}, nil
 	}
 	return caller, entry.until, nil
 }
@@ -806,12 +832,12 @@ func (v *Verifier) join(ctx context.Context, r *http.Request, token string, key 
 		// refusing a token the broker has just issued or reinstated, and it saves nothing worth
 		// having: a caller presenting a token the broker does not know is the caller the address
 		// bucket above is there to slow.
-		var until time.Time
 		if answer.Active {
-			giveBack(v.now())
-			until = v.cache.remember(key, answer, v.now())
+			now := v.now()
+			giveBack(now)
+			return v.cache.remember(key, answer, now), nil
 		}
-		return cachedAnswer{answer: answer, until: until}, nil
+		return cachedAnswer{answer: answer}, nil
 	})
 	select {
 	case res := <-results:

@@ -18,10 +18,11 @@ type answerCache struct {
 	entries map[[sha256.Size]byte]cachedAnswer
 }
 
-// cachedAnswer is one remembered answer and the instant it stops being good.
+// cachedAnswer carries the instant this answer stops being good even if the cache is full.
 type cachedAnswer struct {
 	answer Introspection
 	until  time.Time
+	kept   bool
 }
 
 func newAnswerCache() *answerCache {
@@ -68,8 +69,8 @@ func (c *answerCache) keptUntil(key [sha256.Size]byte, now time.Time) time.Time 
 // victim at every insert would let a flood of distinct tokens evict the answers of the callers
 // actually being served.
 //
-// It returns when the remembered answer stops being good, or the zero time when nothing was kept.
-func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now time.Time) time.Time {
+// The returned answer carries its deadline even if there was no room to keep it.
+func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now time.Time) cachedAnswer {
 	until := now.Add(AffirmativeCacheTTL)
 	if expiry := expiryOf(answer); !expiry.IsZero() && expiry.Before(until) {
 		until = expiry
@@ -77,8 +78,9 @@ func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now 
 	if deadline := notHeldUntilOf(answer); !deadline.IsZero() && deadline.Before(until) {
 		until = deadline
 	}
+	entry := cachedAnswer{answer: answer, until: until}
 	if !until.After(now) {
-		return time.Time{}
+		return entry
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -89,9 +91,10 @@ func (c *answerCache) remember(key [sha256.Size]byte, answer Introspection, now 
 			}
 		}
 		if len(c.entries) >= AffirmativeCacheSize {
-			return time.Time{}
+			return entry
 		}
 	}
-	c.entries[key] = cachedAnswer{answer: answer, until: until}
-	return until
+	entry.kept = true
+	c.entries[key] = entry
+	return entry
 }

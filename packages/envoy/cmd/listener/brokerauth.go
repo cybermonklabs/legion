@@ -341,7 +341,7 @@ func (b *brokerTokens) verify(r *http.Request) (ciphertoken.Caller, error) {
 	if verifier == nil {
 		return ciphertoken.Caller{}, errBrokerTokensStarting
 	}
-	return verifier.Verify(r.Context(), r)
+	return verifier.VerifyForAdmission(r.Context(), r)
 }
 
 // lapsed reports whether caller, one verify answered, is a not-held answer whose deadline has
@@ -541,8 +541,8 @@ func (s *proofSpend) release(ctx context.Context) error {
 	return err
 }
 
-// proofReleasingWriter is the writer a body-less request admitted on a broker token is served
-// through, by an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES. The first status it
+// proofReleasingWriter is the writer for a body-less request that presents a broker token to
+// an edge listener or from a peer in ENVOY_TRUSTED_PROXY_RANGES. The first status it
 // writes, when that status is 503, releases the request's proof (proofSpend.release) before the
 // status is written, so the load balancer in front of the listener cannot send its retry before
 // the record is gone. Every other status keeps the proof spent: the request was served, or

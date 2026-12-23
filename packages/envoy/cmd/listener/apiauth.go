@@ -619,10 +619,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			// request its proof back on a 503 (proofReleasingWriter), so the one retry the load
 			// balancer in front of it sends of that request, with the same proof, is not refused as
 			// a replay. A peer reached directly sends no such retry.
-			var spend *proofSpend
 			if r.ContentLength == 0 && (len(auth.edgeProjects) > 0 || viaTrustedProxy) {
-				spend = &proofSpend{}
+				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
+				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
@@ -660,9 +660,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
-			}
-			if spend != nil {
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return
@@ -848,12 +845,10 @@ func newDirectRefusals(met *metrics.Registry) *metrics.Counter {
 // That this listener takes broker tokens is no secret its other answers keep: its configuration
 // and code both say so.
 //
-// None of the 503s here comes after the proof is spent, so a retry of the same request with the
-// same proof, the one Google's load balancer sends after a 503, is judged afresh: the broker is
-// asked before the proof is checked (ciphertoken.Verify), and a spent-proof store that did not
-// answer recorded nothing the listener knows of. That store's create may still land after it
-// stopped waiting, and the retry then meets it as a replay; proofReleasingWriter says why no
-// release follows it.
+// The broker is first asked before the proof is checked. If the spent-proof store did not
+// answer, this request recorded nothing it knows of and has no record to release. If a
+// confirmed spend outlasted the cached answer and the broker recheck failed, a body-less
+// request from the load balancer gives its proof back (proofReleasingWriter).
 func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, brokers *brokerTokens, err error) {
 	reason := brokerTokenReason(err)
 	logger.Warn("listener: broker token rejected",

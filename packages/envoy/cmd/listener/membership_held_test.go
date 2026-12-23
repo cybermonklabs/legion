@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +109,65 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 		t.Fatalf("%s's broker token once the broker answers her not held = %d %s, served %d times; want 200", person, response.Code, response.Body.String(), served)
 	}
 	assertBrokerRejectionLog(t, logged, "", token, "")
+}
+
+// afterProofSpend runs the test's clock and broker change after the proof is recorded.
+type afterProofSpend struct {
+	spentProofsInMemory
+	after func()
+}
+
+func (s *afterProofSpend) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonce, htm, htu string, expires time.Time) (bool, error) {
+	used, err := s.spentProofsInMemory.CheckAndSetDPoPProofUsed(ctx, jti, jkt, nonce, htm, htu, expires)
+	s.after()
+	return used, err
+}
+
+func TestAPIAuthRechecksStandingThatAgesWhileRecordingTheProof(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		held bool
+		want int
+	}{
+		{"now held", true, http.StatusUnauthorized},
+		{"still not held", false, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			broker := ciphertokentest.NewStubBroker(t)
+			key := ciphertokentest.NewCaller(t)
+			const token = "token-whose-proof-outlasts-its-standing"
+			answer := sessionAnswer("ses_aging", "ada@example.com", key.JKT())
+			clock := &listenerClock{now: time.Now()}
+			broker.Says(token, answer)
+			replay := &afterProofSpend{after: func() {
+				answer.Held = row.held
+				broker.Says(token, answer)
+				clock.Advance(2 * time.Millisecond)
+			}}
+			tokens := listenerBrokerTokensOver(t, broker.Server.URL, replay, func(o *ciphertoken.Options) { o.Now = clock.Now })
+			request := brokerTokenRequest(t, key, http.MethodPost, "/v1/messages/publish", token, `{}`)
+			if _, _, err := tokens.verifier.Load().LiveKeptUntil(t.Context(), request); err != nil {
+				t.Fatal(err)
+			}
+			clock.Advance(ciphertoken.AffirmativeCacheTTL - time.Millisecond)
+			response := httptest.NewRecorder()
+			reached := false
+			next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reached = true
+				w.WriteHeader(http.StatusOK)
+			})
+			apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})}, next).ServeHTTP(response, request)
+			if response.Code != row.want || reached != !row.held ||
+				(row.held && !strings.Contains(response.Body.String(), "MEMBERSHIP_HELD")) {
+				t.Fatalf("after proof recording crossed the deadline: status %d %s, reached route %t; want status %d, reached route %t",
+					response.Code, response.Body.String(), reached, row.want, !row.held)
+			}
+			if calls := broker.Count(); calls != 2 {
+				t.Fatalf("introspection calls = %d; want the original answer and a new one after proof recording", calls)
+			}
+		})
+	}
 }
 
 // TestAPIAuthRefusesAHeldBoxTokenNamingNoName: an agent box's broker token, traded under its
