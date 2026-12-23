@@ -599,6 +599,9 @@ func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (mor
 		for _, event := range published {
 			c.events.Publish(event)
 		}
+		for _, finish := range computed.afterCommit {
+			finish(ctx)
+		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", len(published))
 	return c.dueMarkLeft(ctx, issue)
@@ -679,6 +682,8 @@ type headStates struct {
 // checkStateAt is the state of one check at one head: its subject there (subjectState).
 type checkStateAt struct {
 	check, state, reason, ciCase string
+	ciRun, ciLink                string
+	isCI                         bool
 	version                      int
 	roles, results               []string
 }
@@ -695,6 +700,7 @@ type checkStatesComputed struct {
 	expiries    []checkStateExpiry
 	expiresAt   time.Time
 	engineHooks []engineCheckStateCommit
+	afterCommit []func(context.Context)
 }
 
 // checkStateExpiry is the expiry of the records one read of a subject found: the subject's
@@ -850,9 +856,13 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
+		isCI: check.CICheck != "",
 	}
 	if ci != nil {
 		at.ciCase = ci.Case
+		if ci.State == model.CIStateFail && state.Answer != model.PassStandsYes {
+			at.ciRun, at.ciLink = ci.Result, read.url
+		}
 	}
 	return at
 }

@@ -98,5 +98,16 @@ func readRuntimeHandle(ctx context.Context, tx pgx.Tx, project, handle string) (
 			return result, err
 		}
 	}
+	var failures []engineevent.EngineRuntimeInput
+	if err := tx.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_object('check_id',f.check_id,'failure_link',f.failure_link)
+		order by f.observed_at,f.source_id),'[]'::jsonb) from work_ci_failures f
+		where f.issue_key=$1 and f.task_id=$2 and f.run_epoch=$3 and f.mode_epoch=$4
+		and exists (select 1 from work_pr_bindings b join pull_request_heads h on lower(h.repo)=b.repo and h.number=b.number
+		    where b.issue_key=f.issue_key and b.task_id=f.task_id and b.repo=f.repo
+		      and h.head_sha=f.head and h.state='open' and h.read_via is null)`,
+		result.IssueKey, result.TaskID, result.RunEpoch, result.ModeEpoch).Scan(&failures); err != nil {
+		return result, err
+	}
+	result.Inputs = append(result.Inputs, failures...)
 	return result, nil
 }

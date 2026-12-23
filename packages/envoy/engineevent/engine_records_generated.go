@@ -298,6 +298,7 @@ type EngineWorkCheck struct {
 	TaskID          TaskKey                `json:"task_id"`
 	WorkRound       int64                  `json:"work_round"`
 	Repo            RepositoryKey          `json:"repo"`
+	PullRequest     *int64                 `json:"pull_request,omitempty"`
 	Commit          CommitKey              `json:"commit"`
 	EvidenceID      UUID                   `json:"evidence_id"`
 	State           string                 `json:"state"`

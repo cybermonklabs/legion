@@ -126,6 +126,9 @@ func readWorkRecord(ctx context.Context, tx pgx.Tx, issue engineIssue) (engineev
 		for _, row := range reviews {
 			record.ReviewVerdicts = append(record.ReviewVerdicts, row.Standing)
 		}
+		if err := readWorkReportChecks(ctx, tx, &record); err != nil {
+			return record, err
+		}
 	}
 	if err := readWorkTasks(ctx, tx, &record); err != nil {
 		return record, err

@@ -209,6 +209,9 @@ func (s *server) creditWorkReport(ctx context.Context, tx pgx.Tx, issue engineIs
 	if err := s.creditReviewReceipt(ctx, tx, issue, actor, *report, revision); err != nil {
 		return err
 	}
+	if err := s.creditReportEvidence(ctx, tx, issue, actor, *report, revision); err != nil {
+		return err
+	}
 	return s.appendWorkReportRecorded(ctx, tx, issue, actor, *report)
 }
 

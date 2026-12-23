@@ -769,6 +769,7 @@
         "task_id": { "$ref": "engine-events.schema.json#/$defs/TaskKey" },
         "work_round": { "type": "integer", "minimum": 1 },
         "repo": { "$ref": "engine-events.schema.json#/$defs/RepositoryKey" },
+        "pull_request": { "type": "integer", "minimum": 1 },
         "commit": { "$ref": "engine-events.schema.json#/$defs/CommitKey" },
         "evidence_id": { "$ref": "engine-events.schema.json#/$defs/UUID" },
         "state": { "enum": ["yes", "no", "unknown"] },
