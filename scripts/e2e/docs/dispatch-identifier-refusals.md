@@ -519,8 +519,6 @@ Inventories that hold only rule-explained differences and cases not compared for
 Each of these fails it by name: `W`-to-`B` records differing from one another in one key field each, every one of the five fields of each side among them, each in a group of its own; `W`-to-`H` counts of two families, one of them in two cases; a case not compared for each reason that fails outside collect mode; a shard with no inventory, run without one, or whose inventory names another mode, `H` commit, tested main or `W` commit, or whose summary is not the one its record names; and each JSONL file grown, cut or changed after its summary, or holding a record cut short, and a missing `differences.jsonl`.
 `TestIdentifierRefusalsMissingWarningAnswer` holds `identifierMissingWarningAnswer` to the failure that names the comparison outside collect mode, and to exactly `w-answer-not-observed` in it, in `W`-to-`B` and in `W`-to-`H`.
 Over a real inventory it holds the step `compareWarningAnswer` takes for a form with no `W` answer (`identifierRecordMissingWarningAnswer`) to the case record it leaves, `not-compared` for exactly `w-answer-not-observed`: in a production case that named `no-b-in-mode` before its `W`-to-`P` comparison, in a complete-mode form compared with `B` alone, and in one compared with `B` and with `H`; with no inventory the step fails the case by that failure.
-`scripts/e2e/lib/dispatch-identifier-refusals-progress.test.ts` runs the wrapper's union mode over a union directory holding one shard record, and a stand-in `go` whose log holds the union's verdict line and, standing for another union's, one at another head.
-It holds the PASS line to the union's own coverage; its control, a coverage `sed` not tied to the union's head, carries the other union's coverage into the PASS line.
 Where the record names a `difference_inventory`, a verdict line whose opening words changed fails the union by name, with the record in the union directory and with it only in `r01-post-1.tar.gz`, as a union's inputs hold it; with the record only in the archive, a verdict line with no coverage passes where it names `null` or none.
 
 ## Carrying a shard's result across a merge of main
@@ -661,7 +659,6 @@ The key is the run's id, the `run <run>` that ends the launcher's `job <namespac
 The pieces of one file, in name order, join end to start into the file's first bytes: a put that fails is put again at the next store with the same bytes and name, so no two pieces overlap.
 A kill loses at most what the files gained in the last 60 s, a 1 s poll and the time a store takes, and what a store under way was putting.
 The store ends with the test, within its 1 s poll and after a store under way, and stores nothing after it, since the packed evidence then holds the whole run.
-[`lib/dispatch-identifier-refusals-progress.test.ts`](../lib/dispatch-identifier-refusals-progress.test.ts) holds the wrapper's own store functions to that over a stand-in `RT_STORE`; `test:e2e-lib` runs it, and alone it is `bun test --timeout 200000 scripts/e2e/lib/dispatch-identifier-refusals-progress.test.ts` from the repository root.
 
 To list a killed run's pieces and join its log, from a machine that can read the bucket:
 
@@ -2150,7 +2147,7 @@ With `forced-retention`, `recovery-retention.json` must bind `B`'s commit, list 
 A `negative-control` run never passes.
 The last line names the run's `fill_pass` and `recovery_kind`.
 With `--role rehearsal` it also needs `TestIdentifierRefusalsRehearsalLive` and its controls to print `--- PASS` with no `FAIL` or `SKIP`, `rehearsal-report.json` to bind the run's image, history and every inventory refusal row with no problem, each image process to have run the image's executable, and the `rehearsal` container's `imageID` to bind.
-The record's kept-code census must also name the commits it searched (`B`, the enforcement commit and the image's source), the search it ran and a non-zero count of files it read in each tree, so an empty list of kept calls, which `B`'s own image standing in gives, still shows a census that ran; `lib/rehearsal-judge.ts` judges the record, and `lib/rehearsal-judge.test.ts` holds it to refuse an empty list without that proof.
+The record's kept-code census must also name the commits it searched (`B`, the enforcement commit and the image's source), the search it ran and a non-zero count of files it read in each tree, so an empty list of kept calls, which `B`'s own image standing in gives, still shows a census that ran; `lib/rehearsal-judge.ts` judges the record.
 With every part it also needs the owner tree step to exit 0, with no problem in `owner-tree/owner-tree-result.json`.
 Its last line comes from [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh).
 With `--role rehearsal`, every line and both archives carry `recovery route rehearsed, not actual future image proved`, and the test labels its target `rehearsal`, never `W`, `R` or `T`.
