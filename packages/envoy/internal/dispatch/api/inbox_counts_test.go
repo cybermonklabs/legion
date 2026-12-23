@@ -468,8 +468,41 @@ func TestTheInboxKeepsConversationAsksWithoutASessionOwner(t *testing.T) {
 				t.Errorf("open ask totals (v1 %d/%d, v2 %d/%d) want %d total and waiting on a human in both",
 					open.Count, open.WaitingOnHuman, page.Count, page.WaitingOnHuman, len(tc.ids))
 			}
+			checkConversationAskInUnifiedInbox(t, handler, tc.login, tc.ids, tc.waiting)
 		})
 	}
+}
+
+func checkConversationAskInUnifiedInbox(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {
+	t.Helper()
+	list := readUnifiedInboxAs(t, handler, login, "?waiting_on=anyone")
+	var ids []string
+	for _, entry := range list.Items {
+		if entry.Ask != nil {
+			ids = append(ids, entry.Ask.ID)
+		}
+	}
+	want := slices.Clone(wantIDs)
+	slices.Sort(want)
+	slices.Sort(ids)
+	if !slices.Equal(ids, want) || list.Counts.AsksWaiting != wantCount {
+		t.Errorf("unified Inbox as %s: asks %v, waiting count %d; want asks %v and count %d",
+			login, ids, list.Counts.AsksWaiting, want, wantCount)
+	}
+	counts := readUnifiedInboxAs(t, handler, login, "?shape=counts")
+	if counts.Counts.AsksWaiting != wantCount {
+		t.Errorf("unified Inbox counts as %s: %d waiting asks, want %d", login, counts.Counts.AsksWaiting, wantCount)
+	}
+}
+
+func readUnifiedInboxAs(t *testing.T, handler http.Handler, login, query string) meInbox {
+	t.Helper()
+	target := "/api/v2/me/inbox" + query
+	response := dispatchRequest(t, handler, http.MethodGet, target, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
+	}
+	return decodeBody[meInbox](t, response)
 }
 
 func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
@@ -523,6 +556,14 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 		if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].ThreadID != public {
 			t.Errorf("GET /api/v1/me/replies%s returned rows %+v and total %d; want only %s and total 1", query, page.Rows, page.Total, public)
 		}
+	}
+	unified := readUnifiedInboxAs(t, handler, "bob", "")
+	if len(unified.Items) != 1 || unified.Items[0].Thread == nil || unified.Items[0].Thread.ThreadID != public ||
+		unified.Counts.ThreadsUnread != 1 {
+		t.Errorf("unified Inbox returned %d items and %d unread threads; want only the public thread", len(unified.Items), unified.Counts.ThreadsUnread)
+	}
+	if got := readUnifiedInboxAs(t, handler, "bob", "?shape=counts").Counts.ThreadsUnread; got != 1 {
+		t.Errorf("unified Inbox counts returned %d unread threads; want one public thread", got)
 	}
 	held.commit(t)
 	marked := testwait.Receive(t, "the bulk mark to answer", answer)
@@ -618,7 +659,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 
 // No reply reaches a reader who may not read it, nor one written after the reader's list was read.
 // GET /api/v2/asks reads each thread in its list's snapshot. The Inbox reads the threads once its
-// list's transaction has committed, a slice of asks a transaction (readInboxAskThreads), so at a
+// list's transaction has committed, a slice of asks a transaction (readInboxAskThreadParts), so at a
 // later moment: a slice reads the threads of the asks its caller may still see, so the thread of an
 // ask whose project Bob lost after the list is empty, and leaves out each reply written after the
 // list's statement time, so a reader who still has access reads the replies up to that time.

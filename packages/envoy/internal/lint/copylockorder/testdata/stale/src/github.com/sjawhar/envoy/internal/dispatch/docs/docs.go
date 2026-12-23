@@ -48,4 +48,10 @@ func (settlement) inTransaction() error { return markSettlementPending() }
 
 func (settlement) claimRoom() error { return markSettlementPending() }
 
-func (s *Service) restoreDecidedWordingsOnce() error { return markSettlementPending() }
+// restoreDecidedWording restores one ask's wording in a transaction of its own.
+func (s *Service) restoreDecidedWording() error {
+	if err := lockCopies(); err != nil {
+		return err
+	}
+	return markSettlementPending()
+}

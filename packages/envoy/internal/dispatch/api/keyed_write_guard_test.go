@@ -20,6 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// moduleRoot is the envoy module's root, from this package.
+const moduleRoot = "../../.."
+
+// sqlWhitespace collapses the whitespace of a statement, so a clause written across several
+// lines of a raw string reads as one line.
+var sqlWhitespace = regexp.MustCompile(`\s+`)
+
 // sqlFunctionDefinition is the head of a create function in a migration: its name, after the
 // schema that qualifies it where one does (public.), up to the parenthesis that opens its argument
 // list. readSQLFunctions reads the list to the parenthesis that balances it, and the body after it.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -106,7 +107,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 	}{
 		{
 			name: "load issue owner comments",
-			sql: `select ` + commentColumns + `
+			sql: `select ` + inboxsql.CommentColumns + `
 				from comments
 				where issue_key = $1 and ($2 = '' or anchor->>'artifact_id' = $2)
 				order by created_at, id`,
@@ -129,7 +130,7 @@ func TestCommentQueriesAvoidSequentialCommentsScan(t *testing.T) {
 		},
 		{
 			name: "load inbox ask reply chains",
-			sql:  inboxAskReplyChainsQuery,
+			sql:  inboxsql.AskReplyChains,
 			args: []any{[]string{"20000000-0000-0000-0000-000000000002"}},
 		},
 	} {
@@ -162,12 +163,12 @@ func TestTheInboxReplyChainsProbeTheRepliesOfEachHeldComment(t *testing.T) {
 			keys.RequireIndexKeyed(t, plan, "comments_reply_to", "the walk's recursive step", explaintest.CondRequired)
 		}
 	}
-	check(plan(inboxAskReplyChainsQuery))(t)
-	control := explaintest.Spliced(t, inboxAskReplyChainsQuery, explaintest.Part{
+	check(plan(inboxsql.AskReplyChains))(t)
+	control := explaintest.Spliced(t, inboxsql.AskReplyChains, explaintest.Part{
 		Name:   "the recursive step as a join",
 		Opens:  "select r.thread_id, reply.*",
 		Closes: "\n\t\t)\n",
-		Text:   "select r.thread_id, " + commentThreadColumns + "\n\t\t\tfrom comments c join replies r on c.reply_to = r.id",
+		Text:   "select r.thread_id, " + inboxsql.CommentThreadColumns + "\n\t\t\tfrom comments c join replies r on c.reply_to = r.id",
 	})
 	controlPlan := plan(control)
 	explaintest.RequireControlFails(t, "the step as a join", "the control",

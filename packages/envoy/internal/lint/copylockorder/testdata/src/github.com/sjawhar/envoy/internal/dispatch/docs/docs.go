@@ -100,7 +100,13 @@ func (settlement) inTransaction() error { return markSettlementPending() }
 
 func (settlement) claimRoom() error { return markSettlementPending() }
 
-func (s *Service) restoreDecidedWordingsOnce() error { return markSettlementPending() }
+// restoreDecidedWording restores one ask's wording in a transaction of its own.
+func (s *Service) restoreDecidedWording() error {
+	if err := lockProjectCopies(); err != nil {
+		return err
+	}
+	return markSettlementPending()
+}
 
 // settleAgain claims a room, settles it and restores its wordings, then takes the copy lock: each
 // of the three has committed what it took.
@@ -111,7 +117,7 @@ func (s *Service) settleAgain() error {
 	if err := (settlement{}).inTransaction(); err != nil { // allowed: a function of OwnTransactionFunctions commits what it takes
 		return err
 	}
-	if err := s.restoreDecidedWordingsOnce(); err != nil { // allowed: a function of OwnTransactionFunctions commits what it takes
+	if err := s.restoreDecidedWording(); err != nil { // allowed: a function of OwnTransactionFunctions commits what it takes
 		return err
 	}
 	return lockProjectCopies()

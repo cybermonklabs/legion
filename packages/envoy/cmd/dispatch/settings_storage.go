@@ -6,15 +6,25 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 )
 
+// largeFileStorageVariable is the setting that names where the deployment keeps a file larger than
+// an upload may be (bootConfig.LargeFileStorage).
+const largeFileStorageVariable = "DISPATCH_LARGE_FILE_STORAGE"
+
 var _ = declareSettingGroup(settingGroup{
 	Order: 10,
 	Settings: []setting{
 		{Name: "DATABASE_URL", Required: "yes",
-			Description: "Postgres connection string. The server migrates the database before serving; `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `history-floor-drain`, `issue-search-widen`, `document-search-rebuild`, `stored-order`, `load-card-corpus`, `delivery-audit`, `project-owner`, `issue-records` and `merge-window-tail` read it too. A `pool_max_conns` or `pool_ping_timeout` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
+			Description: "Postgres connection string. `migrate` migrates this database before a step-on server serves; a step-off server migrates it at boot. `migrate wait`, `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `restore-answered-asks`, `convert-decisions`, `rebuild-refs`, `redeliver-webhooks`, `census`, `versions`, `backfill-files`, `lens-kind-add`, `premortem-convert`, `keyword-versions-restore`, `history-floor-drain`, `issue-search-widen`, `document-search-rebuild`, `stored-order`, `load-card-corpus`, `delivery-audit`, `project-owner`, `issue-records`, `merge-window-tail` and `ci-purge` read it too. A `pool_max_conns` or `pool_ping_timeout` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written." +
 				" Dispatch fixes the shared pool size in code, and every pool's bound on the ping of a connection idle past a second (1 s). See the operating limits at " +
 				"https://cybermonklabs.github.io/legion/dispatch/reference/limits/."},
 		{Name: "DISPATCH_CACHE_REPLAY", Default: "`on`", Required: "no",
 			Description: "`on` starts the cache replay (`store.Store.RunCacheReplay`, lease `cache-replay`), which every 30 s reads when the database's postmaster started and, once that start is other than the one `cache_replay` records, loads with `pg_prewarm` the valid HNSW indexes, the valid `bm25` indexes and the primary keys of the hot tables, one relation at a time in ranges of 1,024 blocks, each range a transaction of its own under a 2 s `statement_timeout`, with a rest as long as the range took after it: into shared buffers the smallest relations that fit together in a quarter of `shared_buffers`, and every larger one into the page cache (`read`). `off` starts no replay: the process takes no lease of the replay's, loads nothing and records no start. Any other value refuses the boot."},
+		{Name: "DISPATCH_MIGRATE_STEP", Default: "`off`", Required: "no",
+			Description: "`on` starts the listener immediately and waits for `envoy-dispatch migrate` to complete this build's release prerequisites. The process registers before opening application routes. `off` runs migrations and release passes in the server before listening."},
+		{Name: "DISPATCH_NATIVE_REMOVAL_STEP", Required: "no",
+			Description: "envoy-infra's `gcp:Dispatch` renders it, `on` or `off`, in every mode that runs Dispatch, from its `nativeRemovalStep` input, so each stack carries it before a build that reads it. This release accepts the setting and reads none of it: `config check` and `migrate` take any value, and the boot resolves what it resolves without it."},
+		{Name: "DISPATCH_PUSH_VAPID_KEY", Required: "no",
+			Description: "envoy-infra's `gcp:Dispatch` renders it from the Secret `<hostname>-dispatch`: the Web Push key of a later release. This release accepts the setting and reads none of it: `config check` and `migrate` take any value, and the boot resolves what it resolves without it."},
 		{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
 			Description: "Bucket uploaded files (images, attachments) are stored in, keyed by their SHA-256. `gs://<bucket>` is a Google Cloud Storage bucket, reached with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `storage.objects.create` and `storage.objects.get` on it and nothing more; any other value is an S3 bucket's name, and the AWS SDK finds its region and credentials itself (`AWS_*`, the shared config files, the task role). `backfill-files` reads it too and opens the same store. Unset, every upload's bytes stay in Postgres, as before the bucket existed." +
 				" Both Dispatch and `backfill-files` use the same store selection. The store keeps one object per " +

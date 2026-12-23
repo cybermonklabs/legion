@@ -87,7 +87,7 @@ func (s *readKeysStatements) TraceBatchQuery(_ context.Context, _ *pgx.Conn, dat
 }
 
 func (s *readKeysStatements) record(sql string, args []any) {
-	if sql != readKeysQuery {
+	if sql != ReadStatement {
 		return
 	}
 	s.mu.Lock()
@@ -148,7 +148,7 @@ func TestEachStatementOfAReadOfStoredTreesStaysWithinItsPages(t *testing.T) {
 			t.Fatal(err)
 		}
 		var plan []byte
-		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+readKeysQuery, args...).Scan(&plan); err != nil {
+		if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+ReadStatement, args...).Scan(&plan); err != nil {
 			t.Fatalf("explain the read: %v", err)
 		}
 		var parsed []struct {

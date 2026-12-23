@@ -2,9 +2,9 @@
 // database, so that every process can answer every build's assets. A rolling update or a rollback
 // runs two builds behind one load balancer, and each image carries one build's web dist alone: a
 // tab holding one build's page asks for that build's content-hashed chunks, and whichever process
-// answers must have them. Every process publishes its build at boot, before it listens (Publish),
-// prunes the builds no process needs (Prune), and answers a local miss from the database (Store,
-// the router's routes.AssetStore). The tables are migration 0136's.
+// answers must have them. The migrate step (or boot with the step off) publishes the build
+// (Publish) and prunes the builds no process needs (Prune). Every process answers a local miss
+// from the database (Store, the router's routes.AssetStore). The tables are migration 0136's.
 package dashboard
 
 import (
@@ -27,15 +27,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// KeepNewest is how many of the most recently started builds Prune keeps beside the live ones: a
-// tab may hold the page of a build no process runs any more, for as long as it stays open, and a
-// rollback starts an earlier build again.
+// KeepNewest is how many of the most recently published or started builds Prune keeps beside the
+// live ones: a tab may hold the page of a build no process runs any more, and a rollback starts
+// an earlier build again.
 const KeepNewest = 20
 
 // lockName names the advisory lock every publish takes shared and every prune exclusive, so a prune
@@ -95,19 +96,19 @@ type asset struct {
 }
 
 // Publish stores the build at distDir: every file below its assets and source-maps directories
-// under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row with
-// commit (the image's stamped commit, or empty), and the build's link to each file. It holds
-// lockName shared for the whole publish (holdLock), so publishes run together and a prune waits
-// for them. A build already stored with all its files only has its last start renewed, and no file
-// of it is read or sent, so a restart writes no bytes. A file another build stored first is
-// linked, not written; one stored with other bytes than this build's is a content-hash collision,
-// logged at ERROR naming its path, and the stored bytes are kept. Two files named for an asset
-// rather than their own bytes are exceptions when that asset is stored with this build's bytes
-// (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes differ by compressor,
-// and a source map (sourceMapOf), whose line mappings can differ even when the chunk's code does
-// not; both keep the stored bytes with no log. A file over routes.MaxRetainedAssetSize refuses the
-// whole publish, naming it, since that is the most memory the router reserves for one store read.
-// Every time is the database's clock. A dist with no index.html is ErrNoBuild and stores nothing.
+// under its key (`assets/<relative path>` or `source-maps/<relative path>`), the build's row, and
+// the build's link to each file. It holds lockName shared for the whole publish (holdLock), so
+// publishes run together and a prune waits for them. A build already stored with all its files
+// only has its retention time renewed, and no file of it is read or sent. A file another build
+// stored first is linked, not written; one stored with other bytes than this build's is a
+// content-hash collision, logged at ERROR naming its path, and the stored bytes are kept. Two
+// files named for an asset rather than their own bytes are exceptions when that asset is stored
+// with this build's bytes (storeAssets): a compressed copy (routes.CompressedCopyOf), whose bytes
+// differ by compressor, and a source map (sourceMapOf), whose line mappings can differ even when
+// the chunk's code does not; both keep the stored bytes with no log. A file over
+// routes.MaxRetainedAssetSize refuses the whole publish, naming it, since that is the most memory
+// the router reserves for one store read. Every time is the database's clock. A dist with no
+// index.html is ErrNoBuild and stores nothing.
 //
 // No transaction stays open across the publish: the lock is the session's, on the one connection
 // of pool the publish holds, and each file is read and hashed with no transaction open on it. The
@@ -117,7 +118,7 @@ type asset struct {
 // stored and no build links yet stays while the lock is held, since a prune deletes only under the
 // lock's exclusive form; a publish that fails before its last transaction leaves such files for
 // the next prune to delete.
-func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Published, error) {
+func Publish(ctx context.Context, pool *store.Pool, distDir string) (Published, error) {
 	build, entry, err := BuildID(distDir)
 	if err != nil {
 		return Published{}, err
@@ -156,10 +157,24 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 			return Published{}, err
 		}
 	}
-	if err := recordBuild(ctx, conn, build, entry, commit, missing); err != nil {
+	if err := recordBuild(ctx, conn, build, entry, missing); err != nil {
 		return Published{}, err
 	}
 	return published, nil
+}
+
+// ListAssets returns the sorted asset keys a publish of distDir would link to its build: the
+// files of its assets and source-maps directories (listAssets).
+func ListAssets(distDir string) ([]string, error) {
+	files, err := listAssets(distDir)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(files))
+	for i, file := range files {
+		keys[i] = file.key
+	}
+	return keys, nil
 }
 
 // The forms of lockName a publish and a prune take on their connection's session, and give back.
@@ -206,20 +221,21 @@ func holdLock(ctx context.Context, pool *store.Pool, lock, unlock string) (*pgxp
 	return conn, marked, release, nil
 }
 
-// recordBuild records build, entry and commit (the build's row, its last start renewed where it is
-// stored) and, where missing names files the build does not link yet, links the build to every
-// one of them, in one transaction on conn, which holds lockName: a reader finds the build linked to
-// all its files or not stored, never to some of them.
-func recordBuild(ctx context.Context, conn *pgxpool.Conn, build, entry, commit string, missing []asset) error {
+// recordBuild records build and entry (the build's row, its last start renewed where it is stored)
+// and, where missing names files the build does not link yet, links the build to every one of
+// them, in one transaction on conn, which holds lockName: a reader finds the build linked to all
+// its files or not stored, never to some of them.
+func recordBuild(ctx context.Context, conn *pgxpool.Conn, build, entry string, missing []asset) error {
 	keys := make([]string, len(missing))
 	for i, file := range missing {
 		keys[i] = file.key
 	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		// A publish must name a supported owner lock protocol; the column's default 0 is refused.
+		// The protocol is the only server fact written here: a publish must name a supported owner
+		// lock protocol, and the column's default 0 is refused.
 		if _, err := tx.Exec(ctx, `
-			insert into dashboard_builds (build, entry, commit, owner_lock_protocol) values ($1, $2, $3, $4)
-			on conflict (build) do update set last_started_at = now()`, build, entry, commit, store.OwnerLockProtocol); err != nil {
+			insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)
+			on conflict (build) do update set last_started_at = now()`, build, entry, store.OwnerLockProtocol); err != nil {
 			return fmt.Errorf("record build %s: %w", build, err)
 		}
 		if len(keys) == 0 {
@@ -438,18 +454,15 @@ type Pruned struct {
 	Builds, Assets int64
 }
 
-// Prune deletes every build that is not in live and not among the KeepNewest started most
-// recently, and then every asset no build still links, in one transaction, holding lockName
-// exclusive, so it waits for every publish in flight and none starts until it ends: an asset is
-// deleted only once no build links it, and a publish that links one after the prune sees it gone
-// and stores it again. The lock is its connection's session's (holdLock), taken before the
-// transaction begins, so the wait for a publish that holds the lock for its whole length is no part
-// of the prune's transaction.
-func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error) {
-	// A nil slice is SQL null, and `<> all(null)` is never true, which would keep every build.
-	if live == nil {
-		live = []string{}
-	}
+// Prune deletes builds neither live nor among the KeepNewest published or started most recently,
+// then deletes assets no build links, in one transaction, holding lockName exclusive, so it waits
+// for every publish in flight and none starts until it ends: an asset is deleted only once no build
+// links it, and a publish that links one after the prune sees it gone and stores it again. The lock
+// is its connection's session's (holdLock), taken before the transaction begins, so the wait for a
+// publish that holds the lock for its whole length is no part of the prune's transaction. The
+// transaction takes the registry lock to keep the live build read and any registration in separate
+// transactions.
+func Prune(ctx context.Context, pool *store.Pool) (Pruned, error) {
 	conn, ctx, release, err := holdLock(ctx, pool, lockExclusive, unlockExclusive)
 	if err != nil {
 		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
@@ -457,6 +470,13 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 	defer release()
 	var pruned Pruned
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if err := processes.LockRegistry(ctx, tx); err != nil {
+			return err
+		}
+		live, err := processes.LiveDashboardBuilds(ctx, tx)
+		if err != nil {
+			return err
+		}
 		builds, err := tx.Exec(ctx, `
 			delete from dashboard_builds
 			where build <> all($1::text[])

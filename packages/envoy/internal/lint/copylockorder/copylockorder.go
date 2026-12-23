@@ -108,24 +108,24 @@ type Function struct {
 // withPreparedWrite, whose every transaction - writeIssueAttempt's own - has committed or rolled
 // back, and whose wait for a list of terms holds none open, when it returns; the parent status
 // repair reads its candidates without a transaction and reopens each through writeIssue, so it
-// holds nothing between reopens. The other boot passes hold no pending row or event lock when they
-// return: restoreDecidedWordings runs docs.Service.RestoreDecidedWordings, which begins one
-// transaction and commits it or rolls it back before it returns; and repairIssueAsks runs
-// api.RepairIssueAsks, which repairs each issue in a transaction of its own (repairIssueAsksOf)
-// that its ledger commits or its deferred rollback ends. A claim of a settlement's room
-// (settlement.claimRoom) begins each attempt's transaction in inTransaction and commits it or
-// rolls it back there, and catches its room up outside any, so it holds no transaction when it
-// returns. Each attempt of the restoration of decided wordings (restoreDecidedWordingsOnce) begins
-// its one transaction and commits it or rolls it back before it returns, so the attempt
-// RestoreDecidedWordings makes after a stale copy hold is not ordered after it. Each attempt of an
-// ask's close (closeAskOnce) runs its transaction under withPreparedWrite and has committed or
-// rolled it back when it returns, so the attempt closeAsk makes after the ask's block moved
-// (errAskBlockMoved) is not ordered after it.
+// holds nothing between reopens. Each attempt of a wording restoration commits or rolls back one
+// ask before the next attempt or the next ask starts (docs.Service.restoreDecidedWording); the
+// issue ask repair likewise owns one transaction per issue (api.server.repairIssueAsksOf). Each
+// attempt at a one-shot repair (main.tryBootRepair) likewise finishes its own transactions before
+// returning. Each release pass (main.releasePass.run) also finishes its own transactions before
+// returning. Database startup (main.startupState.openDatabase) likewise holds no transaction
+// across its return: migrations finish their own transactions, the schema read rolls back before
+// install, delivery.DrainPending drains in standalone statements, and releasePass.run ends each
+// pass's transactions. Later startup actions receive the pool, not an open transaction. A claim of
+// a settlement's room (settlement.claimRoom) begins each attempt's transaction in inTransaction
+// and commits it or rolls it back there, and catches its room up outside any, so it holds no
+// transaction when it returns. Each attempt of an ask's close (closeAskOnce) runs its transaction
+// under withPreparedWrite and has committed or rolled it back when it returns, so the attempt
+// closeAsk makes after the ask's block moved (errAskBlockMoved) is not ordered after it.
 var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/docs/ask_lifecycle.go", "Service.settleOwedNow"},
 	{"internal/dispatch/docs/settlement.go", "settlement.inTransaction"},
 	{"internal/dispatch/docs/settlement.go", "settlement.claimRoom"},
-	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWordingsOnce"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.settleIssueBeforeClose"},
 	{"internal/dispatch/api/issue_ask_lifecycle.go", "server.sweepClosedIssueAsks"},
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssueAttempt"},
@@ -134,8 +134,12 @@ var OwnTransactionFunctions = []Function{
 	{"internal/dispatch/api/issue_patch.go", "server.writeIssuePrepared"},
 	{"internal/dispatch/api/ask_transitions.go", "server.closeAskOnce"},
 	{"internal/dispatch/api/parent_status_repair.go", "server.repairParentStatuses"},
-	{"cmd/dispatch/main.go", "restoreDecidedWordings"},
-	{"cmd/dispatch/main.go", "repairIssueAsks"},
+	{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"},
+	{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"},
+	{"internal/dispatch/api/issue_ask_repair.go", "server.repairIssueAsksOf"},
+	{"cmd/dispatch/boot_repairs.go", "tryBootRepair"},
+	{"cmd/dispatch/release_passes.go", "releasePass.run"},
+	{"cmd/dispatch/startup_database.go", "startupState.openDatabase"},
 }
 
 // AfterFuncPackages are the packages whose AfterFunc runs the function it is passed on a
@@ -161,7 +165,7 @@ var LockTakers = []LockTaker{
 	{Function{"internal/dispatch/docs/copied_asks.go", "lockProjectCopies"}, CopyLock},
 	{Function{"internal/dispatch/docs/copied_asks.go", "Service.SettleCopiesOf"}, CopyLock},
 	{Function{"internal/dispatch/docs/ask_blocks.go", "Service.reconcileAskBlocks"}, CopyLock},
-	{Function{"internal/dispatch/docs/decided_wording.go", "Service.RestoreDecidedWordings"}, CopyLock | PendingRow},
+	{Function{"internal/dispatch/docs/decided_wording.go", "Service.restoreDecidedWording"}, CopyLock | PendingRow},
 	{Function{"internal/dispatch/docs/settlement.go", "Service.settleRoomWithin"}, CopyLock | PendingRow | EventAppend},
 	{Function{"internal/dispatch/api/ask_transitions.go", "server.transitionAskTx"}, CopyLock | PendingRow},
 	{Function{"internal/dispatch/api/ask_transitions.go", "server.closeAskTx"}, CopyLock | PendingRow | EventAppend},

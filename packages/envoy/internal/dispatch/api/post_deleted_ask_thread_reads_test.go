@@ -40,7 +40,7 @@ func TestEveryReadOfAnAsksThreadSaysADeletedReplyIsDeletedAndGivesNoneOfIt(t *te
 		{"1.13 GET /api/v1/issues/{key}/asks?thread=1", "/api/v1/issues/" + issue.Key + "/asks?thread=1"},
 		// getAsk: loadReplyChain, scanComment.
 		{"1.14 GET /api/v1/asks/{id}", "/api/v1/asks/" + askID},
-		// listInbox: readInboxAskThreads, loadInboxAskReplyChains, scanComment.
+		// listInbox: readInboxAskThreadParts, loadInboxAskReplyChains, scanComment.
 		{"1.15 GET /api/v1/inbox", "/api/v1/inbox"},
 	}
 	for _, row := range rows {

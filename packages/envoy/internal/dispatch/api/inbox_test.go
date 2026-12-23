@@ -367,7 +367,7 @@ func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 // askThreadReads records, for each statement a traced server sends alone (Query, not in a batch)
 // for a counted request (countedRead) with an argument that lists asks, every one of them among
 // asks, how many asks it lists, and the most asks such statements of one transaction list in all:
-// the reads of the Inbox's asks' threads (readInboxAskThreads) are such statements. A statement
+// the reads of the Inbox's asks' threads (readInboxAskThreadParts) are such statements. A statement
 // that starts on an idle connection begins a transaction, its own implicit one or the one its begin
 // opens.
 type askThreadReads struct {
@@ -421,7 +421,7 @@ func (r *askThreadReads) take() (named []int, widest int) {
 
 // TestTheInboxReadsItsAskThreadsInSlicesAsOneReadDoes: the Inbox reads its asks' threads (the asks
 // the caller may see, the replies, the rewordings, the followers and the reach,
-// readInboxAskThreads) in slices of at most askThreadSlice asks, each slice a transaction of its
+// readInboxAskThreadParts) in slices of at most askThreadSlice asks, each slice a transaction of its
 // own once the list's has committed, and every ask carries the thread one slice over all of them
 // gives. Seven asks, three of them with a reply, are read once with one slice over all seven and
 // once with slices of three, which divide seven unevenly: each statement of the second read lists

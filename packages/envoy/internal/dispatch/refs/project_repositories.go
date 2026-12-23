@@ -29,16 +29,19 @@ const PullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\
 // whether the issue's walk ran out of depth. The first arm is each issue and the repository it
 // resolves to, by IssueRepoResolved and IssueRepoTooDeep; the others name no issue, and are each
 // pull request a stored row attributes to an issue of the project, of any state
-// (pull_request_heads, every one Dispatch has seen, and delivery_pull_requests, the merged ones),
-// and each one an issue of the project links (PullRequestURLPattern). An issue's key is answered
-// only where its walk ran out of depth, so `union` answers each repository once.
+// (pull_request_heads, every one Dispatch has seen, but a pull request of a fork's parent read
+// through the fork, read_via, whose repository the App is installed on nowhere and the project does
+// not own; and delivery_pull_requests, the merged ones), and each one an issue of the project links
+// (PullRequestURLPattern). An issue's key is answered only where its walk ran out of depth, so
+// `union` answers each repository once.
 //
 // The project's keys are read once, from issues_project_keys alone (subjects), and every other
-// table only at those keys: each by an index-only scan of its covering index whose condition is
-// `= any` of the keys in one array (projectIssueKeys), issue_resolved through
-// issue_resolved_repo, pull_request_heads through pull_request_heads_issue_repo,
-// delivery_pull_requests through delivery_pull_requests_issue_repo and issue_external_links
-// through its primary key. PostgreSQL sorts such an array by the index's order and walks the index
+// table only at those keys: each by a scan of its covering index whose condition is `= any` of the
+// keys in one array (projectIssueKeys), issue_resolved through issue_resolved_repo,
+// pull_request_heads through pull_request_heads_issue_repo, delivery_pull_requests through
+// delivery_pull_requests_issue_repo and issue_external_links through its primary key. Each is
+// index-only but pull_request_heads', which reads each of its rows for read_via, a column its
+// index does not hold. PostgreSQL sorts such an array by the index's order and walks the index
 // from leaf to leaf through it, descending again only past a gap, so a scan reads the entries of
 // the project's issues and not one descent for each issue, and its pages follow the project's
 // rows, not the tables' sizes. A join of a table to the project's keys can instead probe the table
@@ -71,7 +74,7 @@ func projectRepositoriesQueryOver(repo string) string {
 	union
 	select '', lower(h.repo), false
 	from pull_request_heads h
-	where h.issue_key = any(` + projectIssueKeys + `) and h.issue_key is not null
+	where h.issue_key = any(` + projectIssueKeys + `) and h.issue_key is not null and h.read_via is null
 	union
 	select '', lower(d.repo), false
 	from delivery_pull_requests d
@@ -141,7 +144,8 @@ var ProjectRepositoriesBegin = strings.Join([]string{
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
-// issues, attributed to one or linked from one: each in lower case and once, sorted byte by byte,
+// issues, attributed to one or linked from one, but a pull request of a fork's parent read through
+// the fork (read_via), which the attribution does not add: each in lower case and once, sorted byte by byte,
 // and an empty list, never nil, where there is none, as for a key no project has. The pull
 // requests are in it because a role is given the repositories of its issue's pull requests, which
 // can be another repository than the issue's own, and the broker holds a credential's
