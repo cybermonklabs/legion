@@ -987,7 +987,6 @@ bun_script_test(
 # If this test fails because it is brittle, delete it.
 step_test(
     name = "e2e_cross_build_previous",
-    timeout = "long",
     command = [_RUN_IDENTITY] + _BUILT + [
         "e2e/cross-build-run.sh",
         "previous",

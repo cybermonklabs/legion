@@ -71,7 +71,7 @@ of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST w
 and that reader reads either).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
-  deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
+  deadline:<seconds>, and caps its deadline to any explicit Bazel timeout. The inner gets no
   -test.timeout from the wrapper: rules_go sets the inner's Go timeout from TEST_TIMEOUT, which
   deadline.sh sets to its budget, the deadline less 5 s (wrapper.sh, which runs a tagged or checked
   inner, to the whole seconds left of that budget less one), so t.Deadline(), and each wait a test
