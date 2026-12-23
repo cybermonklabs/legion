@@ -121,35 +121,21 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// with no commit and no pull request yet (api/handoff.go asks a commit of the implementer and
 	// the merger alone), so it records no head. Only a step's pass records one: a merge or a close
 	// into done, whose place is no step, rewrites neither head.
-	//
-	// The owner's sign-off of a task that implements nothing falls back, last, on the head its join
-	// recorded (record.PlanTask.JoinedHead, taskJoined): a planner's report names no commit, and a
-	// task has no pull request where its branch holds nothing its base lacks (the outbox's
-	// openTaskPullRequest), so without the fallback the head would be empty, which SetPassedHead
-	// refuses. Such a task must need a task (plan's noImplementer), so it always joins, and its join
-	// records a head on a plan that attests. The fallback is last so that after a merge forward the
-	// head the reviewer approved, the pull request's new one, is passed rather than the joined one
-	// (LEGION, 2026-12-20 04:37:26Z).
 	if w.TaskAttestations && w.Place.Kind == record.PlaceStep && w.Wait != record.StepWaitAttestation && !returnsWork(trigger) && trigger != TriggerBackward {
 		last, implements := record.StepOfPlace(w.Steps, record.TaskPlace{Kind: record.PlaceRetro})
 		implemented := implements && last.Position == w.Place.Position
 		lastPassed := row.To == phase.Done || w.Merges && row.To == w.afterSteps()
 		if implemented || lastPassed {
 			task, _ := s.plan.TaskOf(w.Task)
-			implementsNothing := !s.plan.Implements(w.Task)
 			head := handoff.HandoffCommit
-			// Final acceptance carries the reviewer's report, but accepts its approved work.
-			if handoff.Decision != nil && (trigger == TriggerReviewApproved ||
-				trigger == TriggerSignOff && lastPassed && handoff.Role == claim.RoleReviewer && handoff.Decision.State == "approved") {
+			// A review's approval passes the head it approved.
+			if handoff.Decision != nil && trigger == TriggerReviewApproved {
 				head = handoff.Decision.Head
 			}
 			if head == "" && pr != nil {
 				head = pr.HeadSHA
 			}
-			if head == "" && trigger == TriggerSignOff && implementsNothing {
-				head = task.JoinedHead
-			}
-			if implemented || implementsNothing {
+			if implemented || !s.plan.Implements(w.Task) {
 				if err := e.store.SetPassedHead(ctx, tx, issue.Key, issue.Generation, w.Task, head); err != nil {
 					return err
 				}

@@ -136,6 +136,9 @@ A writer's approval therefore counts a refresh after its event:
 about two seconds, and up to four minutes and 45 seconds while a complete pass and its file reads hold the lease.
 While the pull request's reviews are marked unread, as a read that failed leaves them, no refresh reads them, and the approval counts only at a complete pass's read of the pull request that no event fences off:
 a pass whose list read of it is fenced off reads it again directly, which narrows that wait and does not end it.
+The first snapshot of the repository that an evaluator pass reads after the approval counts is the first to hold it.
+A pass reads every repository's snapshot before it judges any ([The `merge-window` check run](#the-merge-window-check-run)), so a pass whose read of the repository came before the approval counted uses that earlier snapshot for any verdict it posts, and the write that counted the approval wakes the next pass.
+The verdict can therefore follow the approval by one more evaluator pass, and by more where that pass does not judge the repository or its post waits for the check-write limits, a retry or a token mint (same section).
 
 Readiness also holds the pull_request rules of the base (`mergewindow.Ready`, which the merge bot shares): no writer's request for changes standing, as many standing approvals, of the head or of an earlier head, as the rules require, by distinct reviewers, and, where they require a code owner's review, a standing approval by an owner of each owned file the pull request changes, a user the CODEOWNERS file names, or, for a file a team owns, GitHub's review decision `APPROVED` at the head (`pull_request_window_facts.review_decision`).
 A CODEOWNERS file or file list the window could not read, a review decision no read at the head answered where a team owns a changed file, and review rules no complete read of this release recorded (`merge_window_repositories.reviews_read`) leave readiness unread, so the pull request neither joins a group nor holds others; so does `require_last_push_approval`, `required_review_thread_resolution` or a `required_reviewers` entry turned on, which readiness does not enforce, and, in check mode, any review rule.
@@ -364,7 +367,8 @@ In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts on
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
 Each statement that inserts rows into the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window`, so the start or end of a merge-bot group, which writes its journal rows directly, wakes it too.
 A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`: the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_claimed_dispatch_changes`, which takes the pull requests of a repository whose merge bot reads claims by those claims), so a record that touches none leaves no row.
-A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database) before judging heads.
+A pass reads every repository's snapshot, one after another, before it judges any repository: [`Evaluator.pass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go) calls `Evaluator.classify` for each repository, which reads its snapshot, and only then `Evaluator.judge` for each repository that is due, which judges from that snapshot.
+Each read (`delivery.Attributor.LoadWindowSnapshot`) is one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database.
 For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, and of the open pull requests the gate places for that issue by explicit claims, all part of the completed input.
 The bot and the window use the issue whose external link is the pull request's own URL.
 If no issue links the pull request, they use the issue named on a standalone `Dispatch: KEY` line in its body.
@@ -460,11 +464,26 @@ If a queue read fails, Dispatch keeps the published check for a last-confirmed q
 Dispatch can update that check's summary, but cannot create a new success or treat the unread queue place as readiness.
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
+The window replays each assignment of the unread facts relevant to a verdict through the same rules as a fully read snapshot.
+A fact is relevant if it can affect the subject's run, a possible conflicting holder, or a candidate that can contend for the same scarce queue places. A rank on a head that cannot enter the queue and cannot affect a hold does not count.
+One assignment supplies one value to each distinct fact. The window keeps a pass or wait only if all assignments agree. If they disagree, it reports Not judged on the facts that change the outcome.
+The window tries at most four relevant unread facts and sixteen assignments for a subject. If either limit would be exceeded, it reports Not judged on those facts without trying a partial set.
+A request still needs its own rank and approval facts to post a new successful check, with or without a queue cap; replay can still show what those unread facts mean for other requests.
+A conflict with the default branch counts in every outcome once the worker finds it for a change on the same base and lower layer.
+A shared head is still judged at its top pull requests; a queued pull request keeps the check successful, and a window that gives way still gives way.
+A layer that a read fact keeps from being ready is no such layer: a required check that has not passed at its head, a request for changes that stands, too few approvals, a set of code owners that no approval meets, an approval check that has not passed at its head, or no approval at all; and so is a draft whose state was read, while a draft flag beside a state not read counts for nothing here, since a read of the state that fails leaves the flag of the last one.
+Under strict head checks, a pull request with no successful required check is still ready if it is queued.
+If its queue place is unread, the window tries queued and not queued rather than changing the result of the check.
+A queue place read at a different head does not establish a place for the current head.
 A ready upper layer gives each lower layer it still needs its rank for judging that lower layer's check, even when the lower layer was requested alone.
 The upper layer must meet the priority rule before its rank can make the lower layer hold other work.
+In a replay, a lender's readiness and rank come from the same assignment as the verdict of its own head.
+An unread rank is tried at distinct positions relative to the other relevant ranks, including ties. Ranks that cannot change the verdict do not create new replay positions.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
+Under a queue cap, the window considers it as a possible contender if its existing base branches form a run to the default branch.
+It tries no stack, relevant stacks on the default branch, and distinct new stack identities. The stack only enters or lends rank in readings that establish it.
 Only a selected in-repository branch defines each lower layer.
 Members of a valid stack do not hold one another.
 
@@ -474,8 +493,11 @@ Some places are taken first, since the cap cannot hold their checks: a pull requ
 Each of them is logged by its head's verdict: where another pull request at that head is held or not judged, the head's check is a failure, and the log says so.
 A pull request the recorded queue names whose move waits for a read, a dequeue or an ejection, a late delivery of an enqueue the read already found, or a re-enqueue after a push, keeps the run published at its head until the queue read answers, but only where a run is published at that head, the head's own verdict is one the cap alone decides (free, a wait for the cap or a wait for a layer below it, never held or not judged), and the queue record and GitHub's facts are read.
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
+A head kept as published reserves places for its other members that the window frees, before the cap ranks other requests.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then, until the window gives way (below).
-With a place for each other pull request, each is freed and no rank is compared.
+When a head might pass in a replay, its uncharged members can take places. The recorded queue still counts a member only once.
+The replay applies the ordinary cap order, including stack prerequisites and the places taken before ranked candidates.
+It also considers unread readiness times at positions where the order of equal-rank candidates can change.
 With fewer places, the pull requests ready for priority take them first: highest effective delivery rank, then highest own issue rank.
 At equal rank, the earlier recorded readiness time goes first.
 In review mode this is when the required reviews stood, and in check mode it is when the trusted approval check completed.
@@ -488,7 +510,7 @@ A head the window judges for several pull requests takes a place for each, since
 A layer of a stack enters the queue only after every layer below it, and GitHub queues a layer with the layers below it, so under a cap a layer is freed only where each layer below it in its landing run is queued or freed in the same pass: a lower layer takes its place before any layer above it, and a stack whose bottom is not ready while its top is takes places only after every ready pull request.
 Where a lower layer is neither queued nor freed, the layer above waits for that layer, not for the cap, since GitHub's merge queue takes a stack bottom layer first: its title names that layer (`Waiting for #<lower>, a layer below it, to enter first`), and its line and its admission (`waits for #<lower>, a layer below it, to enter first`) name it too and nothing of the cap.
 Where the lower layer cannot be freed at all, one with no approval for instance, the layer above holds no place and stops no one.
-While places are short, a pull request whose effective rank holds a rank not read is Not judged, naming it, and takes no place.
+While places are short, a pull request whose effective rank holds a rank not read is Not judged and takes no place in the actual allocation, but it can still take a place in a possible allocation.
 The recorded queue is not read (`the merge queue of <repo>`) where no read of it is recorded, where its read is older than the repository's last complete read (a replica of an older release completes reads that record no queue), where it is older than 15 minutes, where a pull request read as queued is missing from it (a replica of an older release refreshes the queue alone without recording it), or where its order and GitHub's positions disagree, as a read torn across pages would leave them: with a cap, every pull request the cap would judge is then Not judged.
 A pull request already in the queue keeps its success.
 Every verdict is `completed`:
@@ -546,7 +568,7 @@ The sum of the queue's length and these three place counts is more than the cap,
 The count waiting above includes each pull request that waits for the cap before it.
 It also includes each layer that waits for layers below it that each wait for the cap or are so counted.
 That layer takes a place right after them.
-A layer that waits for a layer below it that cannot be freed in the pass, one with no approval for instance, or that is Not judged, takes no next place and is left out of the count.
+A layer that waits for a lower layer that cannot enter the queue does not add to the count. A lower head that is Not judged can enter only in a possible allocation, not in the published wait counts.
 A line of a pull request that waits for a layer below it names that layer and that the pull request cannot enter the queue before it, and no number that moves as the queue does, so the queue's moves patch nothing of it.
 
 For `merge-window`, a head whose conclusion changes, whose posted run is not confirmed, or that has no posted run gets a new run.

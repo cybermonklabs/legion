@@ -391,15 +391,22 @@ func (c *Client) countRefused(ctx context.Context, scope, authorization, resourc
 	c.rate.Refused(ctx, authorization, resource)
 }
 
+// The rate resources of GitHub's REST searches (GitHub's "Rate limits for the REST API"), beside
+// githubrate.Core.
+const (
+	searchResource     = "search"
+	codeSearchResource = "code_search"
+)
+
 // restResource is the rate resource GitHub spends a REST call to path, the path under the API's
 // origin, on: code_search for its code search, search for its other searches, and core for every
 // other endpoint (GitHub's "Rate limits for the REST API").
 func restResource(path string) string {
 	switch {
 	case strings.HasPrefix(path, "/search/code"):
-		return "code_search"
+		return codeSearchResource
 	case strings.HasPrefix(path, "/search/"):
-		return "search"
+		return searchResource
 	}
 	return githubrate.Core
 }

@@ -26,21 +26,36 @@ func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 	})
 	// lineOnly is stored without a's own run: the start runs under the line's claim, which nothing holds.
 	lineOnly := with(stored, func(s *State) { s.RunningAgents = []AgentOccupant{{Task: "m", Place: 1, ClaimAgent: "legacy"}} })
+	waiting := with(busyReviewer(""), func(s *State) {
+		s.Tasks[0].At = 4
+		s.Tasks[0].Wait = WaitAgent
+	})
+	freeWithWait := with(waiting, func(s *State) { s.Tasks[1].State = TaskDone })
+	owedWithWait := with(owing, func(s *State) { s.Tasks[0].Wait = WaitAgent })
 	for _, c := range []struct {
 		name, control string
 		start         State
-		// owes and waits are the owe_task (from an agent wait) and await_agent effects the hand-off
-		// must emit; none of either means the state is unchanged and nothing is emitted.
-		owes, waits int
+		owes, waits   int
+		wantWait      string
 	}{
-		{"a free hand-off starts at once", "every handed start waits (the core before S2)", freeAtReview, 1, 0},
-		{"an owed start is not checked again", "the hand-off withdraws the owed start and waits, or owes it a second time", owing, 0, 0},
-		{"a hand-off whose own run is stored under a claim another task runs waits", "the busy read takes the line's claim, not the stored one", stored, 0, 1},
-		{"the same hand-off with no stored run of its own starts at once", "the busy read finds the agent busy through the stored claim of another place", lineOnly, 1, 0},
+		{"a free hand-off starts at once", "every handed start waits", freeAtReview, 1, 0, ""},
+		{"an owed start is not checked again", "the hand-off withdraws the owed start or owes it again", owing, 0, 0, ""},
+		{"a free hand-off clears the wait when it owes the start", "the free branch leaves the task waiting", freeWithWait, 1, 0, ""},
+		{"a free hand-off clears the wait when the start is already owed", "the early return leaves the task waiting", owedWithWait, 0, 0, ""},
+		{"a busy hand-off keeps the wait", "the hand-off clears the wait even while the agent is busy", waiting, 0, 1, WaitAgent},
+		{"a hand-off whose own run is stored under a claim another task runs waits", "the busy read takes the line's claim, not the stored one", stored, 0, 1, WaitAgent},
+		{"the same hand-off with no stored run of its own starts at once", "the busy read finds the agent busy through the stored claim of another place", lineOnly, 1, 0, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
+			given := clone(c.start)
 			next, effects := Step(c.start, NewAwaitAgent(300, reviewerStart()))
+			if !reflect.DeepEqual(c.start, given) {
+				t.Fatal("the hand-off changed the state it was given")
+			}
+			if got := next.Tasks[0].Wait; got != c.wantWait {
+				t.Errorf("the hand-off left the task's wait %q, want %q\nthis case catches: %s", got, c.wantWait, c.control)
+			}
 			var owes, waits int
 			for _, f := range effects {
 				switch {
@@ -53,11 +68,14 @@ func TestAStartHandedToTheCoreIsDecidedThere(t *testing.T) {
 			if owes != c.owes || waits != c.waits {
 				t.Fatalf("the hand-off emitted %d starts and %d waits, want %d and %d: %s\nthis case catches: %s", owes, waits, c.owes, c.waits, encoded(effects), c.control)
 			}
-			if c.owes+c.waits == 0 && (len(effects) != 0 || !reflect.DeepEqual(next, c.start)) {
-				t.Fatalf("the hand-off changed the state or emitted %s, want nothing\nthis case catches: %s", encoded(effects), c.control)
+			if c.owes+c.waits == 0 {
+				given.Tasks[0].Wait = c.wantWait
+				if len(effects) != 0 || !reflect.DeepEqual(next, given) {
+					t.Fatalf("the hand-off changed more than the task's wait or emitted %s, want nothing else\nthis case catches: %s", encoded(effects), c.control)
+				}
 			}
-			if c.owes == 1 && (next.Tasks[0].Wait != "" || len(next.AgentWaiters) != 0) {
-				t.Fatalf("a start owed at once left a wait: Wait %q, waiters %+v\nthis case catches: %s", next.Tasks[0].Wait, next.AgentWaiters, c.control)
+			if c.owes == 1 && len(next.AgentWaiters) != 0 {
+				t.Fatalf("a start owed at once left waiters %+v\nthis case catches: %s", next.AgentWaiters, c.control)
 			}
 		})
 	}

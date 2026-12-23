@@ -41,7 +41,7 @@ import (
 // The holder claims the role after the comment was written, which is what puts a role forward
 // and the holder's own mention on one comment: the comment's payload suppresses no route, since
 // the route was held by nobody when it was written, so the role route is published and resolves
-// to a session this comment mentions (resolveRoleHolders, destinations.leftToMention leaving
+// to a session this comment mentions (resolveRoleHolders, destinations.leftTo leaving
 // that session's own copy to the mention that delivered it).
 func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *testing.T) {
 	t.Parallel()
@@ -117,7 +117,7 @@ func TestAForwardKeyedByADeliveredMentionSkipsTheWaitForAnUnnamedMention(t *test
 
 	copies := recv.receivedNow(t, rig.client)
 	if len(copies) != 2 {
-		t.Fatalf("%s was sent %+v, want two copies: the comment's forward under its own mention's key and the owner's later event behind it. The copy bound for the holder's own topic is left to the mention that delivered the comment (destinations.leftToMention)",
+		t.Fatalf("%s was sent %+v, want two copies: the comment's forward under its mention's key and the later event. The direct copy stays with the mention that delivered it.",
 			holder, copies)
 	}
 	if copies[0].SourceEventID != fmt.Sprint(comment.ID) || copies[0].DedupeKey != want {

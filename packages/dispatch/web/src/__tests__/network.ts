@@ -24,6 +24,24 @@ const shellHandlers: RequestHandler[] = [
       scopes: ["person", "approve", "p0", "issue-create"],
     } satisfies WhoamiUser)
   ),
+  // Settings and the project access panel use this caller's membership and scopes.
+  http.get("/api/v2/me", () =>
+    Response.json({
+      kind: "user",
+      person: "alice",
+      scopes: ["person", "approve", "p0", "issue-create"],
+      member_kind: "full",
+      cut: null,
+      project: null,
+      project_scope: null,
+      service: null,
+      session: null,
+      sign_in_required: false,
+    })
+  ),
+  http.get("/api/v2/members", () =>
+    Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
+  ),
   http.get("/api/v1/agents", () => Response.json([])),
   http.get("/api/v1/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
