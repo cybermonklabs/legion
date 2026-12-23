@@ -22,6 +22,8 @@ _TESTS = {
     "driver_executor": struct(label = _HARNESS + "driver:driver_executor_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"deadline": 900, "services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_recovery": struct(label = _HARNESS + "e2e:e2e_recovery_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_recovery_continue": struct(label = _HARNESS + "e2e:e2e_recovery_continue_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e_smoke": struct(label = _HARNESS + "e2e:e2e_smoke_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_turns": struct(label = _HARNESS + "e2e:e2e_turns_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_run": struct(label = _HARNESS + "e2e:e2e_memory_turns_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_memory_turns_split": struct(label = _HARNESS + "e2e:e2e_memory_turns_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),

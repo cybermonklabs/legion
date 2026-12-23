@@ -63,7 +63,7 @@ _CORE = "//packages/daemon/internal/core/agentsession"
         (
             "suppress-chosen-call",
             _HARNESS + "driver",
-            "e2e_recovery",
+            "e2e_recovery_continue",
             "TestRecoveryFollowsTheModelsNextDecision/choose",
             "the model's chosen call did not run",
         ),
@@ -88,8 +88,8 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestSecondDriverTakesOver",
             "the second driver did not finish the session",
         ),
-        ("invert-default-mode", _LEGION, "e2e", "TestOneBinaryDefaultAndSplit/run", "the default run used more than one process"),
-        ("ignore-split-selection", _LEGION, "e2e", "TestOneBinaryDefaultAndSplit/split", "the split commands ran in one process"),
+        ("invert-default-mode", _LEGION, "e2e_smoke", "TestOneBinaryDefaultAndSplit/run", "the default run used more than one process"),
+        ("ignore-split-selection", _LEGION, "e2e_smoke", "TestOneBinaryDefaultAndSplit/split", "the split commands ran in one process"),
         (
             "pin-child-to-parent-driver",
             _HARNESS + "sessionlog",

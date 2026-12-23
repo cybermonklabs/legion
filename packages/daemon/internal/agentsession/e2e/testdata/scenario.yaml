@@ -308,11 +308,45 @@ rules:
     steps:
       - text: e2e-resume done
   - name: steps
-    match: e2e-steps
+    match: "e2e-steps:"
     steps:
       - calls:
           - name: bash
             input: {command: "true step {{step}}"}
+        repeat: 999
+      - text: e2e-steps done
+  # End each measured window on receipt of the cut's final request. The next
+  # window starts with that request on a log containing the completed prefix.
+  - name: steps-200
+    match: e2e-steps-200
+    steps:
+      - calls: &step-shell
+          - name: bash
+            input: {command: "true step {{step}}"}
+        repeat: 200
+      - text: e2e-steps done
+  - name: steps-400
+    match: e2e-steps-400
+    steps:
+      - calls: *step-shell
+        repeat: 400
+      - text: e2e-steps done
+  - name: steps-600
+    match: e2e-steps-600
+    steps:
+      - calls: *step-shell
+        repeat: 600
+      - text: e2e-steps done
+  - name: steps-800
+    match: e2e-steps-800
+    steps:
+      - calls: *step-shell
+        repeat: 800
+      - text: e2e-steps done
+  - name: steps-999
+    match: e2e-steps-999
+    steps:
+      - calls: *step-shell
         repeat: 999
       - text: e2e-steps done
   - name: file-steps

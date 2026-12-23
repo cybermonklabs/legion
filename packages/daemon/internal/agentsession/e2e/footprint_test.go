@@ -410,10 +410,8 @@ func TestStepReportComparesHarnessTime(t *testing.T) {
 	}
 }
 
-// Run each workload and topology on its own. The long turn measures request
-// growth; the history comparison holds the tool, step count and topology fixed.
-func TestStepOverheadLongRun(t *testing.T)   { stepOverheadLong(t, together) }
-func TestStepOverheadLongSplit(t *testing.T) { stepOverheadLong(t, apart) }
+// The paired benchmark still measures the uninterrupted turn. Bazel selects
+// the windows of that turn independently (steps_long_test.go).
 
 func TestStepOverheadReadsRun(t *testing.T)   { stepOverheadReads(t, together) }
 func TestStepOverheadReadsSplit(t *testing.T) { stepOverheadReads(t, apart) }
@@ -446,6 +444,7 @@ func stepOverheadReads(t *testing.T, m mode) {
 	t.Logf("%s: 100 read steps: %s", m, reads)
 }
 
+// c-footprint. Control: driver-reads-whole-log (controls.sh) fails both bounds.
 func stepOverheadDeep(t *testing.T, m mode) {
 	t.Helper()
 	r := newRig(t, m)
@@ -458,12 +457,13 @@ func stepOverheadDeep(t *testing.T, m mode) {
 		t.Fatalf("session/load of the 200 MiB history did not start from its checkpoint: %+v", loaded)
 	}
 	pairBarrier(t, "deep")
-	// Measure back-to-back against the same database and processes after the
-	// fixture is ready. Overlapping the turns would mix their read counters.
-	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
-	t.Logf("%s: 50 steps on a new session: %s", m, fresh)
 	deep := r.steps(c, long, "e2e-short-steps", "short-steps", 50)
 	t.Logf("%s: 50 steps on 200 MiB of history: %s", m, deep)
+	pairBarrier(t, "after_deep")
+	// Measure the fresh session next, on the same database and processes.
+	// Overlapping the turns would mix their read counters.
+	fresh := r.steps(c, freshID, "e2e-baseline-steps", "baseline-steps", 50)
+	t.Logf("%s: 50 steps on a new session: %s", m, fresh)
 	if deep.bytesPerStep > 2*fresh.bytesPerStep+64<<10 {
 		t.Errorf("a step on 200 MiB of history read %d bytes, against %d on a new session: a step must read no more as the history grows", deep.bytesPerStep, fresh.bytesPerStep)
 	}
@@ -520,6 +520,10 @@ func pairBarrier(t *testing.T, workload string) {
 			return true
 		}
 		if exists(done) {
+			// The old paired benchmark ends after the deep workload.
+			if workload == "after_deep" {
+				return true
+			}
 			// The peer could reach the barrier between the two checks.
 			if !exists(peer) {
 				t.Fatalf("the other side of the pair ended before %s", workload)
@@ -547,6 +551,8 @@ type stepStats struct {
 	// The first and last tenth show how the driver's cost changes as the request window grows.
 	driverFirst, driverLast time.Duration
 	bytesPerStep            int64
+	// Raw observations let the worker combine the long-turn parts, not their percentiles.
+	harnessSamples, totalSamples, driverSamples []time.Duration
 }
 
 func (s stepStats) String() string {
@@ -572,12 +578,26 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 	if end.Code != string(event.CodeDone) {
 		t.Fatalf("the steps' turn ended %s", end.Code)
 	}
+	return r.measureSteps(sid, end.InputSeq, rule, 0, want, read)
+}
+
+func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want int, read int64) stepStats {
+	t := r.t
+	t.Helper()
 	reqs := r.model.forRule(t, rule)
 	if len(reqs) != want {
 		t.Fatalf("the model got %d requests of %s, want %d", len(reqs), rule, want)
 	}
 	slices.SortFunc(reqs, func(a, b modelRequest) int { return a.Step - b.Step })
-	evs, err := r.log.Range(r.ctx, sid, end.InputSeq, math.MaxInt64)
+	for i, req := range reqs {
+		if req.Step != offset+i {
+			t.Fatalf("model request %d had step %d, want %d in the open turn", i, req.Step, offset+i)
+		}
+	}
+	if offset != 0 {
+		checkStepPrefix(t, reqs[0].Request, offset)
+	}
+	evs, err := r.log.Range(r.ctx, sid, from, math.MaxInt64)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +661,8 @@ func (r *rig) steps(c *client, sid uuid.UUID, prompt, rule string, want int) ste
 		firstModelDelay: reqs[0].Delay,
 		total:           stage{p50: percentile(total, 50), p99: percentile(total, 99)},
 		driverFirst:     percentile(driver[:tenth], 50), driverLast: percentile(driver[n-tenth:], 50),
-		bytesPerStep: read / int64(want),
+		bytesPerStep:   read / int64(want),
+		harnessSamples: harness, totalSamples: total, driverSamples: driver,
 	}
 	for i, durations := range samples {
 		stats.stages[i] = stage{p50: percentile(durations, 50), p99: percentile(durations, 99)}

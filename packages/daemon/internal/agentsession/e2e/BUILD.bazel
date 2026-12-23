@@ -12,8 +12,15 @@ E2E_PARTS = {
         "TestChildResumesOnAnotherDriver",
         "TestColdRestartRebuildsCheckpointAndTail",
         "TestHeldChildWaitsForStartCommit",
-        "TestRecoveryFollowsTheModelsNextDecision",
         "TestSecondDriverTakesOver",
+    ],
+    "e2e_recovery_continue_test": ["TestRecoveryFollowsTheModelsNextDecision"],
+    "e2e_reconcile_test": ["TestExecutorReconcile"],
+    "e2e_reconcile_stopped_test": ["TestExecutorReconcileStoppedCalls"],
+    "e2e_smoke_test": [
+        "TestASignalDuringListenerStartupExitsCleanly",
+        "TestASmokeTurnAgainstTheModelGateway",
+        "TestOneBinaryDefaultAndSplit",
     ],
     "e2e_turns_test": [
         "TestADuplicateDeliveryCommitsOnce",
@@ -30,6 +37,14 @@ E2E_PARTS = {
     ],
     "e2e_steps_long_run_test": ["TestStepOverheadLongRun"],
     "e2e_steps_long_split_test": ["TestStepOverheadLongSplit"],
+    "e2e_steps_long_400_run_test": ["TestStepOverheadLong400Run"],
+    "e2e_steps_long_400_split_test": ["TestStepOverheadLong400Split"],
+    "e2e_steps_long_600_run_test": ["TestStepOverheadLong600Run"],
+    "e2e_steps_long_600_split_test": ["TestStepOverheadLong600Split"],
+    "e2e_steps_long_800_run_test": ["TestStepOverheadLong800Run"],
+    "e2e_steps_long_800_split_test": ["TestStepOverheadLong800Split"],
+    "e2e_steps_long_999_run_test": ["TestStepOverheadLong999Run"],
+    "e2e_steps_long_999_split_test": ["TestStepOverheadLong999Split"],
     "e2e_steps_reads_run_test": ["TestStepOverheadReadsRun"],
     "e2e_steps_reads_split_test": ["TestStepOverheadReadsSplit"],
     "e2e_steps_deep_run_test": ["TestStepOverheadDeepRun"],
@@ -97,6 +112,7 @@ go_test(
         "recovery_test.go",
         "rig_test.go",
         "smoke_test.go",
+        "steps_long_test.go",
         "tooluser_test.go",
         "turn_test.go",
     ],
@@ -176,7 +192,10 @@ go_test(
         args = ["-test.run", anchored(tests)],
         deadline = 60,
         shared = True,
-        visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+        visibility = [
+            "//bazel/controltest:__pkg__",
+            "//packages/daemon/internal/agentsession/auditcontrols:__pkg__",
+        ],
     )
     for name, tests in E2E_PARTS.items()
 ]
