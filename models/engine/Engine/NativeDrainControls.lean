@@ -660,9 +660,10 @@ private theorem a1AuthoringCapture (merge : OpaqueMerge.State) :
         have exact := Option.some.inj queued
         subst effect
         refine ⟨rfl, ?_, a1Working, rfl, (by intro h; cases h), rfl, rfl, rfl, rfl⟩
-        change (((handoverFenced merge).native.drain.handoverGrants (handoverFenced merge).fleet 0 .a1 1)
-          .rows 0).effects (.start, 3) = none
-        simp [NativeDrain.State.handoverGrants, NativeDrain.State.setRows] <;> rfl
+        let fenced := handoverFenced merge
+        let passed := fenced.native.drain.handoverGrants fenced.fleet 0 .a1 1
+        change (passed.rows 0).effects (.start, 3) = none
+        simp [passed, NativeDrain.State.handoverGrants, NativeDrain.State.setRows] <;> rfl
       · simp [grantKey, Ne.symm atIssue] at queued
     · simp [Ne.symm atId] at queued
   · rintro i ⟨kind, id⟩ received
