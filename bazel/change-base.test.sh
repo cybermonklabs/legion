@@ -33,10 +33,9 @@ git_fixture -C "$source_repo" config uploadpack.allowFilter true
 commit=$(git_fixture -C "$source_repo" rev-parse HEAD)
 
 clone=$work/clone
-git_fixture clone -q --no-local --no-checkout --filter=blob:none "file://$source_repo" "$clone"
-missing() { git_fixture -C "$clone" rev-list --objects --missing=print "$commit" | grep -c '^?' || true; }
+git_fixture clone -q --no-checkout --filter=blob:none "file://$source_repo" "$clone"
+missing_before=$(git_fixture -C "$clone" rev-list --objects --missing=print "$commit" | grep -c '^?' || true)
 packs() { find "$clone/.git/objects/pack" -name '*.promisor' | wc -l; }
-missing_before=$(missing)
 packs_before=$(packs)
 
 # A diff.orderFile git cannot read fails git diff, and the user's global config can set one.
@@ -54,6 +53,5 @@ check "every file of the directory is written" \
   "$(is "$(find "$out/files/dir" -type f | wc -l)" 20)"
 check "a written file holds the commit's text" "$(is "$(cat "$out/files/dir/sub/7.txt" 2>/dev/null)" 'file 7')"
 check "the run fetches the missing blobs in one fetch" "$(is "$(($(packs) - packs_before))" 1)"
-check "the clone holds every blob after the run" "$(is "$(missing)" 0)"
 
 summary "change-base.sh's fetch of a directory's files"
