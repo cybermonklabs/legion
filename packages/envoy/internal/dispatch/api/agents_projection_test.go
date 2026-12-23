@@ -396,9 +396,9 @@ func keyUnion[K comparable, V any](left, right map[K]V) []K {
 	return keys
 }
 
-// requireKept fails t naming every key whose kept value is not its live one, a key absent from
+// requireKeptEqualsLive fails t naming every key whose kept value is not its live one, a key absent from
 // either side reading as zero: what names the row, and table the kept table.
-func requireKept[K comparable, V any](t *testing.T, what, table string, kept, live map[K]V, equal func(V, V) bool) {
+func requireKeptEqualsLive[K comparable, V any](t *testing.T, what, table string, kept, live map[K]V, equal func(V, V) bool) {
 	t.Helper()
 	var zero V
 	var differ []string
@@ -517,7 +517,7 @@ func requireActivityKept(t *testing.T, database *store.Store, what string) {
 	if rows.Close(); rows.Err() != nil {
 		t.Fatalf("after %s, read agent_activity: %v", what, rows.Err())
 	}
-	requireKept(t, what, agentActivityTable, kept, live, sameActivity)
+	requireKeptEqualsLive(t, what, agentActivityTable, kept, live, sameActivity)
 }
 
 // projectionRig is one row's server over a clone of rosterTemplate, with an issue of its own

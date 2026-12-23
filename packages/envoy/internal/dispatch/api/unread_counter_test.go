@@ -168,7 +168,7 @@ func requireUnreadKept(t *testing.T, database *store.Store, what string) {
 	if rows.Close(); rows.Err() != nil {
 		t.Fatalf("after %s, read user_agent_unread: %v", what, rows.Err())
 	}
-	requireKept(t, what, agentUnreadTable, kept, live, sameCount)
+	requireKeptEqualsLive(t, what, agentUnreadTable, kept, live, sameCount)
 }
 
 // counterRig is one row's server over a clone of rosterTemplate, its listener holding s1 live,

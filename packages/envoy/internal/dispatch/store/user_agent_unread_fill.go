@@ -8,10 +8,10 @@ const UserAgentUnreadFillBatch = 1000
 
 // FillUserAgentUnread fills user_agent_unread for the direct conversations stored before its
 // triggers went live (migrations 20261218171507 through 20261218171510), and answers how many
-// (login, session_id) pairs it counted. The boot runs it after the migrations and before the
-// server listens (cmd/dispatch/startup_database.go): GET /api/v1/me/agents/state and GET
-// /api/v2/me/marks read user_agent_unread alone, so a process serving with it unfilled would answer
-// zero unread replies for every earlier conversation.
+// (login, session_id) pairs it counted. The release pass user-agent-unread-fill runs it after the
+// migrations and before the release serves (cmd/dispatch/release_passes.go): GET
+// /api/v1/me/agents/state and GET /api/v2/me/marks read user_agent_unread alone, so a process
+// serving with it unfilled would answer zero unread replies for every earlier conversation.
 //
 // A fill already finished costs one read of an empty cursor table: the last batch deleted the row
 // 20261218171506 inserts. Otherwise it loops, each batch one statement and so one short

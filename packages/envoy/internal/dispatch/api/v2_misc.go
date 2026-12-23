@@ -341,7 +341,9 @@ type sessionAnswersV2 struct {
 // /api/v1/agents/{session_id}/answers reads (sessionanswers.List), over [from, to), one page of
 // them, the page cut at max_chars as /api/v1 cuts its whole list (sessionAnswersWithin).
 func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	caller, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return
 	}
 	session, err := requestSessionID(r)
@@ -362,7 +364,12 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "to must be after from")
 		return
 	}
-	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, session, from, query.CommandOutcomes)
+	viewer, err := s.viewerAt(r.Context(), caller)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	items, err := sessionanswers.List(r.Context(), s.deps.Store.Pool, viewer, session, from, query.CommandOutcomes)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

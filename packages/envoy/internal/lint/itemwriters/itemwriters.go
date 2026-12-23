@@ -122,11 +122,12 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // next why their write is safe, and whoever adds an entry writes the reason the entry above
 // theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Twenty-two entries take no owner lock - ten exceptions, since cmd/dispatch-seed's three loaders
-// share one, the command bar evaluation seed's three writers share another, the migration runners'
-// four writers of their version tables share a third, the broker's hold store's five writers share
-// a fourth and the list seed's two writers share a fifth - and each says why. Everything else on the
-// list holds the item's owner, which is what makes the advisory lock at refs.LockItemOwner enough:
+// Twenty-six entries take no owner lock - ten exceptions, since cmd/dispatch-seed's five loaders
+// share one, going/eval's three writers share another, the migration runners' five writers of
+// their version tables share a third, the broker's hold store's five writers share a fourth, the
+// baseline cut's two writers share a fifth and the list seed's two writers share a sixth - and
+// each says why. Everything else on the list holds the item's owner, which is what makes the
+// advisory lock at refs.LockItemOwner enough:
 // those that take it in a transaction they open are rows of the lock table, which proves it by
 // holding it (item_row_owner_lock_test.go), and those that write inside a transaction their caller
 // opened rest on the lock that caller took, which no test here or there drives; the gap map
@@ -138,6 +139,10 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // row of whichever fill it runs for, so the census admits it for the fills CursorFillTables
 // declares alone, and the rule reports a CursorFill on any other table.
 var ItemRowWriters = map[string]map[string]string{
+	"cmd/dispatch-seed/inbox_reader.go": {
+		"writeInboxReader":         seedLoaderException,
+		"writeReaderConversations": seedLoaderException,
+	},
 	"cmd/dispatch-seed/write_items.go": {
 		"writeAsks":     seedLoaderException,
 		"writeComments": seedLoaderException,
@@ -236,11 +241,8 @@ var ItemRowWriters = map[string]map[string]string{
 		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
-		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
-			"RestoreDecidedWordings runs it once at boot under the copy locks alone, holding no " +
-			"owner lock and no ask's row, and refuses the restoration when the rows moved under " +
-			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
-			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
+		"restoreWordings": "the ask's owner lock, taken by the leased pass (restoreDecidedWording) " +
+			"or held by the document settlement (restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
@@ -286,6 +288,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
+	"internal/dispatch/store/cmd/baseline/cut.go": {
+		"freezeVarying":    baselineCutException,
+		"recomputeVarying": baselineCutException,
+	},
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
@@ -297,6 +303,9 @@ var ItemRowWriters = map[string]map[string]string{
 		"Seed":       listSeedException,
 		"seedPerson": listSeedException,
 	},
+	"internal/pgmigrate/baseline.go": {
+		"RecordBaseline": versionTableException,
+	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
 		"writeFixes": versionTableException,
@@ -307,12 +316,12 @@ var ItemRowWriters = map[string]map[string]string{
 	},
 }
 
-// seedLoaderException is why the seed's three loaders are on the census with no lock, written so
+// seedLoaderException is why the seed's five loaders are on the census with no lock, written so
 // that a reader of the allowlist can weigh the exception without leaving the file. An owner lock
 // serialises writers of one owner against each other, and cmd/dispatch-seed is a command a person
 // runs from a shell against an empty, migrated database, filling it before any server is started
 // on it (cmd/dispatch-seed/main.go): while it writes there is no second writer for a lock to
-// serialise it against. Run instead against a database a server serves, these three would write
+// serialise it against. Run instead against a database a server serves, these five would write
 // comment, ask and message rows beside the routes, and each would need the owner lock every
 // serving writer takes; that is the line this exception sits on.
 const seedLoaderException = "none, and none to take: cmd/dispatch-seed is a command run from a " +
@@ -388,6 +397,15 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
+
+// baselineCutException is why the baseline cut's writers are on the census with no lock. Each
+// writes a replay-varying cell of a table a migration seeds, which it names at run time from the
+// catalog, so the rule cannot read it: freezeVarying in a scratch database the cut made and drops,
+// and recomputeVarying in the text of the baseline's statement that computes the cell again, which
+// a runner runs on an empty database. Neither is an item row, and no server runs either.
+const baselineCutException = "none, and none to take: it writes a replay-varying cell of a " +
+	"scratch database the baseline cut made, or the baseline's statement that computes it again, " +
+	"never an item row, and no server runs it"
 
 // located is one write the rule finds in a function: where it is, the function by its own name,
 // and the statement as the rule reads it.

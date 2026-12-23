@@ -344,6 +344,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
 		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
+		{"seed's inbox reader conversation", "cmd/dispatch-seed/inbox_reader.go#writeReaderConversations insert messages"},
 	} {
 		rows = append(rows, ownDismissRow{name: seed.name, site: seed.site, route: "no HTTP route (dispatch-seed)",
 			reason: "the seed inserts generated history, not a person's own write"})
