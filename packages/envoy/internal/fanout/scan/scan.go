@@ -164,6 +164,11 @@ type Config struct {
 	// reader of each project's visibility the core asks it with; both required.
 	ScopePermits protocol.ScopePermits
 	Visibility   protocol.VisibilityReader
+	// SourceCheck and PublisherSourceAllowed are the core's publisher-source check and the lane
+	// table it judges by (protocol.Config.SourceCheck, protocol.Config.PublisherSourceAllowed),
+	// which each owner the replica runs takes; the table is required while the check is on.
+	SourceCheck            bool
+	PublisherSourceAllowed protocol.PublisherSourceAllowed
 	// AgentInputAfter is the agent-input cut, above which the daemon's agent-input family is
 	// routed; nil routes none.
 	AgentInputAfter *protocol.Position

@@ -414,7 +414,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
-		FreshnessWindow: p.cfg.FreshnessWindow,
+		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 	}, state); err != nil {
 		return nil, err
 	}
@@ -578,7 +578,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	if p.core, err = protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
-		FreshnessWindow: p.cfg.FreshnessWindow,
+		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 	}, next); err != nil {
 		return err
 	}

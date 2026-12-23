@@ -719,3 +719,84 @@ func TestTheRouterKeepsOneDurableWhateverTheSessions(t *testing.T) {
 	}
 	require("twenty-five sessions")
 }
+
+// With the source check on and the contracts' lane table, an owner the router hands its sources
+// withholds a source whose envelope names a publisher the table refuses on its subject, and copies
+// one the table allows: direct mail of a session of partition 1 naming github, then direct mail
+// naming the session's own claim, agent. The mailbox holds the second alone, and the hook takes the
+// first as withheld once under forged_source, naming no context.
+func TestARoutedOwnerWithTheSourceCheckOnWithholdsAForgedSource(t *testing.T) {
+	w := startWorld(t, 2, fanouttest.Options{})
+	sid := w.sessionIn(t, "ses_forged", 1)
+	var got decisions
+	cfg := w.config("replica-a")
+	cfg.SourceCheck, cfg.PublisherSourceAllowed = true, native.PublisherSourceAllowed
+	cfg.OnDecided = got.take
+	w.startArm(t, 0, cfg)
+	w.register(t, sid, ctxN(1))
+	w.awaitMarker(t, sid, ctxN(1))
+	subject := contracts.AgentSubject(project, sid)
+	mail := func(source string) uint64 {
+		return w.publish(t, &natsgo.Msg{Subject: subject, Data: []byte(`{"source":"` + source + `"}`)})
+	}
+	forged, sent := mail("github"), mail("agent")
+	testwait.Until(t, "the owner to copy the mail naming agent", func() ([]uint64, bool) {
+		copied := w.copiedSources(t, sid, ctxN(1))
+		return copied, slices.Contains(copied, sent)
+	})
+	w.requireCopies(t, "once the owner copied the mail naming agent", sid, ctxN(1), sent)
+	want := []scan.Decision{{Arm: "router", Partition: 1, Seq: forged, Subject: subject, Family: "direct", Decision: "withheld", Reason: "forged_source",
+		Withheld: []protocol.Withheld{{Source: protocol.Position{StreamID: w.notifications, Seq: forged}, Reason: "forged_source"}}}}
+	if taken := got.of(forged); !reflect.DeepEqual(taken, want) {
+		t.Errorf("the hook took the mail naming github as\n%+v\nwant\n%+v", taken, want)
+	}
+}
+
+// The router hands a merge-state copy to the partition of the session it names and to no other: a
+// session of partition 1 that follows nothing gets acme/widget's merge-state copy for it, which
+// partition 0's passes admit for the project, while a session of partition 0 that follows
+// acme/widget's events gets none, and only partition 1's owner decides the copy. The session's
+// direct mail after it shows the router has passed the copy.
+func TestTheRouterSendsAMergeStateCopyOnlyToItsSessionsPartition(t *testing.T) {
+	w := startWorld(t, 2, fanouttest.Options{})
+	named, follower := w.sessionIn(t, "ses_merge", 1), w.sessionIn(t, "ses_follow", 0)
+	var got decisions
+	cfg := w.config("replica-a")
+	cfg.Authority.CipherURL = startCipher(t, "acme/widget").url
+	cfg.OnDecided = got.take
+	w.startArm(t, 0, cfg)
+	w.register(t, named, ctxN(1))
+	w.register(t, follower, ctxN(1), contracts.GithubRepositoryPrefix("acme", "widget")+".>")
+	w.awaitMarker(t, named, ctxN(1))
+	w.awaitMarker(t, follower, ctxN(1))
+	testwait.Until(t, "a pass record after acme/widget's record", func() ([2]uint64, bool) {
+		var record, pass uint64
+		for _, msg := range w.messagesOn(t, bus.Stream, "notifications.envoy.authority.>") {
+			switch {
+			case len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) > 0:
+			case msg.Subject == native.AuthorityRecordPrefix+"acme.widget":
+				record = msg.Sequence
+			case msg.Subject == native.AuthorityPassSubject:
+				pass = msg.Sequence
+			}
+		}
+		return [2]uint64{record, pass}, record > 0 && pass > record
+	})
+	subject, err := native.MergeStateSubject("acme", "widget", "7", named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := w.publish(t, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
+	direct := w.directMail(t, named)
+	testwait.Until(t, "the named session's owner to copy its direct mail", func() ([]uint64, bool) {
+		copied := w.copiedSources(t, named, ctxN(1))
+		return copied, slices.Contains(copied, direct)
+	})
+	w.requireCopies(t, "once the named session's direct mail is copied", named, ctxN(1), merged, direct)
+	w.requireCopies(t, "once the named session's direct mail is copied", follower, ctxN(1))
+	want := []scan.Decision{{Arm: "router", Partition: 1, Seq: merged, Subject: subject, Family: "merge_state", Decision: "copied",
+		Recipients: []protocol.ContextKey{{Session: named, Context: contextOf(t, named, ctxN(1))}}}}
+	if taken := got.of(merged); !reflect.DeepEqual(taken, want) {
+		t.Errorf("the hook took the merge-state copy as\n%+v\nwant\n%+v", taken, want)
+	}
+}
