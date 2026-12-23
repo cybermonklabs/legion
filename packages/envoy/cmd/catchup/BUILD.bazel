@@ -27,6 +27,7 @@ go_test(
         "main_live_test.go",
         "pod_grace_period_live_test.go",
         "settings_live_test.go",
+        "sweep_watermark_live_test.go",
     ],
     # TestTheCatchupPodGraceCoversTheDrainLimit reads the Deployment gcp:ClusteredNatsHub renders.
     data = ["//packages/envoy/infra/gcp:testdata/clustered-hub-catchup-deployment.golden"],  # keep
@@ -55,6 +56,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",

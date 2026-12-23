@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "catchuptest.go",
         "chains.go",
+        "commithold.go",
         "heads.go",
         "rateclock.go",
         "startcheck.go",
