@@ -1,0 +1,5 @@
+kind: Added
+body: The broker can authorize an enrolled fixed-name daemon to delete its own two project wake consumers. This is off by default and does not change the static daemon grant.
+time: 2026-12-23T18:53:08Z
+custom:
+  Issue: INFRA-9380

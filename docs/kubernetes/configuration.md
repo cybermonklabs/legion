@@ -657,6 +657,16 @@ Check that both pending and unacknowledged counts are zero.
 This includes the separate rank and access-change consumers and the three private intake consumers.
 If the publishers cannot stop or a consumer has work left, keep scoped intake on.
 
+The broker setting `BROKER_NATS_FIXED_WAKE_RETIRE` accepts whitespace-separated rows of the form `<KEY>=system:serviceaccount:<namespace>:<name>=<issuer>=fixed`.
+Each row must match a scoped `daemon/-/-` service entry for that account and issuer.
+The callout grants `DELETE` on `legion-go-<KEY>-wake-project` and its `%2` alternate only if the verified issuer matches and the account's exchange list contains exactly `<KEY>`.
+Generation connections get neither permission.
+A fresh project gets neither permission because the broker render does not enroll it.
+Keep this setting empty until the protected-consumer denies and the owner exception are in place and verified on the target hub.
+Before moving an eligible daemon to fresh mode or changing its binding, remove the row on every broker replica.
+End the connections that received the old grant or wait for them to expire before starting the new daemon.
+The setting change alone does not revoke a grant already issued.
+
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> <first-scoped-release-commit>` to check the image pin.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
