@@ -55,9 +55,12 @@ func TestBunCaseCap(t *testing.T) {
 	checkFixture(t, "bun", wrap("", "0"), "", "no cases", 2)
 	checkFixture(t, "bun", `<testsuites name="Bazel" tests="1"/>`, "", "not from bun test", 2)
 	checkFixture(t, "bun", wrap(`<testcase name="row" file="a.test.ts" line="42" time="61"><skipped/></testcase>`, "1"), "", "took 61 s", 1)
+	checkFixture(t, "bun", wrap(strings.Replace(row, ` line="42"`, "", 1), "1"), fragment, "", 0)
+	checkFixture(t, "bun", wrap(strings.Replace(row, "61.0", "5.501", 1), "1"), "", "cap 5.5 s (Bun command default)", 1, "--bun-default", "5.5")
+	checkFixture(t, "bun", wrap(row, "1"), "[\"TestGo\"]\t122\n"+fragment, "", 0)
 }
 
-func checkFixture(t *testing.T, runner, records, fragment, wantText string, want int) {
+func checkFixture(t *testing.T, runner, records, fragment, wantText string, want int, extra ...string) {
 	t.Helper()
 	dir := t.TempDir()
 	recordPath := filepath.Join(dir, "records")
@@ -80,7 +83,7 @@ func checkFixture(t *testing.T, runner, records, fragment, wantText string, want
 		args = append(args, "--bun-directory", "packages/example")
 	}
 	var out bytes.Buffer
-	if got := run(args, &out); got != want || !strings.Contains(out.String(), wantText) {
+	if got := run(append(args, extra...), &out); got != want || !strings.Contains(out.String(), wantText) {
 		t.Errorf("exit %d, want %d; diagnostics %q, want substring %q", got, want, out.String(), wantText)
 	}
 }

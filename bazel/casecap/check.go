@@ -159,15 +159,24 @@ func readCaps(runner, file string) (map[string]int, error) {
 		if !ok || !utf8.ValidString(id) || json.Unmarshal([]byte(id), &parts) != nil || caseID(parts) != id || capErr != nil || cap < 1 || strconv.Itoa(cap) != limit || previous >= id {
 			return nil, fmt.Errorf("%s:%d: malformed, out-of-order or duplicate cap row", file, n)
 		}
-		if (runner == "go" && (len(parts) != 1 || !validGoName(parts[0]))) || (runner == "bun" && (len(parts) < 2 || !repoPath(parts[0]))) {
-			return nil, fmt.Errorf("%s:%d: invalid %s case identity %s", file, n, runner, id)
+		switch {
+		case len(parts) == 1 && validGoName(parts[0]):
+			if runner == "go" {
+				caps[id] = cap
+			}
+		case len(parts) >= 2 && repoPath(parts[0]):
+			if runner == "bun" {
+				caps[id] = cap
+			}
+		default:
+			return nil, fmt.Errorf("%s:%d: invalid case identity %s", file, n, id)
 		}
-		caps[id], previous = cap, id
+		previous = id
 	}
 	if err := s.Err(); err != nil {
 		return nil, err
 	}
-	if len(caps) == 0 {
+	if previous == "" {
 		return nil, fmt.Errorf("%s: empty fragment; declare default instead", file)
 	}
 	return caps, nil
@@ -282,7 +291,7 @@ func readBun(r io.Reader, directory string, observe observation) error {
 			}
 			seconds, err := strconv.ParseFloat(row.Time, 64)
 			line, lineErr := strconv.Atoi(row.Line)
-			if err != nil || !durationOK(seconds) || lineErr != nil || line < 1 || row.File == "" || path.IsAbs(row.File) {
+			if err != nil || !durationOK(seconds) || (row.Line != "" && (lineErr != nil || line < 1)) || row.File == "" || path.IsAbs(row.File) {
 				return fmt.Errorf("invalid Bun case %q (file, line or duration)", *row.Name)
 			}
 			file := path.Join(directory, row.File)

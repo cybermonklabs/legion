@@ -80,8 +80,10 @@ unset LEGION_BASE_SHA CI_COMPARISON_KIND GITHUB_ACTIONS
 # make_tree <dir>: a scratch checkout under <dir>, its files tracked by git.
 make_tree() {
   local tree=$1
-  mkdir -p "$tree/bazel/testdata/f1" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
+  mkdir -p "$tree/bazel/testdata/f1" "$tree/bazel/casecap" "$tree/pkg" "$tree/web" "$tree/vendor" "$tree/patches"
   cp "$script_dir"/{test-inventory.sh,bazel_patterns.py,size_ratchet.py} "$tree/bazel/"
+  cp "$script_dir/casecap/graph.py" "$tree/bazel/casecap/"
+  : > "$tree/bazel/test-case-exceptions.tsv"
   touch "$tree/pkg/BUILD.bazel"
   printf '#!/usr/bin/env bash\n' > "$tree/pkg/a.test.sh"
   echo '{"workspaces": ["web"]}' > "$tree/package.json"

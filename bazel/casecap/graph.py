@@ -54,9 +54,7 @@ def key(label, runner, parts):
     if not isinstance(parts, list) or any(not isinstance(part, str) for part in parts):
         raise ValueError("case identity must be a JSON array of strings")
     if runner == "go" and (
-        len(parts) != 1
-        or not re.fullmatch(r"(?:Test|Fuzz|Example)[^/ \t\r\n\0]*", parts[0])
-        or parts[0] == "TestMain"
+        len(parts) != 1 or not re.fullmatch(r"(?:Test|Fuzz|Example)\w*", parts[0])
     ):
         raise ValueError("Go identity must name one top-level case")
     if runner == "bun" and (len(parts) < 2 or not repo_path(parts[0])):
@@ -188,27 +186,65 @@ def env_of(graph, label):
     attr = graph.rules[label].attrs.get("env", {})
     env = {}
     for entry in attr.get("stringDictValue", ()):
-        if entry["key"].startswith("LEGION_CASE_CAP") and entry["key"] in env:
+        if (
+            entry["key"].startswith(("LEGION_CASE_CAP", "LEGION_GO_RIG_CASE_CAP"))
+            and entry["key"] in env
+        ):
             raise ValueError(f"{label}: ambiguous {entry['key']} declaration")
         env[entry["key"]] = entry["value"]
     return env
 
 
-def runner_of(graph, public, chain):
+def rig_binaries(graph):
+    return {
+        binary
+        for label, rule in graph.rules.items()
+        if rule.kind == "rig_binaries"
+        for binary in graph.values(label, "binaries")
+        if binary in graph.rules and "manual" in graph.values(binary, "tags")
+    }
+
+
+def runners_of(graph, public, chain):
     if graph.rules[public].kind == "go_test":
-        return "raw-go"
-    for label in chain:
-        tags = graph.values(label, "tags")
-        args = graph.values(label, "args")
-        if "bun-case-cap" in tags or ("bun-runner" in tags and "--junit" in args):
-            return "bun"
-    for label in chain:
-        if "go-case-cap" in graph.values(label, "tags") or GO_WRAPPER in (
-            *graph.values(label, "srcs"),
-            *graph.values(label, "data"),
-        ):
-            return "go"
-    return None
+        raise ValueError("raw Go test bypasses the case cap wrapper")
+    tags = {tag for label in chain for tag in graph.values(label, "tags")}
+    junit = any("--junit" in graph.values(label, "args") for label in chain)
+    bun = "bun-case-cap" in tags or ("bun-runner" in tags and junit)
+    if bun and not junit:
+        raise ValueError("capped Bun runner no longer requests JUnit")
+    go = "go-case-cap" in tags or any(
+        GO_WRAPPER in graph.values(label, "srcs")
+        or any(GO_WRAPPER in word for word in graph.values(label, "args"))
+        or any(
+            GO_WRAPPER in env_of(graph, label).get(key, "")
+            for key in ("LEGION_WRAPPED_TEST", "SERVICE_TEST_INNER")
+        )
+        or (
+            GO_WRAPPER in graph.values(label, "data")
+            and any(
+                key in env_of(graph, label)
+                for key in ("LEGION_CASE_CAP_TARGET", "LEGION_GO_RIG_CASE_CAP_TARGET")
+            )
+        )
+        for label in chain
+    )
+    if not go:
+        for label in chain:
+            for executable in graph.values(label, "srcs"):
+                if (
+                    executable in graph.rules
+                    and graph.rules[executable].kind == "go_test"
+                ):
+                    raise ValueError(
+                        f"{executable} runs without the Go case cap wrapper"
+                    )
+    result = []
+    if bun:
+        result.append(("bun", "LEGION_CASE_CAP"))
+    if go:
+        result.append(("go", "LEGION_GO_RIG_CASE_CAP" if bun else "LEGION_CASE_CAP"))
+    return result
 
 
 def resolve_label(label, reference):
@@ -220,6 +256,36 @@ def resolve_label(label, reference):
     return label.split(":", 1)[0] + match[1] if match[1].startswith(":") else match[1]
 
 
+def declared_fragment(graph, label, chain, runner, prefix):
+    identity, caps = prefix + "_TARGET", prefix + "S"
+    for rule in chain:
+        inherited = {identity, caps} & set(graph.values(rule, "env_inherit"))
+        if inherited:
+            raise ValueError(f"{runner}: cannot inherit {', '.join(sorted(inherited))}")
+    declared = [
+        (rule, env)
+        for rule in chain
+        if identity in (env := env_of(graph, rule)) or caps in env
+    ]
+    if len(declared) != 1 or declared[0][1].get(identity) != label:
+        raise ValueError(
+            f"{runner}: missing or conflicting {identity} on execution route"
+        )
+    owner, env = declared[0]
+    reference = env.get(caps)
+    if reference is None:
+        raise ValueError(f"{runner}: missing {caps} declaration")
+    data = graph.values(owner, "data")
+    if CHECKER not in data:
+        raise ValueError(f"{runner}: missing {CHECKER} in data")
+    if reference == "default":
+        return None
+    fragment = resolve_label(owner, reference)
+    if fragment not in data:
+        raise ValueError(f"{runner}: exception fragment {fragment} not in data")
+    return fragment
+
+
 def declarations(graph, ceilings, head, root, problems):
     remaining = defaultdict(dict)
     for (label, runner, case), row in head.items():
@@ -227,50 +293,37 @@ def declarations(graph, ceilings, head, root, problems):
     fragments = {}
     defaults = {}
     all_tests = set(graph.tests())
+    fixtures = rig_binaries(graph)
     for label, ceiling in ceilings.items():
+        if label in fixtures:
+            continue
         try:
             chain = route(graph, label)
-            runner = runner_of(graph, label, chain)
-            if runner == "raw-go":
-                raise ValueError("raw Go test bypasses the case cap wrapper")
-            if runner is None:
-                continue
-            expected = remaining.pop((label, runner), {})
-            defaults[label] = min(DEFAULT, ceiling)
-            declared = [
-                (rule, env)
-                for rule in chain
-                if "LEGION_CASE_CAP_TARGET" in (env := env_of(graph, rule))
-                or "LEGION_CASE_CAPS" in env
-            ]
-            if (
-                len(declared) != 1
-                or declared[0][1].get("LEGION_CASE_CAP_TARGET") != label
-            ):
-                raise ValueError(
-                    "missing or conflicting LEGION_CASE_CAP_TARGET on execution route"
-                )
-            owner, env = declared[0]
-            reference = env.get("LEGION_CASE_CAPS")
-            if reference is None:
-                raise ValueError("missing LEGION_CASE_CAPS declaration")
-            data = graph.values(owner, "data")
-            if CHECKER not in data:
-                raise ValueError(f"missing {CHECKER} in data")
-            for case, seconds in expected.items():
-                if seconds > ceiling:
-                    problems.append(
-                        f"{label} {runner} {case}: cap {seconds} exceeds target ceiling {ceiling}"
-                    )
-            if reference == "default":
-                if expected:
+            expected = {}
+            used = set()
+            for runner, prefix in runners_of(graph, label, chain):
+                rows = remaining.pop((label, runner), {})
+                defaults[label] = min(DEFAULT, ceiling)
+                for case, seconds in rows.items():
+                    if seconds > ceiling:
+                        problems.append(
+                            f"{label} {runner} {case}: cap {seconds} exceeds target ceiling {ceiling}"
+                        )
+                ref = declared_fragment(graph, label, chain, runner, prefix)
+                if ref:
+                    used.add(ref)
+                elif rows:
                     raise ValueError(
-                        "missing exception fragment (action declares default)"
+                        f"{runner}: missing exception fragment (action declares default)"
                     )
+                expected.update(rows)
+            if len(used) > 1:
+                raise ValueError(
+                    "multiple cap fragments; use the same fragment for both runners"
+                )
+            if not used:
                 continue
-            fragment = resolve_label(owner, reference)
-            if fragment not in data:
-                raise ValueError(f"exception fragment {fragment} not in data")
+            fragment = used.pop()
             if not expected:
                 raise ValueError(
                     f"unexpected fragment {fragment} on a default-only action"
@@ -298,11 +351,15 @@ def declarations(graph, ceilings, head, root, problems):
         problems.append(
             f"{label}: stale {runner} exceptions without a matching public action"
         )
+    for file in sorted(graph.dependents.keys() - fragments.keys()):
+        if file.startswith("//bazel/casecap/fragments:") and file.endswith(".tsv"):
+            for reader in sorted(transitive_readers(graph, file) & all_tests):
+                problems.append(f"{reader}: reaches unassigned cap fragment {file}")
     for file, (owner, allowed) in {
         **fragments,
         "//bazel:test-case-exceptions.tsv": ("the graph check only", frozenset()),
     }.items():
-        for reader in sorted(transitive_readers(graph, file) & all_tests - allowed):
+        for reader in sorted((transitive_readers(graph, file) & all_tests) - allowed):
             problems.append(f"{reader}: reaches {file}, reserved for {owner}")
     return defaults
 
@@ -312,6 +369,11 @@ def transitive_readers(graph, file):
     reached = set()
     while pending:
         for reader in graph.dependents.get(pending.pop(), ()):
+            rule = graph.rules.get(reader)
+            # These providers read source sets, export archives or the Go executable
+            # itself, not the supplying rule's default runfiles.
+            if rule and rule.kind in ("go_srcs", "go_export_data", "rig_binaries"):
+                continue
             if reader not in reached:
                 reached.add(reader)
                 pending.append(reader)

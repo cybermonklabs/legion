@@ -30,10 +30,13 @@ harness_test(
     name = "graph_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
-    args = ["bazel", "casecap.graph_test"],
+    args = ["bazel", "casecap.graph_test", "casecap.seed_test"],
     data = [
         "graph.py",
         "graph_test.py",
+        "seed.py",
+        "seed_test.py",
         "//bazel:bazel_patterns.py",
+        "//bazel:size_ratchet.py",
     ],
 )

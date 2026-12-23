@@ -225,6 +225,7 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
+from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import check as check_test_sizes  # noqa: E402
 
 scratch = Path(sys.argv[1])
@@ -350,7 +351,7 @@ else:
 for name in ("go-sum.txt", "module-bazel-lock.txt"):
     f1(name)
 (scratch / "graph-problems").write_text("".join(f"{problem}\n" for problem in problems))
-check_test_sizes(graph, scratch)
+base = check_test_sizes(graph, scratch, check_cases=check_test_cases)
 PY
 
 BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" ${rules:+"$rules"} || exit 1
@@ -467,6 +468,12 @@ if [ -s "$scratch/test-size-problems" ]; then
   while IFS= read -r problem; do
     echo "::error::test size ratchet: $problem"
   done < "$scratch/test-size-problems"
+  failed=1
+fi
+if [ -s "$scratch/test-case-problems" ]; then
+  while IFS= read -r problem; do
+    echo "::error::test case ratchet: $problem"
+  done < "$scratch/test-case-problems"
   failed=1
 fi
 exit "$failed"

@@ -122,6 +122,16 @@ Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedf
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
 
+## Case time caps
+
+Each Bazel Go and Bun test case has a 60-second ceiling unless its public target and case are listed in [`bazel/test-case-exceptions.tsv`](../../bazel/test-case-exceptions.tsv). A Bun command with a lower timeout keeps it. This is a safety bound, not a speed target.
+
+The check names the public target, case, measured seconds, cap and its source. A missing or incomplete runner report fails instead of appearing as a fast test. If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception. Existing exceptions can only tighten. For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
+
+A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. Independent suite setup and teardown, `TestMain`, and the work that starts services are bounded by the whole target, not a case. Shell and Python harnesses and benchmark-only runs still use their whole-target limits.
+
+`bazel/test-inventory.sh` compares the list with the trusted change base and with the targets' declarations. When lowering or removing an exception, update the fragment declared by that public test's `case_caps` at the same time. If its last row is gone, remove the fragment and the declaration. The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
+
 ## What a test's deadline does when it passes
 
 A target with a `deadline` runs under `bazel/sh/deadline.sh`, which bounds its whole run, setup and cleanup included.
