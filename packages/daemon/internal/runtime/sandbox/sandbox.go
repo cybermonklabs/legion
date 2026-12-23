@@ -247,13 +247,13 @@ type Runtime struct {
 	podShapes map[podShapeKey]string
 	// cacheConfig is how each repository's cache is made, cacheRepositories the repositories the
 	// caches follow, those of the project's live issue records and of the launches since the
-	// daemon last read them, paused the project's pause flag, under which the sweep keeps no cache
+	// daemon last read them, paused the project's pause flag, which holds the cache sweep
 	// (Options.RepositoryCache, Options.CacheRepositories, Options.Paused), and cacheDial opens
 	// every connection the health read makes (net.Dialer's own; a test routes the Service's name
 	// itself).
 	cacheConfig       RepositoryCache
 	cacheRepositories func() []ghrepo.Repository
-	paused            func() (int64, bool)
+	paused            func() bool
 	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
 	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
 	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,
