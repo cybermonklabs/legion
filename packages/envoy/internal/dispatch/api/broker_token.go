@@ -224,7 +224,7 @@ func (s *server) brokerTokenLiveAtUpgrade(r *http.Request) error {
 	if until.IsZero() || until.After(now) {
 		return nil
 	}
-	err := <-s.startBoundedCheck(r, func(r *http.Request) error { return s.brokerTokenLiveFrom(r, kept, now) })
+	err := <-s.startBoundedCheck(r, s.brokerTokenStillLive)
 	if err != nil {
 		return socketCheckRefusal(r, err)
 	}
