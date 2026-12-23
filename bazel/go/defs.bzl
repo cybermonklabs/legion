@@ -99,10 +99,11 @@ load(
     _go_test_binary = "go_test_binary",
 )
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:gofmt.bzl", "daemon_source_checks")
 load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:test_pipeline.bzl", "public_tests")
-load("//bazel/go:vet.bzl", "vet_module", "vet_targets", "vet_twin")
+load("//bazel/go:vet.bzl", "vet_module", "vet_tag_files", "vet_targets", "vet_twin")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "docker_images_check", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "merge_data", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
@@ -194,6 +195,35 @@ def all_files(include_sleep_rule = True):
             srcs = native.glob(["**"]),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("gazelle_files"):
+        native.filegroup(
+            name = "gazelle_files",
+            srcs = native.glob(
+                [
+                    "**/*.S",
+                    "**/*.c",
+                    "**/*.cc",
+                    "**/*.cpp",
+                    "**/*.cxx",
+                    "**/*.go",
+                    "**/*.h",
+                    "**/*.hh",
+                    "**/*.hpp",
+                    "**/*.hxx",
+                    "**/*.m",
+                    "**/*.mm",
+                    "**/*.proto",
+                    "**/*.s",
+                    "**/BUILD",
+                    "**/BUILD.bazel",
+                    "**/default.pgo",
+                    "**/go.mod",
+                ],
+                exclude = ["**/testdata/**/*.go"],
+                allow_empty = True,
+            ),
+            visibility = ["//:__pkg__"],
+        )
     if not native.existing_rule("context_files"):
         native.filegroup(
             name = "context_files",
@@ -234,6 +264,7 @@ def all_files(include_sleep_rule = True):
         )
     if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
+    daemon_source_checks()
     envoy_source_checks()
     if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
         tools_source_checks()
@@ -243,6 +274,7 @@ def _vet_package_inputs():
     module = vet_module(package)
     if not module:
         return
+    vet_tag_files()
     nested = [path[:-len("go.mod")] for path in native.glob(["**/go.mod"], allow_empty = True) if path != "go.mod"]
     vet_targets(
         name = "vet_inputs",
