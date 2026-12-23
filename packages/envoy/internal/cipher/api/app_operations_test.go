@@ -40,29 +40,17 @@ import (
 )
 
 const (
-	// appDaemonAccount is the ServiceAccount BROKER_API_ACCOUNTS names as the daemons' caller.
 	appDaemonAccount = "system:serviceaccount:legion-system:example-daemond"
-	// appProofAccount is the answer-loop proof's ServiceAccount, which the rig lists under no caller
-	// name: the broker knows none for the proof.
-	appProofAccount = "system:serviceaccount:example-ns:example-answer-loop-proof"
-	// appSource is the stored github-app-kms (or github-app) secret every binding names, served
-	// through one profile of another name, as the deployment's App is; appID is the App its value
-	// names (policytest.TypeValue).
-	appSource = "APP_SOURCE"
-	appID     = "123456"
-	// appAudience is the audience the rig's callers' tokens are minted for.
-	appAudience = "legion-broker-app-operations"
+	appProofAccount  = "system:serviceaccount:example-ns:example-answer-loop-proof"
+	appSource        = "APP_SOURCE"
+	appID            = "123456"
+	appAudience      = "legion-broker-app-operations"
 )
 
-// appSeen is one request the stand-in GitHub got.
 type appSeen struct{ method, path, query, bearer string }
 
-// String is the request as a failure prints it, without its bearer, the App's JSON Web Token.
 func (s appSeen) String() string { return s.method + " " + s.path + "?" + s.query }
 
-// appGitHub is a stand-in GitHub for App operations. It records every request, and answers each of
-// the four operations' routes as GitHub does, with the headers a caller reads and two it must not
-// see, unless a test queued another answer for that route (answerOnce).
 type appGitHub struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -70,7 +58,6 @@ type appGitHub struct {
 	queued map[string][]http.HandlerFunc
 }
 
-// appBodies is what the stand-in answers each route with, by "<method> <path>".
 var appBodies = map[string]struct {
 	status int
 	body   string
@@ -112,8 +99,6 @@ func newAppGitHub(t *testing.T) *appGitHub {
 		h.Set("X-RateLimit-Resource", "core")
 		h.Set("Retry-After", "7")
 		h.Set("X-GitHub-Request-Id", "0400:1:2:3:4")
-		// Two headers no caller may see: one that echoes the request's credential, and one GitHub
-		// sets for a browser.
 		h.Set("X-Echo-Authorization", r.Header.Get("Authorization"))
 		h.Set("Set-Cookie", "session=stand-in")
 		w.WriteHeader(answer.status)
@@ -123,14 +108,12 @@ func newAppGitHub(t *testing.T) *appGitHub {
 	return g
 }
 
-// answerOnce makes the stand-in answer the next request of route with handler.
 func (g *appGitHub) answerOnce(route string, handler http.HandlerFunc) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.queued[route] = append(g.queued[route], handler)
 }
 
-// requests is every request the stand-in got since the rig was built, in order.
 func (g *appGitHub) requests() []appSeen {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -143,13 +126,6 @@ func (g *appGitHub) reset() {
 	g.seen = nil
 }
 
-// appOpsRig is the broker's API serving POST /v1/github/app-operations as cmd/cipherd wires it:
-// BROKER_API_ACCOUNTS listing Dispatch, the daemons, the Envoy listener and
-// the access review, each by its own ServiceAccount; the executor reading appSource from the live
-// policy and its store; and the GitHub App minter signing with a fake Cloud KMS, or with the key a
-// github-app value holds, and sending to the stand-in GitHub. A github-app-kms binding is checked
-// first, as the policy's first load checks it at boot (secrets.GitHubApp.CheckValue), so an
-// operation reuses the token that check signed; the stand-in's record starts after it.
 type appOpsRig struct {
 	url    string
 	issuer *oidctest.Issuer
@@ -159,18 +135,10 @@ type appOpsRig struct {
 }
 
 type appOpsSetup struct {
-	// secretType is appSource's type, policy.TypeGitHubAppKMS where empty.
-	secretType string
-	// bindings is BROKER_GITHUB_APP_OPERATIONS; nil binds Dispatch and the daemons to appSource and
-	// appID.
-	bindings map[string]appops.Binding
-	// unchecked leaves a github-app-kms binding unchecked, so the first operation signs.
-	unchecked bool
-	// keyVersion is the Cloud KMS key version BROKER_KMS_APP_SECRETS binds appSource to, the one
-	// its value names (policytest.FixtureKMSKeyVersion) where empty.
-	keyVersion string
-	// daemonRepositories is the repositories the daemons' account may name
-	// (BROKER_GITHUB_APP_REPOSITORIES); nil leaves it unscoped.
+	secretType         string
+	bindings           map[string]appops.Binding
+	unchecked          bool
+	keyVersion         string
 	daemonRepositories []string
 }
 
@@ -224,17 +192,13 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 			inCluster(listenerAccount):  ciphertest.Caller(t, listenerCaller),
 			inCluster(reviewAccount):    ciphertest.Caller(t, reviewCaller),
 		},
-		Callers: []identity.CallerVerifier{pods.CallerVerifier([]string{appAudience})},
-		// The identity token's lifetime is held to an hour from its issue, past the skew a proof
-		// allows, as the broker's other account routes hold it.
+		Callers:       []identity.CallerVerifier{pods.CallerVerifier([]string{appAudience})},
 		Proof:         &proof.Verifier{Skew: time.Minute},
 		AppOperations: &appops.Executor{Policy: current, Store: store, GitHub: githubApp, Bindings: bindings},
 	})
 	return &appOpsRig{url: server.URL, issuer: issuer, key: signing, github: github, kms: kms}
 }
 
-// token is account's projected ServiceAccount token for the rig's audience, issued a few seconds
-// ago and living half an hour.
 func (r *appOpsRig) token(t *testing.T, account string) string {
 	t.Helper()
 	claims := r.issuer.Claims(account, appAudience)
@@ -243,18 +207,15 @@ func (r *appOpsRig) token(t *testing.T, account string) string {
 	return r.issuer.Mint(t, r.key, claims)
 }
 
-// bearer is a cipherappops.Account that presents one token.
 type bearer string
 
 func (b bearer) Read() (string, error) { return string(b), nil }
 
-// client is the App operations client of the caller whose ServiceAccount is account.
 func (r *appOpsRig) client(t *testing.T, account string) *cipherappops.Client {
 	t.Helper()
 	return cipherappops.New(r.url, bearer(r.token(t, account)))
 }
 
-// post sends body, raw JSON, as account, and answers the status and body.
 func (r *appOpsRig) post(t *testing.T, account, body string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequest(http.MethodPost, r.url+cipherappops.Path, strings.NewReader(body))
@@ -275,7 +236,6 @@ func (r *appOpsRig) post(t *testing.T, account, body string) (int, string) {
 	return response.StatusCode, string(answered)
 }
 
-// refusedAs fails t unless err is the broker's refusal of status and code.
 func refusedAs(t *testing.T, what string, err error, status int, code string) {
 	t.Helper()
 	var refused *cipherappops.RefusedError
@@ -284,7 +244,6 @@ func refusedAs(t *testing.T, what string, err error, status int, code string) {
 	}
 }
 
-// jwtIssuer is the iss of token, a JSON Web Token, "" for a token that is none.
 func jwtIssuer(t *testing.T, token string) string {
 	t.Helper()
 	parts := strings.Split(token, ".")
@@ -304,8 +263,6 @@ func jwtIssuer(t *testing.T, token string) string {
 	return claims.Iss
 }
 
-// appCall is one operation as a caller makes it through the client, and the one request GitHub
-// is to get for it.
 type appCall struct {
 	name, method, path, query string
 	call                      func(*cipherappops.Client) (cipherappops.Answer, error)
@@ -326,7 +283,6 @@ var appCalls = []appCall{
 	}},
 }
 
-// appCallNamed is the appCalls row of operation.
 func appCallNamed(t *testing.T, operation string) appCall {
 	t.Helper()
 	for _, c := range appCalls {
@@ -338,16 +294,8 @@ func appCallNamed(t *testing.T, operation string) appCall {
 	return appCall{}
 }
 
-// testContext is the context the calls of this file run on, the table's among them: each call is
-// bounded by its client's timeout, and the whole by the test binary's deadline.
 func testContext() context.Context { return context.Background() }
 
-// TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer: each of the four
-// operations, asked for by Dispatch, reaches GitHub as its one fixed request, with the App's JSON
-// Web Token, and the caller gets GitHub's status and body as they came, the headers it pages and
-// waits by, and no other header of GitHub's: neither the one that echoes the credential nor the
-// cookie. Named revert: carry GitHub's headers whole (appops' kept), and the echoed credential
-// reaches the caller; drop a header from keptHeader, and its row fails.
 func TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	for _, secretType := range []string{policy.TypeGitHubAppKMS, policy.TypeGitHubApp} {
@@ -379,7 +327,6 @@ func TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer(t *testi
 				}
 				for _, name := range []string{"X-Echo-Authorization", "Set-Cookie", "Authorization"} {
 					if answered.Header.Get(name) != "" {
-						// The value is not printed: the echoed one is the App's JSON Web Token.
 						t.Fatalf("%s answered a %s header; want none of GitHub's headers a caller does not read", c.name, name)
 					}
 				}
@@ -391,10 +338,6 @@ func TestAppOperationsSendEachOperationsOneRequestAndCarryGitHubsAnswer(t *testi
 	}
 }
 
-// TestAppOperationsAreRefusedToEveryOtherAccount: the Envoy listener and the access review are
-// listed callers without the power, and an account BROKER_API_ACCOUNTS does not list, the
-// answer-loop proof's among them, is no caller at all; each is refused before GitHub or Cloud KMS
-// is asked anything.
 func TestAppOperationsAreRefusedToEveryOtherAccount(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -418,12 +361,49 @@ func TestAppOperationsAreRefusedToEveryOtherAccount(t *testing.T) {
 	}
 }
 
-// TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation: a body naming a URL, an App id, a
-// header, a permission map or a payload to sign, any field the body does not declare, an argument
-// another operation takes, an argument out of its range or form, an operation the broker does not
-// make, and a body that is not one JSON object are each 400 APP_OPERATION_INVALID, with nothing
-// signed and nothing sent. The control, the same operation's own body, reaches GitHub. Named
-// revert: decode the body without refusing unknown fields (readJSON), and the URL row is sent.
+// If this test fails because it is brittle, delete it.
+func TestAppOperationsAreHeldByDispatchAndTheDaemonsAlone(t *testing.T) {
+	t.Parallel()
+	reads := []string{
+		wire.AppOperationGetApp,
+		wire.AppOperationListInstallations,
+		wire.AppOperationGetInstallation,
+		wire.AppOperationGetRepositoryInstallation,
+	}
+	want := map[string][]string{
+		"dispatch":       reads,
+		"legion-daemond": reads,
+	}
+	for name, operations := range want {
+		if got := api.AppOperationsOf(name); !slices.Equal(got, operations) {
+			t.Errorf("AppOperationsOf(%q) = %v, want %v", name, got, operations)
+		}
+	}
+	for _, name := range api.KnownCallers() {
+		if _, listed := want[name]; !listed && len(api.AppOperationsOf(name)) != 0 {
+			t.Errorf("AppOperationsOf(%q) names operations for a caller that holds none", name)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAppOperationsGiveTheDaemonsTheFourReadsAlone(t *testing.T) {
+	t.Parallel()
+	rig := newAppOpsRig(t, appOpsSetup{})
+	client := rig.client(t, appDaemonAccount)
+	for _, operation := range appops.All {
+		c := appCallNamed(t, operation)
+		before := len(rig.github.requests())
+		if answered, err := c.call(client); err != nil || answered.Status != http.StatusOK {
+			t.Fatalf("%s asking for %s = %+v, %v; want GitHub's 200", appDaemonAccount, operation, answered, err)
+		}
+		if sent := rig.github.requests()[before:]; len(sent) != 1 || sent[0].method != c.method || sent[0].path != c.path || sent[0].query != c.query {
+			t.Fatalf("%s's %s sent GitHub %+v, want one %s %s?%s", appDaemonAccount, operation, sent, c.method, c.path, c.query)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
 func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -439,6 +419,8 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 		`{"operation":"getApp","method":"POST"}`,
 		`{"operation":"getApp","page":1}`,
 		`{"operation":"getInstallation","installation_id":7,"owner":"acme"}`,
+		`{"operation":"getInstallation","installation_id":7,"delivery_id":9}`,
+		`{"operation":"listInstallations","page":1,"per_page":100,"cursor":"v1_8&per_page=1"}`,
 		`{"operation":"listInstallations","page":0,"per_page":1}`,
 		`{"operation":"listInstallations","page":1,"per_page":101}`,
 		`{"operation":"listInstallations","page":1}`,
@@ -449,6 +431,9 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 		`{"operation":"getRepositoryInstallation","owner":"acme","repo":".."}`,
 		`{"operation":"getRepositoryInstallation","owner":"acme","repo":"widgets/../../app/hook/config"}`,
 		`{"operation":"createAccessToken","installation_id":7}`,
+		`{"operation":"listHookDeliveries","per_page":100,"cursor":"v1_8"}`,
+		`{"operation":"getHookDelivery","delivery_id":9}`,
+		`{"operation":"redeliverHookDelivery","delivery_id":9}`,
 		`{"operation":"GetApp"}`,
 		`{}`,
 		`{"operation":"getApp"} {"operation":"getInstallation","installation_id":7}`,
@@ -469,11 +454,6 @@ func TestAppOperationsRefuseABodyThatNamesMoreThanItsOperation(t *testing.T) {
 	}
 }
 
-// TestAppOperationsCarryGitHubsRefusalAsGitHubsAnswer: GitHub's 404 and its rate-limited 403 reach
-// the caller as GitHub's own answers, body byte for byte and the rate headers kept, marked as
-// GitHub's (wire.HeaderUpstream); the broker's own refusal of the same status carries no such
-// mark and its own code, so the two are told apart. Named revert: leave the answer unnoted as
-// carried (answer.Recorder.NoteCarried), and GitHub's 404 gains the broker's answer_id.
 func TestAppOperationsCarryGitHubsRefusalAsGitHubsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -506,11 +486,6 @@ func TestAppOperationsCarryGitHubsRefusalAsGitHubsAnswer(t *testing.T) {
 	refusedAs(t, "the broker's own 403", err, http.StatusForbidden, "ACCOUNT_LACKS_POWER")
 }
 
-// TestAppOperationsSendAReadAgainOnARefusedReusedToken: GitHub's 401 to a JSON Web Token Cloud KMS
-// signed earlier sends the read once more with a new one, which the caller is answered, and where
-// Cloud KMS signs no new one, GitHub's 401 is the answer, after the one request. Named revert:
-// answer GitHub's 401 to a reused token as it came (secrets.GitHubApp.AppOperation), and the
-// first row is answered 401 after one request.
 func TestAppOperationsSendAReadAgainOnARefusedReusedToken(t *testing.T) {
 	t.Parallel()
 	unauthorized := func(w http.ResponseWriter, _ *http.Request) {
@@ -531,8 +506,6 @@ func TestAppOperationsSendAReadAgainOnARefusedReusedToken(t *testing.T) {
 			t.Fatalf("a read sent GitHub %d requests with Cloud KMS signing %d tokens, want two requests and one new token", len(sent), len(rig.kms.Asked())-signed)
 		}
 	})
-	// GitHub refused the reused token and Cloud KMS signs no new one: GitHub's 401 is the answer,
-	// sent once, and not the broker's refusal saying nothing reached GitHub.
 	t.Run("a read whose new token Cloud KMS refuses", func(t *testing.T) {
 		t.Parallel()
 		rig := newAppOpsRig(t, appOpsSetup{})
@@ -548,11 +521,6 @@ func TestAppOperationsSendAReadAgainOnARefusedReusedToken(t *testing.T) {
 	})
 }
 
-// TestAppOperationsSendNothingAgainThatGitHubRefused: a github-app source's operation signs a new
-// token for each operation, so GitHub's 401 to a read reaches the caller as GitHub's answer, its
-// body as it came and marked as GitHub's, after the one request. Named revert: send a request
-// GitHub answered 401 once more (secrets.GitHubApp.AppOperation), and the read reaches GitHub
-// twice.
 func TestAppOperationsSendNothingAgainThatGitHubRefused(t *testing.T) {
 	t.Parallel()
 	const unauthorized = `{"message":"A JSON web token could not be decoded","status":"401"}`
@@ -571,12 +539,6 @@ func TestAppOperationsSendNothingAgainThatGitHubRefused(t *testing.T) {
 	}
 }
 
-// TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal: an answer GitHub cut off, one past
-// wire.AppOperationAnswerLimit, a request GitHub gave no answer to and a new binding's check that
-// GitHub gave no answer to are each the broker's own 502, never a part of GitHub's answer; the
-// read GitHub gave no answer to was sent once, and the operation whose check went unanswered
-// was not sent. Named revert: answer that check's failure as Cloud KMS's (503 KMS_UNAVAILABLE), and
-// its row fails.
 func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{})
@@ -595,8 +557,6 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 	_, err = client.ListInstallations(testContext(), 1, 100)
 	refusedAs(t, "an answer past the limit", err, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE")
 
-	// The unanswered request is the first this rig sends GitHub, on a connection of its own: Go's
-	// transport sends a GET again by itself where a connection it used before closes unanswered.
 	unanswered := newAppOpsRig(t, appOpsSetup{secretType: policy.TypeGitHubApp})
 	unanswered.github.answerOnce("GET /app/installations/7", func(w http.ResponseWriter, _ *http.Request) {
 		conn, _, err := http.NewResponseController(w).Hijack()
@@ -624,12 +584,6 @@ func TestAppOperationsReportAnIncompleteAnswerAsTheBrokersRefusal(t *testing.T) 
 	}
 }
 
-// TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub: a caller BROKER_GITHUB_APP_OPERATIONS
-// binds to nothing, a binding whose source names another App, one whose source the policy does not
-// serve, a github-app-kms source BROKER_KMS_APP_SECRETS binds to another key version, and a Cloud
-// KMS that refuses to sign are each the broker's refusal, with nothing sent to GitHub; the key
-// version row has Cloud KMS sign nothing either. Named revert: sign without the key-version
-// binding (secrets.GitHubApp.boundKeyVersion), and that row reaches GitHub.
 func TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -664,12 +618,6 @@ func TestAppOperationsRefuseABindingTheyCannotMakeBeforeGitHub(t *testing.T) {
 	}
 }
 
-// TestAppOperationsHoldAScopedAccountToItsRepositories: the daemons' account, scoped to
-// acme/widgets and every repository of ada, reaches GitHub for those, letter case aside, and is
-// refused 403 APP_REPOSITORY_NOT_PERMITTED for acme/gadgets, with nothing signed or sent. Dispatch,
-// whose account names no repositories, reaches GitHub for acme/gadgets as
-// before. Named revert: drop the repository check from the route, and acme/gadgets reaches GitHub
-// for the daemons.
 func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 	t.Parallel()
 	rig := newAppOpsRig(t, appOpsSetup{daemonRepositories: []string{"acme/widgets", "ada/*"}})

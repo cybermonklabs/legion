@@ -89,8 +89,6 @@ func TestFoldCloseReadsFoldsOnlyTheWaitingReadsOfItsIssueUnderItsOwnLease(t *tes
 		t.Fatalf("ACME-1's rows after the refused fold = %v, want all five", ids)
 	}
 
-	// Under its queued-again mark the lease is still the run's (heldUnder), and its own lease lapses
-	// on the database's clock: the fold still runs, and leaves the row itself.
 	exec("update outbox set lease_token = 'this-run"+queuedAgainMark+"', lease_until = now() - interval '1 second' where id = $1", failed)
 	row.LeaseToken = "this-run"
 	folded, most, err := fold(row)

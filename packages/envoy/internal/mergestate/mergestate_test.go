@@ -15,7 +15,6 @@ import (
 
 var testPR = PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
 
-// staticSubscribers answers one pull request's sessions.
 type staticSubscribers map[PullRequest][]string
 
 func (s staticSubscribers) Sessions(p PullRequest) []string { return s[p] }
@@ -54,8 +53,6 @@ func readRecord(t *testing.T, b *memBucket, p PullRequest) (Record, bool) {
 	return r, true
 }
 
-// A pull_request delivery owes a head read only with a subscriber, or a cleanup read on close.
-// An edit owes a read only when it moves the base.
 func TestAPullRequestDeliveryOwesAReadOnlyWithASubscriber(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -92,8 +89,6 @@ func TestAPullRequestDeliveryOwesAReadOnlyWithASubscriber(t *testing.T) {
 	}
 }
 
-// A base push retains work for known open records, but enables reads only on this base while
-// a session subscribes. A departed session cannot keep a read enabled or erase the trigger.
 func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing.T) {
 	onMain, onRelease, closed, gone := testPR, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "1"}, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "2"}, PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "3"}
 	subs := staticSubscribers{onMain: {"s1"}, onRelease: {"s2"}, closed: {"s3"}}
@@ -121,8 +116,6 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 	}
 }
 
-// Two CONFLICTING reads of one head and base a minute apart decide one event; a read sooner
-// decides nothing, a MERGEABLE read in between starts over, and a told head is never decided again.
 func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 	t0 := time.Date(2026, 11, 29, 3, 54, 33, 0, time.UTC)
 	answer := func(head, mergeable string, seq uint64) Answer {
@@ -153,8 +146,6 @@ func TestTheRecordDecidesOneEventForEachConfirmedHead(t *testing.T) {
 	}
 }
 
-// An answer read before a trigger leaves the trigger's read owed; `unknown` waits LadderWait and
-// keeps the read owed however many come in a row; a closed pull request is read no more.
 func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 	t0 := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	var r Record
@@ -190,8 +181,6 @@ func TestTheRecordKeepsATriggerAndWaitsOnUnknown(t *testing.T) {
 	}
 }
 
-// The query reads each number under its own alias, and the answer maps back by alias; a refused or
-// null alias is left unread, and a refusal of the repository is an error.
 func TestTheQueryReadsEachPullRequestUnderItsAlias(t *testing.T) {
 	numbers := []string{"4206", "4230", "6058"}
 	query := Query(numbers)
@@ -218,8 +207,6 @@ func TestTheQueryReadsEachPullRequestUnderItsAlias(t *testing.T) {
 	}
 }
 
-// The reader reads the due records of one repository five to a query and leaves a record GitHub
-// did not answer waiting LadderWait.
 func TestTheReaderReadsDueRecordsFiveToAQuery(t *testing.T) {
 	now := time.Date(2026, 11, 29, 3, 54, 33, 0, time.UTC)
 	b := newMemBucket()
@@ -266,9 +253,6 @@ func (g *countingGitHub) MergeStates(_ context.Context, owner, repo string, numb
 	return out, nil
 }
 
-// The event goes on pr.<n>.merge_state, which a session subscribed to pr.<n>.> receives, under a
-// dedupe key the stream deduplicates by that names the pull request and the head; a copy goes on
-// the late subscriber's own topic under a key naming the session and the head.
 func TestTheEventAndItsCopyCarryKeysTheStreamDeduplicatesBy(t *testing.T) {
 	e := Event{Head: "8f59019a90", Base: "main", ConfirmedAt: 1764388473000}
 	env := Envelope(testPR, e)
@@ -293,7 +277,6 @@ func TestTheEventAndItsCopyCarryKeysTheStreamDeduplicatesBy(t *testing.T) {
 	}
 }
 
-// A subscription names a pull request only by its number, under its merge-state topic.
 func TestASubscriptionNamesAPullRequestByItsNumber(t *testing.T) {
 	for pattern, want := range map[string]bool{
 		"notifications.github.cybermonklabs.legion.pr.6058.>":           true,
@@ -313,8 +296,6 @@ func TestASubscriptionNamesAPullRequestByItsNumber(t *testing.T) {
 	}
 }
 
-// A session that subscribes after the event was published gets one copy, a session it reached gets
-// none, and a head a read found clean is copied to nobody.
 func TestALateSubscriberGetsOneCopy(t *testing.T) {
 	now := time.Date(2026, 11, 29, 5, 2, 42, 0, time.UTC)
 	l, b, s := newTestListener(staticSubscribers{testPR: {"s1"}})
@@ -361,7 +342,6 @@ func TestALateSubscriberGetsOneCopy(t *testing.T) {
 	}
 }
 
-// A publish that fails leaves the event pending for the next pass.
 func TestAFailedPublishKeepsTheEventPending(t *testing.T) {
 	l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
 	l.Publisher = failingPublisher{}
@@ -383,7 +363,6 @@ type failingPublisher struct{}
 
 func (failingPublisher) Publish(contracts.Envelope) error { return errors.New("the bus refused it") }
 
-// The record's key is five tokens beginning merge, which no CI record or verify request shares.
 func TestTheRecordKeyIsItsOwn(t *testing.T) {
 	key := Key(PullRequest{Owner: "a.b", Repo: "c", Number: "7"})
 	if key != "merge.a=b.c.pr7.state" || !IsKey(key) {

@@ -50,7 +50,5 @@ In `checks` retain the distinct merge SHA and the recorded times when its post-m
 Read `crossNeed` (a task block reference and satisfaction time) from the other scratch issue, not from a predicted schedule.
 The judge does not establish where the records originated, validate Git ancestry, or prove how GitHub enforced the repository rules; retain those independent readings.
 
-Run `bun test scripts/e2e/prod-run-judge.test.ts` for the judge's controls.
 A missing record returns `UNKNOWN` rather than a pass or a `FAIL`.
 For an acceptance claim run the corresponding negative control against the same judge with the run's actual evidence before reading its unmodified result.
-The fixture controls are not acceptance evidence.

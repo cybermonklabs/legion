@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -34,8 +35,6 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	other := replica(h.Evaluator)
 	other.GitHub = h.GitHubClient()
 	other.Repos = []string{"o/other"}
-	// A pass a minute apart, alternating between the replicas, one more than the hour's bound lets
-	// post at the minute's bound.
 	passes := mergewindow.PostsPerHour/mergewindow.PostsPerMinute + 1
 	for n := range passes {
 		e := h.Evaluator
@@ -129,7 +128,6 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	limits := ratelimit.New(h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
-	// Cache the scoped writer without posting, so the hold stops the write, not the mint.
 	h.Evaluator.Load = groupLoad(0)
 	h.Pass()
 	other := replica(h.Evaluator)
@@ -138,7 +136,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	other.Pass(t.Context())
 	h.Evaluator.Load = groupLoad(1)
 	other.Load = h.Evaluator.Load
-	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Pass()

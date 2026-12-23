@@ -19,18 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// INFRA's delivery history, in deliverytest's shape at INFRA's stated rate: deliverytest writes
-// about nineteen pull requests a day and runs of four and ten jobs, and one database holds one of
-// its histories, so it cannot hold this one. The pull requests are spread over the last runDays
-// days, as the runs are, so every deploy ships the pull requests merged since the one before it,
-// as in production. Each deploy run whose production job succeeded is a deploy
-// (delivery.RecordProductionDeploys), and a pull request of the deploy repository is attributed to
-// the first deploy whose commit holds its merge (pull_request_deploys): main's history here is
-// linear, so that is the first deploy, by completion, whose run GitHub created after the merge
-// (linearhistory.ShipLinearly, writeDelivery).
-
-// The deploy workflow's eight jobs, in the order they run, and the PR-checks workflow's roll-up
-// job. The settings name the production apply, the staging apply and the staging end-to-end job.
 const (
 	productionJob   = "production-release / apply"
 	stagingApplyJob = "staging-release / apply"
@@ -39,10 +27,8 @@ const (
 	firstRunID      = int64(9_000_000_001)
 )
 
-// authors are the population authors every pull request is written by.
 var authors = []string{"dev-ana", "dev-ben", "dev-chi", "dev-dai", "dev-eli"}
 
-// deployStages are the deploy workflow's jobs, each with how long it usually takes.
 var deployStages = []struct {
 	name   string
 	median time.Duration
@@ -52,7 +38,6 @@ var deployStages = []struct {
 	{productionJob, 6 * time.Minute}, {"notify / release", time.Minute},
 }
 
-// The deploy stages a run fails or is cancelled in, by their index in deployStages.
 const (
 	buildStage        = 0
 	stagingApplyStage = 3
@@ -60,8 +45,6 @@ const (
 	productionStage   = 6
 )
 
-// checkStage is one PR-checks job besides the roll-up: how long it usually takes, how often it
-// fails and the share of runs that run it.
 type checkStage struct {
 	name   string
 	median time.Duration
@@ -69,8 +52,6 @@ type checkStage struct {
 	runs   float64
 }
 
-// checkStages are the PR-checks workflow's 39 jobs besides the roll-up: deliverytest's nine and
-// thirty shards of the test suite, so a run holds 40 jobs.
 var checkStages = func() []checkStage {
 	stages := []checkStage{
 		{"build / compile", 3 * time.Minute, 0.02, 1}, {"build / unit", 8 * time.Minute, 0.05, 1},
@@ -85,7 +66,6 @@ var checkStages = func() []checkStage {
 	return stages
 }()
 
-// Settings is the one delivery_settings row the history is read by.
 func Settings() delivery.DeliverySettings {
 	return delivery.DeliverySettings{
 		DeployRepo: repos[0], DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -95,7 +75,6 @@ func Settings() delivery.DeliverySettings {
 	}
 }
 
-// plannedPR is one pull request before it is written.
 type plannedPR struct {
 	repo           string
 	number         int
@@ -111,8 +90,6 @@ type plannedPR struct {
 	mergeCommitSHA string
 }
 
-// plannedRun is one run before it is written: what it is and when GitHub created it, and the
-// random draw its jobs come from, so the jobs are drawn again, the same, when they are written.
 type plannedRun struct {
 	kind     delivery.DeliveryRunKind
 	created  time.Time
@@ -120,7 +97,6 @@ type plannedRun struct {
 	draw     uint64
 }
 
-// deliveryRow is a run as delivery_runs holds it at the history's end, and its jobs.
 type deliveryRow struct {
 	id         int64
 	kind       delivery.DeliveryRunKind
@@ -136,8 +112,6 @@ type deliveryRow struct {
 	jobs       []jobRow
 }
 
-// jobRow is a job as delivery_run_jobs holds it at the history's end: a job still going has no
-// completion and no conclusion.
 type jobRow struct {
 	name       string
 	started    time.Time
@@ -145,24 +119,18 @@ type jobRow struct {
 	conclusion *string
 }
 
-// sha is a commit id from rng.
 func sha(rng *rand.Rand) string {
 	return fmt.Sprintf("%016x%016x%08x", rng.Uint64(), rng.Uint64(), rng.Uint32())
 }
 
-// within is a moment in [0, span), to the second.
 func within(rng *rand.Rand, span time.Duration) time.Duration {
 	return time.Duration(rng.Int64N(int64(span/time.Second))) * time.Second
 }
 
-// between is a duration in [low, high], to the second.
 func between(rng *rand.Rand, low, high time.Duration) time.Duration {
 	return low + time.Duration(rng.Int64N(int64((high-low)/time.Second)+1))*time.Second
 }
 
-// planPullRequests draws the pull requests: spread over the last runDays days, three in five into
-// the deploy repository, each open about seventy minutes, one in five a rework, and most naming an
-// INFRA issue whose life holds the pull request, with that issue's implementer as its session.
 func planPullRequests(spec Spec, history infraHistory) []plannedPR {
 	rng := newRand(spec.Seed, "pull requests")
 	count := spec.scaled(pullRequests, 3)
@@ -192,8 +160,6 @@ func planPullRequests(spec Spec, history infraHistory) []plannedPR {
 		pr.rework = rng.Float64() < reworkShare
 		pr.session = fmt.Sprintf("s-helper-%02d", rng.IntN(helperSessions))
 		if rng.Float64() < 0.85 {
-			// An issue opened in the fortnight before the pull request and not closed before
-			// it merged, by a few draws among them.
 			last := sort.Search(len(opened), func(i int) bool { return opened[i].After(pr.created) })
 			first := sort.Search(len(opened), func(i int) bool { return !opened[i].Before(pr.created.Add(-14 * 24 * time.Hour)) })
 			for try := 0; try < 8 && last > first; try++ {
@@ -205,7 +171,6 @@ func planPullRequests(spec Spec, history infraHistory) []plannedPR {
 			}
 		}
 	}
-	// Numbers rise with creation within each repository, as GitHub's do.
 	slices.SortStableFunc(prs, func(a, b plannedPR) int {
 		return cmp.Or(a.created.Compare(b.created), a.merged.Compare(b.merged), cmp.Compare(a.repo, b.repo))
 	})
@@ -217,9 +182,6 @@ func planPullRequests(spec Spec, history infraHistory) []plannedPR {
 	return prs
 }
 
-// dailyRuns is how many deploy runs and PR-checks runs planRuns draws a day: deployRuns and
-// checkRuns at the spec's scale, ten times each under TenTimes. The history holds runDays days of
-// them, whose run ids are firstRunID on, in creation order.
 func (s Spec) dailyRuns() (deploys, checks int) {
 	rate := 1
 	if s.TenTimes {
@@ -228,8 +190,6 @@ func (s Spec) dailyRuns() (deploys, checks int) {
 	return s.scaled(deployRuns, 1) * rate, s.scaled(checkRuns, 1) * rate
 }
 
-// planRuns draws the runs of the last runDays days (dailyRuns a day): deploy runs on main of the
-// deploy repository and PR-checks runs of its pull requests, in creation order.
 func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 	rng := newRand(spec.Seed, "runs")
 	deploys, checks := spec.dailyRuns()
@@ -249,7 +209,6 @@ func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 		}
 		for range checks {
 			created := from.Add(within(rng, 24*time.Hour))
-			// A pull request of the deploy repository merged within three days of the run.
 			low := sort.Search(len(deployPRs), func(i int) bool { return !deployPRs[i].merged.Before(created.Add(-72 * time.Hour)) })
 			high := sort.Search(len(deployPRs), func(i int) bool { return deployPRs[i].merged.After(created.Add(72 * time.Hour)) })
 			number := 1
@@ -265,8 +224,6 @@ func planRuns(spec Spec, prs []plannedPR) []plannedRun {
 	return runs
 }
 
-// build is the run as the database holds it at the history's end, with its jobs, drawn from the
-// run's own draw so a second build of it is the same.
 func (run plannedRun) build(spec Spec, id int64) deliveryRow {
 	rng := rand.New(rand.NewPCG(spec.Seed, run.draw))
 	row := deliveryRow{id: id, kind: run.kind, sha: sha(rng), created: run.created}
@@ -286,8 +243,6 @@ func (run plannedRun) build(spec Spec, id int64) deliveryRow {
 		jobs, conclusion, last = checkJobsOf(rng, row.started)
 	}
 	completed := last.Add(between(rng, 3*time.Second, 15*time.Second))
-	// A job GitHub had not started by the end is not listed yet, a job still going has no
-	// completion and no conclusion, and neither has the run while any of its jobs is going.
 	finished := completed.Before(spec.Now)
 	for _, job := range jobs {
 		if !job.started.Before(spec.Now) {
@@ -305,13 +260,10 @@ func (run plannedRun) build(spec Spec, id int64) deliveryRow {
 	return row
 }
 
-// finishedJob is one job GitHub reports once it has finished.
 func finishedJob(name string, started, completed time.Time, conclusion delivery.DeliveryJobConclusion) jobRow {
 	return jobRow{name: name, started: started, completed: &completed, conclusion: new(string(conclusion))}
 }
 
-// deployJobsOf draws a deploy run's eight jobs one after another: a job that fails or is
-// cancelled leaves the jobs after it skipped. About three in four runs reach production.
 func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Time) {
 	failed, cancelled, timedOut := -1, -1, false
 	switch u := rng.Float64(); {
@@ -360,9 +312,6 @@ func deployJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Tim
 	return jobs, string(conclusion), at
 }
 
-// checkJobsOf draws a PR-checks run's 39 checks side by side, each failing at its own rate, and
-// the roll-up after them, which fails when any failed; one run in twenty is cancelled partway,
-// which cancels every check still running and the roll-up.
 func checkJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Time) {
 	jobs := make([]jobRow, 0, checkJobs)
 	last, anyFailed := started, false
@@ -405,8 +354,6 @@ func checkJobsOf(rng *rand.Rand, started time.Time) ([]jobRow, string, time.Time
 	return jobs, string(conclusion), last
 }
 
-// jobSource streams every run's jobs into COPY, drawing each run's jobs again from its draw, so
-// no list of every job is held.
 type jobSource struct {
 	spec   Spec
 	runs   []plannedRun
@@ -438,15 +385,6 @@ func (s *jobSource) Values() ([]any, error) {
 
 func (s *jobSource) Err() error { return nil }
 
-// writeDelivery writes the delivery settings, the pull requests, the runs and their jobs.
-//
-// The three tables' triggers log each row into delivery_changes, the 24-hour feed of what changed
-// that the live views and the Legion facts consumer read from their cursors. The history is no
-// change any reader is owed: Load starts each reader at the feed's head, as on a store a seeder
-// wrote before any pass. So the rows are written in one transaction that turns the three triggers
-// off for its own length (a DDL Postgres rolls back with the transaction, so a load that fails
-// leaves them on), rather than logging millions of rows no reader reads before the retention
-// prunes them.
 func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history infraHistory) error {
 	if _, err := delivery.PutSettings(ctx, pool, Settings(), actor); err != nil {
 		return fmt.Errorf("write the delivery settings: %w", err)
@@ -509,8 +447,6 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 		"completed_at", "conclusion"}, &jobSource{spec: spec, runs: runs}); err != nil {
 		return fmt.Errorf("copy the run jobs: %w", err)
 	}
-	// The deploy pass reads a deploy run's jobs as the listings of its attempts observed them
-	// (delivery.UpsertRunJobs), and each run here has one attempt, which listed every job.
 	if observed {
 		if _, err := tx.Exec(ctx, `
 			insert into delivery_job_observations (repo, run_id, name, listing_attempt, started_at, completed_at, conclusion)
@@ -529,12 +465,9 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the delivery history: %w", err)
 	}
-	// A database a build before this one migrated holds no pull_request_deploys: its server ships a
-	// pull request by the time rule, from the runs alone, and has no deploy to record.
 	if !slices.Contains(held, "pull_request_deploys") {
 		return nil
 	}
-	// Seed deploys before attribution so the measured pass does not record them again.
 	if observed {
 		if _, err := delivery.RecordProductionDeploys(ctx, pool, events.NewBroker(), Settings()); err != nil {
 			return fmt.Errorf("record the history's deploys: %w", err)
@@ -548,12 +481,6 @@ func writeDelivery(ctx context.Context, pool *store.Pool, spec Spec, history inf
 	return nil
 }
 
-// recordDeploysAsBefore records the history's deploys where the database holds no
-// delivery_job_observations, which this tree's deploy pass reads: as the pass of a build before
-// those tables records them from the job rows, a deploy for each deploy run on main at its first
-// production job to pass, naming the run's attempt, and owing no event on a repository with no
-// deploy before. A job of the history passes only with success, the one conclusion of the pass
-// class, and every run has a commit of its own, so each deploy's time is its job's completion.
 func recordDeploysAsBefore(ctx context.Context, pool *store.Pool) error {
 	recordedBy, err := json.Marshal(delivery.DeployedEventActor)
 	if err != nil {
@@ -573,7 +500,6 @@ func recordDeploysAsBefore(ctx context.Context, pool *store.Pool) error {
 	return nil
 }
 
-// earlier is the earlier of two moments.
 func earlier(a, b time.Time) time.Time {
 	if a.Before(b) {
 		return a

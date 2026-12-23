@@ -1,20 +1,5 @@
 //go:build twobuild
 
-// The webhook redelivery sweep's handoff between two images: a Dispatch build that ran the sweep
-// itself, its hold in the GitHub rate limits in Postgres (the earlier image, a real binary of that
-// build), and this release's Dispatch, which runs no sweep, with this release's Envoy listener,
-// whose sweep keeps its hold in the redelivery bucket and waits for the gate this Dispatch opens
-// (redelivery_gate.go). Every row runs them on one Postgres and one NATS server against a GitHub
-// stand-in that records each request each sweep sends, and answers a request it is told to with
-// 429 and a Retry-After, GitHub's reset. Each row asserts no sweep sends GitHub a request between a
-// 429 and its reset, and that the sweep that may run resumes after it; each logs every request
-// with its time, and every change of the gate, the listener's hold, the ledger's holds and the
-// fence on the earlier sweep's passes.
-//
-// The earlier image is DISPATCH_SWEEPING_BUILD, an envoy-dispatch binary, or else the previous
-// build's (DISPATCH_PREVIOUS_BUILD, as every twobuild row reads it). A binary that does not hold
-// that build's sweep's start line runs no sweep of its own, and the rows skip.
-
 package main
 
 import (
@@ -44,18 +29,13 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sweepingBuildVariable names an envoy-dispatch binary of a build that runs the webhook
-// redelivery sweep itself.
 const sweepingBuildVariable = "DISPATCH_SWEEPING_BUILD"
 
-// sweepingStartLine is the line a build that runs the sweep itself logs as the sweep starts
-// (its startup_github_loops.go): a binary that holds it runs that sweep.
 const sweepingStartLine = "dispatch: redelivering the GitHub App webhook's failed deliveries"
 
-// sweepingDispatch answers the earlier image's binary, and skips the row when there is none or it
-// runs no sweep of its own.
 func sweepingDispatch(t *testing.T) string {
 	t.Helper()
 	binary := os.Getenv(sweepingBuildVariable)
@@ -72,15 +52,12 @@ func sweepingDispatch(t *testing.T) string {
 	return binary
 }
 
-// ───── the GitHub stand-in ──────────────────────────────────────────────────
-
-// gitHubRequest is one request a sender sent the stand-in: when it arrived and when its answer
-// was written or the sender gave it up, and the status it got, 0 for one given up.
 type gitHubRequest struct {
 	sender       string
 	start, end   time.Time
 	method, path string
 	status       int
+	held         bool
 }
 
 func (r gitHubRequest) sweep() bool { return strings.HasPrefix(r.path, "/app/hook/deliveries") }
@@ -90,9 +67,6 @@ func (r gitHubRequest) String() string {
 		r.status, r.end.UTC().Format(time.RFC3339Nano))
 }
 
-// armed is how the stand-in answers the next sweep request of sender ("" any sender): it holds the
-// request until release closes when stall is set, and answers it 429 with retryAfter seconds when
-// retryAfter is above zero. arrived closes once a request takes it; answered once its 429 went out.
 type armed struct {
 	sender     string
 	stall      bool
@@ -104,20 +78,18 @@ type armed struct {
 	reset      time.Time
 }
 
-// standIn is GitHub's App webhook API to each sender, one server per sender, over one record.
 type standIn struct {
-	t        *testing.T
-	mu       sync.Mutex
-	requests []gitHubRequest
-	next     *armed
-	// stallFrom, when not zero, holds every sweep request of the listener that starts at or after
-	// it until the listener gives it up.
+	t         *testing.T
+	mu        sync.Mutex
+	requests  []gitHubRequest
+	changed   chan struct{}
+	next      *armed
 	stallFrom time.Time
 	servers   map[string]*httptest.Server
 }
 
 func newStandIn(t *testing.T) *standIn {
-	s := &standIn{t: t, servers: map[string]*httptest.Server{}}
+	s := &standIn{t: t, changed: make(chan struct{}), servers: map[string]*httptest.Server{}}
 	for _, sender := range []string{"earlier", "listener"} {
 		server := httptest.NewServer(s.handler(sender))
 		t.Cleanup(server.Close)
@@ -133,11 +105,27 @@ func (s *standIn) url(sender string) string { return s.servers[sender].URL }
 
 func (s *standIn) handler(sender string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
 		request := gitHubRequest{sender: sender, start: time.Now(), method: r.Method, path: r.URL.Path}
+		next := s.next
+		if request.sweep() {
+			request.held = sender == "listener" && !s.stallFrom.IsZero() && !request.start.Before(s.stallFrom)
+			if next != nil && (next.sender == "" || next.sender == sender) {
+				s.next = nil
+				close(next.arrived)
+			} else {
+				next = nil
+			}
+		}
+		index := len(s.requests)
+		s.requests = append(s.requests, request)
+		s.notify()
+		s.mu.Unlock()
 		defer func() {
 			request.end = time.Now()
 			s.mu.Lock()
-			s.requests = append(s.requests, request)
+			s.requests[index] = request
+			s.notify()
 			s.mu.Unlock()
 		}()
 		if !request.sweep() {
@@ -146,16 +134,7 @@ func (s *standIn) handler(sender string) http.Handler {
 			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
 			return
 		}
-		s.mu.Lock()
-		next, stallAll := s.next, !s.stallFrom.IsZero() && sender == "listener" && !request.start.Before(s.stallFrom)
-		if next != nil && (next.sender == "" || next.sender == sender) {
-			s.next = nil
-			close(next.arrived)
-		} else {
-			next = nil
-		}
-		s.mu.Unlock()
-		if stallAll {
+		if request.held {
 			<-r.Context().Done()
 			return
 		}
@@ -188,7 +167,12 @@ func (s *standIn) handler(sender string) http.Handler {
 	})
 }
 
-// arm sets how the next sweep request of sender is answered (armed).
+// The caller holds mu, so a reader sees the request update or gets woken by it.
+func (s *standIn) notify() {
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
 func (s *standIn) arm(sender string, stall bool, retryAfter int) *armed {
 	a := &armed{sender: sender, stall: stall, retryAfter: retryAfter,
 		release: make(chan struct{}), arrived: make(chan struct{}), answered: make(chan struct{})}
@@ -198,16 +182,12 @@ func (s *standIn) arm(sender string, stall bool, retryAfter int) *armed {
 	return a
 }
 
-// holdListenerFrom holds every sweep request of the listener that starts at or after from until the
-// listener gives it up.
 func (s *standIn) holdListenerFrom(from time.Time) {
 	s.mu.Lock()
 	s.stallFrom = from
 	s.mu.Unlock()
 }
 
-// sweeps answers the sweep requests of sender ("" every sender), recorded once their answer went
-// out or their sender gave them up, by start.
 func (s *standIn) sweeps(sender string) []gitHubRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -234,7 +214,6 @@ func (s *standIn) log() string {
 	return text.String()
 }
 
-// within answers the sweep requests of sender ("" every sender) that started inside (from, to).
 func (s *standIn) within(sender string, from, to time.Time) []gitHubRequest {
 	var out []gitHubRequest
 	for _, r := range s.sweeps(sender) {
@@ -245,7 +224,41 @@ func (s *standIn) within(sender string, from, to time.Time) []gitHubRequest {
 	return out
 }
 
-// firstFrom answers the first sweep request of sender that started at or after at.
+// waitForSweeps observes arrivals, including requests that have not finished. A
+// quiet window succeeds only when its real deadline passes without an arrival.
+func (s *standIn) waitForSweeps(t *testing.T, sender string, from, until time.Time, n int) []gitHubRequest {
+	t.Helper()
+	deadline := until
+	if end, bounded := testwait.GiveUpAt(t); bounded && end.Before(deadline) {
+		deadline = end
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	expired := false
+	for {
+		s.mu.Lock()
+		var found []gitHubRequest
+		for _, r := range s.requests {
+			if r.sweep() && (sender == "" || r.sender == sender) && !r.start.Before(from) && r.start.Before(until) {
+				found = append(found, r)
+			}
+		}
+		changed := s.changed
+		s.mu.Unlock()
+		if len(found) >= n || expired && !deadline.Before(until) {
+			return found
+		}
+		if expired {
+			t.Fatalf("the test deadline arrived before the sweep observation through %s", stamp(until))
+		}
+		select {
+		case <-changed:
+		case <-timer.C:
+			expired = true
+		}
+	}
+}
+
 func (s *standIn) firstFrom(sender string, at time.Time) (gitHubRequest, bool) {
 	for _, r := range s.sweeps(sender) {
 		if !r.start.Before(at) {
@@ -254,8 +267,6 @@ func (s *standIn) firstFrom(sender string, at time.Time) (gitHubRequest, bool) {
 	}
 	return gitHubRequest{}, false
 }
-
-// ───── the two images on one Postgres and one NATS ──────────────────────────
 
 type twoImages struct {
 	t        *testing.T
@@ -271,13 +282,6 @@ type twoImages struct {
 	state    *stateLog
 }
 
-// newTwoImages opens the two images' database in production's order: the earlier image boots on
-// the empty database alone and migrates it, as a release before this one migrated production's,
-// and stops; then this release's Dispatch boots alone, migrates it forward, as the rollout does,
-// and stops (migrateInOrder's order, without its build receipts, which name a build directory
-// this row's earlier image, a bare binary, has none of). A database this release migrated from
-// empty records this release's text of every migration as applied, which the earlier image refuses
-// wherever main has edited a migration it holds (laneDatabase says more).
 func newTwoImages(t *testing.T) *twoImages {
 	t.Helper()
 	earlier := sweepingDispatch(t)
@@ -306,8 +310,6 @@ func newTwoImages(t *testing.T) *twoImages {
 	return w
 }
 
-// startEarlier starts the earlier image with the App and its sweep every second, and waits for it
-// to serve.
 func (w *twoImages) startEarlier(t *testing.T) *dispatchProcess {
 	t.Helper()
 	env := githubAppEnv(t, w.github.url("earlier"))
@@ -319,7 +321,6 @@ func (w *twoImages) startEarlier(t *testing.T) *dispatchProcess {
 	return p
 }
 
-// startCurrent starts this release's Dispatch, with no App: it runs no sweep, and keeps the gate.
 func (w *twoImages) startCurrent(t *testing.T, name string) *dispatchProcess {
 	t.Helper()
 	p := startDispatchProcessWith(t, w.dbURL, dispatchOptions{NATSURL: w.natsURL, SkipProvision: true, SigningKey: multiprocessSigningKey})
@@ -328,8 +329,6 @@ func (w *twoImages) startCurrent(t *testing.T, name string) *dispatchProcess {
 	return p
 }
 
-// startListener starts this release's listener with its sweep on, every second, against the
-// stand-in.
 func (w *twoImages) startListener(t *testing.T) *cmdtest.Process {
 	t.Helper()
 	held := cmdtest.HoldPort(t)
@@ -348,11 +347,10 @@ func (w *twoImages) startListener(t *testing.T) *cmdtest.Process {
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	p := cmdtest.Start(t, "the listener", cmd)
 	t.Cleanup(func() { t.Logf("the listener's output:\n%s", p.Output.String()) })
+	p.WaitForOutput(t, `"msg":"envoy-listener listening"`)
 	return p
 }
 
-// handoff runs this release's `envoy-dispatch redelivery-handoff` and answers its output; it fails
-// the test unless it exits 0.
 func (w *twoImages) handoff(t *testing.T) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
@@ -368,19 +366,13 @@ func (w *twoImages) handoff(t *testing.T) string {
 	return string(out)
 }
 
-// waitSweeps waits up to a minute for n sweep requests of sender that started at or after since.
 func (w *twoImages) waitSweeps(t *testing.T, sender string, n int, since time.Time) {
 	t.Helper()
-	deadline := time.Now().Add(time.Minute)
-	for len(w.github.within(sender, since.Add(-time.Nanosecond), time.Now().Add(time.Hour))) < n {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s sent fewer than %d sweep requests since %s", sender, n, since.UTC().Format(time.RFC3339Nano))
-		}
-		time.Sleep(100 * time.Millisecond)
+	if found := w.github.waitForSweeps(t, sender, since, time.Now().Add(time.Minute), n); len(found) < n {
+		t.Fatalf("%s sent %d sweep requests since %s, want at least %d", sender, len(found), stamp(since), n)
 	}
 }
 
-// waitFor waits up to bound for ch to close.
 func waitFor(t *testing.T, ch <-chan struct{}, bound time.Duration, what string) {
 	t.Helper()
 	select {
@@ -390,38 +382,26 @@ func waitFor(t *testing.T, ch <-chan struct{}, bound time.Duration, what string)
 	}
 }
 
-// requireQuiet fails the test when any sweep request started inside (from, to): inside a 429's
-// hold, no sweep sends GitHub anything.
 func (w *twoImages) requireQuiet(t *testing.T, from, to time.Time, why string) {
 	t.Helper()
-	if inside := w.github.within("", from, to); len(inside) > 0 {
+	if inside := w.github.waitForSweeps(t, "", from, to, 1); len(inside) > 0 {
 		t.Errorf("%s: %d sweep requests between %s and %s, want none:\n%v", why, len(inside),
 			from.UTC().Format(time.RFC3339Nano), to.UTC().Format(time.RFC3339Nano), inside)
 	}
 }
 
-// requireResumed waits until reset plus bound for a sweep request of sender that started at or
-// after reset, fails the test when none came, and answers the first.
 func (w *twoImages) requireResumed(t *testing.T, sender string, reset time.Time, bound time.Duration) gitHubRequest {
 	t.Helper()
-	first, ok := w.github.firstFrom(sender, reset)
-	for !ok && time.Now().Before(reset.Add(bound)) {
-		time.Sleep(100 * time.Millisecond)
-		first, ok = w.github.firstFrom(sender, reset)
-	}
-	if !ok || first.start.After(reset.Add(bound)) {
+	found := w.github.waitForSweeps(t, sender, reset, reset.Add(bound).Add(time.Nanosecond), 1)
+	if len(found) == 0 {
+		first, _ := w.github.firstFrom(sender, reset)
 		t.Fatalf("%s did not resume within %s of the reset %s: first request after it %v", sender, bound, reset.UTC().Format(time.RFC3339Nano), first)
 	}
+	first := found[0]
 	t.Logf("%s resumed at %s, %s after the reset %s", sender, first.start.UTC().Format(time.RFC3339Nano), first.start.Sub(reset), reset.UTC().Format(time.RFC3339Nano))
 	return first
 }
 
-// startEarlierThenCurrent starts the earlier image and waits for its sweeps, then this release's
-// Dispatch and the listener, and waits for the listener's sweeps: the earlier image has swept
-// before the release, so the duty_passes row of its period exists, as a production row of its
-// 108-second period has for months. Under the test hooks its period is 0.9 s, which no fence row
-// names until a pass of that period has run. It answers this release's Dispatch, and the time the
-// listener first swept, from which the earlier image sends nothing.
 func (w *twoImages) startEarlierThenCurrent(t *testing.T) (*dispatchProcess, *dispatchProcess, time.Time) {
 	t.Helper()
 	earlier := w.startEarlier(t)
@@ -433,61 +413,81 @@ func (w *twoImages) startEarlierThenCurrent(t *testing.T) (*dispatchProcess, *di
 	return earlier, current, first.start
 }
 
-// The names the rows read the gate, the lease and the fence by, written out so the rows build at
-// a tree without the gate, where they show what the gate is for: the gate key of the App hook, its
-// until and epoch, and the lease every sweep of the earlier image ran under, on duty's namespace.
 const (
+	twoImagesGateBusy            = "dispatch: webhook redelivery gate: the earlier sweep's lease is held by another session; trying again"
+	twoImagesEarlierSkippedPass  = `msg="dispatch duty: leased pass skipped" lease=webhook-redelivery`
 	twoImagesGateKey             = "gate"
 	twoImagesLease               = "webhook-redelivery"
 	twoImagesLeaseNamespace      = 0x4C4F4F50
 	twoImagesFence               = `select lease, period_ns, boundary from duty_passes where lease = $1 or starts_with(lease, $1 || '/') order by lease`
 	twoImagesLeaseHolder         = `select coalesce(string_agg(a.application_name || '#' || l.pid::text, ','), '') from pg_locks l left join pg_stat_activity a on a.pid = l.pid where l.locktype = 'advisory' and l.granted and l.objsubid = 2 and l.database = (select oid from pg_database where datname = current_database()) and l.classid = $1::oid and l.objid = hashtext($2)::oid`
 	twoImagesHandoffHandedBack   = "redelivery-handoff: handed back: gate_closed=true"
-	twoImagesEarlierFencedPasses = `msg="dispatch duty: leased pass skipped" lease=webhook-redelivery due=`
-	// twoImagesListenerBearer is the listener's /v1 bearer; no row calls /v1.
-	twoImagesListenerBearer = "two-images-bearer"
+	twoImagesEarlierFencedPasses = twoImagesEarlierSkippedPass + " due="
+	twoImagesListenerBearer      = "two-images-bearer"
 )
 
-type twoImagesGate struct {
-	Until time.Time `json:"until"`
-	Epoch int64     `json:"epoch"`
-}
-
-// readGate reads the App hook's gate in kv, the zero gate where kv holds none.
-func readGate(kv bus.KeyValue) twoImagesGate {
-	var gate twoImagesGate
+func readGate(kv bus.KeyValue) redeliver.GateState {
+	var gate redeliver.GateState
 	if entry, err := kv.Get(twoImagesGateKey); err == nil {
 		_ = json.Unmarshal(entry.Value(), &gate)
 	}
 	return gate
 }
 
-// gate reads the gate in the bucket.
-func (w *twoImages) gate(t *testing.T) twoImagesGate {
+func (w *twoImages) gate(t *testing.T) redeliver.GateState {
 	t.Helper()
 	kv := w.state.bucket(t)
 	if kv == nil {
-		return twoImagesGate{}
+		return redeliver.GateState{}
 	}
 	return readGate(*kv)
 }
 
-func sleepUntil(at time.Time) { time.Sleep(time.Until(at)) }
-
-// killDispatch ends p with SIGKILL, as a pod killed for memory or lost with its node ends, with no
-// chance to finish anything, and returns once it has exited.
-func killDispatch(t *testing.T, p *dispatchProcess) {
+func (w *twoImages) waitForRenewedGate(t *testing.T, current *dispatchProcess) {
 	t.Helper()
+	before := w.gate(t)
+	pid := "/" + strconv.Itoa(current.Cmd.Process.Pid) + "/"
+	testwait.Eventually(t, "the current Dispatch to renew the gate in NATS", func() bool {
+		gate := w.gate(t)
+		return gate.Epoch != 0 && strings.Contains(gate.Holder, pid) && gate.Until.After(before.Until) &&
+			gate.Until.After(time.Now().Add(gateOpenFor-gateRenewEvery))
+	})
+}
+
+func waitForEarlierSkip(t *testing.T, earlier *dispatchProcess) {
+	t.Helper()
+	mark := len(earlier.Output.String())
+	exited := false
+	output := testwait.UntilChanged(t, "the earlier Dispatch to skip a sweep while the current Dispatch owns the lease", func() (string, bool, <-chan struct{}) {
+		log, changed := earlier.Output.Snapshot()
+		select {
+		case <-earlier.Exited:
+			exited = true
+			return log, true, nil
+		default:
+			return log, strings.Contains(log[mark:], twoImagesEarlierSkippedPass), changed
+		}
+	})
+	if exited {
+		t.Fatalf("the earlier Dispatch exited while waiting for it to skip a sweep:\n%s", output)
+	}
+}
+
+func (w *twoImages) killDispatch(t *testing.T, p *dispatchProcess) (time.Time, redeliver.GateState) {
+	t.Helper()
+	killed := time.Now()
 	if err := p.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the process: %v", err)
 	}
-	<-p.Exited
+	p.WaitExit(t, "SIGKILL")
+	// Read the expiry the dead writer left behind, not a value it could still renew.
+	gate := w.gate(t)
+	if gate.Until.IsZero() || !strings.Contains(gate.Holder, "/"+strconv.Itoa(p.Cmd.Process.Pid)+"/") {
+		t.Fatalf("the killed Dispatch left no open gate of its own: %+v", gate)
+	}
+	return killed, gate
 }
 
-// ───── the state log ────────────────────────────────────────────────────────
-
-// stateLog samples, twice a second, the gate, the listener's hold, the ledger's holds the earlier
-// sweep reads and the fence rows of its lease, and logs each change with its time.
 type stateLog struct {
 	w    *twoImages
 	conn interface{ Close() }
@@ -578,8 +578,6 @@ func stamp(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
 
-// ───── the rows ─────────────────────────────────────────────────────────────
-
 // The release: the earlier image sweeps, meets GitHub's 429 with a reset 90 s on, and this
 // release's Dispatch and listener start right after it. The listener sends nothing before that
 // reset and resumes after it; the earlier image sends nothing once this release's Dispatch took
@@ -594,12 +592,10 @@ func TestTwoImagesReleaseTheListenerWaitsOutTheEarlierLimitAndTheEarlierSweepSto
 	waitFor(t, first.answered, time.Minute, "the earlier image's 429")
 	w.startCurrent(t, "this release's Dispatch")
 	w.startListener(t)
-	sleepUntil(first.reset.Add(15 * time.Second))
 	w.requireQuiet(t, first.at, first.reset, "the earlier image's 429")
 	resumed := w.requireResumed(t, "listener", first.reset, 10*time.Second)
 	second := w.github.arm("listener", false, 60)
 	waitFor(t, second.answered, time.Minute, "the listener's 429")
-	sleepUntil(second.reset.Add(15 * time.Second))
 	w.requireQuiet(t, second.at, second.reset, "the listener's 429")
 	w.requireResumed(t, "listener", second.reset, 10*time.Second)
 	if after := w.github.within("earlier", first.reset, time.Now()); len(after) > 0 {
@@ -616,15 +612,14 @@ func TestTwoImagesRollbackAtASIGTERMTheEarlierImageWaitsOutTheListenersLimit(t *
 	t.Parallel()
 	w := newTwoImages(t)
 	dispatchSlots.reserve(t, 2)
-	_, current, listening := w.startEarlierThenCurrent(t)
-	time.Sleep(5 * time.Second)
+	earlier, current, listening := w.startEarlierThenCurrent(t)
+	waitForEarlierSkip(t, earlier)
 	if swept := w.github.within("earlier", listening, time.Now()); len(swept) > 0 {
 		t.Errorf("the earlier image swept beside this release's Dispatch:\n%v", swept)
 	}
 	limit := w.github.arm("listener", false, 90)
 	waitFor(t, limit.answered, time.Minute, "the listener's 429")
 	stopped := current.Terminate(t)
-	sleepUntil(limit.reset.Add(15 * time.Second))
 	w.requireQuiet(t, limit.at, limit.reset, "the listener's 429")
 	w.requireResumed(t, "earlier", limit.reset, 10*time.Second)
 	if after := w.github.within("listener", stopped.Add(time.Second), time.Now()); len(after) > 0 {
@@ -644,32 +639,31 @@ func TestTwoImagesRollbackAfterASIGKILLTheEarlierImageStaysStoppedUntilTheHandof
 	w := newTwoImages(t)
 	dispatchSlots.reserve(t, 2)
 	earlier, current, listening := w.startEarlierThenCurrent(t)
-	time.Sleep(5 * time.Second)
+	waitForEarlierSkip(t, earlier)
 	if swept := w.github.within("earlier", listening, time.Now()); len(swept) > 0 {
 		t.Errorf("the earlier image swept beside this release's Dispatch:\n%v", swept)
 	}
+	w.waitForRenewedGate(t, current)
 	inFlight := w.github.arm("listener", true, 600)
 	waitFor(t, inFlight.arrived, time.Minute, "a listener request in flight")
-	gate := w.gate(t)
-	killed := time.Now()
-	killDispatch(t, current)
+	skipsBeforeKill := strings.Count(earlier.Output.String(), twoImagesEarlierFencedPasses)
+	killed, gate := w.killDispatch(t, current)
 	t.Logf("this release's Dispatch killed at %s with a listener request in flight; the gate it left ends %s", stamp(killed), stamp(gate.Until))
 	close(inFlight.release)
 	waitFor(t, inFlight.answered, time.Minute, "the 429 of the request in flight")
 	stoppedUntil := gate.Until.Add(60 * time.Second)
-	sleepUntil(stoppedUntil)
-	if swept := w.github.within("earlier", killed, time.Now()); len(swept) > 0 {
+	if swept := w.github.waitForSweeps(t, "earlier", killed, stoppedUntil, 1); len(swept) > 0 {
 		t.Fatalf("the earlier image swept after the kill and before the handoff:\n%v", swept)
 	}
 	skips := strings.Count(earlier.Output.String(), twoImagesEarlierFencedPasses)
-	if skips == 0 {
+	if skips <= skipsBeforeKill {
 		t.Errorf("the earlier image logged no pass of its sweep skipped as served: it took no free lease, so this row shows nothing of the fence")
 	}
 	out := w.handoff(t)
 	if !strings.Contains(out, twoImagesHandoffHandedBack) {
 		t.Fatalf("the handoff did not hand back:\n%s", out)
 	}
-	sleepUntil(inFlight.reset.Add(15 * time.Second))
+	// Both binaries use the wall clock, so this observation must reach the full Retry-After reset.
 	w.requireQuiet(t, inFlight.at, inFlight.reset, "the 429 the listener met after the kill")
 	w.requireResumed(t, "earlier", inFlight.reset, 10*time.Second)
 	if after := w.github.within("listener", inFlight.at, time.Now()); len(after) > 0 {
@@ -687,13 +681,14 @@ func TestTwoImagesWithNoDispatchTheListenerStopsAndResumesWhenOneTakesTheLease(t
 	current := w.startCurrent(t, "the first Dispatch")
 	w.startListener(t)
 	w.waitSweeps(t, "listener", 3, time.Time{})
-	time.Sleep(12 * time.Second)
-	gate := w.gate(t)
-	killed := time.Now()
-	killDispatch(t, current)
-	sleepUntil(gate.Until.Add(30 * time.Second))
+	w.waitForRenewedGate(t, current)
+	killed, gate := w.killDispatch(t, current)
 	bound := gate.Until.Add(-(githubapp.RequestTimeout + 5*time.Second))
-	before := w.github.within("listener", killed, time.Now())
+	// Observe the stopped listener through expiry and the original 40 s past it.
+	if swept := w.github.waitForSweeps(t, "listener", bound, gate.Until.Add(40*time.Second), 1); len(swept) > 0 {
+		t.Errorf("the listener swept with no Dispatch at or after the gate's bound %s:\n%v", stamp(bound), swept)
+	}
+	before := w.github.within("listener", killed, gate.Until.Add(30*time.Second))
 	if len(before) == 0 {
 		t.Fatalf("the listener sent nothing after the kill at %s, want it to sweep until the gate's bound %s", stamp(killed), stamp(bound))
 	}
@@ -703,17 +698,11 @@ func TestTwoImagesWithNoDispatchTheListenerStopsAndResumesWhenOneTakesTheLease(t
 	}
 	t.Logf("the Dispatch was killed at %s, the gate ended %s, the listener's last request started %s, %s after the kill",
 		stamp(killed), stamp(gate.Until), stamp(last.start), last.start.Sub(killed))
-	quietFrom := time.Now()
-	time.Sleep(10 * time.Second)
-	if swept := w.github.within("listener", last.start, time.Now()); len(swept) > 0 {
-		t.Errorf("the listener swept with no Dispatch:\n%v", swept)
-	}
 	started := time.Now()
 	w.startCurrent(t, "the second Dispatch")
 	resumed := w.requireResumed(t, "listener", started, 60*time.Second)
 	t.Logf("no Dispatch from %s; the second Dispatch started %s; the listener resumed %s after it, %s after its last request",
 		stamp(killed), stamp(started), resumed.start.Sub(started), resumed.start.Sub(last.start))
-	_ = quietFrom
 }
 
 // A rollout of this release's Dispatch pauses the listener's sweep while the lease moves: the
@@ -726,8 +715,8 @@ func TestTwoImagesADispatchRolloutPausesTheListenersSweep(t *testing.T) {
 	first := w.startCurrent(t, "the first Dispatch")
 	w.startListener(t)
 	w.waitSweeps(t, "listener", 3, time.Time{})
-	w.startCurrent(t, "the second Dispatch")
-	time.Sleep(5 * time.Second)
+	second := w.startCurrent(t, "the second Dispatch")
+	second.WaitForOutput(t, twoImagesGateBusy)
 	stopped := first.Terminate(t)
 	resumed := w.requireResumed(t, "listener", stopped.Add(time.Second), 2*time.Minute)
 	before := w.github.within("listener", time.Time{}, stopped.Add(time.Second))
@@ -750,27 +739,38 @@ func TestTwoImagesARequestAtTheGatesBoundEndsBeforeAnyEarlierPass(t *testing.T) 
 	t.Parallel()
 	w := newTwoImages(t)
 	dispatchSlots.reserve(t, 2)
-	_, current, _ := w.startEarlierThenCurrent(t)
-	time.Sleep(5 * time.Second)
-	gate := w.gate(t)
-	killed := time.Now()
-	killDispatch(t, current)
+	earlier, current, _ := w.startEarlierThenCurrent(t)
+	waitForEarlierSkip(t, earlier)
+	w.waitForRenewedGate(t, current)
+	killed, gate := w.killDispatch(t, current)
 	bound := gate.Until.Add(-(githubapp.RequestTimeout + 5*time.Second))
-	w.github.holdListenerFrom(bound.Add(-1200 * time.Millisecond))
-	sleepUntil(bound)
+	heldFrom := bound.Add(-1200 * time.Millisecond)
+	w.github.holdListenerFrom(heldFrom)
+	if swept := w.github.waitForSweeps(t, "earlier", killed, bound, 1); len(swept) > 0 {
+		t.Fatalf("the earlier Dispatch swept before the gate's bound %s:\n%v", stamp(bound), swept)
+	}
 	handoffAt := time.Now()
 	out := w.handoff(t)
 	if !strings.Contains(out, twoImagesHandoffHandedBack) {
 		t.Fatalf("the handoff did not hand back:\n%s", out)
 	}
-	// Every request held at the bound has ended by now: the listener gives one up
-	// githubapp.RequestTimeout after it sent it.
-	sleepUntil(handoffAt.Add(githubapp.RequestTimeout + 10*time.Second))
 	resumed := w.requireResumed(t, "earlier", handoffAt, 2*time.Minute)
-	sent := w.github.within("listener", killed, time.Now())
+	sent := testwait.UntilChanged(t, "the held listener requests to finish", func() ([]gitHubRequest, bool, <-chan struct{}) {
+		w.github.mu.Lock()
+		defer w.github.mu.Unlock()
+		var sent []gitHubRequest
+		finished := true
+		for _, r := range w.github.requests {
+			if r.sweep() && r.sender == "listener" && r.start.After(killed) {
+				sent = append(sent, r)
+				finished = finished && !r.end.IsZero()
+			}
+		}
+		return sent, finished, w.github.changed
+	})
 	var held []gitHubRequest
 	for _, r := range sent {
-		if r.status == 0 {
+		if r.held && r.status == 0 && !r.start.Before(heldFrom) && r.start.Before(bound) {
 			held = append(held, r)
 		}
 		if !r.start.Before(bound) {

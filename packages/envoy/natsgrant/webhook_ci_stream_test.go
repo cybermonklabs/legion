@@ -12,18 +12,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ciEventsAdmits reports whether an entry of publish admits subject, as nats-server matches an
-// allow entry against a published subject.
 func ciEventsAdmits(publish []string, subject string) bool {
 	return slices.ContainsFunc(publish, func(entry string) bool { return natsserver.SubjectMatchesFilter(subject, entry) })
 }
 
-// The webhook listener's two grants end their publish list with the CI events stream's info and
-// create, after Listener's and ListenerHost's lists and the webhook redelivery bucket's KV calls
-// (KVWrite), since the webhook listener creates that stream when it is absent. No entry admits the
-// stream's update, which would let the listener change a stream the topology table owns, nor its
-// stored-message get, delete or purge. The control is a grant of every stream call, which admits
-// each of them.
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
@@ -54,11 +46,7 @@ func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t 
 	}
 }
 
-// A durable declared on the CI events stream's row of the topology table reaches both webhook
-// listener grants, as it reaches the topology service's (Topology): its info, its create, and its
-// create with a filter subject after the name, the subject nats.go v1.55.0 sends the create of a
-// durable of one filter subject on. The table here is topology.Declared() with one durable added
-// to that row; a durable of another row reaches neither grant.
+// If this test fails because it is brittle, delete it.
 func TestADurableDeclaredOnTheCIEventsRowReachesTheWebhookListenersGrants(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream

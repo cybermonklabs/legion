@@ -21,11 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// failSpread records 1,000 failed attempts over the three minutes before now, oldest first: the
-// slots of failed of open deliveries, and the rest of one an earlier sweep closed, which a sweep
-// lists and asks GitHub for nothing of. It returns the open ones newest first, the order the
-// listing reaches them. GitHub lists the newest 100 on page 1, so slot s falls on page
-// (999-s)/100+1.
 func (h *harness) failSpread(failed ...int) []githubtest.Delivery {
 	now := h.clock.Now()
 	gap := 3 * time.Minute / 1000
@@ -51,16 +46,6 @@ func ids(deliveries []githubtest.Delivery) []int64 {
 	return ids
 }
 
-// After an outage, a sweep reads what failed since the last sweep, and asks again for the
-// deliveries whose retry is due, before it reads on into the backlog an earlier sweep left: a
-// burst larger than one sweep's requests must not hold back every newer failure and every due
-// retry until it is worked off. The backlog is read after them, and a delivery whose request's OK
-// answer GitHub has logged is closed by the sweep's listing of OK attempts before the backlog's
-// older failure of it could ask for it again. Here a sweep asks for at most 50 deliveries. One
-// delivery failed before the first sweep, which GitHub refused to redeliver; then, while no sweep
-// ran, 200 deliveries failed among 400 failed attempts of a delivery an earlier sweep closed, about
-// a third of each page; a sweep stops on the burst's second page, and one more delivery fails
-// before the next.
 func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -114,10 +99,6 @@ func TestASweepReadsTheNewestAndTheDueRetriesBeforeTheBacklog(t *testing.T) {
 	}
 }
 
-// diesListing is the App webhook API as a sweeper sees it when its process is killed while it
-// asks for the page at call number at: the request ends the sweeping goroutine
-// (runtime.Goexit) before it reaches GitHub, so the sweep writes nothing it would once GitHub
-// answered. link is the page that request named.
 type diesListing struct {
 	redeliver.GitHub
 	at    int
@@ -134,10 +115,6 @@ func (d diesListing) DeliveryPage(ctx context.Context, status githubapp.Delivery
 	return d.GitHub.DeliveryPage(ctx, status, link)
 }
 
-// A sweep writes its listing's progress at each page it finishes, so one whose process dies part
-// way leaves behind the pages it finished, and the next sweep takes up the listing at the page the
-// dead one was asking for: the failure on its first page is asked for once, and the one on page 7
-// once, by the sweep after.
 func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -179,18 +156,11 @@ func TestASweepThatDiesPartWayLeavesThePagesItFinished(t *testing.T) {
 	}
 }
 
-// A listing whose progress names a page GitHub will not read, or one this client no longer
-// follows, cannot be taken up, and neither can one GitHub answers with an error: a link that fails
-// on every try would otherwise stop every sweep before its due deliveries and newer stretches,
-// until the progress aged out of the bucket. The sweep gives it up, says so, and reads on from the
-// last page of the newest attempts down to the stretch's own bound, which holds every page that
-// listing still owed: a failure in that stretch is read and asked for, not skipped.
 func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		link func(h *harness) string
-		// failWith is the status GitHub answers the stored page with, the head's one page read.
+		name     string
+		link     func(h *harness) string
 		failWith int
 	}{
 		{"a page GitHub refuses", func(h *harness) string { return h.webhook.URL() + "/app/hook/deliveries?per_page=100&cursor=v1_gone" }, 0},
@@ -205,9 +175,6 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 			h.sweep()
 			h.clock.Advance(redeliver.Interval)
 			now := h.clock.Now()
-			// The progress says the newest attempts were last listed a minute ago, so the
-			// listing of the newest attempts reaches back three minutes; the stretch before that,
-			// back to the cursor less the overlap, is the one it names a page of.
 			progress, err := json.Marshal(map[string]any{"at": now.Add(-time.Minute), "owed": []map[string]any{{"next": row.link(h), "bound": now.Add(-4 * time.Minute)}}})
 			if err != nil {
 				t.Fatal(err)
@@ -237,10 +204,6 @@ func TestAListingThatCannotBeTakenUpIsReadAgainBackToTheCursor(t *testing.T) {
 	}
 }
 
-// A running sweep keeps each delivery it decided, so that one listed on two pages is decided
-// once, and stops at the end of the page where those reach its cap, leaving the rest of its
-// listing to the next sweep. Here the cap is 100 and 250 deliveries failed: every sweep keeps at
-// most a page past the cap, each delivery is asked for once, and a sweep finishes the listing.
 func TestASweepStopsAtItsDecisionCapAtTheEndOfAPage(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -277,11 +240,6 @@ func TestASweepStopsAtItsDecisionCapAtTheEndOfAPage(t *testing.T) {
 	}
 }
 
-// generatedListing is GitHub's listing of n OK attempts, newest first at newest and a gap apart,
-// each page made when it is asked for and kept by nothing: what a sweep holds is its own doing. It
-// lists them whatever status filter the sweep asks for, which GitHub's listing of failed attempts
-// would not: its tests measure the heap and the page cap, which hold for any listing that long.
-// Every sampleEvery pages it collects garbage and keeps the most heap that was still in use.
 type generatedListing struct {
 	newest      time.Time
 	gap         time.Duration
@@ -322,12 +280,6 @@ func (g *generatedListing) sample() {
 
 func (*generatedListing) Redeliver(context.Context, int64) error { return nil }
 
-// A sweep holds a page of attempts at a time, however many it lists: here a first sweep lists a
-// million, ten hours of workflow_job at 28 a second, and the heap still in use as it goes grows by
-// less than 16 MiB, where a million attempts held at once take well over 100 MiB. The sweep is
-// given a listing-page cap of 10,000 so that it reads every page: what is measured here is the
-// heap of a listing that long, not the cap that keeps a deployed sweep from sending one.
-//
 //nolint:paralleltest // it reads the process's heap, which another test's allocations would raise.
 func TestASweepHoldsOnePageOfAttemptsHoweverManyItLists(t *testing.T) {
 	state := openState(t)

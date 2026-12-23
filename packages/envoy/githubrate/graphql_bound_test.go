@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// graphQLCounter answers every request as GitHub's GraphQL counter at the reset and used count
-// set between calls; a used count below 0 answers with no X-RateLimit-Used header.
 type graphQLCounter struct {
 	mu    sync.Mutex
 	reset time.Time
@@ -24,8 +22,6 @@ func (s *graphQLCounter) set(reset time.Time, used int) {
 	s.reset, s.used = reset, used
 }
 
-// boundRig is a Counter on a clock the test moves, with installation 101's token ghs_first
-// registered, a client that counts through it and a GraphQL endpoint whose counter the test sets.
 type boundRig struct {
 	now     time.Time
 	counter *Counter
@@ -54,15 +50,12 @@ func newBoundRig(t *testing.T, now time.Time) *boundRig {
 	return rig
 }
 
-// answer is one GraphQL call as caller, which GitHub answers at used in the window ending at reset.
 func (r *boundRig) answer(t *testing.T, reset time.Time, used int, caller string) {
 	t.Helper()
 	r.github.set(reset, used)
 	call(t, r.client, r.url, "Bearer ghs_first", caller)
 }
 
-// wantPoints fails t unless installation 101's measured points and point bound in its live windows
-// (Snapshot) are points and bound.
 func (r *boundRig) wantPoints(t *testing.T, what string, points, bound map[string]int) {
 	t.Helper()
 	_, _, gotPoints, gotBound := r.counter.Snapshot("101")
@@ -182,8 +175,6 @@ func TestEachLiveGraphQLWindowKeepsItsOwnPointsAndBound(t *testing.T) {
 	}
 	rig.answer(t, x, 4, "api")
 	rig.answer(t, x, 9, "api")
-	// A reading opens Y, 20 minutes past X's first reset: no point and no bound, and no count of
-	// the Counter's own in Y to rise from.
 	if _, err := rig.counter.Observe("101", GraphQL, Bucket{Used: 7999, Limit: 10000, Reset: y}); err != nil {
 		t.Fatalf("the reading's GraphQL counter on Y: %v", err)
 	}

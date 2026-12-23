@@ -30,9 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// writerRigs are the rigs the writer contract runs on, by Backend.ID(): each store's writer as
-// OpenWriter opens it, over its fake. A store the registry holds with no row fails
-// TestEachRegisteredStoreRunsTheWriterContract.
 var writerRigs = map[string]func(t *testing.T) secretstoretest.WriterRig{
 	"aws":         awsWriterRig,
 	"gcp":         gcpWriterRig,
@@ -40,11 +37,6 @@ var writerRigs = map[string]func(t *testing.T) secretstoretest.WriterRig{
 	"onepassword": onePasswordWriterRig,
 }
 
-// TestEachRegisteredStoreRunsTheWriterContract runs the writer contract on every store the
-// registry holds, on its row of writerRigs, and fails for a registered store with no row, so no
-// store joins the registry without running the writer contract against its fake.
-//
-// The named revert: take a store's row out, and the test fails naming the store.
 func TestEachRegisteredStoreRunsTheWriterContract(t *testing.T) {
 	stores := backends.All()
 	if len(stores) == 0 {
@@ -60,8 +52,6 @@ func TestEachRegisteredStoreRunsTheWriterContract(t *testing.T) {
 	}
 }
 
-// awsWriterRig is the AWS writer over awstest.Local with one-shot losses and denials of its write
-// calls (awsHooked), signed in to the broker's account.
 func awsWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const (
 		account = "111122223333"
@@ -258,8 +248,6 @@ func memoryWriterRig(t *testing.T) secretstoretest.WriterRig {
 	}
 }
 
-// onePasswordWriterRig is the 1Password writer over its fake vault, signed in through op as a
-// person, on the rig the live run gives a real vault (onepasswordtest.Faults.WriterRig).
 func onePasswordWriterRig(t *testing.T) secretstoretest.WriterRig {
 	const prefix = "cipher-"
 	fake := &onepasswordtest.Fake{}

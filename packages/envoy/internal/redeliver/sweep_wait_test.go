@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// errNoStateInABubble is what the sweeper's Open answers inside the synctest bubbles below, so the
-// sweeps there reach neither NATS nor GitHub. A bubble's clock advances only while every goroutine
-// in it is durably blocked, which a goroutine waiting on a socket never is, so a round trip out of
-// the bubble would hold that clock for as long as the wire took - and nats.go waits for its reply
-// on a channel it makes on the caller's goroutine, inside the bubble, which the connection's
-// response subscription then answers on from outside it: not a panic a test could read, but the
-// runtime's fatal "send on synctest channel from outside bubble" (nats.go createNewRequestAndSend
-// and respHandler, runtime/chan.go chansend). Open is the first thing every sweep does
-// (openState), so the moment it is called is the moment the loop starts a sweep. What a sweep does
-// is sweep_test.go's.
 var errNoStateInABubble = errors.New("the schedule's test opens no state")
 
 // Where an event never arrives, the listener's own timer brings the record up to date, the webhook
@@ -43,7 +33,6 @@ var errNoStateInABubble = errors.New("the schedule's test opens no state")
 func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
 		draw func(n time.Duration) time.Duration
 	}{
 		{"control_no_jitter", func(time.Duration) time.Duration { return 0 }},
@@ -72,7 +61,6 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 					defer close(done)
 					sweeper.Run(ctx, redeliver.Interval)
 				}()
-				// Advance the bubble's clock to exercise the loop for twenty intervals.
 				synctest.Sleep(20 * redeliver.Interval)
 				cancel()
 				synctest.Wait()
@@ -107,43 +95,31 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 	}
 }
 
-// sweepTime stands for a real sweep's own time inside the bubble - the listing and the records it
-// writes - so a loop that ticked on a fixed cadence rather than waiting after each sweep would show
-// it missing from the gap.
 const sweepTime = 10 * time.Second
 
-// timedSweeps is an Open in the sweeper's shape that records the fake clock when each sweep
-// started and when it ended, and spends sweepTime in between, a sweep's own time, before it
-// answers errNoStateInABubble, which ends the sweep.
 type timedSweeps struct {
 	mu    sync.Mutex
 	began []time.Time
 	ended []time.Time
 }
 
-func (s *timedSweeps) open(context.Context) (bus.KeyValue, error) {
+func (s *timedSweeps) open(wait func()) (bus.KeyValue, error) {
 	s.mu.Lock()
 	s.began = append(s.began, time.Now())
 	s.mu.Unlock()
-	// Advance the bubble's clock by the time a real sweep would spend.
-	time.Sleep(sweepTime)
+	wait()
 	s.mu.Lock()
 	s.ended = append(s.ended, time.Now())
 	s.mu.Unlock()
 	return bus.KeyValue{}, errNoStateInABubble
 }
 
-// times answers when each sweep started and when it ended.
 func (s *timedSweeps) times() (began, ended []time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.began), slices.Clone(s.ended)
 }
 
-// drawSequence hands the loop's jitter draws out of draws in turn, one per call, and records the
-// tenth of the interval each call drew from. Each draw differs from the one before it, so a loop
-// that drew once and reused that draw, or waited out one draw after another sweep's, shows a wait
-// that is not its own draw.
 type drawSequence struct {
 	mu     sync.Mutex
 	draws  []time.Duration
@@ -158,7 +134,6 @@ func (s *drawSequence) draw(n time.Duration) time.Duration {
 	return drawn
 }
 
-// calls answers the tenth of the interval each draw was made from, in the order they were made.
 func (s *drawSequence) calls() []time.Duration {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -190,7 +165,7 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 	)
 	for _, tc := range []struct {
 		name  string
-		draws []time.Duration // one per sweep, the draw made after it
+		draws []time.Duration
 	}{
 		{name: "smallest draw first", draws: []time.Duration{0, tenth - 1, 1, tenth - 2}},
 		{name: "largest draw first", draws: []time.Duration{tenth - 1, 0, tenth - 2, 1}},
@@ -202,7 +177,9 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 				logs := &lockedBuffer{}
 				timed := &timedSweeps{}
 				sweeper := &redeliver.Sweeper{
-					Open:   timed.open,
+					Open: func(context.Context) (bus.KeyValue, error) {
+						return timed.open(func() { time.Sleep(sweepTime) })
+					},
 					Logger: slog.New(slog.NewTextHandler(logs, nil)),
 				}
 				ctx, cancel := context.WithCancel(context.Background())
@@ -212,10 +189,6 @@ func TestTheRunningSweepSweepsAtStartThenWaitsMoreThanNineTenthsAndAtMostOneInte
 					defer close(done)
 					sweeper.Run(ctx, interval)
 				}()
-				// The fourth sweep ends after four sweeps' time and the three waits between
-				// them; the fifth starts more than 0.9 of an interval later, so half of one
-				// after the fourth ends is after the fourth sweep and before the fifth. Only
-				// the bubble's clock moves during the sleep.
 				fourthEnds := sweeps * sweepTime
 				for _, drawn := range tc.draws[:sweeps-1] {
 					fourthEnds += interval - drawn

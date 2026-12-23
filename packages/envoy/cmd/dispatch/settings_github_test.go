@@ -35,9 +35,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_APP_PEM_B64": func(t *testing.T) {
-		// The variable holds the App's PEM as GKE Secret Sync copies it from Secret Manager,
-		// or the base64 of that PEM; a key that does not parse is refused at load, naming the
-		// variable and the form it came in, and never quoting the value.
 		key, pkcs1 := githubtest.Key(t)
 		pkcs8Bytes, err := x509.MarshalPKCS8PrivateKey(key)
 		if err != nil {
@@ -45,7 +42,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		pkcs8 := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8Bytes}))
 		encoded := base64.StdEncoding.EncodeToString([]byte(pkcs1))
-		var wrapped strings.Builder // base64 as the base64 command prints it: 76 columns a line
+		var wrapped strings.Builder
 		for rest := encoded; rest != ""; {
 			line := rest[:min(76, len(rest))]
 			rest = rest[len(line):]
@@ -63,8 +60,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		for _, tc := range []struct {
 			name, value string
-			want        string   // the PEM the App holds, when it loads
-			refusal     []string // what the error names, when it is refused
+			want        string
+			refusal     []string
 		}{
 			{name: "a plain PEM", value: pkcs1, want: pkcs1},
 			{name: "base64 of the PEM", value: encoded, want: pkcs1},
@@ -96,8 +93,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 						t.Errorf("err = %v, want it to name %q", err, want)
 					}
 				}
-				// No part of the value or of the key reaches the message: neither whole,
-				// nor any of their lines.
 				for _, text := range []string{tc.value, pkcs1, pkcs8, encoded} {
 					for _, part := range append([]string{text}, strings.Split(text, "\n")...) {
 						if part = strings.TrimSpace(part); part != "" && strings.Contains(err.Error(), part) {
@@ -129,11 +124,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
 			}
-			// The default logger also carries records unrelated to this setting.
 			slog.Warn("dispatch: unrelated setting warning", "value", value)
 			records := logged.Records()[start:]
-			// Count every record that names the setting before checking its fields, so a second
-			// diagnostic with a wrong level or value fails rather than being skipped.
 			matches := 0
 			for _, record := range records {
 				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
@@ -156,7 +148,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("invalid legacy value %q: got %d matching records in %v, want exactly one", value, matches, records)
 			}
 		}
-		// The former setting supplies the same verdict App ID as the current setting.
 		_, url := testnats.Start(t)
 		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
@@ -183,7 +174,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 		}
 		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
-		// Its reader: the pass main starts, which leaves that App's suites out of the record.
 		_, url := testnats.Start(t)
 		_, pemText := githubtest.Key(t)
 		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
@@ -207,9 +197,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("app %+v, %v", app, err)
 		}
 	},
-	// The cancel App's three settings reach the client main builds for the merge-group cancel:
-	// its JWT names the client ID and is signed by the key, and its calls carry the App's ID.
-	// TestCancelSettingsRefusePartialCredentials holds their refusals.
 	"DISPATCH_CANCEL_APP_CLIENT_ID": func(t *testing.T) {
 		key, pemText := githubtest.Key(t)
 		values := cancelEnvironment(pemText, map[string]string{"DISPATCH_CANCEL_APP_CLIENT_ID": " Iv1.from-the-table "})
@@ -225,7 +212,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_CANCEL_APP_PEM_B64": func(t *testing.T) {
-		// cancelAppSigns checks the JWT's signature against the key, given as its base64 here.
 		key, pemText := githubtest.Key(t)
 		values := cancelEnvironment(base64.StdEncoding.EncodeToString([]byte(pemText)), nil)
 		if issuer, _ := cancelAppSigns(t, values, &key.PublicKey); issuer != "Iv1.cancel" {
@@ -236,8 +222,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": " http://127.0.0.1:9022 "}); boot.GitHubAPIBase != "http://127.0.0.1:9022" {
 			t.Errorf("GitHubAPIBase = %q", boot.GitHubAPIBase)
 		}
-		// The origin the router's App calls go to: a sync of a project's architecture source
-		// first looks up the App's installation on the repository there.
 		t.Run("router", func(t *testing.T) {
 			database := storetest.Open(t)
 			if _, err := database.Pool.Exec(context.Background(), `
@@ -275,9 +259,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
-	// The link's settings reach the router through the boot (readGitHubLink, appContextOptions):
-	// values given are trimmed, unset is GitHub's own origin and no callback or client secret,
-	// and a URL of the wrong shape refuses the start naming the setting alone.
 	"DISPATCH_GITHUB_WEB_ORIGIN": func(t *testing.T) {
 		if link := appContextOptions(resolveWith(t, map[string]string{"DISPATCH_GITHUB_WEB_ORIGIN": " http://127.0.0.1:9023 "}), routes.AppContextOptions{}).GitHubLink; link.WebOrigin != "http://127.0.0.1:9023" {
 			t.Errorf("set: the router's GitHub web origin is %q, want http://127.0.0.1:9023", link.WebOrigin)

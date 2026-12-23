@@ -95,7 +95,6 @@ func TestRateReadingLinesNameEveryLiveWindow(t *testing.T) {
 	})
 }
 
-// lineWindow is one entry of a reading line's core_windows or graphql_windows.
 type lineWindow struct {
 	Used  int            `json:"used"`
 	Limit int            `json:"limit"`
@@ -103,7 +102,6 @@ type lineWindow struct {
 	Own   map[string]int `json:"own"`
 }
 
-// windowsOf is line's <counter>_windows decoded, and present is whether the line carries it.
 func windowsOf(t *testing.T, line map[string]any, counter string) (windows []lineWindow, present bool) {
 	t.Helper()
 	field, present := line[counter+"_windows"]
@@ -120,9 +118,6 @@ func windowsOf(t *testing.T, line map[string]any, counter string) (windows []lin
 	return windows, true
 }
 
-// wantWindows reports an error unless line, what the error names, carries <counter>_windows as
-// want: each window's used count, limit, reset and own calls, in order, an own of none matching
-// nil.
 func wantWindows(t *testing.T, what string, line map[string]any, counter string, want []lineWindow) {
 	t.Helper()
 	got, present := windowsOf(t, line, counter)
@@ -137,7 +132,6 @@ func wantWindows(t *testing.T, what string, line map[string]any, counter string,
 	}
 }
 
-// rfc3339 is at as a reading line writes a reset: RFC 3339 in UTC.
 func rfc3339(at time.Time) string {
 	return at.UTC().Format(time.RFC3339)
 }

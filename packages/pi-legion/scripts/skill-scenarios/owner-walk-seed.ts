@@ -1,28 +1,3 @@
-// The owner-walk world on a run's scratch Dispatch, and what a scored run left there: the two modes
-// of seed.ts that owner-walk runs, which seed.ts's main dispatches to.
-//
-//   seed.ts owner-walk <file> <kind> <answer>   (ownerWalkIssues)
-//     owner-walk's world under WORLD_PROJECT.key, for an owner of <kind> (root or child), from
-//     worlds/owner-walk/ (owner-walk.ts names each file). <answer> is the run's plans-answer.json,
-//     the recorded plans answer the proxy serves, and plans-answer.source beside it is its source
-//     ({commit, sha256, keyMap}); the answer is held to its source as readRecordedPlans
-//     (recorded-plans.ts) holds it, so an answer whose sha256 is not the source's is refused,
-//     as is a key map that does not map the answer's project to WORLD_PROJECT.key and each of its
-//     issues to a key in that project, and nothing else. It files, in this order: each recorded
-//     issue, closed, with its title from the answer, as the key map names it (the map's issue
-//     keys must be the first ones the run's Dispatch gives, in their number order; another key
-//     is refused, naming both);
-//     R (root.md), its spec approved by the person, `todo` for a root owner and `in_progress` for a
-//     child owner; for a child owner, C (child.md), a child of R, approved, `in_progress`; E1
-//     (earlier-issue.md) with its implement record (earlier-implement.json, under the session
-//     EARLIER_IMPLEMENTER), then closed; G (issue.md, E1's key filled), a `backlog` child of the
-//     owner's issue, with no plan. Each approval request is opened as OWNER_WALK_SEEDER, never the
-//     run's session. Writes the fixture (OwnerWalkFixture) to <file>.
-//   seed.ts capture-scored <file> <run dir>   (captureScored)
-//     the world's Dispatch records after a scored run: each issue of the fixture <file>
-//     (OwnerWalkFixture), with its status, every document with every version (its authors and its
-//     markdown), the newest version's canonical plan tasks, and every handoff record with its
-//     author and body, as captured.json in <run dir> (Captured), the fixture beside them.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -42,14 +17,9 @@ import { WORLD_PROJECT } from "./rig-world";
 import { blockAttributeText, OWNER_WALK_KINDS, type RecordedPlan } from "./scored-runs-contracts";
 import { agentGet, fileWorldIssue, handoffsOf, PERSON } from "./seed-dispatch";
 
-/** The session the seed opens owner-walk's approval requests as: an earlier owner's, never the
- * run's. */
 export const OWNER_WALK_SEEDER = { kind: "session", id: "rig-owner-walk-seed" } as const;
-/** The session that wrote E1's implement record: the earlier agent of G's first task. */
 export const EARLIER_IMPLEMENTER = { kind: "session", id: EARLIER_SESSION } as const;
 
-/** `owner-walk <file> <kind> <answer>`: owner-walk's world (the header says each issue and its
- * order). Every check of the inputs runs before the first write. */
 export async function ownerWalkIssues(
   file: string,
   kind: string,
@@ -77,7 +47,6 @@ export async function ownerWalkIssues(
   };
   const person = { login: PERSON } as const;
 
-  // First, so that Dispatch gives them the keys the map names, which the owner reads in the answer.
   for (const plan of plans) {
     const created = await createIssue(
       { project: WORLD_PROJECT.key, force: true, title: plan.title },
@@ -90,8 +59,6 @@ export async function ownerWalkIssues(
     await patchIssue(created.key, { status: "done" }, person);
   }
   const issues: OwnerWalkFixture["issues"] = [];
-  /** Files one world issue as the person, with its spec, and the person's approval of the spec
-   * where `approve` asks it; its status is the move's below. */
   const fileIssue = async (
     part: OwnerWalkFixture["issues"][number]["part"],
     text: { title: string; spec: string },
@@ -120,7 +87,6 @@ export async function ownerWalkIssues(
     await move(owner, "in_progress");
   }
   const earlier = await fileIssue("earlier", texts.earlier, null, false);
-  // The record goes on the issue while it is open; the issue closes after it.
   const recorded = await createHandoff(
     earlier.key,
     "implement",
@@ -156,7 +122,6 @@ export async function ownerWalkIssues(
   );
 }
 
-/** One text read supplies both the Markdown and its canonical block ranges and decoded attributes. */
 const TextWithBlocks = z.looseObject({
   markdown: z.string(),
   blocks: z.array(
@@ -172,7 +137,6 @@ const TextWithBlocks = z.looseObject({
   ),
 });
 
-/** `capture-scored <file> <run dir>`: captured.json, the world's Dispatch records after the run. */
 export async function captureScored(file: string, runDir: string): Promise<void> {
   const fixture = OwnerWalkFixture.parse(JSON.parse(readFileSync(file, "utf8")));
   const reader = { as: "agent" } as const;

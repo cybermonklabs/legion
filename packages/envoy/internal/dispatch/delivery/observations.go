@@ -9,16 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// stepEvidence is what a listing named of one step of a job: its conclusion, nil while it had none.
 type stepEvidence struct {
 	Conclusion *DeliveryJobConclusion `json:"conclusion"`
 }
 
-// stepsOf is job's step evidence (delivery_job_observations.steps and steps_listed): the steps the
-// writer read, each with its conclusion, the first of a repeated name as Production.Conclusion
-// reads it, and whether those are every step of the job. A GitHub listing names every step, so a
-// step it lacks is absent from the job; a writer that read the rule's apply step alone read no
-// other, and one that read no step read none.
 func stepsOf(job DeliveryRunJob) (string, bool, error) {
 	steps := map[string]stepEvidence{}
 	switch {
@@ -38,9 +32,6 @@ func stepsOf(job DeliveryRunJob) (string, bool, error) {
 	return string(encoded), job.Steps != nil, nil
 }
 
-// jobObservations is a listing's jobs as delivery_job_observations stores them, a column each: every
-// job GitHub numbered, and every one it named no id for, folded by listing attempt, name and start as
-// their key folds them, a finished job kept over an unfinished one.
 type jobObservations struct {
 	ids                []*int64
 	names, steps       []string
@@ -50,7 +41,6 @@ type jobObservations struct {
 	listed             []bool
 }
 
-// observationsOf is jobs' observations.
 func observationsOf(jobs []DeliveryRunJob) (jobObservations, error) {
 	type unnumbered struct {
 		name    string
@@ -98,7 +88,6 @@ func observationsOf(jobs []DeliveryRunJob) (jobObservations, error) {
 	return o, nil
 }
 
-// conclusionText is conclusion as stored text, nil for none.
 func conclusionText(conclusion *DeliveryJobConclusion) *string {
 	if conclusion == nil {
 		return nil
@@ -106,16 +95,10 @@ func conclusionText(conclusion *DeliveryJobConclusion) *string {
 	return new(string(*conclusion))
 }
 
-// arguments is the nine parameters observationWrites reads, in its order.
 func (o jobObservations) arguments() []any {
 	return []any{o.ids, o.names, o.attempts, o.shas, o.started, o.completed, o.conclusions, o.steps, o.listed}
 }
 
-// observationMerge is the update of an observation a listing names again. A finished observation's
-// facts never change, but a fact it lacked is filled, a step it holds keeps its conclusion, and a
-// step it lacks is added; an unfinished one takes the later listing's facts and steps, as GitHub's
-// newer answer, but for a fact or a step that listing lacks. Once a listing named every step, a step
-// the map lacks is absent. A finished observation with every fact and every step is not written.
 const observationMerge = `
 		listing_attempt = coalesce(o.listing_attempt, excluded.listing_attempt),
 		head_sha = coalesce(o.head_sha, excluded.head_sha),
@@ -131,10 +114,6 @@ const observationMerge = `
 	where o.completed_at is null or o.conclusion is null or not o.steps_listed or o.head_sha is null
 		or o.started_at is null or o.listing_attempt is null`
 
-// observationWrites is the WITH entries that write a listing's observations (jobObservations, its
-// arguments the parameters from $p on) of the run the entry locked holds (repo, run_id, kind), where
-// that run is a deploy run: those GitHub numbered keyed by their id, the others by their listing
-// attempt, name and start.
 func observationWrites(p int) string {
 	jobs := fmt.Sprintf(`unnest($%d::bigint[], $%d::text[], $%d::integer[], $%d::text[], $%d::timestamptz[], $%d::timestamptz[], $%d::text[], $%d::text[], $%d::boolean[])
 			as job (id, name, attempt, sha, started_at, completed_at, conclusion, steps, listed)`, p, p+1, p+2, p+3, p+4, p+5, p+6, p+7, p+8)
@@ -154,11 +133,6 @@ func observationWrites(p int) string {
 		)`
 }
 
-// observeRunJobs writes the observations of jobs, a listing of every attempt's jobs of run runID
-// (ListWorkflowRunJobsOfEveryAttempt), and records the listing as read for each job row of relisted
-// (delivery_run_relists), as it stood when it was listed due. It writes no job row: the listing
-// holds earlier attempts' jobs, which the run's job rows, the latest of each name, do not. It
-// answers ErrRunGone where the run is not stored.
 func observeRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, relisted relistedRows) error {
 	observed, err := observationsOf(jobs)
 	if err != nil {

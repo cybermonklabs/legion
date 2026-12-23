@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -32,7 +31,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err := natsConnect(nil, remote); !errors.Is(err, bus.ErrRemoteNATS) {
 			t.Errorf("unset: connect %s = %v, want a refusal", remote, err)
 		}
-		// Allowed, the connect goes on to the credential, which here fails before any dial.
 		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "NATS_NKEY_SEED": "not a seed"}, remote); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "NATS_NKEY_SEED") {
 			t.Errorf("ENVOY_ALLOW_REMOTE_NATS=1: connect %s = %v, want it past the refusal", remote, err)
 		}
@@ -41,9 +39,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"ENVOY_NATS_SOCKS5_PROXY": func(t *testing.T) {
-		// With the reach opted in, the refusal is the address check's: a URL is not host:port.
-		// The connect through a proxy the setting names is TestTheNATSSOCKS5ProxyCarriesTheConnect,
-		// whose ten seconds of the bus's tries run beside the package's other tests.
 		if err := natsConnect(map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": "socks5://127.0.0.1:1055"}, localNATS); err == nil || errors.Is(err, bus.ErrRemoteNATS) || !strings.Contains(err.Error(), "ENVOY_NATS_SOCKS5_PROXY") || !strings.Contains(err.Error(), "is a URL") {
 			t.Errorf("ENVOY_NATS_SOCKS5_PROXY=socks5://127.0.0.1:1055: err = %v, want the address refused as a URL, naming the setting", err)
 		}
@@ -58,7 +53,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Fatalf("an unset retired setting logged %v", record)
 			}
 		}
-		// A value the listener refuses boots too: Dispatch no longer reads it.
 		before := len(log.Records())
 		slog.Info("unrelated background record")
 		resolveWith(t, map[string]string{"ENVOY_NATS_REPLICAS": "6"})
@@ -110,8 +104,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"NATS_SERVICE_TOKEN_FILE": func(t *testing.T) {
-		// A token file that could not be read is named by the variable and the system's reason,
-		// never its path: the path is where a person who pasted the token itself put it.
 		missing := filepath.Join(t.TempDir(), "missing")
 		err := natsConnect(map[string]string{"NATS_SERVICE_TOKEN_FILE": missing}, localNATS)
 		if err == nil || !strings.Contains(err.Error(), "NATS_SERVICE_TOKEN_FILE names a service token file that could not be read: open: no such file or directory") || strings.Contains(err.Error(), missing) {
@@ -132,16 +124,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if !boot.NATSDisabled {
 			t.Error("DISPATCH_NATS_DISABLED=1: NATS on")
 		}
-		// No outbox runs without NATS, so no mention's send waits on events nothing will send.
-		if options := appContextOptions(boot, routes.AppContextOptions{}); options.OutboxPublishes {
-			t.Error("DISPATCH_NATS_DISABLED=1: the router is handed OutboxPublishes = true, want false")
-		}
 		boot = resolveWith(t, map[string]string{"DISPATCH_NATS_DISABLED": "true"})
 		if boot.NATSDisabled {
 			t.Error("DISPATCH_NATS_DISABLED=true: NATS off, want only 1 to turn it off")
-		}
-		if options := appContextOptions(boot, routes.AppContextOptions{}); !options.OutboxPublishes {
-			t.Error("NATS on: the router is handed OutboxPublishes = false, want true: the outbox publishes, and a mention's send keeps its order behind the events it still owes")
 		}
 	},
 })

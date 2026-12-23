@@ -18,8 +18,6 @@ type scopedRepository struct {
 	FullName string `json:"full_name"`
 }
 
-// scopedToken is a repository-scoped token GitHub minted and the mint's answer proved holds only
-// what it asked for (mintScoped), with GitHub's expiry for it.
 type scopedToken struct {
 	token   string
 	expires time.Time
@@ -58,8 +56,6 @@ func (c *Client) KnownRepositoryInstallation(owner, repo string) (int64, bool) {
 	return c.repositories.fresh(owner + "/" + repo)
 }
 
-// repositoryScopedToken mints a token restricted to owner/repo and permission at access, on the
-// installation that covers the repository.
 func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
 	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
@@ -68,7 +64,6 @@ func (c *Client) repositoryScopedToken(ctx context.Context, owner, repo, permiss
 	return c.installationScopedToken(ctx, id, owner, repo, permission, access, missingGrant)
 }
 
-// installationScopedToken is repositoryScopedToken's mint on installation id.
 func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, repo, permission, access string, missingGrant func(int64) error) (string, time.Time, error) {
 	jwt, err := c.appJWT()
 	if err != nil {
@@ -106,18 +101,6 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 	return minted.token, minted.expires, nil
 }
 
-// mintScoped posts a mint of installation id's token for one repository, which selector names,
-// asking for asked (it adds "permissions": asked to selector), under the App's JWT, and proves
-// GitHub's answer before it hands the token out: a live token holding exactly asked, with
-// GitHub's implicit metadata: read beside it and nothing else, a selection other than all of the
-// installation's repositories, and that one repository, intended. An answer that lists the
-// token's repositories is read for it; one that omits the list has the token read its own,
-// bounded to two rows, under the installation's scope. intended's ID of zero matches by name
-// alone, for a mint that named the repository by its name and so read no ID. repository is the
-// "owner/repo" the installation was resolved for: a mint GitHub refuses forgets that and the
-// installation's grant, so the next mint reads both again. A token is registered with its
-// installation (rememberTokenLocked) before its first use, the read of its repositories where the
-// answer lists none, and forgotten again when that proof fails.
 func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository string, selector map[string]any, asked map[string]string, intended scopedRepository) (scopedToken, error) {
 	selector["permissions"] = asked
 	encoded, err := json.Marshal(selector)
@@ -159,13 +142,13 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	if answer.Selection == "all" {
 		return scopedToken{}, errors.New("GitHub returned an unrestricted repository selection")
 	}
-	// The mint's repository list is optional. When it omits the list, read the
-	// effective set under that token, bounded to two rows, before exposing it.
 	repositories := answer.Repositories
 	remember := func() {
 		c.mu.Lock()
 		c.rememberTokenLocked(answer.Token, id, answer.Expires)
 		c.mu.Unlock()
+		owner, _, _ := strings.Cut(repository, "/")
+		c.rate.SeeInstallation(c.rateApp, strconv.FormatInt(id, 10), owner)
 	}
 	forget := func() {
 		c.mu.Lock()
@@ -173,7 +156,6 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		c.mu.Unlock()
 	}
 	if repositories == nil {
-		// Register the token before its first request so both counters attribute the request.
 		remember()
 		repositories, err = c.scopedTokenRepositories(ctx, id, answer.Token)
 		if err != nil {
@@ -191,9 +173,6 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	return scopedToken{token: answer.Token, expires: answer.Expires}, nil
 }
 
-// scopedTokenRepositories is the repositories token, a scoped token of installation id whose mint
-// answered no list, reads as its own (GET /installation/repositories, two rows at most), when
-// GitHub counts exactly one.
 func (c *Client) scopedTokenRepositories(ctx context.Context, id int64, token string) ([]scopedRepository, error) {
 	body, status, _, err := c.readREST(ctx, http.MethodGet,
 		c.base+"/installation/repositories?per_page=2", token, restOptions{scope: InstallationScope(id)})
@@ -213,7 +192,6 @@ func (c *Client) scopedTokenRepositories(ctx context.Context, id int64, token st
 	return visible.Repositories, nil
 }
 
-// permissionList is asked as "name: access" pairs in name order, for an error.
 func permissionList(asked map[string]string) string {
 	pairs := make([]string, 0, len(asked))
 	for _, name := range slices.Sorted(maps.Keys(asked)) {

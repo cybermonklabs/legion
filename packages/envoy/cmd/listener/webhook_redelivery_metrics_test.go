@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
@@ -49,6 +51,27 @@ func TestTheListenersSweeperCarriesBothCounters(t *testing.T) {
 	if sweeper.Requests != settings.requests || sweeper.Sweeps != settings.sweeps {
 		t.Errorf("the sweeper carries requests %v and sweeps %v; want the registered %v and %v",
 			sweeper.Requests, sweeper.Sweeps, settings.requests, settings.sweeps)
+	}
+}
+
+func TestTheListenerCountsOnlyTheCauseOfTheReportedHold(t *testing.T) {
+	t.Parallel()
+	met := metrics.New()
+	settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.countOn(met)
+	sweeper := newWebhookRedeliverySweeper(settings, nil, 1, nil)
+	sweeper.ReportHold(limitstate.Limit{Cause: githubrate.CauseBudgetFloor}, 0)
+	text := string(met.Text(webhookRedeliveryHoldsMetric))
+	for _, want := range []string{
+		webhookRedeliveryHoldsMetric + `{caller="webhook_redelivery",cause="budget_floor"} 1`,
+		webhookRedeliveryHoldsMetric + `{caller="webhook_redelivery",cause="own_backoff"} 0`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the listener's metrics have no %q:\n%s", want, text)
+		}
 	}
 }
 

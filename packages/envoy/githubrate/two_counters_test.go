@@ -79,9 +79,6 @@ func TestEveryLiveCounterOfAnInstallationCountsItsCalls(t *testing.T) {
 	}
 }
 
-// routedGitHub is a GitHub stand-in that answers each request from the core window its route
-// names (route), each window with the used count and reset set for it: one call raises that
-// window's used count by one, and an answer may be made idle (used 0) or to name no reset.
 type routedGitHub struct {
 	mu      sync.Mutex
 	route   func(path string) string
@@ -89,9 +86,8 @@ type routedGitHub struct {
 }
 
 type routedWindow struct {
-	used  int
-	reset time.Time
-	// idle answers used 0 without counting the call; noReset leaves X-RateLimit-Reset out.
+	used          int
+	reset         time.Time
 	idle, noReset bool
 }
 
@@ -120,14 +116,12 @@ func newRoutedGitHub(t *testing.T, route func(string) string, windows map[string
 	return github, server
 }
 
-// set changes window name under the stand-in's lock.
 func (g *routedGitHub) set(name string, change func(*routedWindow)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	change(g.windows[name])
 }
 
-// callAs sends GET path to server with the token of one installation, under caller.
 func callAs(t *testing.T, client *http.Client, server *httptest.Server, path, caller string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(githubrate.WithCaller(t.Context(), caller), http.MethodGet, server.URL+path, nil)
@@ -142,7 +136,6 @@ func callAs(t *testing.T, client *http.Client, server *httptest.Server, path, ca
 	_ = response.Body.Close()
 }
 
-// wantOwn requires counter's own core calls of installation 77 to be want.
 func wantOwn(t *testing.T, counter *githubrate.Counter, what string, want map[string]int) {
 	t.Helper()
 	core, _ := counter.Own("77")
@@ -151,8 +144,6 @@ func wantOwn(t *testing.T, counter *githubrate.Counter, what string, want map[st
 	}
 }
 
-// wantResets requires the live core windows of installation 77 to be those of resets, in
-// that order.
 func wantResets(t *testing.T, counter *githubrate.Counter, what string, resets ...time.Time) []githubrate.Window {
 	t.Helper()
 	windows := snapshotWindows(counter, "77", githubrate.Core)
@@ -173,8 +164,6 @@ func wantResets(t *testing.T, counter *githubrate.Counter, what string, resets .
 	return windows
 }
 
-// snapshotWindows is installation's live windows of counter, core or graphql, as the Counter's
-// Snapshot answers them.
 func snapshotWindows(c *githubrate.Counter, installation, counter string) []githubrate.Window {
 	core, graphql, _, _ := c.Snapshot(installation)
 	if counter == githubrate.GraphQL {
@@ -239,8 +228,6 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 	counter.Register("ghs_one", "77")
 	client := &http.Client{Transport: counter.Transport(server.URL, nil)}
 
-	// With no window live, a non-idle answer that names no reset counts in none and opens none, and
-	// a reading of one is an error, not a window that never resets.
 	github.set("other", func(w *routedWindow) { w.noReset, w.used = true, 40 })
 	callAs(t, client, server, "/window/other", "no_reset")
 	wantOwn(t, counter, "a no-reset answer with no window live", map[string]int{})
@@ -253,7 +240,6 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 	callAs(t, client, server, "/window/X", "x")
 	wantResets(t, counter, "X opened", x)
 
-	// With X alone live, an idle answer whose reset an hour ahead matches no window counts in X.
 	github.set("other", func(w *routedWindow) { w.idle, w.reset = true, now.Add(59*time.Minute+59*time.Second) })
 	callAs(t, client, server, "/window/other", "idle")
 	wantOwn(t, counter, "an idle answer while X alone is live", map[string]int{"x": 1, "idle": 1})
@@ -264,14 +250,11 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 	callAs(t, client, server, "/window/Y", "y")
 	wantResets(t, counter, "Y opened", y, x)
 
-	// An idle answer whose reset matches neither window counts in none and opens none.
 	github.set("other", func(w *routedWindow) { w.reset = start.Add(70 * time.Minute) })
 	callAs(t, client, server, "/window/other", "idle")
 	wantOwn(t, counter, "an idle answer that matches neither window", map[string]int{"x": 1, "idle": 1, "y": 1})
 	wantResets(t, counter, "an idle answer that matches neither window", y, x)
 
-	// An idle answer whose reset lies 2 minutes after Y's counts in Y and moves neither its reset
-	// nor its used count.
 	github.set("other", func(w *routedWindow) { w.reset = y.Add(2 * time.Minute) })
 	callAs(t, client, server, "/window/other", "idle")
 	wantOwn(t, counter, "an idle answer 2 minutes after Y's reset", map[string]int{"x": 1, "idle": 2, "y": 1})
@@ -279,21 +262,17 @@ func TestAnAnswerThatNamesNoWindowOpensNone(t *testing.T) {
 		t.Fatalf("Y after the idle answer = %+v, want reset %s, used 301 and the idle call in it", windows[0], y.Format(time.TimeOnly))
 	}
 
-	// With X and Y live, a non-idle answer that names no reset counts in neither and opens none.
 	github.set("other", func(w *routedWindow) { w.idle, w.noReset, w.used = false, true, 40 })
 	callAs(t, client, server, "/window/other", "no_reset")
 	wantOwn(t, counter, "a no-reset answer while two windows are live", map[string]int{"x": 1, "idle": 2, "y": 1})
 	wantResets(t, counter, "a no-reset answer while two windows are live", y, x)
 
-	// With Y gone, the same answer counts in X, the only live window.
 	now = y.Add(time.Second)
 	callAs(t, client, server, "/window/other", "no_reset")
 	wantOwn(t, counter, "a no-reset answer while X alone is live", map[string]int{"x": 1, "idle": 1, "no_reset": 1})
 	wantResets(t, counter, "a no-reset answer while X alone is live", x)
 }
 
-// graphQLAnswers is a GitHub that answers every request on the GraphQL counter of one window, each
-// answer's used count 5 above the last, as each query costs 5 points, with no network between.
 type graphQLAnswers struct {
 	mu    sync.Mutex
 	used  int
@@ -365,14 +344,11 @@ func TestASnapshotsPointsAreThoseOfTheCallsItsWindowsHold(t *testing.T) {
 			}
 		}
 	})
-	// Sample only while queries land: wait for the first, and count those counted during sampling.
 	for githubrate.OwnOf(snapshotWindows(counter, "77", githubrate.GraphQL))["merge_window"] == 3 {
 		runtime.Gosched()
 	}
 	_, sampleStart, _, _ := counter.Snapshot("77")
 	start := githubrate.OwnOf(sampleStart)["merge_window"]
-	// Sample at least 20000 snapshots and until at least 1000 queries landed among them, giving
-	// way to the querier now and then so a descheduled writer cannot end the sampling early.
 	mismatched, snapshots, landed := 0, 0, 0
 	for deadline := time.Now().Add(20 * time.Second); (snapshots < 20000 || landed < 1000) && time.Now().Before(deadline); snapshots++ {
 		_, graphql, points, bound := counter.Snapshot("77")
@@ -413,18 +389,15 @@ func TestAnAnswerGoesToTheNearestOfEveryLiveWindow(t *testing.T) {
 		}
 		return held
 	}
-	// B opens before A, so the tie below is not won by the order of opening.
 	observe(100, b)
 	observe(10, a)
 	observe(500, c)
 	if windows := snapshotWindows(counter, "77", githubrate.Core); len(windows) != 3 {
 		t.Fatalf("three answers on three resets opened %d windows %+v, want 3", len(windows), windows)
 	}
-	// 4 minutes after A's first reset, 2 before B's: B's.
 	if held := observe(101, a.Add(4*time.Minute)); held.Used != 101 {
 		t.Fatalf("an answer 4 min after A and 2 before B went to the window used %d, want B's (101)", held.Used)
 	}
-	// The midpoint, 3 minutes from each: A's, the earlier first reset.
 	if held := observe(11, a.Add(3*time.Minute)); held.Used != 11 {
 		t.Fatalf("an answer at the midpoint of A and B went to the window used %d, want A's (11)", held.Used)
 	}

@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The statements the release before the deploy provenance tables (main at 8a83649a) sends to store a
-// run, its jobs and its production deploys, copied as text, so a test runs that release's writes on
-// the schema this tree migrates to, while a release rolls.
 const (
 	previousUpsertRun = `
 		insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt)
@@ -72,7 +69,6 @@ const (
 				fan_out_cursor = case when $9::bool then null else deploys.fan_out_cursor end`
 )
 
-// previousDeployCandidates is that release's productionDeployCandidatesQuery.
 var previousDeployCandidates = `select r.run_id, r.head_sha, r.run_attempt, r.url, job.completed_at
 		from delivery_runs r
 		join lateral (select j.completed_at from delivery_run_jobs j
@@ -86,14 +82,12 @@ var previousDeployCandidates = `select r.run_id, r.head_sha, r.run_attempt, r.ur
 				is distinct from (r.head_sha, job.completed_at, r.run_attempt, r.url))
 		order by job.completed_at, r.run_id`
 
-// previousRelease writes as the release before the deploy provenance tables writes.
 type previousRelease struct {
 	t    *testing.T
 	ctx  context.Context
 	pool *store.Pool
 }
 
-// run stores run as that release's UpsertRun does.
 func (p previousRelease) run(run DeliveryRun) {
 	p.t.Helper()
 	var conclusion *string
@@ -107,7 +101,6 @@ func (p previousRelease) run(run DeliveryRun) {
 	}
 }
 
-// jobs stores a listing of run runID as that release's UpsertRunJobs does: one row per name.
 func (p previousRelease) jobs(repo string, runID int64, jobs []DeliveryRunJob) {
 	p.t.Helper()
 	type folded struct {
@@ -153,8 +146,6 @@ func (p previousRelease) jobs(repo string, runID int64, jobs []DeliveryRunJob) {
 	}
 }
 
-// deploys records the production deploys as that release's RecordProductionDeploys does, and
-// answers how many it wrote.
 func (p previousRelease) deploys(settings DeliverySettings) int {
 	p.t.Helper()
 	tx, err := p.pool.Begin(p.ctx)

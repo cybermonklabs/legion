@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
@@ -88,7 +89,7 @@ func TestEachGitHubLimitAnswerIsClassifiedAndWaitedAsGitHubAsks(t *testing.T) {
 
 type refusingLimitWrite struct{ Limits }
 
-func (refusingLimitWrite) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+func (refusingLimitWrite) Record(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
 	return limitstate.Limit{}, errors.New("test: ledger write refused")
 }
 

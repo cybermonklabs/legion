@@ -10,32 +10,16 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 )
 
-// holdKey keeps the hook's hold (hold), beside its cursor and its records.
 const holdKey = "hold"
 
-// strikeReset is how long the sweep must go, free to send GitHub requests and meeting no rate
-// limit, before its next limit starts the doubling again at one minute. The quiet is counted from
-// the end of the hold, not from the strike that set it: a sweep sends nothing while the hold is
-// in force, so a 64-minute hold would otherwise be an hour of its own and every run would reset
-// to one minute as the longest hold ran out. The doubling is for a request that keeps failing on
-// one secondary limit, as GitHub asks of a client that meets one; it is not a record of the
-// hook's whole history, so a limit an hour after the hold before it ended is a new run.
 const strikeReset = time.Hour
 
-// hold is the sweep's own backoff after GitHub rate-limits it, kept in the sweep's bucket so that
-// every sweep of the hook waits it out, whichever process runs it and after a restart. Until is
-// when the sweep may send GitHub a request again; Strikes counts the limits met in the current run
-// of them, and StruckAt is the last of those. Owed names each redelivery request sent whose
-// outcome no write has recorded yet, by its delivery's GUID, with when it was claimed: a sweep
-// writes it before the request (owe) and removes it in the write that records the request's limit
-// (strike) or, for any other answer, right after it (paid). One a failed write left owed is
-// settled as a strike at its claim, the shortest hold a strike sets (settled): by a sweep once its
-// claim is void (claimDeadline), and by a hand-back, after which no request is in flight
-// (SettleOwed). So a limit whose strike the bucket refused still holds an earlier Dispatch's sweep.
 type hold struct {
 	Until    time.Time            `json:"until"`
 	Strikes  int                  `json:"strikes"`
@@ -43,11 +27,6 @@ type hold struct {
 	Owed     map[string]time.Time `json:"owed,omitempty"`
 }
 
-// struck is the hold after one more rate-limited answer that named wait, at now: the later of the
-// hold already kept and now plus GitHub's wait or one minute doubled for each strike of the run
-// before this one, up to 64 minutes, as GitHub asks of a request that keeps failing on a secondary
-// limit. A run whose hold ended more than strikeReset before now starts again at one minute. It
-// keeps what the hold owes.
 func (h hold) struck(now time.Time, wait time.Duration) hold {
 	strikes := h.Strikes
 	if h.StruckAt.IsZero() || now.Sub(h.Until) > strikeReset {
@@ -60,7 +39,6 @@ func (h hold) struck(now time.Time, wait time.Duration) hold {
 	return next
 }
 
-// owing is h owing the request for guid claimed at.
 func (h hold) owing(guid string, at time.Time) hold {
 	owed := maps.Clone(h.Owed)
 	if owed == nil {
@@ -71,7 +49,6 @@ func (h hold) owing(guid string, at time.Time) hold {
 	return h
 }
 
-// paying is h no longer owing the request for guid.
 func (h hold) paying(guid string) hold {
 	if _, owes := h.Owed[guid]; !owes {
 		return h
@@ -85,11 +62,6 @@ func (h hold) paying(guid string) hold {
 	return h
 }
 
-// settled is h holding at least a minute past the claim of every request it owes that was claimed
-// at or before through, the shortest hold a strike sets, and no longer owing it, and whether any
-// was. It counts no strike: the answer may have been no limit at all (a sweeper that died before it
-// sent the request, or a payment the bucket refused), so it holds the deadline a limit would have
-// set and leaves the run of strikes as it was.
 func (h hold) settled(through time.Time) (hold, bool) {
 	next, any := h, false
 	for guid, at := range h.Owed {
@@ -105,8 +77,6 @@ func (h hold) settled(through time.Time) (hold, bool) {
 	return next, any
 }
 
-// heldLimit is a request the hold kept the sweep from sending, or, with gateClosed, one the gate
-// (gateKey) kept back, which names no time it opens again.
 type heldLimit struct {
 	until      time.Time
 	gateClosed bool
@@ -123,16 +93,6 @@ func (s *Sweeper) readHold() (hold, uint64, error) {
 	return readState[hold](s.state, s.key(holdKey), "hold")
 }
 
-// limitHeld reads the hold and then, for a sweeper that waits for it (Sweeper.Gate), the gate right
-// before every request to GitHub, since another sweep may have struck the hold, or Dispatch closed
-// the gate, after this sweep started. The gate is read last, so nothing but the request's own start
-// comes between its check and the request: the moment a hand-back waits from (GateState.
-// LastStrikeBy) holds however long the hold's read took. It reads both from the leader of the
-// bucket's stream (readLeaderState): a direct get may be answered by a copy a write behind, which
-// would answer a hold another sweep struck as none, or a gate Dispatch closed as open. It is a
-// *heldLimit while the hold is in force, or while the gate does not stay open for more than
-// gateSendBound, by the sweeper's clock. A request already sent when another sweep strikes or the
-// gate closes is not recalled.
 func (s *Sweeper) limitHeld(ctx context.Context) error {
 	current, _, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
 	if err != nil {
@@ -155,11 +115,6 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 	return nil
 }
 
-// readLeaderState is readState's value of key and the revision a write over it names, read from
-// the leader of the bucket's stream (bus.KeyValue.NewestFromLeader), which holds every write the
-// bucket took: an absent key is the zero value at revision zero, and a key whose newest message is
-// a delete or purge marker the zero value at the marker's revision. what names the value in an
-// error.
 func readLeaderState[T any](ctx context.Context, kv bus.KeyValue, key, what string) (T, uint64, error) {
 	var value T
 	entry, err := kv.NewestFromLeader(ctx, key)
@@ -178,18 +133,8 @@ func readLeaderState[T any](ctx context.Context, kv bus.KeyValue, key, what stri
 	return value, entry.Revision(), nil
 }
 
-// strikeWriteBound is how long after GitHub's limited answer a sweep may take to write the strike
-// into the hold: every read and write of the strike (strikeHold) runs under a context that ends
-// then, so the strike lands within it or is given up, logged as not recorded, and never lands
-// after it. A hand-back waits past it (GateState.LastStrikeBy), so it reads the hold after every
-// strike a request under the gate called for.
 const strikeWriteBound = 3 * time.Second
 
-// gateKey keeps the hook's gate (GateState), beside its hold. A Dispatch of the release that moved
-// the sweep from Dispatch to the listener writes it (cmd/dispatch, redelivery_gate.go) while it
-// holds the lease every sweep of a Dispatch before that release took, so that while a sweep that
-// waits for the gate (Sweeper.Gate) sends GitHub requests, no Dispatch before that release sweeps,
-// and every limit such a Dispatch met has been carried into the hold. No sweep writes it.
 const gateKey = "gate"
 
 // GateKey is the key of hook's gate in the bucket: gate for the App hook, <hook>.gate for another.
@@ -236,11 +181,6 @@ func (g GateState) LastStrikeBy() time.Time {
 	return latest.Add(githubapp.RequestTimeout + strikeWriteBound - gateSendBound())
 }
 
-// gateSendBound is how far ahead of the gate's Until a sweep that waits for the gate stops
-// sending: githubapp.RequestTimeout bounds one request and the read of its answer, and five
-// seconds more cover the hold that answer may strike and the offset between Dispatch's clock and
-// the sweeper's. So every request sent under a gate has ended, and struck the hold it was going to,
-// before the gate's Until.
 func gateSendBound() time.Duration {
 	return githubapp.RequestTimeout + 5*time.Second
 }
@@ -267,24 +207,15 @@ func WriteGate(kv bus.KeyValue, hook string, gate GateState, revision uint64) (u
 	return written, nil
 }
 
-// rateLimited ends a sweep at a rate-limited answer of a listing and strikes the hold (strike).
 func (s *Sweeper) rateLimited(ctx context.Context, report *Report, limited *githubapp.RateLimitError) {
 	s.reportStruck(report, limited, s.strike(ctx, limited, ""))
 }
 
-// reportStruck ends a sweep at limited, struck into next.
 func (s *Sweeper) reportStruck(report *Report, limited *githubapp.RateLimitError, next hold) {
 	report.Complete, report.RateLimitedUntil = false, next.Until
 	s.Logger.Warn("webhook redelivery rate-limited by GitHub", append(s.hookAttrs(), "status", limited.Status, "until", next.Until.Format(time.RFC3339), "strikes", next.Strikes, "error", limited.Error())...)
 }
 
-// strike strikes the hold at a rate-limited answer (hold.struck), keeping a later hold another
-// sweep wrote meanwhile, and in the same write pays the request for guid (hold.paying), "" for a
-// listing, which owes nothing; within strikeWriteBound of the answer or not at all (strikeHold): a
-// strike the bound cut short is logged at ERROR as not recorded, as one the bucket refused is, and
-// what the hold owes for the request stays, for a hand-back or a later sweep to settle. The bound
-// runs on a context the sweep's end does not cancel, so a shutdown does not cut a strike short. It
-// answers the hold struck, or the strike alone where none was written.
 func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError, guid string) hold {
 	now := s.now()
 	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
@@ -294,13 +225,21 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 		next = hold{}.struck(now, limited.Wait)
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
+	} else {
+		s.reportHold(next, now, githubrate.CauseOwnBackoff, next.Strikes)
 	}
 	return next
 }
 
-// struckLimit is a redelivery request's rate-limited answer whose strike decide has already made
-// (strike), before it undid the request's claim, so the sweep that stops at it strikes nothing
-// again (stoppedAtLimit).
+func (s *Sweeper) reportHold(next hold, now time.Time, cause githubrate.Cause, struck int) {
+	if s.ReportHold != nil {
+		s.ReportHold(limitstate.Limit{
+			Scope: s.key(holdKey), Until: next.Until, Wait: next.Until.Sub(now),
+			Strikes: next.Strikes, StruckAt: next.StruckAt, StartedAt: now, Cause: cause,
+		}, struck)
+	}
+}
+
 type struckLimit struct {
 	limited *githubapp.RateLimitError
 	hold    hold
@@ -309,8 +248,6 @@ type struckLimit struct {
 func (e *struckLimit) Error() string { return e.limited.Error() }
 func (e *struckLimit) Unwrap() error { return e.limited }
 
-// owe writes the request for guid, claimed at, into what the hold owes before it is sent, within
-// strikeWriteBound (strikeHold); a request it could not write is not sent.
 func (s *Sweeper) owe(ctx context.Context, guid string, at time.Time) error {
 	oweCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
@@ -318,10 +255,6 @@ func (s *Sweeper) owe(ctx context.Context, guid string, at time.Time) error {
 	return err
 }
 
-// paid removes the request for guid from what the hold owes once its answer was not a limit,
-// within strikeWriteBound. A removal that fails is logged and leaves the request owed, settled
-// later as a strike (hold.settled): a minute's hold more than the answer asked for, never a limit
-// lost.
 func (s *Sweeper) paid(ctx context.Context, guid string) {
 	payCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
@@ -335,9 +268,6 @@ func (s *Sweeper) paid(ctx context.Context, guid string) {
 	}
 }
 
-// settleVoid settles, as strikes, the requests the hold owes whose claims are void by now
-// (claimDeadline): no answer will pay them, since their sweeps ended or died. A settle that fails is
-// logged; the next sweep tries again.
 func (s *Sweeper) settleVoid(ctx context.Context, now time.Time) {
 	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
@@ -361,11 +291,6 @@ func SettleOwed(ctx context.Context, kv bus.KeyValue, hook string) (Hold, error)
 	return Hold(kept), nil
 }
 
-// strikeHold is updateHold under ctx: each read of the hold from the leader of the bucket's stream
-// (readLeaderState) and each compare-and-set write of it under ctx, read again at a conflict, so
-// the strike lands before ctx ends or not at all. A revision that leaves the hold empty, paying the
-// last request it owed with no strike in it, deletes the key at the revision read, so a sweep that
-// meets no limit leaves no hold behind.
 func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)) (hold, error) {
 	key := s.key(holdKey)
 	var err error
@@ -398,23 +323,12 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 	return hold{}, err
 }
 
-// empty reports whether h holds nothing: no deadline, no strike and nothing owed.
 func (h hold) empty() bool {
 	return h.Until.IsZero() && h.Strikes == 0 && h.StruckAt.IsZero() && len(h.Owed) == 0
 }
 
-// stateWriteTries is how many times updateState reads a key again after another sweep wrote over
-// the value it read, before it gives up.
 const stateWriteTries = 5
 
-// updateState writes revise's value of key over the one the bucket holds, what naming it in an
-// error. A sweep that wrote between this one's read and its write makes the write a conflict, and
-// the value is read again and revised again, so neither sweep's change is lost: two requests in
-// flight at once can come back with different waits, and the later hold must stand whichever lands
-// first (hold.struck and holdUntil keep the later), and a widening of the look-back must outlive a
-// cursor another sweep wrote meanwhile (widenedTo). revise answers false when there is nothing to
-// write. The value answered is the one written, or the one the bucket holds when there was nothing
-// to write.
 func updateState[T any](s *Sweeper, key, what string, revise func(T) (T, bool)) (T, error) {
 	var zero T
 	var err error
@@ -435,13 +349,10 @@ func updateState[T any](s *Sweeper, key, what string, revise func(T) (T, bool)) 
 	return zero, err
 }
 
-// updateHold is updateState of the hold (holdKey).
 func (s *Sweeper) updateHold(revise func(hold) (hold, bool)) (hold, error) {
 	return updateState(s, holdKey, "hold", revise)
 }
 
-// holdUntil is updateHold's revise for a hold with no strike until until: the hold the bucket holds
-// when it already ends at or after until, which stands, and otherwise that hold ending at until.
 func holdUntil(until time.Time) func(hold) (hold, bool) {
 	return func(current hold) (hold, bool) {
 		if !until.After(current.Until) {
@@ -452,11 +363,6 @@ func holdUntil(until time.Time) func(hold) (hold, bool) {
 	}
 }
 
-// clearHold forgets the hold a sweep read at its start (start) once the sweep has finished clear of
-// it, so the next limit starts again at one minute. It reads the hold from the stream's leader and
-// deletes it at the revision read only while it is still start's deadline and strike and owes
-// nothing, so a strike or a carry another process wrote meanwhile stands, and so does a request
-// another sweep owes; what this sweep owed and paid meanwhile moved the revision but not those.
 func (s *Sweeper) clearHold(ctx context.Context, start hold) {
 	current, revision, err := readLeaderState[hold](ctx, s.state, s.key(holdKey), "hold")
 	if err == nil && (revision == 0 || current.empty() || !current.Until.Equal(start.Until) || !current.StruckAt.Equal(start.StruckAt) ||
@@ -506,9 +412,6 @@ func CarryHold(ctx context.Context, kv bus.KeyValue, hook string, from Hold) (Ho
 	return Hold(kept), wrote, nil
 }
 
-// carried is h with from carried into it, and whether that changed it: the later Until of the two,
-// so a carry never shortens a hold, and the Strikes and StruckAt of the later strike, so it never
-// takes a run of strikes back to an older one. A from no later in either leaves h as it is.
 func (h hold) carried(from hold) (hold, bool) {
 	next := h
 	if from.Until.After(next.Until) {

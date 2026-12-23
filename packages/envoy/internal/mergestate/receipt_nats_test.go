@@ -13,13 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openAsEarlierBuilds is Open as every build before per-message TTLs ran it, word for word
-// (cybermonklabs/legion main at 788781d30c6, packages/envoy/internal/mergestate/bound.go:96-114):
-// the bucket's open (bus.EnsureKeyValue, whose raise of a bucket found with fewer copies writes
-// back the stream's configuration with only its replicas changed) and, when the bucket carries an
-// age, an update that writes back the stream's configuration with only that age cleared.
 func openAsEarlierBuilds(ctx context.Context, client Connection, replicas int) error {
 	_, err := bus.EnsureKeyValue(ctx, client.Connection(), client.JS(), &nats.KeyValueConfig{
 		Bucket: bus.MergeStateBucket, Replicas: replicas, Storage: nats.FileStorage,
@@ -41,8 +37,6 @@ func openAsEarlierBuilds(ctx context.Context, client Connection, replicas int) e
 
 const mergeStateStream = "KV_" + bus.MergeStateBucket
 
-// connectMergeState is a connection of its own to url, which no client owns, as a listener's
-// start opens the bucket on one.
 func connectMergeState(t *testing.T, url string) mergeConnection {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -220,22 +214,22 @@ func TestAReceiptExpiresAfterItsLifetimeAndNotBefore(t *testing.T) {
 		t.Fatalf("write a message with a %s Nats-TTL: %v", lifetime, err)
 	}
 	var lastSeen, goneAt time.Time
-	for deadline := sent.Add(lifetime + 10*time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	gone := testwait.Holds(time.Until(sent.Add(lifetime+10*time.Second)), 50*time.Millisecond, func() bool {
 		_, err := kv.Get(key)
 		read := time.Now()
 		if err == nil {
 			lastSeen = read
-			continue
+			return false
 		}
 		if !errors.Is(err, nats.ErrKeyNotFound) {
 			t.Fatal(err)
 		}
 		goneAt = read
-		break
-	}
+		return true
+	})
 	t.Logf("server=%s receipt Nats-TTL=%s; control lifetime=%s last_present=%s gone=%s after its write",
 		client.conn.ConnectedServerVersion(), receipt.Header.Get(nats.MsgTTLHdr), lifetime, lastSeen.Sub(sent), goneAt.Sub(sent))
-	if goneAt.IsZero() {
+	if !gone {
 		t.Fatalf("the message with a %s Nats-TTL is still there %s after its write", lifetime, time.Since(sent))
 	}
 	if gone := goneAt.Sub(sent); gone < lifetime || lastSeen.Sub(sent) < lifetime-250*time.Millisecond {
@@ -264,5 +258,4 @@ func TestABucketWithoutMessageTTLsRefusesAReceipt(t *testing.T) {
 	t.Logf("server=%s a Nats-TTL write to a bucket without allow_msg_ttl: %v", client.conn.ConnectedServerVersion(), err)
 }
 
-// receiptTTLForControl is the lifetime the refusal control writes with, a receipt's.
 const receiptTTLForControl = 73 * time.Hour

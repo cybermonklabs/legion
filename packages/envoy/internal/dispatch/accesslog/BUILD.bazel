@@ -27,6 +27,7 @@ go_test(
     ],
     embed = [":accesslog"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",

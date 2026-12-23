@@ -14,24 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deployProvenanceCaller is the caller kind of every call to GitHub the provenance repair makes
-// (githubrate.WithCaller), which the rate reading and the GitHub series on /metrics count apart
-// from the reconcile pass's own (githubreads.DeliveryReconcile): reads no event and no other pass
-// makes, so their cost is told apart.
-const deployProvenanceCaller = "deploy_provenance"
+const DeployProvenanceCaller = "deploy_provenance"
 
-// provenanceRounds bounds the rounds of attempt reads one repair makes: each round reads, for each
-// job whose attempt is not proved, the start of the attempt after the latest known to have started
-// at or before it, so a job listed under attempt n is proved in at most n-1 rounds, and a job of a
-// later attempt waits for the next pass.
 const provenanceRounds = 8
 
-// relistsDueQuery lists, for each deploy run of $1 on main, the production job names ($2) whose
-// passing job row, completed after the cutover (delivery_deploy_cutover), no observation that names
-// its listing's attempt and its start matches, with each row's start and completion, where the
-// repair has not listed the run's jobs of every attempt for that row as it stands
-// (delivery_run_relists): a row the release before this one wrote, which writes no observation, or
-// one whose listing named no attempt or no start on the job.
 var relistsDueQuery = `select j.run_id, array_agg(j.name order by j.name), array_agg(j.started_at order by j.name),
 			array_agg(j.completed_at order by j.name)
 		from delivery_run_jobs j
@@ -47,17 +33,6 @@ var relistsDueQuery = `select j.run_id, array_agg(j.name order by j.name), array
 		group by j.run_id
 		order by j.run_id`
 
-// attemptsDueQuery lists the attempts whose start a deploy decision needs and the repair has not
-// read: of a job observation whose known starts are consistent but do not prove its attempt, the
-// attempt after the latest known to have started at or before it. Those observations are each
-// passing production job of a deploy run of $1 on main completed after the cutover that can become
-// the job its deploy names (productionCandidatesSQL): one listed under an attempt before the chosen
-// job's ran in an attempt before it, and cannot. And, where a run's deploy would change for its
-// chosen job but for an attempt not proved (deployDecisionSQL), whatever names the production rule
-// holds now, they are the observation the deploy trusts, which this release recorded it from, where
-// its known starts leave it an attempt no later than the chosen job's, or, for a deploy that trusts
-// none, each job with the deploy's commit and completion. A job that
-// completed at or before the cutover is read for only where such a change waits on it.
 var attemptsDueQuery = `with ` + productionCandidatesSQL + `, ` + chosenSQL + `, decision as (
 			select y.run_id, d.commit_sha, d.run_completed_at, s.id as source,
 				s.id is not null and s.id <> y.id and s.attempt is null and coalesce(s.below, 1) <= y.attempt as needs_source,
@@ -107,21 +82,8 @@ func (r *Reconcile) RepairDeployProvenance(ctx context.Context) error {
 	return r.repairDeployProvenance(ctx, owner, repo, settings)
 }
 
-// repairDeployProvenance makes the reads a missed or older-release write leaves owed, before the
-// pass records its deploys (RecordProductionDeploys):
-//
-//   - a passing production job row completed after the cutover that no observation naming its
-//     listing's attempt matches, which the release before wrote, is read again in the listing of
-//     the jobs of every attempt of its run (ListWorkflowRunJobsOfEveryAttempt), once for the row as
-//     it stands (relistsDueQuery);
-//   - an attempt whose start a deploy decision needs (attemptsDueQuery) is read alone
-//     (FetchWorkflowRunAttempt), once.
-//
-// A read GitHub answered is recorded, and not made again, whatever it answered; a 404 or a
-// repository the App no longer reaches is an answer too. Another failure is asked again by the next
-// pass. A rate limit ends the repair. Every call it makes counts under deployProvenanceCaller.
 func (r *Reconcile) repairDeployProvenance(ctx context.Context, owner, repo string, settings DeliverySettings) error {
-	ctx = githubrate.WithCaller(ctx, deployProvenanceCaller)
+	ctx = githubrate.WithCaller(ctx, DeployProvenanceCaller)
 	production := settings.Production()
 	relists, err := relistsDue(ctx, r.pool, settings.DeployRepo, production)
 	if err != nil {
@@ -173,21 +135,15 @@ func (r *Reconcile) repairDeployProvenance(ctx context.Context, owner, repo stri
 	return errors.Join(failures...)
 }
 
-// answeredGone reports whether err is GitHub's answer that the run, or the App's reach of its
-// repository, is gone: no later read answers otherwise, so the read is recorded as made.
 func answeredGone(err error) bool {
 	return errors.Is(err, ErrRunNotFound) || errors.Is(err, githubapp.ErrNoInstallation)
 }
 
-// relistDue is one run whose jobs of every attempt the repair is to list, and the production job
-// rows that make it due, as they stood when it was listed due.
 type relistDue struct {
 	runID int64
 	rows  relistedRows
 }
 
-// relistedRows is the name, start and completion of each job row a listing of every attempt's jobs
-// was read for (delivery_run_relists), a column each.
 type relistedRows struct {
 	names     []string
 	started   []*time.Time
@@ -209,7 +165,6 @@ func relistsDue(ctx context.Context, q store.Queryer, repo string, production Pr
 	return due, nil
 }
 
-// attemptDue is one attempt of a run whose start the repair is to read.
 type attemptDue struct {
 	runID   int64
 	attempt int

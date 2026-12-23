@@ -13,14 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// Connection is a NATS client whose connection and JetStream context it can replace together on a
-// reconnect: *bus.Client.
 type Connection interface {
 	Connection() *nats.Conn
 	JS() nats.JetStreamContext
 }
 
-// Bound opens the retained merge-state bucket again when its client's connection changes.
 type Bound struct {
 	Client Connection
 	Log    *slog.Logger
@@ -110,14 +107,6 @@ func (b *Bound) Scan(ctx context.Context, filter string, visit func(string, []by
 	return kv.Scan(ctx, filter, visit)
 }
 
-// Open creates the merge-state bucket independently of CI observations' seven-day expiry, with
-// per-message TTLs, which a delivery's receipt expires by (Bucket.PutExpiring), in its one create
-// (bus.WithMessageTTLs). A bucket an earlier build created, without them, takes them in one update
-// that writes back the stream's own configuration with only its age and allow_msg_ttl changed, so
-// its records stay where they are; a later open finds both set and writes nothing. nats-server
-// 2.11 and later take allow_msg_ttl on a stream that exists, and refuse any update that would turn
-// it off again ("message TTL status can not be disabled"); an earlier build's updates write back
-// the configuration they read, with allow_msg_ttl as they found it.
 func Open(ctx context.Context, client Connection, replicas int) error {
 	_, err := bus.EnsureKeyValue(ctx, client.Connection(), client.JS(), &nats.KeyValueConfig{
 		Bucket: bus.MergeStateBucket, Replicas: replicas, Storage: nats.FileStorage,

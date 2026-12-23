@@ -25,50 +25,28 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ───── two rate windows of one installation across the processes ───────────
-
-// The two REST windows of installation 77 the stand-in keeps, as GitHub keeps several counters of
-// one installation at once, the endpoint choosing which one charges a call: X takes the issue reads
-// and the rate reading's workflows read, Y the pull request reads and the repository listing.
 const (
 	windowX = "X"
 	windowY = "Y"
 
-	// twoWindowLimit is each window's limit.
-	twoWindowLimit = 5000
-	// twoWindowTokenPrefix starts every installation token the stand-in mints.
-	twoWindowTokenPrefix = "ghs_windows_"
-	// twoWindowInstallation is the installation's id as Dispatch writes it in a line and a scope.
+	twoWindowLimit        = 5000
+	twoWindowTokenPrefix  = "ghs_windows_"
 	twoWindowInstallation = "77"
 )
 
-// The stand-in's windows reset at these spans after the row's start. X resets 240 s in, so both
-// processes' first lines and steps 1-4 have three minutes before X's last minute even on a loaded
-// runner. Y resets 5 min 30 s after X: more than the five minutes (githubrate's ResetDrift) within
-// which a reset is the same window, so the Counter keeps X and Y apart, and a route whose last
-// answer named X is not held by Y's row once X has reset.
 const (
 	windowXResetsAfter = 240 * time.Second
 	windowYResetsAfter = windowXResetsAfter + 5*time.Minute + 30*time.Second
 )
 
-// windowRefusedMsg is the WARN line Dispatch writes for each refusal it records under one rate
-// window (githubapp's recordRESTLimit).
 const windowRefusedMsg = "dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for the recorded hold to end"
 
-// lastMinuteLate is how long after a window's reset the row still looks for that window's
-// last-minute line, which the process writes before the reset and the row reads from its output.
 const lastMinuteLate = 30 * time.Second
 
-// twoWindowGitHub is the GitHub both processes call: acme/web under installation 77 of the account
-// acme, whose REST calls with an installation token are charged to one of two windows
-// (githubratetest.RateWindows), and the App's own calls, which no window charges.
 type twoWindowGitHub struct {
 	server  *httptest.Server
 	windows *githubratetest.RateWindows
 
-	// yReset is Y's reset as the row starts, which GET /rate_limit names for core; graphQLReset
-	// is the idle GraphQL counter's reset it names.
 	yReset, graphQLReset time.Time
 
 	mu         sync.Mutex
@@ -76,7 +54,6 @@ type twoWindowGitHub struct {
 	tokenReads []string
 }
 
-// startTwoWindowGitHub serves X and Y with their resets: X unused, Y used 100, as the row starts.
 func startTwoWindowGitHub(t *testing.T, xReset, yReset time.Time) *twoWindowGitHub {
 	t.Helper()
 	g := &twoWindowGitHub{yReset: yReset, graphQLReset: xReset.Add(time.Hour)}
@@ -88,9 +65,6 @@ func startTwoWindowGitHub(t *testing.T, xReset, yReset time.Time) *twoWindowGitH
 	return g
 }
 
-// twoWindowRoute names the window that charges a request with one of the installation's tokens: X
-// for an issue read and the workflows read, Y for a pull request read and the repository listing,
-// and no window ("") for anything else, GET /rate_limit among it, which costs nothing.
 func twoWindowRoute(r *http.Request) string {
 	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer "+twoWindowTokenPrefix) {
 		return ""
@@ -135,17 +109,10 @@ func (g *twoWindowGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// rateLimitCore is the core counter GET /rate_limit names: Y, though the calls the workflows read
-// charges land on X. It names Y's figures as the row starts; the reading reads core from the
-// workflows read's headers and only GraphQL from this body.
 func (g *twoWindowGitHub) rateLimitCore() map[string]any {
 	return map[string]any{"limit": twoWindowLimit, "used": 100, "remaining": twoWindowLimit - 100, "reset": g.yReset.Unix()}
 }
 
-// serveApp answers the App's own calls, which its JWT signs and no installation pays for, as
-// startRateLimitGitHub and serverRateGitHub answer them: the installation covering acme/web, the
-// App's installations (77 alone), a new token at each mint, the App itself and its webhook's
-// deliveries (none).
 func (g *twoWindowGitHub) serveApp(w http.ResponseWriter, r *http.Request) {
 	installation := map[string]any{"id": 77, "app_slug": "multiprocess", "account": map[string]any{"login": "acme"}, "permissions": map[string]string{
 		"contents": "read", "actions": "read", "pull_requests": "read", "checks": "read", "metadata": "read", "statuses": "read",
@@ -176,9 +143,6 @@ func (g *twoWindowGitHub) serveApp(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// proxiedReads is every issue and pull request read GitHub was sent under the installation's
-// tokens, by either process, in the order it got them: the GitHub proxy's reads, which nothing
-// else of either process makes.
 func (g *twoWindowGitHub) proxiedReads() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -191,13 +155,10 @@ func (g *twoWindowGitHub) proxiedReads() []string {
 	return reads
 }
 
-// windowScope is the scope Dispatch records a refusal of the core window that resets at reset
-// under (githubapp.WindowScope of installation 77's scope).
 func windowScope(reset time.Time) string {
 	return "installation:" + twoWindowInstallation + "/core/" + strconv.FormatInt(reset.Unix(), 10)
 }
 
-// readingWindow is one entry of a reading line's core_windows or graphql_windows.
 type readingWindow struct {
 	Used  int            `json:"used"`
 	Limit int            `json:"limit"`
@@ -205,8 +166,6 @@ type readingWindow struct {
 	Own   map[string]int `json:"own"`
 }
 
-// readingWindows is the line's field (core_windows or graphql_windows) decoded, and false where
-// the line has no such field.
 func readingWindows(t *testing.T, line map[string]any, field string) ([]readingWindow, bool) {
 	t.Helper()
 	raw, present := line[field]
@@ -224,8 +183,6 @@ func readingWindows(t *testing.T, line map[string]any, field string) ([]readingW
 	return windows, true
 }
 
-// windowResetAt is the entry of windows whose reset lies within 2 s of reset, and false where none
-// does.
 func windowResetAt(windows []readingWindow, reset time.Time) (readingWindow, bool) {
 	for _, window := range windows {
 		if window.Reset.Sub(reset).Abs() <= 2*time.Second {
@@ -235,17 +192,11 @@ func windowResetAt(windows []readingWindow, reset time.Time) (readingWindow, boo
 	return readingWindow{}, false
 }
 
-// lastMinuteLine is the first line of installation 77 p wrote with before_reset true in the last
-// minute before reset, by the line's own time. It fails the test once reset is lastMinuteLate past
-// with no such line, naming who (A or B). It waits with Until, not Eventually: the line can come
-// minutes after the call (X's last minute begins three minutes into the row, Y's four and a half
-// minutes after X's reset), past Eventually's one minute.
 func lastMinuteLine(t *testing.T, p *dispatchProcess, who string, reset time.Time) map[string]any {
 	t.Helper()
 	what := fmt.Sprintf("%s's before_reset line of installation 77 in the last minute before %s", who, reset.UTC().Format(time.RFC3339))
 	return testwait.Until(t, what, func() (map[string]any, bool) {
 		for line := range strings.Lines(p.Output.String()) {
-			// A line still being written has no newline yet; the next look reads it whole.
 			if !strings.HasSuffix(line, "\n") || !strings.HasPrefix(line, "{") || !strings.Contains(line, `"msg":"`+githubrate.Msg+`"`) {
 				continue
 			}
@@ -265,14 +216,12 @@ func lastMinuteLine(t *testing.T, p *dispatchProcess, who string, reset time.Tim
 	})
 }
 
-// proxyAnswer is one read through a process's GitHub proxy, and when the row sent it.
 type proxyAnswer struct {
 	status           int
 	retryAfter, code string
 	sent             time.Time
 }
 
-// readThrough sends GET /api/github/rest/repos/acme/web/<item> to p's GitHub proxy.
 func readThrough(t *testing.T, p *dispatchProcess, item string) proxyAnswer {
 	t.Helper()
 	sent := time.Now()
@@ -280,7 +229,6 @@ func readThrough(t *testing.T, p *dispatchProcess, item string) proxyAnswer {
 	return proxyAnswer{status: status, retryAfter: retryAfter, code: code, sent: sent}
 }
 
-// requireRead fails the test unless the read was answered 200.
 func requireRead(t *testing.T, step string, answer proxyAnswer) {
 	t.Helper()
 	if answer.status != http.StatusOK {
@@ -288,12 +236,6 @@ func requireRead(t *testing.T, step string, answer proxyAnswer) {
 	}
 }
 
-// requireLimited fails the test unless the read was answered 503 GITHUB_RATE_LIMITED, and checks
-// its Retry-After is at least a second and at most the seconds left to reset, the reset of the
-// window that refused it, when the row sent it. A second more is allowed: the ledger stamps a
-// limit's end by the database's clock a few milliseconds after the process read GitHub's reset,
-// which can round a held read's wait up past that whole second. An installation-wide wait, an hour,
-// is far past it.
 func requireLimited(t *testing.T, step string, answer proxyAnswer, reset time.Time) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.code != "GITHUB_RATE_LIMITED" {
@@ -317,8 +259,6 @@ func requireLimited(t *testing.T, step string, answer proxyAnswer, reset time.Ti
 func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	// The binary, the database and NATS come first, so the windows' resets count from a moment
-	// that leaves the processes' start alone to fit before X's last minute.
 	cmdtest.Build(t, "envoy-dispatch", serverTag)
 	pair := newPair(t)
 	start := time.Now().Truncate(time.Second)
@@ -328,7 +268,6 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
 	pair.start(t, env)
 
-	// Each process's first pass reads the repository listing (Y) and the workflows (X).
 	for _, process := range []struct {
 		who string
 		p   *dispatchProcess
@@ -361,9 +300,6 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 				time.Now().UTC().Format(time.RFC3339), github.proxiedReads())
 		}
 	}
-	// heldRows is the rows of installation 77 in force in the shared ledger, the one that ends first
-	// first: its own and its windows'. A refusal on one window is that window's row alone, never the
-	// installation's, and each row ends on its own.
 	heldRows := func(step string, want ...string) {
 		t.Helper()
 		rows, err := pair.database.Pool.Query(context.Background(), `
@@ -379,13 +315,11 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		}
 	}
 
-	// Step 1. X refuses A's issue read.
 	requireRead(t, "step 1: A reads pulls/1 (Y)", readThrough(t, pair.a, "pulls/1"))
 	requireLimited(t, "step 1: A reads issues/1, which X refuses", readThrough(t, pair.a, "issues/1"), xReset)
 	refusals("step 1", windowX, 1)
 	heldRows("step 1", windowScope(xReset))
 
-	// Step 2. A's next issue read is held, and its pull request read is sent.
 	requireLimited(t, "step 2: A reads issues/2, held by X's refusal", readThrough(t, pair.a, "issues/2"), xReset)
 	refusals("step 2", windowX, 1)
 	if answer := readThrough(t, pair.a, "pulls/3"); answer.status != http.StatusOK {
@@ -393,16 +327,12 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 			answer.status, answer.code, answer.retryAfter)
 	}
 
-	// Step 3. B has no memory of the issue route: its first issue read is sent and refused, and
-	// holds its next.
 	requireRead(t, "step 3: B reads pulls/4 (Y)", readThrough(t, pair.b, "pulls/4"))
 	requireLimited(t, "step 3: B reads issues/5, which X refuses", readThrough(t, pair.b, "issues/5"), xReset)
 	refusals("step 3", windowX, 2)
 	requireLimited(t, "step 3: B reads issues/6, held by X's refusal", readThrough(t, pair.b, "issues/6"), xReset)
 	refusals("step 3", windowX, 2)
 
-	// Step 4. Y reaches its limit too: A's pull request read is refused, and B's is held by B's own
-	// memory of pulls/4, though Y never refused B.
 	github.windows.Set(windowY, githubratetest.RateWindow{Used: twoWindowLimit, Limit: twoWindowLimit, Reset: yReset})
 	requireLimited(t, "step 4: A reads pulls/7, which Y refuses", readThrough(t, pair.a, "pulls/7"), yReset)
 	refusals("step 4", windowY, 1)
@@ -410,16 +340,12 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 	refusals("step 4", windowY, 1)
 	heldRows("step 4", windowScope(xReset), windowScope(yReset))
 
-	// Step 5. Each process writes a line in X's last minute naming both windows with its own
-	// proxy calls on each, and core_own their sum.
 	for _, process := range []struct {
 		who      string
 		p        *dispatchProcess
 		onX, onY int
 	}{
-		// A: issues/1 (refused, but answered) on X; pulls/1, pulls/3 and pulls/7 on Y.
 		{"A", pair.a, 1, 3},
-		// B: issues/5 on X; pulls/4 on Y.
 		{"B", pair.b, 1, 1},
 	} {
 		line := lastMinuteLine(t, process.p, process.who, xReset)
@@ -436,11 +362,6 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		}
 	}
 
-	// Step 6. After X's reset the stand-in starts X again, and the hold ends at the window's own
-	// reset though A's memory of the issue route still names the old window. Y still holds B. The
-	// row waits until 2 s past X's reset, a grace for X's ledger row, whose end the database stamps a
-	// few milliseconds past the reset (requireLimited). It sends nothing while it waits, and it waits
-	// with Until, since step 5's lines can come a minute or more before that moment.
 	testwait.Until(t, "2 s past X's reset, "+xReset.UTC().Format(time.RFC3339), func() (time.Time, bool) {
 		now := time.Now()
 		return now, !now.Before(xReset.Add(2 * time.Second))
@@ -455,7 +376,6 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 	requireLimited(t, "step 6: B reads pulls/11 before Y's reset", readThrough(t, pair.b, "pulls/11"), yReset)
 	heldRows("step 6, X's row ended on its own", windowScope(yReset))
 
-	// Each process writes a line in Y's last minute too, which still names Y with its own calls.
 	for _, process := range []struct {
 		who string
 		p   *dispatchProcess
@@ -477,8 +397,6 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		t.Errorf("GitHub was sent the proxies' reads %v, want %v: no held read is sent", got, want)
 	}
 
-	// The WARN line of each refusal a process's proxy met, one each, naming the window's resource,
-	// reset and the refused route: A's on X and on Y, B's on X. B met no refusal on Y.
 	for _, want := range []struct {
 		who    string
 		p      *dispatchProcess
@@ -506,8 +424,6 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 			}
 		}
 	}
-	// Neither process writes a github_rate_conflict line: an answer on another window than the one
-	// a reading named is that window's own, which the reading lines name in core_windows.
 	for _, process := range []struct {
 		who string
 		p   *dispatchProcess

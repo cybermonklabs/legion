@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// sweepCount is the sweeps counter's count of one result (redeliver.SweepsMetric), as the registry
-// writes it for a scrape. A result the counter has no series for fails the test: every result is
-// declared at the counter's start, so a missing series is the counter not registered.
 func (h *harness) sweepCount(result string) int64 {
 	h.t.Helper()
 	prefix := fmt.Sprintf("%s{result=%q} ", redeliver.SweepsMetric, result)
@@ -76,8 +73,6 @@ func TestEachSweepCountsUnderItsResult(t *testing.T) {
 	}
 }
 
-// sweepLine is the one summary line (`webhook redelivery sweep`) logged after mark
-// (logtest.Buffer.Len), failing the test when there is not exactly one.
 func (h *harness) sweepLine(what string, mark int) string {
 	h.t.Helper()
 	var lines []string

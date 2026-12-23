@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// GitHub names an idle hourly counter's reset an hour after each answer (GET /rate_limit, used 0).
-// An idle answer names no window, so it opens none: each line's graphql_windows is empty. The
-// reading keeps the idle answer's reset, but that reset is an hour out and moves at each pass, so
-// its last minute never comes before the next pass, and an installation nobody spends GraphQL on
-// is read every Interval. Control: an idle counter whose reset stays fixed.
 func TestAnIdleGraphQLCounterOpensNoWindow(t *testing.T) {
 	for _, idle := range []bool{false, true} {
 		name := "control: a fixed GraphQL reset"

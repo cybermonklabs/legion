@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// deferralLine is the INFO line the outbox writes each time it defers a claimed row behind a
-// GitHub rate limit another row met, as its JSON log holds it.
 type deferralLine struct {
 	Msg      string `json:"msg"`
 	Level    string `json:"level"`
@@ -27,8 +25,6 @@ type deferralLine struct {
 	Reset    string `json:"reset"`
 }
 
-// outboxDeferredMsg is the message of the line each deferral of an outbox row behind a GitHub rate
-// limit writes.
 const outboxDeferredMsg = "outbox row deferred behind a GitHub rate limit"
 
 // Each claimed row the outbox defers behind a GitHub rate limit another row met writes one INFO
@@ -41,15 +37,12 @@ const outboxDeferredMsg = "outbox row deferred behind a GitHub rate limit"
 func TestEachOutboxDeferralLogsTheLimitItWaitsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// limit is the error row 41 met, the clock then at at.
+		name     string
 		limit    func(at time.Time) error
 		budget   string
 		after    time.Duration
 		resource string
-		// reset is how long after at the line's window resets, 0 for a limit that names no window. A
-		// window's reset other than the limit's wait shows the line names each from its own source.
-		reset time.Duration
+		reset    time.Duration
 	}{
 		{name: "a primary limit that names its window", limit: func(at time.Time) error {
 			return &githubrest.Answer{Status: 403, RateLimited: true, Budget: "core", RetryAfter: 10 * time.Minute,

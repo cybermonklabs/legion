@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// requireCostLine fails the test unless one pass line logged after mark (logtest.Buffer.Len)
-// names listings listing requests, answers of them for the OK attempts (answer_requests), and
-// complete.
 func (h *harness) requireCostLine(what string, mark, listings, answers int, complete bool) {
 	h.t.Helper()
 	want := []string{`msg="webhook redelivery sweep"`, fmt.Sprintf(" listing_requests=%d ", listings),
@@ -40,7 +37,6 @@ func (h *harness) requireCostLine(what string, mark, listings, answers int, comp
 	}
 }
 
-// requireDelivered fails the test unless the bucket's record of guid is closed as delivered.
 func (h *harness) requireDelivered(what, guid string) {
 	h.t.Helper()
 	if got := h.record("", guid)["delivered"]; got != true {
@@ -48,9 +44,6 @@ func (h *harness) requireDelivered(what, guid string) {
 	}
 }
 
-// requestAnsweredOK lists one delivery that failed a second before an empty sweep's cursor and has
-// a sweep ask GitHub for it, which GitHub answers OK at once, as its own redelivery does; it returns
-// the failed attempt and the time of the request.
 func (h *harness) requestAnsweredOK(guid string) (githubtest.Delivery, time.Time) {
 	h.t.Helper()
 	h.sweep()
@@ -176,7 +169,6 @@ func TestAListingOfOKAttemptsTheCapCutsShortIsTakenUpByTheNextSweep(t *testing.T
 	h.requireAskedFor("the sweep that took the rest up", failed)
 }
 
-// cappedSweep runs one running sweep that reads at most pages pages of GitHub's listings.
 func (h *harness) cappedSweep(pages int) {
 	h.t.Helper()
 	sweeper := h.sweeper()
@@ -184,7 +176,6 @@ func (h *harness) cappedSweep(pages int) {
 	sweeper.SweepAndReport(h.t.Context())
 }
 
-// answerOK records GitHub's OK answer to a request for failed's delivery, at at.
 func (h *harness) answerOK(failed githubtest.Delivery, at time.Time) {
 	h.t.Helper()
 	h.webhook.Record(githubtest.Attempt{GUID: failed.GUID, Event: failed.Event, Payload: []byte(`{}`)}, "submitted", 7, http.StatusOK, at)
@@ -520,7 +511,6 @@ func TestAnAnswerGitHubLogsAfterTheNextSweepBeganIsRead(t *testing.T) {
 func TestAnOKAnswerGitHubListsLateIsReadBackToTheRequest(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	// GitHub logs no answer when it makes the redelivery; the test lists it below, later.
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
 	h.sweep()
 	failed := h.fail("guid-listed-late", http.StatusBadGateway, time.Second)
@@ -545,8 +535,6 @@ func TestAnOKAnswerGitHubListsLateIsReadBackToTheRequest(t *testing.T) {
 	h.requireAskedFor("checkpoint late-answer-asked-once: the sweeps up to 108 s", failed)
 }
 
-// afterFirstPage is the App webhook API with then run once, right after GitHub answers the first
-// page of its listing of status.
 type afterFirstPage struct {
 	redeliver.GitHub
 	status githubapp.DeliveryStatus
@@ -578,19 +566,15 @@ func TestARequestMadeDuringASweepsReadIsNotSettledByIt(t *testing.T) {
 		if attempt.GUID == claimedGUID {
 			return http.StatusOK
 		}
-		return 0 // GitHub logs no answer to the other request
+		return 0
 	})
 	h.sweep()
-	// The delivery the second sweeper claims: GitHub refuses its first request, so it awaits no
-	// answer, and its next request is due 108 s on, before the first sweeper begins.
 	claimed := h.fail(claimedGUID, http.StatusBadGateway, time.Second)
 	h.webhook.Refuse(claimed.ID, http.StatusUnprocessableEntity)
 	if got := outcome(h.sweep(), claimedGUID); got != redeliver.RequestRefused {
 		t.Fatalf("the sweep that first asked for %s: outcome %q, want %q", claimedGUID, got, redeliver.RequestRefused)
 	}
 	h.webhook.Refuse(claimed.ID, 0)
-	// The request whose answer the first sweeper reads for, 60 s before it begins; its next request
-	// is due 48 s after it begins.
 	h.clock.Advance(50 * time.Second)
 	awaited := h.fail("guid-awaited-by-the-read", http.StatusBadGateway, time.Second)
 	if got := outcome(h.sweep(), awaited.GUID); got != redeliver.Redelivered {
@@ -683,8 +667,6 @@ func TestTheLastAnswerOfARecordAnOlderBuildWroteIsRead(t *testing.T) {
 	h.requireAskedFor("the sweep after the older build's request", failed)
 }
 
-// storedAnswers is the progress of the listing of OK attempts the bucket holds (answersProgress):
-// when the last read began, and each stretch still owed.
 type storedAnswers struct {
 	Top  time.Time `json:"top"`
 	Owed []struct {
@@ -693,8 +675,6 @@ type storedAnswers struct {
 	} `json:"owed"`
 }
 
-// readAnswersProgress reads the progress of the listing of OK attempts, the zero value when the
-// bucket holds none.
 func (h *harness) readAnswersProgress() storedAnswers {
 	h.t.Helper()
 	entry, err := h.state.Get("answers")
@@ -711,8 +691,6 @@ func (h *harness) readAnswersProgress() storedAnswers {
 	return progress
 }
 
-// answersOwed is the page link of each stretch of OK attempts the bucket's progress still owes,
-// empty for a stretch from the newest page.
 func (h *harness) answersOwed() []string {
 	h.t.Helper()
 	var owed []string
@@ -722,7 +700,6 @@ func (h *harness) answersOwed() []string {
 	return owed
 }
 
-// recordTime is the time the record of guid holds under name, zero when it holds none.
 func (h *harness) recordTime(guid, name string) time.Time {
 	h.t.Helper()
 	text, _ := h.record("", guid)[name].(string)
@@ -736,7 +713,6 @@ func (h *harness) recordTime(guid, name string) time.Time {
 	return at
 }
 
-// cursorOf is the cursor a page link of the fake's listing carries.
 func cursorOf(t *testing.T, link string) string {
 	t.Helper()
 	parsed, err := url.Parse(link)
@@ -746,8 +722,6 @@ func cursorOf(t *testing.T, link string) string {
 	return parsed.Query().Get("cursor")
 }
 
-// okReads is the App webhook API with a count of the pages of GitHub's OK attempts the sweep it
-// serves read, and the oldest OK attempt those pages held.
 type okReads struct {
 	redeliver.GitHub
 	pages  int
@@ -805,7 +779,7 @@ func TestAnAnswerGitHubNeverListsIsReadBackOnlyWhenItsNextRequestIsDue(t *testin
 	h.webhook.SetRedeliver(func(attempt githubtest.Attempt) int {
 		switch attempt.GUID {
 		case unlistedGUID:
-			return 0 // GitHub logs an attempt with no status code, which neither listing returns
+			return 0
 		case failingGUID:
 			return http.StatusServiceUnavailable
 		}
@@ -976,7 +950,6 @@ func TestACarriedReadBackServesOnlyTheRequestsItReadsDownTo(t *testing.T) {
 		"submitted", 7, http.StatusOK, olderAt.Add(5*time.Second))
 	h.webhook.SetRedeliver(func(githubtest.Attempt) int { return 0 })
 	h.clock.Set(start)
-	// The cursor an older build left at 10:00:00, so no sweep lists the two-hour-old failure.
 	if _, err := h.state.Put("cursor", fmt.Appendf(nil, `{"at":%q}`, start.Format(time.RFC3339))); err != nil {
 		t.Fatalf("write the cursor an older build left: %v", err)
 	}
@@ -1054,7 +1027,7 @@ func TestADeliveryWhoseClaimRunsOutDuringTheReadIsReadBackToTheClaim(t *testing.
 		if attempt.GUID == claimedGUID {
 			return http.StatusOK
 		}
-		return 0 // GitHub logs no answer to the other request
+		return 0
 	})
 	h.sweep()
 	h.clock.Set(start.Add(30 * time.Second))
@@ -1097,8 +1070,6 @@ func TestADeliveryWhoseClaimRunsOutDuringTheReadIsReadBackToTheClaim(t *testing.
 	}
 }
 
-// slowFirstRequest is the App webhook API with then run once, right after GitHub answers the first
-// redelivery request of the sweep it serves.
 type slowFirstRequest struct {
 	redeliver.GitHub
 	once sync.Once
@@ -1132,9 +1103,9 @@ func TestTheReadAfterARequestReadsOnlySinceTheLastRead(t *testing.T) {
 		defer mu.Unlock()
 		asked[attempt.GUID]++
 		if attempt.GUID == headGUID && asked[headGUID] == 1 {
-			return http.StatusServiceUnavailable // a failed answer the next listing of failures returns
+			return http.StatusServiceUnavailable
 		}
-		return 0 // GitHub logs no answer
+		return 0
 	})
 	h.sweep()
 	inHead := h.fail(headGUID, http.StatusBadGateway, time.Second)
@@ -1174,7 +1145,6 @@ func TestTheReadAfterARequestReadsOnlySinceTheLastRead(t *testing.T) {
 	}
 }
 
-// putHold writes the hook's hold until until, as another sweep that met a rate limit strikes it.
 func (h *harness) putHold(until time.Time) {
 	h.t.Helper()
 	value, err := json.Marshal(map[string]any{"until": until, "strikes": 1, "struck_at": h.clock.Now()})
@@ -1186,8 +1156,6 @@ func (h *harness) putHold(until time.Time) {
 	}
 }
 
-// writeGate writes the App hook's gate until until, zero for a gate Dispatch closed, over revision,
-// as Dispatch writes it, and answers the revision written.
 func (h *harness) writeGate(until time.Time, revision uint64) uint64 {
 	h.t.Helper()
 	written, err := redeliver.WriteGate(h.state, "", redeliver.GateState{Until: until, Holder: "dispatch-test", Epoch: 7}, revision)
@@ -1250,8 +1218,6 @@ func TestARequestThatIsNotSentLeavesTheRecordAwaitingItsAnswer(t *testing.T) {
 	})
 }
 
-// requestNotSent runs TestARequestThatIsNotSentLeavesTheRecordAwaitingItsAnswer with the sweep at
-// two minutes that stop makes and the sweep at ten minutes that resume makes.
 func requestNotSent(t *testing.T, stop, resume func(*harness) *redeliver.Sweeper) {
 	t.Helper()
 	h := newHarness(t)

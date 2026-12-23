@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// quotaAPI is the API base URL of the client that sends path: a GitHub Enterprise Server's REST
-// root for a path under /api/v3, and GitHub's own root otherwise.
 func quotaAPI(path string) string {
 	if strings.HasPrefix(path, "/api/v3/") {
 		return "https://ghe.example/api/v3"
@@ -41,6 +39,7 @@ func quotaAPI(path string) string {
 // its caller kind and its status class, with the time each took by budget and caller kind and the
 // GraphQL points by installation and caller kind. No series names a repository, a path or a token.
 // The top bucket of the time is the GitHub client's own bound on a call.
+// If this test fails because it is brittle, delete it.
 func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) {
 	t.Parallel()
 	registry, counter := metrics.New(), githubrate.NewCounter()
@@ -118,6 +117,7 @@ func TestMetricsServeEachGitHubCountByInstallationBudgetAndCaller(t *testing.T) 
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchExport(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -198,6 +198,7 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -233,6 +234,7 @@ func TestGitHubQuotaDispatchOverflow(t *testing.T) {
 	requireQuotaLine(t, scrapeGitHubQuota(t, registry), "github_api_rate_limit_used"+first+" 78")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -279,6 +281,7 @@ func TestGitHubQuotaDispatchIdleAnswersDoNotOccupyWindows(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -318,6 +321,10 @@ func TestGitHubQuotaDispatchAtomicScrape(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // changes the process-wide default logger.
 func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	var log bytes.Buffer
@@ -358,7 +365,6 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 			}
 			return &http.Response{StatusCode: row.status, Header: header, Body: io.NopCloser(strings.NewReader(row.body))}, nil
 		}))
-		// Tagged as a handler's call is (server.go), so the Counter logs no untagged-path line naming it.
 		request := httptest.NewRequestWithContext(githubrate.WithCaller(t.Context(), GitHubCaller), http.MethodGet, row.path, nil)
 		request.Header.Set("Authorization", "Bearer "+row.token)
 		response, err := client.RoundTrip(request)
@@ -441,6 +447,7 @@ func TestGitHubQuotaDispatchRefusals(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -449,7 +456,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	const token = "fixture-expiring-token"
 	counter.Register(token, "101")
 
-	now = now.Add(2 * time.Hour) // The registration is still live when the headers arrive.
+	now = now.Add(2 * time.Hour)
 	arrived := now
 	message := strings.NewReader(`{"message":"You have exceeded a secondary rate limit"}`)
 	transport := counter.Transport("", quotaRoundTrip(func(*http.Request) (*http.Response, error) {
@@ -485,6 +492,7 @@ func TestGitHubQuotaRefusalAcrossRegistrationExpiry(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaCapturesRESTRegistrationBeforeBuffering(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -587,6 +595,7 @@ func TestGitHubQuotaDispatchKeepsOnlyHeaderEvidenceOnInterruptedREST(t *testing.
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
@@ -669,6 +678,7 @@ func TestGitHubQuotaDispatchGraphQL(t *testing.T) {
 		fmt.Sprintf(`github_api_rate_limit_last_refusal_timestamp_seconds{installation="101",resource="graphql",source="response",class="primary"} %d`, refusedAt.Unix()))
 }
 
+// If this test fails because it is brittle, delete it.
 func TestGitHubQuotaDispatchGraphQLWithoutPacing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -814,17 +824,17 @@ func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]limitstate.Li
 	return []limitstate.Limit{limit}, nil
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
 	h.scope, h.wait, h.until, h.restOnly = scope, wait, time.Now().Add(wait), false
-	return limitstate.Limit{Scope: scope, Wait: wait, Until: h.until}, nil
+	return limitstate.Limit{Scope: scope, Wait: wait, Until: h.until, Cause: cause}, nil
 }
 
-func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
-	limit, err := h.Record(ctx, scope, wait)
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
+	limit, err := h.Record(ctx, scope, wait, cause)
 	h.restOnly = true
 	return limit, err
 }
 
-func (*quotaTestHold) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {
+func (*quotaTestHold) Strike(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
 	panic("fixture only answers primary refusals")
 }

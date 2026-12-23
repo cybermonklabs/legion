@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// requireAskedFor fails the test unless GitHub was asked to redeliver deliveries, each once, in
-// that order, and nothing else.
 func (h *harness) requireAskedFor(what string, deliveries ...githubtest.Delivery) {
 	h.t.Helper()
 	want := make([]int64, 0, len(deliveries))
@@ -56,9 +54,6 @@ func TestASweepListsOnlyTheAttemptsSinceTheNewestOneItJudged(t *testing.T) {
 	h.requireAskedFor("the sweep after the first", failed)
 }
 
-// arrivingDuring is GitHub's listing, with an attempt that reaches GitHub's log while a sweep reads
-// the listing: arrive runs once, after GitHub has answered the first listing request after it is
-// set. The sweep asks for its pages one after another on its own goroutine, which sets arrive too.
 type arrivingDuring struct {
 	redeliver.GitHub
 	arrive func()
@@ -125,7 +120,7 @@ func TestASweeperThatStartsAgainFindsAFailedDeliveryInsideTheLookBack(t *testing
 	late := h.webhook.RecordListedBelow(newest, githubtest.Attempt{GUID: "guid-late", Event: "workflow_job", Payload: []byte(`{}`)},
 		"completed", 7, http.StatusServiceUnavailable, newest.DeliveredAt.Add(-20*time.Second))
 	h.clock.Advance(redeliver.Interval)
-	report := h.sweep() // a new Sweeper, with nothing of the last one but the bucket
+	report := h.sweep()
 	if got := outcome(report, "guid-late"); got != redeliver.Redelivered {
 		t.Fatalf("the restarted sweeper decided the late delivery %q, want %q: %+v", got, redeliver.Redelivered, report.Decisions)
 	}
@@ -322,8 +317,6 @@ func TestTwoStretchesOwedAreReadDownToTheOlderJudgedAttempt(t *testing.T) {
 	}
 }
 
-// listingNothingOnce is GitHub's listing, which answers the first listing request after empty is
-// set with a page of no attempts and no next page, as GitHub answers a hook with no attempts.
 type listingNothingOnce struct {
 	redeliver.GitHub
 	empty bool

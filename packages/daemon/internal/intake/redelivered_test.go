@@ -62,8 +62,6 @@ const (
 	githubSubjects      = "notifications.github.>"
 )
 
-// redeliveredRepositories records an issue on acme/widgets at main, as the daemon would once
-// GitHub answers for it; a repository nothing has read GitHub for is answered as unread.
 type redeliveredRepositories struct{}
 
 func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
@@ -73,22 +71,6 @@ func (redeliveredRepositories) ResolveRepository(resolved string) (workflow.Reso
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// GitHub sends a pull request opened on an issue's branch while the stream does not capture
-// GitHub's subjects, so Envoy's listener cannot store it and answers 503, which GitHub records as
-// a failed attempt and never retries on its own. Once the stream captures the subjects again, the
-// listener's redelivery sweep (ENVOY_WEBHOOK_REDELIVERY=on) finds the failed attempt and asks
-// GitHub to redeliver it; GitHub re-sends the original body under the same delivery GUID, the
-// listener stores it, and the daemon's consumer applies it with the workflow's handler: the pull
-// request is recorded on its issue, once, under the delivery's fact id. The listener and its sweep
-// are the real binary; GitHub is a fake that keeps the App webhook's delivery log.
-//
-// The test's own listener also reports on notifications.legion.wake: a listener_ready report as
-// it starts and every five minutes after (packages/envoy/cmd/listener/main.go:1739-1744). Every
-// daemon is meant to apply those reports, as the signal that lets it release idle pods
-// (internal/workflow/wake.go:110-120), so the daemon here applies each one stored after its wake
-// durable opened, under source envoy, at a time this test does not control. The test therefore
-// admits envoy rows in processed_events and holds its GitHub rows to exactly the redelivered
-// delivery (redeliveredGitHubEvents).
 func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -131,8 +113,6 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 		}
 	})
 
-	// The stream stops capturing GitHub's subjects: the listener reconciled it when it started,
-	// so its subjects are the listener's own, and every one but GitHub's stays.
 	captured := streamSubjects(t, stream)
 	if !slices.Contains(captured, githubSubjects) {
 		t.Fatalf("the stream the listener reconciled captures %v, want %s among them", captured, githubSubjects)
@@ -158,15 +138,7 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 	setStreamSubjects(t, js, stream, captured)
 	t.Logf("3. the stream captures %s again", githubSubjects)
 
-	// The sweep runs at the listener's start and then every two minutes, so the listener is
-	// started again with it on only now that the stream captures GitHub's subjects again: a sweep
-	// that asked for the delivery while the stream still refused it would have GitHub fail it again,
-	// and would ask next only after its backoff, minutes later. The restarted listener serves on a
-	// port of its own, which GitHub's webhook is pointed at before it starts, since its first sweep
-	// can ask GitHub to redeliver before it reports healthy.
 	listener.stop(t)
-	// No Dispatch process is part of this fixture. Seed the gate it would write before the
-	// listener starts, so the first sweep can send without waiting for another sweep interval.
 	gateCtx := testwait.Context(t)
 	state, err := js.CreateKeyValue(gateCtx, jetstream.KeyValueConfig{Bucket: "envoy_webhook_redelivery", TTL: 72 * time.Hour})
 	if err != nil {
@@ -233,10 +205,6 @@ func TestADeliveryNATSRefusedIsRedeliveredByTheSweepAndApplied(t *testing.T) {
 		factID, redeliveredGitHubEvents(t, pool), redeliveredRepo, redeliveredNumber, pr.Issue, pr.HeadSHA)
 }
 
-// redeliveredGitHubEvents is the id of every event processed_events holds from GitHub, sorted in
-// Go's byte order as gitHubEventIDs sorts them. A row from source envoy is a report of the
-// test's own listener, which the daemon is meant to apply (the test's comment), and is left out;
-// a row from any other source fails the test.
 func redeliveredGitHubEvents(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select source || ':' || event_id from processed_events`)
@@ -264,8 +232,6 @@ func redeliveredGitHubEvents(t *testing.T, pool *pgxpool.Pool) []string {
 
 const redeliveredHead = "4c1e9a7b2d5f8e0a3c6b9d2f5e8a1c4b7d0e3f6a"
 
-// redeliveredPullRequestOpened is the body GitHub sends for a pull request opened on the issue's
-// branch.
 func redeliveredPullRequestOpened() []byte {
 	return drainJSON(map[string]any{
 		"action": "opened",
@@ -284,15 +250,6 @@ func redeliveredPullRequestOpened() []byte {
 	})
 }
 
-// seedRedeliveredIssue records the issue implementing as its walk leaves it there
-// (recordtest.SeedAt: its plan, the planner's run ended and the implementer's run open), slotted,
-// with its Dispatch mirror row and its tree's lifecycle open under the workflow. The lifecycle row
-// is what says a tree runs: an issue of a tree whose lifecycle is not open belongs to no live tree,
-// so the admission pass takes its slot and then takes the root out of the workflow (admit's
-// unslotted). No daemon writes a root into a worker phase without the row — admission opens it
-// when it promotes the root — and a pre-release store, the one place that shape ever stood, gets
-// the row from the migration that introduced this rule, so a fixture seeding a running tree writes
-// it itself.
 func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	ctx := context.Background()
@@ -332,7 +289,6 @@ func seedRedeliveredIssue(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// listenerProcess is Envoy's listener binary serving on a loopback port the kernel chose.
 type listenerProcess struct {
 	port   int
 	output *processOutput
@@ -340,10 +296,8 @@ type listenerProcess struct {
 	exited <-chan struct{}
 }
 
-// processOutput keeps everything a process writes to its stdout and stderr.
 type processOutput = testlog.Buffer
 
-// line is the listener's first output line holding text, or "" when none does.
 func (l *listenerProcess) line(t *testing.T, text string) string {
 	t.Helper()
 	for line := range strings.SplitSeq(l.output.String(), "\n") {
@@ -354,9 +308,6 @@ func (l *listenerProcess) line(t *testing.T, text string) string {
 	return ""
 }
 
-// stop sends the listener SIGINT and waits for it to exit. A listener that never stops fails the
-// wait, and is killed on the way out so it outlives no test; one that stopped is past killing, and
-// Kill only says so, so a second stop returns at once.
 func (l *listenerProcess) stop(t *testing.T) {
 	t.Helper()
 	_ = l.cmd.Process.Signal(os.Interrupt)
@@ -374,9 +325,6 @@ func (l *listenerProcess) stop(t *testing.T) {
 	})
 }
 
-// heldListenerSocket holds a loopback port the kernel chose and returns it with the listening
-// socket, which startListener hands the listener (ENVOY_LISTEN_FD), so no other process takes the
-// port before the listener serves on it, and its address is known before the listener starts.
 func heldListenerSocket(t *testing.T) (int, *os.File) {
 	t.Helper()
 	held, err := net.Listen("tcp", "127.0.0.1:0")
@@ -391,15 +339,10 @@ func heldListenerSocket(t *testing.T) (int, *os.File) {
 	return held.Addr().(*net.TCPAddr).Port, socket
 }
 
-// listenerWebhook is the GitHub webhook route of the listener serving on port.
 func listenerWebhook(port int) string {
 	return "http://127.0.0.1:" + strconv.Itoa(port) + "/webhook/github"
 }
 
-// startListener runs the listener against the NATS at natsURL with the GitHub webhook mounted and
-// env added to its environment, on socket, held on port (heldListenerSocket), and waits for
-// /healthz to say healthy: NATS connected, the stream reconciled and the listener's durable bound.
-// It is stopped when t ends, if it has not been already.
 func startListener(t *testing.T, binary, natsURL string, port int, socket *os.File, env ...string) *listenerProcess {
 	t.Helper()
 	cmd := exec.Command(binary)
@@ -473,7 +416,6 @@ func setStreamSubjects(t *testing.T, js jetstream.JetStream, stream jetstream.St
 	}
 }
 
-// storedOn counts the stream's messages on subject.
 func storedOn(t *testing.T, stream jetstream.Stream, subject string) uint64 {
 	t.Helper()
 	info, err := stream.Info(testwait.Context(t), jetstream.WithSubjectFilter(subject))
@@ -492,8 +434,6 @@ func redeliveredAppKey(t *testing.T) (*rsa.PrivateKey, string) {
 	return key, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// hookDelivery is one attempt in the App webhook's delivery log, in the shape GitHub's
-// `GET /app/hook/deliveries` serves it.
 type hookDelivery struct {
 	ID             int64     `json:"id"`
 	GUID           string    `json:"guid"`
@@ -508,11 +448,6 @@ type hookDelivery struct {
 	RepositoryID   int64     `json:"repository_id"`
 }
 
-// fakeGitHub keeps the App webhook's delivery log and serves its listing and redelivery request,
-// each only to an App JWT signed by the App's key for its client id. A delivery is GitHub posting
-// the body to the webhook URL, signed with the webhook secret, under its delivery GUID and event;
-// a redelivery re-posts the recorded attempt's body under the same GUID, to the URL the webhook
-// names then (target).
 type fakeGitHub struct {
 	t         *testing.T
 	url       string
@@ -539,14 +474,10 @@ func newFakeGitHub(t *testing.T, publicKey *rsa.PublicKey, clientID, webhook str
 	return g
 }
 
-// deliver posts body to the webhook as GitHub does and records the attempt with the status the
-// webhook answered (0 when it gave no HTTP answer).
 func (g *fakeGitHub) deliver(guid, event, action string, body []byte) hookDelivery {
 	return g.send(guid, event, action, body, false)
 }
 
-// target points the App's webhook at url, as editing the App's webhook URL does: every delivery
-// and redelivery from then on goes there.
 func (g *fakeGitHub) target(url string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -590,15 +521,12 @@ func (g *fakeGitHub) send(guid, event, action string, body []byte, redelivery bo
 	return recorded
 }
 
-// requestsAndLog is the delivery ids a redelivery was requested for, in order, and every attempt
-// in the order GitHub made them.
 func (g *fakeGitHub) requestsAndLog() ([]int64, []hookDelivery) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.requests), slices.Clone(g.log)
 }
 
-// list serves the whole log newest first on one page.
 func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
 	if !g.verifyAppJWT(w, r) {
 		return
@@ -612,8 +540,6 @@ func (g *fakeGitHub) list(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// attempt answers a redelivery request as GitHub does: it re-sends the recorded attempt, records
-// the redelivery's outcome under the original GUID, and answers 202.
 func (g *fakeGitHub) attempt(w http.ResponseWriter, r *http.Request) {
 	if !g.verifyAppJWT(w, r) {
 		return
@@ -642,9 +568,6 @@ func (g *fakeGitHub) attempt(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("{}"))
 }
 
-// verifyAppJWT refuses a request whose bearer is not an RS256 JWT signed by the App's key with the
-// App's client id as its issuer and an expiry at most ten minutes ahead, as GitHub does, and fails
-// the test for it.
 func (g *fakeGitHub) verifyAppJWT(w http.ResponseWriter, r *http.Request) bool {
 	refuse := func(format string, args ...any) bool {
 		g.t.Errorf("%s %s: "+format, append([]any{r.Method, r.URL.Path}, args...)...)

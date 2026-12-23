@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -22,14 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// proofWriter interposes at completed real reads and writes. Every operation still goes through
-// the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
 type proofWriter struct {
 	Writer
 	afterRuns     func()
 	afterRequests func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
+	afterCarries  func(cistore.Carriage)
 	afterClear    func(bool)
 }
 
@@ -54,6 +54,14 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, 
 		return w.deleteRequest(ctx, head, revision)
 	}
 	return w.Writer.DoneVerifying(ctx, head, revision)
+}
+
+func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
+	if err == nil && w.afterCarries != nil {
+		w.afterCarries(carriage)
+	}
+	return carriage, err
 }
 
 func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {
@@ -143,8 +151,6 @@ func (h *harness) requireProofRequestGone(request contracts.CIVerifyRequest) {
 	})
 }
 
-// Each ERROR names a request revision. An unproved successor request Dispatch does not hold
-// retains its ten-minute ERRORs; only the retired request is required to have none after its stop.
 func (h *harness) proofEpisodeErrors(revision uint64) int {
 	h.t.Helper()
 	count := 0
@@ -156,8 +162,6 @@ func (h *harness) proofEpisodeErrors(revision uint64) int {
 	return count
 }
 
-// proofEpisodeHolds counts the listener's lines of a look at request revision that found
-// Dispatch's hold of it (listenerVerifyHeld), which take the place of its ten-minute ERRORs.
 func (h *harness) proofEpisodeHolds(revision uint64) int {
 	h.t.Helper()
 	count := 0
@@ -169,9 +173,6 @@ func (h *harness) proofEpisodeHolds(revision uint64) int {
 	return count
 }
 
-// proofEpisodeDeferrals counts the listener's lines of a look at request revision that found
-// Dispatch's deferral of its answer to a rate limit's end (listenerVerifyDeferred), which take the
-// place of its ten-minute ERRORs for as long as the limit holds.
 func (h *harness) proofEpisodeDeferrals(revision uint64) int {
 	h.t.Helper()
 	count := 0
@@ -192,8 +193,6 @@ func (h *harness) requireNoProofErrors() {
 	}
 }
 
-// duringProofRead holds an actual HTTP request, not a fabricated currentness answer. The pass
-// resumes only after change has made its real-store write or driven the real listener.
 func (h *harness) duringProofRead(path string, pass func(), change func()) {
 	h.t.Helper()
 	entered, released, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -226,8 +225,6 @@ func (h *harness) duringProofRead(path string, pass func(), change func()) {
 	h.github.mu.Unlock()
 }
 
-// proofPullTimeout ends only the named-pull HTTP request on its own fake deadline. The outer
-// Verify context remains live, so this exercises a failed attempt rather than pass cancellation.
 type proofPullTimeout struct {
 	base  http.RoundTripper
 	clock *clocktest.Fake
@@ -291,8 +288,6 @@ func (h *harness) makeProofTTLOld() {
 	h.putProofRecord(state)
 }
 
-// closeProofGate closes one gate a GitHub read must pass: "cancellation" ends the pass's context
-// (cancel), and "app" or "installation" records an hour's limit on that budget.
 func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	h.t.Helper()
 	if gate == "cancellation" {
@@ -303,12 +298,11 @@ func (h *harness) closeProofGate(gate string, cancel context.CancelFunc) {
 	if gate == "installation" {
 		scope = githubapp.InstallationScope(h.github.installationID())
 	}
-	if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, scope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		h.t.Fatalf("record the %s budget limit: %v", gate, err)
 	}
 }
 
-// removeProofRows deletes every stored pull request row, the candidacy a head's read needs.
 func (h *harness) removeProofRows() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `delete from pull_request_heads`); err != nil {
@@ -316,7 +310,6 @@ func (h *harness) removeProofRows() {
 	}
 }
 
-// hideProofRows makes every read of a stored pull request row fail.
 func (h *harness) hideProofRows() {
 	h.t.Helper()
 	if _, err := h.pool.Exec(h.ctx, `alter table pull_request_heads rename to unavailable_pull_request_heads`); err != nil {
@@ -324,8 +317,6 @@ func (h *harness) hideProofRows() {
 	}
 }
 
-// recreateProofBucket deletes the CI bucket, creates it again with the config the listener's store
-// makes it with (startListener), and moves h.ci to it. It moves no listener.
 func (h *harness) recreateProofBucket() {
 	h.t.Helper()
 	if err := h.bus.JS().DeleteKeyValue(bus.CIStateBucket); err != nil {

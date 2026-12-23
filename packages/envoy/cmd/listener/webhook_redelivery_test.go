@@ -26,14 +26,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// redeliveryEnv is a getenv over settings, answering "" for any other name, as os.Getenv answers
-// an unset variable.
 func redeliveryEnv(settings map[string]string) func(string) string {
 	return func(name string) string { return settings[name] }
 }
 
-// redeliveryOn is ENVOY_WEBHOOK_REDELIVERY on with the App's client ID and key, the least a sweep
-// needs, beside extra.
 func redeliveryOn(t *testing.T, extra map[string]string) map[string]string {
 	t.Helper()
 	_, pem := githubtest.Key(t)
@@ -131,7 +127,7 @@ func TestWebhookRedeliveryOnNeedsTheClientIDAndTheKey(t *testing.T) {
 // any form it was given.
 func TestWebhookRedeliveryRefusesAnUnreadableKeyWithoutQuotingIt(t *testing.T) {
 	t.Parallel()
-	const material = "U0VDUkVUS0VZTUFURVJJQUw" // the base64 of SECRETKEYMATERIAL, less its padding
+	const material = "U0VDUkVUS0VZTUFURVJJQUw"
 	for name, key := range map[string]string{
 		"text that is no base64":     "not!base64-" + material,
 		"base64 of no PEM":           base64.StdEncoding.EncodeToString([]byte("SECRETKEYMATERIAL, no PEM block")),
@@ -215,7 +211,7 @@ func TestWebhookRedeliveryAPIBaseIsAnHTTPURLWithAHostAndNoCredential(t *testing.
 // of it. Fails if such a listener starts, or its refusal leaves out the switch it needs.
 func TestWebhookRedeliverySettingsSetWhileOffRefuseTheStart(t *testing.T) {
 	t.Parallel()
-	const material = "U0VDUkVUS0VZTUFURVJJQUw" // the base64 of SECRETKEYMATERIAL, less its padding
+	const material = "U0VDUkVUS0VZTUFURVJJQUw"
 	key := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("SECRETKEYMATERIAL")}))
 	for _, name := range webhookRedeliveryOnlySettings {
 		value := "set"
@@ -237,21 +233,15 @@ func TestWebhookRedeliverySettingsSetWhileOffRefuseTheStart(t *testing.T) {
 			}
 		}
 	}
-	// A blank value is no setting, as it is for every other optional setting the listener reads.
 	if settings, err := webhookRedeliverySetting(redeliveryEnv(map[string]string{webhookRedeliveryHookEnv: "  "})); err != nil || settings != nil {
 		t.Errorf("a blank %s with the sweep off: settings %+v, error %v; want the sweep off", webhookRedeliveryHookEnv, settings, err)
 	}
 }
 
-// appKeyFileSetting is the setting that names the file holding the App's key, spelled out as a
-// deployment's manifest spells it: a rename would leave that manifest's setting unread.
 const appKeyFileSetting = "ENVOY_WEBHOOK_REDELIVERY_APP_KEY_FILE"
 
-// secondAppKey is a second App key, the one a key file rotates to from githubtest.Key's, made once
-// per test binary as that one is.
 var secondAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
 
-// rotatedAppKey is secondAppKey and its PEM.
 func rotatedAppKey(t testing.TB) (*rsa.PrivateKey, string) {
 	t.Helper()
 	key, err := secondAppKey()
@@ -261,8 +251,6 @@ func rotatedAppKey(t testing.TB) (*rsa.PrivateKey, string) {
 	return key, string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 }
 
-// publicKeySHA256 is the first 8 hex digits of the SHA-256 of key's public half in PKIX DER, which
-// `openssl pkey -in key.pem -pubout -outform DER | sha256sum` begins with.
 func publicKeySHA256(t testing.TB, key *rsa.PrivateKey) string {
 	t.Helper()
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
@@ -273,8 +261,6 @@ func publicKeySHA256(t testing.TB, key *rsa.PrivateKey) string {
 	return hex.EncodeToString(sum[:4])
 }
 
-// writeAppKeyFile puts text in the file at path in one rename, as the kubelet swaps a mounted
-// Secret's files, so no read finds the file half written.
 func writeAppKeyFile(t testing.TB, path, text string) {
 	t.Helper()
 	next := path + ".next"
@@ -286,22 +272,16 @@ func writeAppKeyFile(t testing.TB, path, text string) {
 	}
 }
 
-// appKeyFileOn is the sweep on with its key in the file at path, no
-// ENVOY_WEBHOOK_REDELIVERY_APP_KEY, and GitHub at base.
 func appKeyFileOn(t *testing.T, path, base string) map[string]string {
 	t.Helper()
 	return redeliveryOn(t, map[string]string{webhookRedeliveryKeyEnv: "", appKeyFileSetting: path, webhookRedeliveryAPIBaseEnv: base})
 }
 
-// sweepLogger is a JSON logger over a buffer the test reads while the sweep's requests write it.
 func sweepLogger() (*slog.Logger, *lockedBuffer) {
 	logs := &lockedBuffer{}
 	return slog.New(slog.NewJSONHandler(logs, nil)), logs
 }
 
-// signingGitHub stands in for GitHub's listing of the App webhook's deliveries: it answers each
-// listing with no attempt and keeps the App JWT each request carried, so a test reads which key
-// signed each request (signedBy).
 type signingGitHub struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -337,8 +317,6 @@ func (g *signingGitHub) Tokens() []string {
 	return append([]string(nil), g.tokens...)
 }
 
-// signedBy is the index of the key among keys whose public half the App JWT token verifies
-// against, and -1 when none does.
 func signedBy(token string, keys ...*rsa.PrivateKey) int {
 	for i, key := range keys {
 		if _, ok := githubtest.JWTIssuer(token, &key.PublicKey); ok {
@@ -348,8 +326,6 @@ func signedBy(token string, keys ...*rsa.PrivateKey) int {
 	return -1
 }
 
-// listThrough sends github one listing request through gh, the sweep's GitHub, as a sweep sends
-// its first, and returns the App JWT the request carried.
 func listThrough(t *testing.T, gh redeliver.GitHub, github *signingGitHub) string {
 	t.Helper()
 	before := len(github.Tokens())
@@ -363,7 +339,6 @@ func listThrough(t *testing.T, gh redeliver.GitHub, github *signingGitHub) strin
 	return tokens[before]
 }
 
-// keyLines are the log lines of level whose message holds message.
 func keyLines(t *testing.T, logs *lockedBuffer, level, message string) []map[string]any {
 	t.Helper()
 	var matched []map[string]any
@@ -375,8 +350,6 @@ func keyLines(t *testing.T, logs *lockedBuffer, level, message string) []map[str
 	return matched
 }
 
-// requireNoKeyText fails t when output carries any full line of keyPEM's body, or the head of its
-// base64: a log reaches more readers than the Secret does.
 func requireNoKeyText(t *testing.T, output string, keyPEMs ...string) {
 	t.Helper()
 	for _, keyPEM := range keyPEMs {
@@ -457,7 +430,7 @@ func TestWebhookRedeliveryTakesItsKeyFromTheSettingOrTheFileNeverBoth(t *testing
 // starts with no key, leaves the setting or the path out of the refusal, or quotes a key.
 func TestWebhookRedeliveryRefusesAKeyFileItCannotReadNamingThePathAndNoKey(t *testing.T) {
 	t.Parallel()
-	const material = "U0VDUkVUS0VZTUFURVJJQUw" // the base64 of SECRETKEYMATERIAL, less its padding
+	const material = "U0VDUkVUS0VZTUFURVJJQUw"
 	dir := t.TempDir()
 	for name, contents := range map[string]*string{
 		"absent":                     nil,
@@ -497,9 +470,6 @@ func TestWebhookRedeliveryRefusesAKeyFileItCannotReadNamingThePathAndNoKey(t *te
 	}
 }
 
-// openKeySweep runs what the start of each sweep runs, the sweeper's Open (redeliver.Sweeper.Open,
-// before the sweep reads its hold or its gate or sends GitHub anything), over a client that never
-// connected, as a sweep that finds NATS down runs it: it fails, and the sweep sends GitHub nothing.
 func openKeySweep(t *testing.T, sweeper *redeliver.Sweeper) {
 	t.Helper()
 	if _, err := sweeper.Open(context.Background()); err == nil {
@@ -536,7 +506,6 @@ func TestWebhookRedeliveryRereadsItsKeyFileAndSignsWithARotatedKey(t *testing.T)
 	if lines := keyLines(t, logs, "INFO", changed); len(lines) != 0 {
 		t.Fatalf("the sweep says the key changed while the file held the same key: %v", lines)
 	}
-	// The file now holds the new key, as the base64 of its PEM.
 	writeAppKeyFile(t, path, base64.StdEncoding.EncodeToString([]byte(newPEM)))
 	if by := signedBy(listThrough(t, sweeper.GitHub, github), oldKey, newKey); by != 0 {
 		t.Fatalf("a request of the sweep under way when the file changed is signed by key %d, want 0: it read the file between the sweep's gate check and its send", by)
@@ -707,8 +676,6 @@ func TestWebhookRedeliveryRequestReadsNoKeyFileBetweenTheGateAndTheSend(t *testi
 		name string
 		send func()
 	}{
-		// The stand-in answers a redelivery request 404, so its error is GitHub's answer, not a
-		// request that was never sent; the count of requests GitHub got says it went out.
 		{"a listing request", func() { _, _ = gh.DeliveryPage(context.Background(), "failure", "") }},
 		{"a redelivery request", func() { _ = gh.Redeliver(context.Background(), 7) }},
 	} {
@@ -724,8 +691,6 @@ func TestWebhookRedeliveryRequestReadsNoKeyFileBetweenTheGateAndTheSend(t *testi
 				return "sent", true
 			default:
 			}
-			// A writer's non-blocking open of a FIFO succeeds only while a reader waits in its open,
-			// and its close lets that read end.
 			if writer, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 				_ = writer.Close()
 				opened = true

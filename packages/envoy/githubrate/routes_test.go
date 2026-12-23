@@ -86,7 +86,6 @@ func TestTheCounterRemembersEachRoutesLastWindow(t *testing.T) {
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Header.Get("X-Test-Idle") != "":
-			// GitHub's idle answer: used 0 and a reset an hour out, on no window this test opened.
 			w.Header().Set("X-RateLimit-Resource", githubrate.Core)
 			w.Header().Set("X-RateLimit-Used", "0")
 			w.Header().Set("X-RateLimit-Limit", "15000")
@@ -233,10 +232,6 @@ func TestRouteKeepsEachEndpointApart(t *testing.T) {
 	}
 }
 
-// scriptedGitHub answers each request as its query asks: the status (200 where it names none), the
-// rate headers resource, used, remaining and reset (an epoch second) where it names them, a
-// Location, and the body; where it names cut, the body is cut short: the answer declares more
-// bytes than it sends, and the connection closes, so the reader meets an unexpected EOF.
 func scriptedGitHub(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -269,8 +264,6 @@ func scriptedGitHub(t *testing.T) *httptest.Server {
 	return server
 }
 
-// answering is the query that makes scriptedGitHub answer with resource, used (none where it is
-// below 0) and reset, and each further name and value of more.
 func answering(resource string, used int, reset time.Time, more ...string) string {
 	query := url.Values{"resource": {resource}, "reset": {strconv.FormatInt(reset.Unix(), 10)}}
 	if used >= 0 {
@@ -282,8 +275,6 @@ func answering(resource string, used int, reset time.Time, more ...string) strin
 	return query.Encode()
 }
 
-// getAs sends GET base+target with token, where it is not empty, under ctx, through client, and
-// answers the status, 0 for a call that got no answer.
 func getAs(t *testing.T, ctx context.Context, client *http.Client, target, token string) int {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

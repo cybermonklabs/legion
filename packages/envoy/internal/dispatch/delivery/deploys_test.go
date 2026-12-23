@@ -38,8 +38,6 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 		seedDeployRun(t, ctx, pool, id, base, base.Add(time.Duration(id/100)*time.Hour), DeliveryJobConclusionSuccess)
 	}
 	broker := events.NewBroker()
-	// Each pass is a record and then the fan-out worker's pass, which appends the events the
-	// record left owed.
 	pass := func(want int) {
 		t.Helper()
 		got, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings)
@@ -100,7 +98,6 @@ func TestADeployIsRecordedOnceForEachProductionRunAndMovedByItsReRun(t *testing.
 	current(fmt.Sprintf("%040d", 100), base.Add(4*time.Hour))
 	countEvents(2)
 	pass(0)
-	// A later different build must not make either already-observed same-build rerun new again.
 	seedDeployRun(t, ctx, pool, 500, base, base.Add(7*time.Hour), DeliveryJobConclusionSuccess)
 	pass(1)
 	current(fmt.Sprintf("%040d", 500), base.Add(7*time.Hour))
@@ -197,8 +194,6 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	})
 }
 
-// requireRunAttemptField requires deploy's JSON, as the daemon decodes it, to carry run_attempt
-// as want, an explicit null where want is nil.
 func requireRunAttemptField(t *testing.T, deploy displaymodel.Deploy, want *int) {
 	t.Helper()
 	wire, err := json.Marshal(deploy)
@@ -235,8 +230,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.job(100, 1, created, &firstDone, "success")
 			r.record(1)
 			r.deploy(100, 1, firstDone, firstDone)
-			// Once another build is current, a write of run 100's deploy would owe its
-			// deploy.recorded events again (deploy checks it owes none).
 			otherDone := firstDone.Add(10 * time.Minute)
 			r.run(200, 1, created, &otherDone, "success")
 			r.job(200, 1, created, &otherDone, "success")
@@ -305,8 +298,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.deploy(600, 1, firstDone, firstDone)
 			r.record(0)
 		}},
-		// GitHub lists a job a re-run of the failed jobs alone kept under the re-run's attempt,
-		// with the times of the attempt that ran it.
 		{"a re-run of the failed jobs alone keeps attempt 1's production job", func(r deployAttemptRig) {
 			r.run(800, 1, created, &firstDone, "failure")
 			r.job(800, 1, created, &firstDone, "success")
@@ -325,7 +316,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.record(1)
 			r.deploy(900, 1, firstDone, firstDone)
 		}},
-		// A re-run that skips the production job lists it with a conclusion and no times.
 		{"a re-run that skips the production job", func(r deployAttemptRig) {
 			r.run(1000, 1, created, &firstDone, "success")
 			r.job(1000, 1, created, &firstDone, "success")
@@ -381,9 +371,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.deploy(1500, 1, firstDone, firstDone)
 			r.record(0)
 		}},
-		// A run at the current build's commit keeps that build's deployed_at, before its own
-		// completion; once another build is current, a listing that proves its attempt, which the
-		// release before recorded none of, renames the deploy alone.
 		{"a deploy renamed by its attempt alone keeps a deployed_at before its completion", func(r deployAttemptRig) {
 			otherDone, laterDone := firstDone.Add(10*time.Minute), firstDone.Add(20*time.Minute)
 			previous := previousRelease{t: r.t, ctx: r.ctx, pool: r.pool}
@@ -413,9 +400,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.record(1)
 			r.deployOf(1700, 1600, new(1), otherDone, firstDone)
 		}},
-		// A re-run of the failed jobs alone lists the production job attempt 3 ran under attempt 4,
-		// with attempt 3's times: every earlier attempt's start is known, so the job ran in the
-		// latest attempt that started before it, not the first.
 		{"a production job kept under attempt 4 names the attempt that ran it", func(r deployAttemptRig) {
 			third, fourth := rerun.Add(time.Hour), rerun.Add(2*time.Hour)
 			jobStart, jobDone := third.Add(5*time.Minute), third.Add(10*time.Minute)
@@ -427,8 +411,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 			r.record(1)
 			r.deploy(1900, 3, jobDone, jobDone)
 		}},
-		// GitHub names a re-run's attempt on its run once the re-run is requested, before the attempt
-		// starts or lists a job, whichever run_started_at it then reports.
 		{"a requested re-run moves nothing", func(r deployAttemptRig) {
 			r.run(2000, 1, created, &firstDone, "success")
 			r.job(2000, 1, created, &firstDone, "success")
@@ -440,9 +422,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 				r.deploy(2000, 1, firstDone, firstDone)
 			}
 		}},
-		// The requested re-run's answer still carries attempt 1's start, and the first listing of the
-		// production job is the re-run's, which kept it: attempt 2's own start, once it runs, names
-		// the job attempt 1's.
 		{"a kept job first listed under a requested re-run that carries attempt 1's start", func(r deployAttemptRig) {
 			first := created.Add(time.Minute)
 			r.run(2100, 1, first, &firstDone, "success")
@@ -462,8 +441,6 @@ func TestADeployNamesTheAttemptWhoseProductionJobPassed(t *testing.T) {
 	}
 }
 
-// deployAttemptRig writes the attempts of deploy runs of acme/widgets as the intake writes GitHub's
-// answers, and reads the deploys RecordProductionDeploys makes of them.
 type deployAttemptRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -495,7 +472,6 @@ func (r deployAttemptRig) skipped(id int64, attempt int) {
 	}
 }
 
-// record runs RecordProductionDeploys and requires it to write want deploys.
 func (r deployAttemptRig) record(want int) {
 	r.t.Helper()
 	if got, err := RecordProductionDeploys(r.ctx, r.pool, events.NewBroker(), r.settings); err != nil || got != want {
@@ -503,15 +479,11 @@ func (r deployAttemptRig) record(want int) {
 	}
 }
 
-// deploy requires run id's deploy to name attempt, the run's commit, the production job's
-// completion at done and deployed_at, and to owe no deploy.recorded event.
 func (r deployAttemptRig) deploy(id int64, attempt int, done, deployed time.Time) {
 	r.t.Helper()
 	r.deployOf(id, id, &attempt, done, deployed)
 }
 
-// deployOf is deploy for a run at the commit of run commitOf, whose deploy names attempt, unknown
-// where attempt is nil.
 func (r deployAttemptRig) deployOf(id, commitOf int64, attempt *int, done, deployed time.Time) {
 	r.t.Helper()
 	var got *int
@@ -528,11 +500,6 @@ func (r deployAttemptRig) deployOf(id, commitOf int64, attempt *int, done, deplo
 	}
 }
 
-// storeDeployRunAttempt stores attempt of deploy run id of acme/widgets on main as the intake stores
-// GitHub's answer for the run (fetchedRunFromItem, StoredRun, UpsertRun): created at created, the
-// attempt started at started, and completed with conclusion at done; where done is nil it has not
-// ended, and conclusion is GitHub's status of it, in_progress where empty.
-// A re-run runs at its run's commit, so every attempt of run id is at commit id.
 func storeDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, id int64, attempt int, created, started time.Time, done *time.Time, conclusion string) {
 	t.Helper()
 	status, updated, concluded := cmp.Or(conclusion, "in_progress"), started, "null"
@@ -550,9 +517,6 @@ func storeDeployRunAttempt(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-// storeProductionJobListing stores a listing of run id that holds its production job as GitHub
-// lists it (DecodeJobsPage, RunJobs, UpsertRunJobs): run in attempt, started at started, and
-// finished with conclusion at done, or running where done is nil.
 func storeProductionJobListing(t *testing.T, ctx context.Context, pool *store.Pool, settings DeliverySettings, id int64, attempt int, started time.Time, done *time.Time, conclusion string) {
 	t.Helper()
 	status, completed, concluded := "in_progress", "null", "null"
@@ -760,7 +724,6 @@ func TestADeployNamesTheLatestAttemptsFirstProductionJobToPass(t *testing.T) {
 		name  string
 		steps func(r deployAttemptRig)
 	}{
-		// The re-run kept us, which attempt 1 ran, and ran eu again.
 		{"a re-run of the failed jobs alone whose production job passes", func(r deployAttemptRig) {
 			r.run(100, 1, created, done(10), "failure")
 			storeRunListing(r.t, r.ctx, r.pool, r.settings.Production(), 100, 1,
@@ -1031,7 +994,6 @@ func TestHistoryBeforeTheUpgradeCreatesAndMovesNoDeploy(t *testing.T) {
 	r.requireDeploy("after run 400 passed", 400, 1, r.at(65), r.at(65), true)
 }
 
-// twoProductionJobsRig is a deployAttemptRig whose settings name two production jobs, us and eu.
 func twoProductionJobsRig(t *testing.T, created time.Time) (r deployAttemptRig, us, eu string) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
@@ -1081,10 +1043,6 @@ func TestARunningJobsUnconcludedApplyStepIsNoFactOnceTheJobFinished(t *testing.T
 	}
 }
 
-// applyStepRun saves settings that name an apply step, and stores attempt 1 of run 100 of
-// acme/widgets, ended. It returns the settings and a write of the run's listing under a rule: its
-// production job started at 12:05 and, where stepConclusion is set, passed at 12:10 with that step
-// concluded with stepConclusion, or else still runs, the step with it.
 func applyStepRun(t *testing.T, ctx context.Context, pool *store.Pool) (DeliverySettings, func(Production, string)) {
 	t.Helper()
 	const step = "Run ./.github/actions/apply"
@@ -1107,10 +1065,6 @@ func applyStepRun(t *testing.T, ctx context.Context, pool *store.Pool) (Delivery
 	}
 }
 
-// listedJob is one job of a GitHub jobs listing: started at started, and finished with conclusion
-// at done; concluded with no completion time where done is nil and conclusion is set, and running
-// where both are unset. Its one step, named step where step is set, concluded with stepConclusion,
-// or runs where that is empty.
 type listedJob struct {
 	name                 string
 	started              time.Time
@@ -1119,8 +1073,6 @@ type listedJob struct {
 	step, stepConclusion string
 }
 
-// storeRunListing stores a listing of attempt of run id of acme/widgets that holds jobs, as the
-// intake stores GitHub's answer under rule (DecodeJobsPage, RunJobs, UpsertRunJobs).
 func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule Production, id int64, attempt int, jobs ...listedJob) {
 	t.Helper()
 	items := make([]map[string]any, len(jobs))
@@ -1155,10 +1107,6 @@ func storeRunListing(t *testing.T, ctx context.Context, pool *store.Pool, rule P
 	}
 }
 
-// RecordDeploy answers a repeat with the stored row and records nothing, under the program's lock,
-// whatever its caller read before it: the program's current commit again with no generation, a
-// later deployed_at included, and a stored generation at its own commit. A generation named again
-// at another commit answers that generation's row too.
 func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1191,14 +1139,6 @@ func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 	}
 }
 
-// TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository: each write of a deploy row
-// appends one deploy.written on each project that names the deploy's repository, as its default
-// (DLVY) or as one of its issues' own (ELSE), and on no other (GDGT), its payload the row as the
-// write left it, and quiet though a person wrote it. A repeat records nothing and appends nothing;
-// a production run's rerun of the same commit moves its row to the new attempt, keeps the row's
-// deploy time, and appends the row it leaves under the same id; a pass with nothing new appends
-// nothing. The control: none of these deploys is a program any issue checks live, so no
-// deploy.recorded announces any of them, and deploy.written alone holds them.
 func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1247,8 +1187,6 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		}
 		return fmt.Sprint(*value)
 	}
-	// appended checks that the events after the first `from` are one deploy.written of deploy on
-	// DLVY and one on ELSE, in that order, each quiet.
 	appended := func(from int, deploy displaymodel.Deploy) {
 		t.Helper()
 		got := read()
@@ -1303,8 +1241,6 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		t.Fatalf("record the rerun = %d, %v, want 1", recorded, err)
 	}
 	rerun := stored(300)
-	// The rerun built the same commit, so its row keeps the first attempt's deploy time (03:00), and
-	// the deploy.written it appends carries the row as the rerun left it.
 	if rerun.ID != run.ID || !rerun.DeployedAt.Equal(run.DeployedAt) || !rerun.DeployedAt.Equal(base.Add(3*time.Hour)) || attempt(rerun.RunAttempt) != "2" {
 		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 with its deploy time %s kept", rerun, run.ID, base.Add(3*time.Hour))
 	}

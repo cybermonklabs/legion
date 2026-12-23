@@ -6,9 +6,6 @@ import (
 	"time"
 )
 
-// A single idle answer near the start of the hour must not move its last-minute reading, and the
-// next hour's answer read in the real hour's last minute is a window of its own beside the real
-// one, not an error.
 func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 	for _, anomaly := range []bool{false, true} {
 		t.Run(map[bool]string{false: "control", true: "one anomaly at +2m"}[anomaly], func(t *testing.T) {
@@ -33,7 +30,6 @@ func TestIdleAnswerDoesNotMoveLastMinuteReading(t *testing.T) {
 			if err != nil || !held.Reset.Equal(real) {
 				t.Errorf("the reading's reset = %s (err %v), want the real %s", held.Reset.Format(time.TimeOnly), err, real.Format(time.TimeOnly))
 			}
-			// The next hour's answer at the real hour's last-minute reading opens a window of its own.
 			now = held.Reset.Add(-BeforeReset)
 			next := real.Add(time.Hour)
 			held, err = counter.Observe("101", Core, Bucket{Used: 3, Limit: 15000, Reset: next})

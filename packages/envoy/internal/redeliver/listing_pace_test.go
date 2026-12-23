@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// advancingClock is a fake clock whose Sleep moves it on by what it sleeps, so a sweep's pauses
-// pass at once and show in the times the sweep reads.
 type advancingClock struct{ *clocktest.Fake }
 
 func (c advancingClock) Sleep(ctx context.Context, d time.Duration) error {
@@ -19,7 +17,6 @@ func (c advancingClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
-// timedListing is GitHub's listing that notes the fake clock's time at each request for a page.
 type timedListing struct {
 	redeliver.GitHub
 	clock *clocktest.Fake

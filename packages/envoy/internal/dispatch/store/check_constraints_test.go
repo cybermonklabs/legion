@@ -71,7 +71,6 @@ type checkClass struct {
 }
 
 var checkKinds = map[string]checkClass{
-	// Enumerations name the set that governs the stored column, not a reader's similarly named set.
 	"agent_read_tokens.agent_read_tokens_scopes_check": {
 		kind: enumeration, reason: "model.ReadTokenScopes names the words tokenScopes allows on the read-only token path",
 		values: goWords(&model.ReadTokenScopes), unmirroredClause: "'read' = any(scopes)",
@@ -92,6 +91,9 @@ var checkKinds = map[string]checkClass{
 	"comment_deliveries.comment_deliveries_state_check":            words("model.DeliveryStates", goWords(&model.DeliveryStates), false),
 	"delivery_changes.delivery_changes_kind_check":                 changeWords("delivery.ChangeKinds", &delivery.ChangeKinds),
 	"delivery_changes_pending.delivery_changes_pending_kind_check": changeWords("delivery.PendingChangeKinds", &delivery.PendingChangeKinds),
+	"delivery_intents.delivery_intents_post_kind_check":            words("model.IntentPostKinds", goWords(&model.IntentPostKinds), false),
+	"delivery_intents.delivery_intents_reason_check":               words("model.IntentReasons", goWords(&model.IntentReasons), false),
+	"delivery_intents.delivery_intents_state_check":                words("model.IntentStates", goWords(&model.IntentStates), false),
 	"delivery_run_jobs.delivery_run_jobs_conclusion_check":         words("delivery.DeliveryJobConclusions", goWords(&delivery.DeliveryJobConclusions), true),
 	"delivery_runs.delivery_runs_conclusion_check":                 words("delivery.DeliveryRunConclusions", goWords(&delivery.DeliveryRunConclusions), true),
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
@@ -156,7 +158,6 @@ var checkKinds = map[string]checkClass{
 		"exempt_generated", "exempt_person_typed", "exempt_no_reader", "clean", "held", "passed",
 		"edited", "posted_as_written", "rewrite_posted", "posted_unreviewed", "reviewed_after"),
 
-	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"artifact_version_forms.artifact_version_forms_shape": {
 		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
 		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
@@ -217,6 +218,8 @@ var checkKinds = map[string]checkClass{
 	"github_connections.github_connections_refresh_token_check": testedBy("githubTokenSeal.open refuses a stored token outside the sealed form (sealedGitHubTokenBody)", sealedTokenRows("refresh_token")),
 
 	// Database invariants are grouped by the reason they have no Go mirror.
+	"session_moves.session_moves_check":                                               onlySQL("the move statements write generation and consumed_at together; no Go predicate checks stored timestamp pairing"),
+	"session_moves.session_moves_generation_submicro_check":                           onlySQL("assignSessionMove produces the nanosecond remainder modulo 1000; no Go predicate validates stored remainders"),
 	"embedder_active.embedder_active_one_check":                                       singleton,
 	"access_group_members.access_group_members_person_check":                          canonicalText,
 	"access_groups.access_groups_owner_check":                                         canonicalText,
@@ -346,6 +349,7 @@ var checkKinds = map[string]checkClass{
 	"near_copy_checks.near_copy_checks_check2":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_check3":                                        rowInvariant,
 	"near_copy_checks.near_copy_checks_read_ms_check":                                 numericInvariant,
+	"new_issue_settings.new_issue_settings_singleton_check":                           singleton,
 	"outbox_kept_expiry_cursor.outbox_kept_expiry_cursor_id_check":                    singleton,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_check":                       rowInvariant,
 	"outbox_role_copy_expiries.outbox_role_copy_expiries_keep_attempt_check":          numericInvariant,
@@ -597,9 +601,6 @@ func versionFormShapeRows() []storetest.CheckRow {
 			Name: fmt.Sprintf("whole version, schema_version %d", schemaVersion), Values: whole(schemaVersion), Go: goAccepts(schemaVersion),
 		})
 	}
-	// No build writes a delta form row outside tests, nor a form row with a null schema_version, so
-	// each row the clause decides carries versions.CheckSchemaVersion's answer for schema_version 1,
-	// the value each of those rows holds where it holds one.
 	written := goAccepts(1)
 	clause := func(name string, values map[string]any, accepted bool) storetest.CheckRow {
 		return storetest.CheckRow{Name: name, Values: values, Go: written, Clause: &accepted}
@@ -623,8 +624,6 @@ func projectKeyRows() []storetest.CheckRow {
 		"A", "A0", "AB", "A012345678", "A0123456789", "0A", "a0", "AA-", "A0\n")
 }
 
-// commitIDRows are values of column, a stored commit, for the checks commitid.Valid mirrors: both
-// lengths it takes and the lengths, cases and characters beside them it refuses.
 func commitIDRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
 		return storetest.StringCheckRows(column, commitid.Valid,
@@ -668,7 +667,6 @@ func principalRows() []storetest.CheckRow {
 
 func sealedTokenRows(column string) func() []storetest.CheckRow {
 	return func() []storetest.CheckRow {
-		// A NULL token is a connection with no such token.
 		return append([]storetest.CheckRow{{Name: "NULL", Values: map[string]any{column: nil}, Go: true}},
 			storetest.StringCheckRows(column, store.GitHubTokenInSealedFormForTest, "gh1:", "gh1:AAAA", "gh2:AAAA", "GH1:AAAA", "", "token")...)
 	}
@@ -761,6 +759,24 @@ func TestEveryCheckConstraintHasAKind(t *testing.T) {
 	}
 }
 
+func TestSessionMoveGenerationCheckBoundaries(t *testing.T) {
+	t.Parallel()
+	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
+	stamp := time.Date(2026, 12, 21, 14, 25, 0, 0, time.UTC)
+	storetest.HoldCheckRows(t, db, "session_moves_check", []storetest.CheckRow{
+		{Name: "pending reservation", Values: map[string]any{"generation": nil, "consumed_at": nil}, Go: true},
+		{Name: "consumed reservation", Values: map[string]any{"generation": stamp, "consumed_at": stamp}, Go: true},
+		{Name: "generation without consume", Values: map[string]any{"generation": stamp, "consumed_at": nil}, Go: false},
+		{Name: "consume without generation", Values: map[string]any{"generation": nil, "consumed_at": stamp}, Go: false},
+	})
+	storetest.HoldCheckRows(t, db, "session_moves_generation_submicro_check", []storetest.CheckRow{
+		{Name: "below minimum", Values: map[string]any{"generation_submicro": int16(-1)}, Go: false},
+		{Name: "minimum", Values: map[string]any{"generation_submicro": int16(0)}, Go: true},
+		{Name: "maximum", Values: map[string]any{"generation_submicro": int16(999)}, Go: true},
+		{Name: "above maximum", Values: map[string]any{"generation_submicro": int16(1000)}, Go: false},
+	})
+}
+
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	t.Parallel()
 	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())
@@ -777,8 +793,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 			}
 			table, _, _ := strings.Cut(id, ".")
 			var nullable bool
-			// An enum comparison with NULL is unknown, which a CHECK accepts even without
-			// an explicit IS NULL branch. Read the column's NOT NULL rule as well.
 			if err := db.Pool.QueryRow(t.Context(), `
 				select not attnotnull from pg_attribute
 				where attrelid = ('public.' || quote_ident($1))::regclass and attname = $2
@@ -815,8 +829,6 @@ func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	}
 }
 
-// Postgres deparses IN as = ANY and puts parentheses around each operator. Only the documented
-// leading enumeration may have a trailing AND clause; every other shape must match in full.
 var (
 	checkWord = regexp.MustCompile(`^'((?:[^']|'')*)'::text$`)
 	wordCheck = regexp.MustCompile(`^\(([a-z_][a-z_0-9]*) (?:= ANY \(ARRAY\[(.*)\]\)|<@ ARRAY\[(.*)\]|= ('.*'::text))\)$`)

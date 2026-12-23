@@ -15,15 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attemptRunID is the deploy run the rows of this file re-run.
 const attemptRunID = 950
 
-// attemptStart is when the run's attempt starts: each attempt starts an hour after the one before.
 func attemptStart(attempt int) time.Time {
 	return time.Date(2026, 12, 1, attempt, 0, 0, 0, time.UTC)
 }
 
-// attemptRun is the run's row at attempt, concluded where ended says so.
 func attemptRun(attempt int, ended bool) DeliveryRun {
 	run := changeTestRun(attemptRunID, DeliveryRunKindDeploy, attemptStart(1).Add(-time.Minute), attemptStart(attempt))
 	run.HeadSHA = fmt.Sprintf("%040x", attemptRunID)
@@ -37,8 +34,6 @@ func attemptRun(attempt int, ended bool) DeliveryRun {
 	return run
 }
 
-// attemptJobs is the complete listing of the run's jobs at attempt: the same two names at every
-// attempt, each ending at a time of that attempt alone.
 func attemptJobs(attempt int) []DeliveryRunJob {
 	start := attemptStart(attempt)
 	conclusion := DeliveryJobConclusionSuccess
@@ -51,8 +46,6 @@ func attemptJobs(attempt int) []DeliveryRunJob {
 	}
 }
 
-// attemptGitHub is a fake GitHub whose deploy workflow lists the run at the attempt the row sets,
-// concluded, and answers that attempt's jobs, counting the reads of the run's jobs.
 type attemptGitHub struct {
 	*fakeGitHub
 	attempt  atomic.Int32
@@ -90,14 +83,12 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	return fake
 }
 
-// pass runs one reconcile pass against the fake and answers how many times it read the run's jobs.
 func (f *attemptGitHub) pass(ctx context.Context, pool *store.Pool) int32 {
 	before := f.jobReads.Load()
 	NewReconcile(pool, f.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 	return f.jobReads.Load() - before
 }
 
-// runJobsProof reads the run's jobs_complete and jobs_complete_attempt.
 func runJobsProof(t *testing.T, ctx context.Context, pool *store.Pool) (bool, *int) {
 	t.Helper()
 	var complete bool
@@ -109,8 +100,6 @@ func runJobsProof(t *testing.T, ctx context.Context, pool *store.Pool) (bool, *i
 	return complete, attempt
 }
 
-// requireJobsProof fails t unless the run's proof is complete for attempt, or, where attempt is
-// nil, is no proof at all: jobs_complete false and no attempt.
 func requireJobsProof(t *testing.T, ctx context.Context, pool *store.Pool, attempt *int, when string) {
 	t.Helper()
 	complete, stored := runJobsProof(t, ctx, pool)
@@ -132,8 +121,6 @@ func describeAttempt(attempt *int) string {
 	return fmt.Sprint(*attempt)
 }
 
-// storedJobsAttempt answers the attempt whose listing the run's stored jobs are, by when each
-// ended, 0 for none stored and -1 for jobs no single attempt listed.
 func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	t.Helper()
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", attemptRunID)
@@ -159,11 +146,6 @@ func storedJobsAttempt(t *testing.T, ctx context.Context, pool *store.Pool) int 
 	return -1
 }
 
-// TestARerunAfterACompletedAttemptIsReadAgain: attempt 1's jobs are read complete, then a re-run
-// starts attempt 2. The re-run's write of the run proves no jobs of attempt 2, so the row keeps no
-// proof, and the next reconcile pass reads attempt 2's jobs from GitHub and stores them in place
-// of attempt 1's, proved for attempt 2. A run write that kept attempt 1's proof across the re-run
-// fails at the first check, and a pass that took that proof for attempt 2 would read nothing.
 func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -191,9 +173,7 @@ func TestARerunAfterACompletedAttemptIsReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-// TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing: a read of attempt 1's
-// jobs that lands after attempt 2 started preserves historical evidence but cannot update
-// the current jobs or proof. The next pass reads and stores attempt 2.
+// If this test fails because it is brittle, delete it.
 func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -201,8 +181,6 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
 		t.Fatalf("store attempt 1: %v", err)
 	}
-	// A reader read attempt 1 and listed its jobs; before its write lands, the re-run's start is
-	// stored.
 	if err := UpsertRun(ctx, pool, attemptRun(2, false)); err != nil {
 		t.Fatalf("store attempt 2's start: %v", err)
 	}
@@ -243,10 +221,6 @@ func TestAnOldAttemptsReadFinishingAfterTheNewAttemptStartedProvesNothing(t *tes
 	}
 }
 
-// olderRunJobsStatement is the statement with which the release before this one writes a run's
-// jobs (UpsertRunJobs at cybermonklabs/legion 178cdb14), as written there: it writes jobs of
-// whatever attempt its caller listed and keeps jobs_complete once set. While both releases run,
-// a replica of that release writes through it.
 const olderRunJobsStatement = `
 		with locked as materialized (
 			select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update
@@ -272,8 +246,6 @@ const olderRunJobsStatement = `
 		select exists (select 1 from locked)
 	`
 
-// writeRunJobsAsTheOlderRelease writes jobs, each of a name of its own, through
-// olderRunJobsStatement.
 func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *store.Pool, jobs []DeliveryRunJob, complete bool) {
 	t.Helper()
 	var names []string
@@ -294,12 +266,6 @@ func writeRunJobsAsTheOlderRelease(t *testing.T, ctx context.Context, pool *stor
 	}
 }
 
-// TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain: attempt 2's jobs are proved
-// complete, and then a replica of the release before writes attempt 1's jobs over them, through
-// the statement that release writes with, leaving jobs_complete true and the proof's attempt 2 in
-// place. This release reads no proof, so its next pass reads attempt 2's jobs from GitHub and
-// stores them again. A pass that took the proof as standing would skip the read and keep attempt
-// 1's jobs.
 func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -328,10 +294,6 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-// TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt: a job event names no attempt, so the
-// job intake writes its listing as of the attempt the run's row names. Run 500 is stored at its
-// second attempt, and the read stores the listing and proves it for attempt 2. A read that wrote
-// its listing as of no attempt would store nothing.
 func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

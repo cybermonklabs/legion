@@ -5,4 +5,5 @@ go_library(
     srcs = ["limit.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate",
     visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/githubrate"],
 )

@@ -35,11 +35,6 @@ func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 func (startup *startupState) prepareServices() {
 	boot, dataDir := startup.boot, startup.dataDir
 	database, serverURL := startup.database, startup.serverURL
-	// INFRA-555: neither issuer is read at boot. The sign-in issuer's code flow and the
-	// service-account token verifier each discover their issuer in the background once
-	// startIssuers starts them, and until then what needs one answers 503 (SIGNIN_UNAVAILABLE,
-	// OIDC_ISSUER_UNAVAILABLE) while everything else serves; /healthz reports each as `signin` and
-	// `service_tokens`.
 	signIn := signInFlow(boot)
 	if signIn != nil {
 		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
@@ -58,9 +53,6 @@ func (startup *startupState) prepareServices() {
 	if boot.IAPAudience != "" {
 		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
 	}
-	// The process's one identity cache: the request identity keeps each sign-in's answer there,
-	// and the API each personal token's, for at most identity.IdentityCacheTTL, and every writer
-	// that ends a credential drops its entry there.
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
 
@@ -71,18 +63,12 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
-	// The leased wording restoration can schedule settlements, whose version writes carry
-	// approvals. Set the gate before the repairs start; the API judges with this same form.
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
 		startup.exitBoot()
 	}
 	publishRoomFigures(documentService)
-	// The decisions step's third phase writes the issues' documents through this service: the
-	// restore of the answered asks that left their specs and the conversion of the decisions
-	// documents, on the step's tick, which startStoreLoops starts, or serve once the gate opens in
-	// step-on mode.
 	// kept for one release: decisions-step
 	startup.decisionStep.UseDocuments(documentService)
 	startup.signIn = signIn
@@ -106,11 +92,6 @@ func (startup *startupState) configureRuntime() {
 	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
 	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
 	mergeWindow, met := startup.mergeWindow, startup.met
-	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
-	// the default place, finds no AWS region/credentials at boot - a CI job or a devbox with no
-	// AWS_REGION set - which newEmbedder logs as a warning rather than a reason to refuse to boot.
-	// DISPATCH_TEST_EMBEDDER_OFF=1 is the same nil without that check, for a test process that
-	// does have the variables and no model service to spend them on.
 	var embedder embed.Embedder
 	if boot.EmbedderOff {
 		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
@@ -123,49 +104,29 @@ func (startup *startupState) configureRuntime() {
 		embedder = client
 	}
 
-	// pacer is the process's one pacer of model deployments (modelpace): every part of the server
-	// that calls a model joins it, so the callers of one deployment share its quota.
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	// answerer is nil where the deployment configured no command bar model, which newAnswerer
-	// logs: the server boots and says it cannot answer. A shape it could not build from is a
-	// refusal to boot, as the embedder's is, since the deployment asked for a model and got none.
 	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
 		startup.exitBoot()
 	}
-	// Rewrite and Define are nil where their model group is unset, which
-	// newRewriteDefine logs, and on whenever it is set.
 	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
 	if err != nil {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		startup.exitBoot()
 	}
-	// The models a test request may name (DISPATCH_TEST_MODELS, under the test hooks alone).
 	testModels, err := newTestModels(boot.Writing, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the test models", "error", err)
 		startup.exitBoot()
 	}
-	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which every githubapp client of the process counts on, the rate reading reports
-	// (runRateReading) and the GitHub series on /metrics record (api.RegisterGitHubCalls, below):
-	// the API's, which the architecture importer and the delivery intakes and reconcile share, the
-	// CI reconcile's and the merge-group cancel App's (mergeGroupCancelClient), whose installation
-	// the reading lists no line of. The account link's OAuth client (githuboauth) counts on it not
-	// at all: GitHub charges none of its calls to an installation, since its /user read spends the
-	// person's own limit and its token requests and revocation the App's OAuth client's. The
-	// access line counts them (accesslog.GitHubTransport).
 	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
+	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
-	// Per-process worker.
 	go receipts.Run(ctx)
 
-	// The answers reads this process serves, each timed from the moment it enters the route's
-	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -194,21 +155,14 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 	}
-	// The API's Attributor owes the merge window the reads this process's does (mergeWindow), and
-	// its tail route plans the removal of a queue's tail for those repositories alone, at the caps
-	// this process's evaluator judges by.
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
-	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
 	}
-	// Set only when configured, for the reason above: a nil *going.Answerer in the interface
-	// field would read as a model configured, and the capability route would say so.
 	if answerer != nil {
 		built.Answerer = answerer
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
@@ -229,43 +183,27 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
-	// The same registry serves /metrics on the starting and full handlers.
 	built.Metrics = met
-	// The series of the calls gitHubCalls counts, whose recorder is set here, once, before the
-	// first GitHub client is built and the first loop that calls GitHub starts: a call the
-	// counter sees before its recorder is set is in no series.
 	api.RegisterGitHubCalls(met, gitHubCalls)
 	if brokerTokens != nil {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
 	startup.gitHubCalls = gitHubCalls
+	startup.githubRatePublications = newGitHubRatePublications(met)
 	startup.answersLatency = answersLatency
-	// serving is closed once this process serves (serve, once the registry of live server processes
-	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
-	// before, since a process that does not serve times no answers read, so it is made here, before
-	// prepareServer starts it.
 	startup.serving = make(chan struct{})
 	startup.built = built
 }
 
-// newDocumentService is the document service main serves the document websocket and the API's
-// documents from: built, what main made from the rest of the configuration, with every setting the
-// service takes from boot filled in and its origins beside serverURL (documentDeps). It answers
-// those origins too, so the form of The Spec reads links against the same list (api.NewSpecForm).
 func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
 	deps := documentDeps(boot, serverURL, built)
 	return docs.New(deps), deps.Origins
 }
 
-// documentDeps is built with every setting the document service takes from boot filled in, and
-// its origins: serverURL, the canonical origin, then boot's served addresses and former addresses,
-// built by the constructor api.NewDeps builds the API's with (text.ServerOrigins), so the document
-// service and the API read one list and a server URL ending in `//` alike. The settings tests read
-// its answer, as they build the router through appContextOptions, so dropping a hand-off here
-// fails a case (TestDocumentDepsCarryEveryBootSetting, TestDocumentDepsReadLinksAsTheAPIDoes).
 func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
 	built.Settle = boot.SettleDelay
+	built.SettlementResumePeriod = boot.SettlementResumePeriod
 	built.MarkWait = boot.MarkWait
 	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
 	built.RoomQueryDeadline = boot.RoomQueryDeadline
@@ -277,15 +215,10 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	return built
 }
 
-// bootClock bounds a boot repair pass and each read of the keyword fill's deferral line
-// (searchFillTableHoldsRow). A test can move the bound on a fake clock.
 type bootClock interface {
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
-// appContextOptions is what main hands routes.BuildAppContext: built, what main made from the
-// configuration, with every setting the router takes from boot filled in. The settings tests build
-// the router through it, so dropping any hand-off here fails a case.
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.Decider = newDecider(boot.Decision)
 	built.SignInRule = signInRule(boot)
@@ -306,8 +239,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
 	built.GitHubAPIBase = boot.GitHubAPIBase
 	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource
-	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
-	// which the App's own client id then is, and app.json's where only that file names the App.
 	built.GitHubLink = boot.GitHubLink
 	if built.GitHubLink.ClientID == "" && built.App != nil {
 		built.GitHubLink.ClientID = built.App.ClientID
@@ -315,13 +246,14 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsURL = boot.AgentSecretsURL
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.IssueCreateScope = boot.IssueCreateScope
+	built.OutageIssueProjects = boot.OutageIssueProjects
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.SessionMoveConsumers = boot.SessionMoveConsumers
 	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
-	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
 	built.SearchItemsWorkerRuns = true
 	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.CredentialCheck = boot.CredentialCheck
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -331,13 +263,10 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
-	built.OutboxPublishes = !boot.NATSDisabled
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
-	// The store's views are read as DISPATCH_CLICKHOUSE_READ_USER; a boot that names no read user
-	// reads none, and its board and pages say telemetry is not configured.
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
 	return built
 }

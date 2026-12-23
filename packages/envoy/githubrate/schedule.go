@@ -16,16 +16,12 @@ type Resets struct {
 	held []heldReset
 }
 
-// heldReset is one reset a Resets holds, its Counter window's identity when known, and whether a
-// line was written in its last minute.
 type heldReset struct {
 	at    time.Time
 	first time.Time
 	tried bool
 }
 
-// near is whether a and b lie within ResetDrift of each other: one window's reset as two answers
-// named it.
 func near(a, b time.Time) bool {
 	return a.Sub(b).Abs() <= ResetDrift
 }

@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// widenedLine is the line a sweep logs when it widens the look-back (widenedUntil).
 const widenedLine = "webhook redelivery widened its look-back: GitHub logged a failed attempt later than the look-back allows for"
 
-// judgedFirst records a failed attempt, a second before now, of a delivery an earlier sweep closed,
-// and runs the first sweep, which judges it, asks GitHub for nothing, and writes a cursor that
-// measures; it returns that attempt.
 func (h *harness) judgedFirst() githubtest.Delivery {
 	h.t.Helper()
 	newest := h.failClosed("guid-newest-judged", h.clock.Now().Add(-time.Second))
@@ -29,8 +25,6 @@ func (h *harness) judgedFirst() githubtest.Delivery {
 	return newest
 }
 
-// lateBelow records a failed attempt of guid that GitHub lists right below newer, by older than
-// newer: one GitHub logged after a listing had read newer, so that listing never saw it.
 func (h *harness) lateBelow(newer githubtest.Delivery, guid string, by time.Duration) githubtest.Delivery {
 	h.t.Helper()
 	return h.webhook.RecordListedBelow(newer, githubtest.Attempt{GUID: guid, Event: "workflow_job", Payload: []byte(`{}`)},

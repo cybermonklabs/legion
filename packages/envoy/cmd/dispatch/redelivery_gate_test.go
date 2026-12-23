@@ -25,8 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gateRun is a redeliveryGate of the handoff's hook running on a pool of its own, as the server's
-// lease pool is, and the pool an earlier Dispatch's lease calls take their connections from.
 type gateRun struct {
 	h       *handoff
 	gate    *redeliveryGate
@@ -34,7 +32,6 @@ type gateRun struct {
 	logs    *logtest.Buffer
 }
 
-// leasePool is a pool of the handoff's database that closes when the test ends.
 func leasePool(t *testing.T, h *handoff) *pgxpool.Pool {
 	t.Helper()
 	pool, err := pgxpool.New(t.Context(), h.pool.Config().ConnString())
@@ -45,13 +42,11 @@ func leasePool(t *testing.T, h *handoff) *pgxpool.Pool {
 	return pool
 }
 
-// startGate starts a gate over h's database and bucket; afterCheck is its seam, nil for none.
 func startGate(t *testing.T, h *handoff, afterCheck func()) *gateRun {
 	t.Helper()
 	return startGateCarrying(t, h, h.carry, afterCheck)
 }
 
-// startGateCarrying is startGate with carry, the gate's way to the bucket and the ledger.
 func startGateCarrying(t *testing.T, h *handoff, carry *holdCarry, afterCheck func()) *gateRun {
 	t.Helper()
 	gatePool, earlier := leasePool(t, h), leasePool(t, h)
@@ -71,7 +66,6 @@ func startGateCarrying(t *testing.T, h *handoff, carry *holdCarry, afterCheck fu
 	return &gateRun{h: h, gate: gate, earlier: earlier, logs: logs}
 }
 
-// openGate waits for the gate to be open past now under an epoch later than after, and answers it.
 func (r *gateRun) openGate(t *testing.T, after int64) redeliver.GateState {
 	t.Helper()
 	var gate redeliver.GateState
@@ -86,16 +80,12 @@ func (r *gateRun) openGate(t *testing.T, after int64) redeliver.GateState {
 	return gate
 }
 
-// earlierPass is what an earlier Dispatch's sweep does at a tick due at due: duty.Exclusive under
-// its lease and period, which that build calls as this tree's duty does, and whether its pass ran.
 func (r *gateRun) earlierPass(due time.Time) bool {
 	ran := false
 	duty.Exclusive(context.Background(), slog.New(slog.DiscardHandler), r.earlier, earlierSweepLease, due, earlierSweepPeriod, func(context.Context) { ran = true })
 	return ran
 }
 
-// killHolder ends the session that holds the earlier sweep's lease, as a killed process or a lost
-// connection ends it, and waits for Postgres to let the lock go. It answers why it could not.
 func (r *gateRun) killHolder() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -108,11 +98,12 @@ func (r *gateRun) killHolder() string {
 	if err != nil || !killed {
 		return "end the session holding the lease: killed " + strconv.FormatBool(killed) + " " + errText(err)
 	}
-	for ctx.Err() == nil {
-		if held, err := duty.LeaseHeld(ctx, r.h.pool, earlierSweepLease); err == nil && !held {
-			return ""
-		}
-		time.Sleep(50 * time.Millisecond)
+	deadline, _ := ctx.Deadline()
+	if testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+		held, err := duty.LeaseHeld(ctx, r.h.pool, earlierSweepLease)
+		return err == nil && !held
+	}) {
+		return ""
 	}
 	return "the killed session still held the lease after 30 s"
 }
@@ -361,8 +352,6 @@ func TestAHandBackDrainsNoFurtherThanAGateThisReleaseCanWrite(t *testing.T) {
 	}
 }
 
-// leaseSessionOf is the earlier sweep's lease taken on a connection of the test's own, and the
-// release of that connection, which gives the lock back, once.
 func leaseSessionOf(t *testing.T, h *handoff) (*pgxpool.Conn, func()) {
 	t.Helper()
 	conn, err := leasePool(t, h).Acquire(t.Context())
@@ -426,10 +415,6 @@ func TestAHandBackClosesTheGateDrainsCarriesAndLowersTheFence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hand back: %v", err)
 	}
-	// The drain ends 1 s before the latest until the gate was opened to: the listener starts no
-	// request once the gate has 25 s or less left, githubapp.RequestTimeout ends a request 20 s after
-	// it starts, the listener writes the strike its answer calls for within 3 s or not at all, and
-	// gateDrainMargin waits 1 s more for the clocks' offset.
 	if want := until.Add(-time.Second); len(drained) != 1 || !report.drainedUntil.Equal(want) || drained[0] < gateOpenFor-5*time.Second {
 		t.Fatalf("the hand-back waited %v until %s, want one wait until %s", drained, report.drainedUntil.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 	}
@@ -460,8 +445,6 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fence: %v", err)
 	}
-	// The killed holder's gate ran out as it stopped renewing: the command's drain ended 2 s before
-	// it runs, so it waits nothing.
 	if _, err := writeGate(t.Context(), h.state, h.hook, redeliver.GateState{Until: time.Now(), Holder: "killed", Epoch: epoch}); err != nil {
 		t.Fatalf("open the gate: %v", err)
 	}
@@ -506,8 +489,6 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 	}
 }
 
-// gateKeyWarning is the WARN a Dispatch of this release logs as its gate starts, naming the key the
-// listener's sweep must wait on: the two programs' hook settings must name the same hook.
 const gateKeyWarning = `level=WARN msg="dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK" key=gate hook=""`
 
 // A Dispatch of this release takes the earlier sweep's lease only once it is admitted to serve, so
@@ -521,7 +502,6 @@ const gateKeyWarning = `level=WARN msg="dispatch: webhook redelivery gate: the l
 // the two-image rows' (twobuild_redelivery_gate_test.go).
 func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	t.Parallel()
-	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	dsn := database.Pool.Config().ConnString()
@@ -554,8 +534,16 @@ func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 				when, held, served, waiting.Output.String())
 		}
 	}
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	if testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
 		free("while it waits for admission")
+		select {
+		case <-waiting.Exited:
+			return true
+		default:
+			return false
+		}
+	}) {
+		t.Fatalf("the process exited before the admission wait was exercised:\n%s", waiting.Output.String())
 	}
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
@@ -586,14 +574,15 @@ func TestAGateStoredBeforeARestoreDoesNotStopTheNextTake(t *testing.T) {
 	}
 	run := startGate(t, h, nil)
 	var gate redeliver.GateState
-	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	if testwait.Holds(20*time.Second, 250*time.Millisecond, func() bool {
 		read, _, err := redeliver.ReadGate(h.state, h.hook)
 		if err != nil {
 			t.Fatalf("read the gate: %v", err)
 		}
-		if gate = read; gate.Holder == run.gate.holder && gate.Until.After(time.Now()) {
-			return
-		}
+		gate = read
+		return gate.Holder == run.gate.holder && gate.Until.After(time.Now())
+	}) {
+		return
 	}
 	t.Fatalf("20 s after the gate started the bucket's gate reads %+v, want one this run opened: a gate stored under epoch %d stops every take of this database:\n%s",
 		gate, stored.Epoch, run.logs.String())
@@ -634,14 +623,12 @@ func TestAHolderThatCannotOpenTheGateGivesTheLeaseUp(t *testing.T) {
 		return bus.KeyValue{}, errors.New("the bucket cannot be opened")
 	}
 	first := startGateCarrying(t, h, &broken, nil)
-	// The fence lands in the same transaction as the take, so the loop below, which reads the fence
-	// as it waits, starts once the fence is up rather than once the lock is taken.
 	testwait.Until(t, "the first gate to hold the lease and fence the earlier sweep", func() (string, bool) {
 		served, err := duty.PeriodServed(t.Context(), h.pool, earlierSweepLease, time.Now().Add(time.Hour), earlierSweepPeriod)
 		return first.logs.String(), err == nil && served
 	})
 	second := startGate(t, h, nil)
-	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	if testwait.Holds(40*time.Second, 250*time.Millisecond, func() bool {
 		if served, err := duty.PeriodServed(t.Context(), h.pool, earlierSweepLease, time.Now().Add(time.Hour), earlierSweepPeriod); err != nil || !served {
 			t.Fatalf("while the lease moved the earlier sweep's period an hour on is served %v, %v; want the fence to stay", served, err)
 		}
@@ -649,9 +636,9 @@ func TestAHolderThatCannotOpenTheGateGivesTheLeaseUp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the gate: %v", err)
 		}
-		if gate.Until.After(time.Now()) {
-			return
-		}
+		return gate.Until.After(time.Now())
+	}) {
+		return
 	}
 	t.Fatalf("40 s after a healthy gate started beside a holder that cannot open the bucket, no gate is open:\nthe first gate's log:\n%s\nthe second's:\n%s",
 		first.logs.String(), second.logs.String())

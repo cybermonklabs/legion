@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
@@ -93,8 +94,6 @@ func TestAHoldHoldsTheHeadWhateverCaseNamesItsRepository(t *testing.T) {
 	}
 }
 
-// heldScope is the scope of the one hold h's Reconciler keeps (heldHeads), failing the test where
-// it keeps none or more.
 func heldScope(t *testing.T, h *harness) string {
 	t.Helper()
 	h.reconciler.held.mu.Lock()
@@ -133,7 +132,7 @@ func TestAHoldThatComesDueReadsItsRowBeforeTheHeadIsReadAgain(t *testing.T) {
 			h.pass()
 			scope := heldScope(t, h)
 			if row.extended {
-				if _, err := h.reconciler.Limits.Record(h.ctx, scope, 2*time.Hour); err != nil {
+				if _, err := h.reconciler.Limits.Record(h.ctx, scope, 2*time.Hour, githubrate.CausePrimaryLimit); err != nil {
 					t.Fatalf("record %s again for two hours: %v", scope, err)
 				}
 			} else {
@@ -174,7 +173,7 @@ func TestAnInstallationHoldTheCacheKnowsHoldsTheHeadBeforeItsToken(t *testing.T)
 	if _, err := h.reconciler.GitHub.RepositoryInstallation(h.ctx, gitHubOwner, gitHubName); err != nil {
 		t.Fatalf("look up the repository's installation: %v", err)
 	}
-	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit on the installation: %v", err)
 	}
 	mint := fmt.Sprintf("/app/installations/%d/access_tokens", h.github.installationID())
@@ -211,7 +210,7 @@ func TestAStartReadDefersOnlyAHeldInstallationsRollupsUntilItsLimitEnds(t *testi
 		atHead(other, b1.sha, checkRun(runningRunID, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
 	h.staleHead(a1, longAgo.Add(time.Minute), h.runningRecord())
 	h.staleHead(a2, longAgo.Add(2*time.Minute), h.runningRecord())
-	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit on installation 1: %v", err)
 	}
 	advance := h.clockAt(h.ciClock.Now())
@@ -367,8 +366,6 @@ func TestAVerifyHoldWritesItsEndOnTheHeadsRecord(t *testing.T) {
 	}
 }
 
-// deferralWriter is a CI record writer that records each deferral written to it
-// (Writer.MarkDeferred), and answers that every one changed a record; it writes nothing else.
 type deferralWriter struct {
 	Writer
 	deferrals []contracts.CIVerifyRequest
@@ -466,7 +463,7 @@ func TestADeferredRollupOfACarriedHeadSurvivesTheLimitBesideAMarkingListener(t *
 		atHead(other, b1.sha, checkRun(runningRunID, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z")))
 	h.staleHead(a1, longAgo.Add(time.Minute), h.marked(h.runningRecord()))
 	h.staleHead(a2, longAgo.Add(2*time.Minute), h.marked(h.runningRecord()))
-	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour); err != nil {
+	if _, err := h.reconciler.Limits.Record(h.ctx, githubapp.InstallationScope(h.github.installationID()), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record a limit on installation 1: %v", err)
 	}
 	advance := h.clockAt(h.ciClock.Now())

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// provenanceRig writes GitHub's answers for deploy runs of acme/widgets as this release's intake
-// stores them, each job with its GitHub id, and reads the deploys RecordProductionDeploys makes.
 type provenanceRig struct {
 	t        *testing.T
 	ctx      context.Context
@@ -30,7 +28,6 @@ type provenanceRig struct {
 	created  time.Time
 }
 
-// newProvenanceRig saves settings that name names as the production jobs.
 func newProvenanceRig(t *testing.T, ctx context.Context, pool *store.Pool, created time.Time, names ...string) provenanceRig {
 	t.Helper()
 	settings, err := PutSettings(ctx, pool, DeliverySettings{
@@ -53,8 +50,6 @@ func (r provenanceRig) at(minutes int) time.Time {
 
 func (r provenanceRig) done(minutes int) *time.Time { return new(r.at(minutes)) }
 
-// answer stores GitHub's answer for run id at commit id: attempt with status, run_started_at
-// started, and its end at done where status is completed.
 func (r provenanceRig) answer(id int64, attempt int, status string, started time.Time, done *time.Time) {
 	r.t.Helper()
 	conclusion, updated := "null", started
@@ -72,10 +67,6 @@ func (r provenanceRig) answer(id int64, attempt int, status string, started time
 	}
 }
 
-// githubJob is one job of a GitHub jobs listing: GitHub's id, its name, started at started and
-// finished with conclusion at done, or running where done is nil. attempt is the run_attempt
-// GitHub names on it, the listing's where it is zero, and commit the head_sha, the run's where it is
-// zero.
 type githubJob struct {
 	id         int64
 	attempt    int
@@ -86,7 +77,6 @@ type githubJob struct {
 	conclusion string
 }
 
-// listingBody is GitHub's jobs listing of attempt of run id, at commit id, holding jobs.
 func listingBody(t *testing.T, id int64, attempt int, jobs ...githubJob) []byte {
 	t.Helper()
 	items := make([]map[string]any, len(jobs))
@@ -105,7 +95,6 @@ func listingBody(t *testing.T, id int64, attempt int, jobs ...githubJob) []byte 
 	return body
 }
 
-// listing stores GitHub's jobs listing of attempt of run id as the intake stores it.
 func (r provenanceRig) listing(id int64, attempt int, jobs ...githubJob) {
 	r.t.Helper()
 	fetched, _, err := DecodeJobsPage(listingBody(r.t, id, attempt, jobs...))
@@ -122,7 +111,6 @@ func (r provenanceRig) listing(id int64, attempt int, jobs ...githubJob) {
 	}
 }
 
-// record runs RecordProductionDeploys and answers how many deploys it wrote.
 func (r provenanceRig) record() int {
 	r.t.Helper()
 	written, err := RecordProductionDeploys(r.ctx, r.pool, events.NewBroker(), r.settings)
@@ -132,8 +120,6 @@ func (r provenanceRig) record() int {
 	return written
 }
 
-// requireDeploy requires run id's deploy to name attempt, commit id, the completion done, the
-// deployed_at deployed, and to owe its deploy.recorded events where owes is set.
 func (r provenanceRig) requireDeploy(when string, id int64, attempt int, done, deployed time.Time, owes bool) {
 	r.t.Helper()
 	var got *int
@@ -150,8 +136,6 @@ func (r provenanceRig) requireDeploy(when string, id int64, attempt int, done, d
 	}
 }
 
-// announced marks every deploy's deploy.recorded events appended, as the fan-out worker does once it
-// has announced them.
 func (r provenanceRig) announced() {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where fanned_out_at is null`); err != nil {
@@ -159,8 +143,6 @@ func (r provenanceRig) announced() {
 	}
 }
 
-// attemptAnswer is GitHub's answer for attempt of run 100, created at created, completed, started
-// at start.
 func attemptAnswer(created time.Time, attempt int, start time.Time) map[string]any {
 	return map[string]any{"id": 100, "run_attempt": attempt, "head_sha": fmt.Sprintf("%040d", 100), "head_branch": "main",
 		"event": "push", "html_url": "https://github.com/acme/widgets/actions/runs/100", "status": "completed",
@@ -168,10 +150,6 @@ func attemptAnswer(created time.Time, attempt int, start time.Time) map[string]a
 		"updated_at": start.Add(30 * time.Minute).Format(time.RFC3339)}
 }
 
-// requireRepairRequests runs the provenance repair (RepairDeployProvenance) against a GitHub
-// stand-in that answers the read of each attempt of run 100 that starts names with that start, and
-// every other request but the App's installation and token reads with 404, and fails r.t where the
-// repair failed or made other requests than want, each written "METHOD path?query".
 func (r provenanceRig) requireRepairRequests(when string, starts map[int]time.Time, want ...string) {
 	r.t.Helper()
 	fake := newFakeGitHub(r.t)
@@ -199,9 +177,6 @@ func (r provenanceRig) requireRepairRequests(when string, starts map[int]time.Ti
 	}
 }
 
-// previousRun is a deploy run of acme/widgets at commit id as the release before the deploy
-// provenance tables stores GitHub's answer for it: attempt, started at started, created at created,
-// and completed with success at done where done is set.
 func previousRun(id int64, attempt int, created, started time.Time, done *time.Time) DeliveryRun {
 	run := DeliveryRun{
 		Repo: "acme/widgets", RunID: id, Kind: DeliveryRunKindDeploy, HeadSHA: fmt.Sprintf("%040d", id), HeadCommitAt: created,
@@ -214,8 +189,6 @@ func previousRun(id int64, attempt int, created, started time.Time, done *time.T
 	return run
 }
 
-// previousJob is a job as the release before the deploy provenance tables lists it: started at
-// started, and finished with conclusion at done, or running where done is nil.
 func previousJob(id int64, name string, started time.Time, done *time.Time, conclusion DeliveryJobConclusion) DeliveryRunJob {
 	job := DeliveryRunJob{Repo: "acme/widgets", RunID: id, Name: name, StartedAt: &started, CompletedAt: done}
 	if done != nil {
@@ -262,9 +235,7 @@ func TestAReRunThatFinishesAfterTheUpgradeMovesTheDeployOnce(t *testing.T) {
 	t.Parallel()
 	const us, eu = "widgets-release / us", "widgets-release / eu"
 	for _, test := range []struct {
-		name string
-		// before writes, as the release before, attempt 1's jobs and its deploy, and attempt 2's
-		// while its jobs run; after lists attempt 2 once eu passed at 12:25.
+		name   string
 		before func(r provenanceRig, previous previousRelease)
 		after  func(r provenanceRig)
 	}{
@@ -368,23 +339,16 @@ func TestThePreviousReleasesDeployWriteIsNeitherRewoundNorOwedAgain(t *testing.T
 	}
 }
 
-// recoveryRig is run 100 of acme/widgets, created a month ago, with every runs backfill finished,
-// so the reconcile pass's run listing reaches it no more, and its attempt 1 recorded by this
-// release; and a GitHub stand-in that answers the pass with no runs, and the run's listing of every
-// attempt's jobs and its attempts read alone with what the test set, recording each read of run 100.
 type recoveryRig struct {
 	provenanceRig
 	production string
 	attempt1   githubJob
-	// rerun is attempt 2's start, an hour ago.
-	rerun     time.Time
-	reconcile *Reconcile
-	mu        sync.Mutex
-	reads     []string
-	// listed is what GitHub's listing of every attempt's jobs names besides attempt1, and starts
-	// the start GitHub answers for each attempt read alone; it answers 404 for any other attempt.
-	listed []githubJob
-	starts map[int]time.Time
+	rerun      time.Time
+	reconcile  *Reconcile
+	mu         sync.Mutex
+	reads      []string
+	listed     []githubJob
+	starts     map[int]time.Time
 }
 
 func newRecoveryRig(t *testing.T) *recoveryRig {
@@ -437,8 +401,6 @@ func newRecoveryRig(t *testing.T) *recoveryRig {
 	return rig
 }
 
-// attemptReadOf is the attempt path reads alone (GET …/actions/runs/100/attempts/{n}), and whether
-// it is such a read.
 func attemptReadOf(path string) (int, bool) {
 	rest, ok := strings.CutPrefix(path, "/repos/acme/widgets/actions/runs/100/attempts/")
 	if !ok {
@@ -448,13 +410,10 @@ func attemptReadOf(path string) (int, bool) {
 	return attempt, err == nil
 }
 
-// rerunAt is minutes after attempt 2's start.
 func (rig *recoveryRig) rerunAt(minutes int) time.Time {
 	return rig.rerun.Add(time.Duration(minutes) * time.Minute)
 }
 
-// set has GitHub's listing of every attempt's jobs name listed besides attempt 1's job, and answer
-// each attempt of starts read alone with its start.
 func (rig *recoveryRig) set(listed []githubJob, starts map[int]time.Time) {
 	rig.mu.Lock()
 	defer rig.mu.Unlock()
@@ -462,9 +421,6 @@ func (rig *recoveryRig) set(listed []githubJob, starts map[int]time.Time) {
 	maps.Copy(rig.starts, starts)
 }
 
-// requirePassReads runs a reconcile pass and fails the test where it read run 100 other than
-// listings times for its jobs of every attempt and, for each attempt of starts, that many times for
-// that attempt alone.
 func (rig *recoveryRig) requirePassReads(when string, listings int, starts map[int]int) {
 	rig.t.Helper()
 	rig.reconcile.runOnce(rig.ctx)
@@ -506,14 +462,10 @@ func (rig *recoveryRig) requirePassReads(when string, listings int, starts map[i
 func TestAPassingJobThePreviousReleaseStoredIsRecoveredByItsOwnReads(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// listsRerun is whether GitHub's listing of every attempt names attempt 2's job, and
-		// answersAttempt whether it answers the read of attempt 2 alone rather than 404.
+		name                       string
 		listsRerun, answersAttempt bool
-		// moved is whether the pass moves the deploy to attempt 2, and starts how many times it
-		// reads attempt 2's start.
-		moved  bool
-		starts int
+		moved                      bool
+		starts                     int
 	}{
 		{"GitHub answers both reads", true, true, true, 1},
 		{"the listing of every attempt names no job of attempt 2", false, true, false, 0},
@@ -941,9 +893,7 @@ func TestTwoJobsOfOneNameAndStartAreTwoObservations(t *testing.T) {
 func TestTheStartsAroundAJobProveTheAttemptThatRanIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		// unproved writes answers and a listing that prove no attempt; proved writes the answer that
-		// proves attempt want.
+		name             string
 		unproved, proved func(r provenanceRig)
 		want             int
 	}{
@@ -1002,7 +952,6 @@ func TestTheStartsAroundAJobProveTheAttemptThatRanIt(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			r := newProvenanceRig(t, ctx, pool, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), provenanceJob)
-			// The run as GitHub answers it while its first attempt is queued, which names no start.
 			r.answer(100, 1, "queued", r.at(0), nil)
 			test.unproved(r)
 			if written := r.record(); written != 0 {
@@ -1020,8 +969,6 @@ func TestTheStartsAroundAJobProveTheAttemptThatRanIt(t *testing.T) {
 	}
 }
 
-// provenanceJob is the production job's name in the settings newProvenanceRig saves for
-// TestTheStartsAroundAJobProveTheAttemptThatRanIt and TestADeployNamesItsJobsCommit.
 const provenanceJob = "widgets-release / widgets-release"
 
 // TestADeployNamesItsJobsCommit: GitHub names the commit a job ran at on the job, and a run's row

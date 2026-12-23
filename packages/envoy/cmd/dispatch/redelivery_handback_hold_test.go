@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// listenerHoldBehind is the bucket as a copy a write behind answers a direct read of the hold: it
-// holds no hold yet, while the stream's leader, which a stream message get reaches, holds every
-// write.
 type listenerHoldBehind struct{ natsgo.KeyValue }
 
 func (b listenerHoldBehind) Get(key string) (natsgo.KeyValueEntry, error) {
@@ -28,9 +25,6 @@ func (b listenerHoldBehind) Get(key string) (natsgo.KeyValueEntry, error) {
 	return b.KeyValue.Get(key)
 }
 
-// listenerHoldUnread is listenerHoldBehind whose stream leader does not answer a read of the hold
-// either: every read where always is set, else the first (failed): no read of the hold can tell
-// what it holds.
 type listenerHoldUnread struct {
 	listenerHoldBehind
 	leader bus.KeyValue
@@ -45,10 +39,6 @@ func (u listenerHoldUnread) NewestFromLeader(ctx context.Context, key string) (n
 	return u.leader.NewestFromLeader(ctx, key)
 }
 
-// heldHandBack is a hand-back's setup over h: the earlier sweep's lease taken and its passes
-// fenced, the gate open for an hour, and the listener's sweep met by GitHub's limit of ten minutes
-// on its listing, which strikes the listener's hold. It answers the session, the epoch and the
-// hold struck.
 func heldHandBack(t *testing.T, h *handoff) (leaseSession, int64, redeliver.Hold) {
 	t.Helper()
 	session, _ := leaseSessionOf(t, h)
@@ -129,8 +119,6 @@ func TestAHandBackThatCannotReadTheHoldKeepsTheFenceUp(t *testing.T) {
 	}
 }
 
-// answeredRedeliver is the listener's GitHub that marks answered once a redelivery request has
-// been answered.
 type answeredRedeliver struct {
 	redeliver.GitHub
 	answered *atomic.Bool
@@ -142,8 +130,6 @@ func (a answeredRedeliver) Redeliver(ctx context.Context, deliveryID int64) erro
 	return err
 }
 
-// holdRefusedLegacy and holdRefusedStream are the bucket refusing every write of the hold once
-// answered is set, through either handle.
 type holdRefusedLegacy struct {
 	natsgo.KeyValue
 	answered *atomic.Bool

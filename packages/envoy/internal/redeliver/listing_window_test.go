@@ -11,13 +11,10 @@ import (
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
-// deliverAt records an attempt GitHub made of event at at, which the receiver answered with code.
 func (h *harness) deliverAt(guid, event string, code int, at time.Time) githubtest.Delivery {
 	return h.webhook.Record(githubtest.Attempt{GUID: guid, Event: event, Payload: []byte(`{}`)}, "completed", 7, code, at)
 }
 
-// deliverEvenly records n OK attempts of event spread evenly from from up to, not including, to,
-// oldest first, the first of them at from, as GitHub records them.
 func (h *harness) deliverEvenly(n int, event string, from, to time.Time) {
 	gap := to.Sub(from) / time.Duration(n)
 	for i := range n {
@@ -26,8 +23,6 @@ func (h *harness) deliverEvenly(n int, event string, from, to time.Time) {
 	}
 }
 
-// closeRecord writes the record of guid as an earlier sweep leaves a delivery it closed: delivered
-// after one request.
 func (h *harness) closeRecord(guid string) {
 	h.t.Helper()
 	if _, err := h.state.Put(redeliver.RecordKey("", guid), []byte(`{"attempts":1,"delivered":true}`)); err != nil {
@@ -35,17 +30,12 @@ func (h *harness) closeRecord(guid string) {
 	}
 }
 
-// failClosed records a failed attempt GitHub made at at of guid, a delivery an earlier sweep closed,
-// which the listing of failed attempts returns and a sweep asks GitHub for nothing of.
 func (h *harness) failClosed(guid string, at time.Time) githubtest.Delivery {
 	h.t.Helper()
 	h.closeRecord(guid)
 	return h.deliverAt(guid, "workflow_job", http.StatusServiceUnavailable, at)
 }
 
-// failClosedEvenly records n failed attempts of guid, a delivery an earlier sweep closed, spread
-// evenly from from up to, not including, to, oldest first: pages of the listing of failed attempts
-// that a sweep reads and asks GitHub for nothing of.
 func (h *harness) failClosedEvenly(n int, guid string, from, to time.Time) {
 	h.t.Helper()
 	h.closeRecord(guid)
@@ -55,7 +45,6 @@ func (h *harness) failClosedEvenly(n int, guid string, from, to time.Time) {
 	}
 }
 
-// attemptsSince counts the attempts GitHub's log holds that were made at or after since.
 func (h *harness) attemptsSince(since time.Time) int {
 	n := 0
 	for _, attempt := range h.webhook.Log() {
@@ -66,8 +55,6 @@ func (h *harness) attemptsSince(since time.Time) int {
 	return n
 }
 
-// requireListingLine fails the test unless the running sweep's pass line names listings and
-// inWindow once.
 func (h *harness) requireListingLine(listings, inWindow int) {
 	h.t.Helper()
 	if got := h.logs.count("webhook redelivery sweep", fmt.Sprintf(" listing_requests=%d ", listings), fmt.Sprintf(" deliveries_in_window=%d ", inWindow)); got != 1 {
@@ -267,9 +254,6 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 	cursor := h.cursor()
 	h.clock.Advance(redeliver.Interval)
 	now := h.clock.Now()
-	// 1,000 failed attempts over the last three minutes, oldest first, four of open deliveries and
-	// the rest of one an earlier sweep closed: GitHub lists the newest 100 on page 1, so the four
-	// fall on pages 1, 4, 7 and 10.
 	h.closeRecord("guid-closed-filler")
 	failedAt := map[int]bool{50: true, 350: true, 650: true, 950: true}
 	var failed []githubtest.Delivery
@@ -282,7 +266,7 @@ func TestAnInterruptedListingResumesAtItsFirstUnfinishedPage(t *testing.T) {
 		}
 		h.deliverAt("guid-closed-filler", "check_run", http.StatusServiceUnavailable, at)
 	}
-	slices.Reverse(failed) // newest first, the order the listing reaches them
+	slices.Reverse(failed)
 
 	before := len(h.webhook.ListingCursors())
 	h.webhook.FailListingAfter(2, http.StatusBadGateway)

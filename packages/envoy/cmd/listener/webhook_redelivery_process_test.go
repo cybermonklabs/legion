@@ -67,8 +67,6 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
-	// The bucket is read, never opened: a lookup creates nothing, so a listener that kept its state
-	// anywhere else leaves this row waiting for a bucket that never appears.
 	read := func(key string, into any) (string, bool) {
 		state, err := js.KeyValue(bus.WebhookRedeliveryBucket)
 		if err != nil {
@@ -83,9 +81,6 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 		}
 		return string(entry.Value()), true
 	}
-	// Until a Dispatch of this release opens the gate, each sweep logs the closed gate and sends
-	// GitHub nothing. The gate is then opened for an hour in the bucket the listener's sweeps made,
-	// as Dispatch writes it: the key gate, whose until the sweep reads.
 	testwait.Until(t, "two sweeps to find the gate closed", func() (string, bool) {
 		output := listener.Output.String()
 		return output, strings.Count(output, sweepGateClosedLine) >= 2
@@ -93,8 +88,6 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	if got := github.Requests(); len(got) != 0 || github.Listings() != 0 {
 		t.Fatalf("with the gate closed the listener sent GitHub %d listings and the redelivery requests %v; want none", github.Listings(), got)
 	}
-	// At start the sweep warns which key it waits on, so a hook set on one program and not the other
-	// shows in both programs' logs.
 	const gateKeyWarning = `"level":"WARN","msg":"webhook redelivery gate: this sweep sends only while a Dispatch of this release keeps this key open, so that Dispatch's DISPATCH_REDELIVERY_HOOK must equal ENVOY_WEBHOOK_REDELIVERY_HOOK"`
 	if output := listener.Output.String(); !strings.Contains(output, gateKeyWarning) || !strings.Contains(output, `"key":"gate"`) {
 		t.Fatalf("the listener did not warn which key its sweep waits on, want %s with \"key\":\"gate\":\n%s", gateKeyWarning, output)
@@ -108,7 +101,6 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 		t.Fatalf("open the gate: %v", err)
 	}
 
-	// With no hook set, the sweep keeps legion-envoy's state under the bucket's unprefixed keys.
 	recordKey := "guid." + failed.GUID
 	var record struct {
 		Attempts  int  `json:"attempts"`
@@ -133,8 +125,6 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	if got, want := github.Requests(), []int64{failed.ID}; !slices.Equal(got, want) {
 		t.Errorf("GitHub got redelivery requests %v, want %v once", got, want)
 	}
-	// The listener's /metrics carries the sweep's counter of its GitHub requests, the one
-	// redelivery request among them.
 	status, page := callListener(t, listener.port, http.MethodGet, "/metrics", "")
 	if status != http.StatusOK {
 		t.Fatalf("GET /metrics answered %d:\n%s", status, page)
@@ -172,8 +162,6 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	if len(starts) != 1 {
 		t.Errorf("the listener logged %d start lines for the sweep, want 1", len(starts))
 	}
-	// Each full line of the key's PEM body, and the base64 the setting carried, whole and in part. A
-	// PEM's last line can be a few characters, which any output might hold, so it is left out.
 	pemLines := strings.Split(strings.TrimSpace(pem), "\n")
 	parts := []string{encodedKey, encodedKey[:40]}
 	for _, line := range pemLines[1 : len(pemLines)-1] {
@@ -188,10 +176,8 @@ func TestTheListenerSweepRedeliversAFailedWebhookDeliveryOnceAndWritesItsCursor(
 	}
 }
 
-// sweepGateClosedLine is what each sweep logs while no Dispatch of this release holds the gate open.
 const sweepGateClosedLine = `"msg":"webhook redelivery gate closed: no Dispatch of the release that moved the sweep here holds the lease of the sweep Dispatch ran before, so this sweep sends GitHub nothing"`
 
-// sweepStart is the sweep's start line, and line its text.
 type sweepStart struct {
 	Msg         string  `json:"msg"`
 	Level       string  `json:"level"`
@@ -205,7 +191,6 @@ type sweepStart struct {
 	line        string
 }
 
-// sweepStarts is each start line of the sweep in output, a listener's.
 func sweepStarts(output string) []sweepStart {
 	var starts []sweepStart
 	for line := range strings.SplitSeq(output, "\n") {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -29,8 +30,6 @@ import (
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
-	// The hook whose hold the carry keeps (holdCarry): the App hook unset, a hook redeliver.ValidHook
-	// takes as given, and any other value refused, naming the setting.
 	"DISPATCH_REDELIVERY_HOOK": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.RedeliveryHook != "" {
 			t.Errorf("unset: RedeliveryHook = %q, want the App hook's empty name", boot.RedeliveryHook)
@@ -48,31 +47,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 })
 
-// handoffClientID is the App both sweeps sign as here: the App whose webhook they sweep, which is
-// Dispatch's own App where Dispatch's ledger holds the App's limits.
 const handoffClientID = "Iv1.handoff"
 
-// handoff is the two stores the webhook redelivery hold is carried between, the GitHub rate limits
-// in Postgres and the listener's redelivery bucket, with this release's carry between them, and the
-// two sweeps that read them: the listener's (redeliver.Sweeper, on a fake clock) and the read an
-// earlier Dispatch's sweep made before each of its requests (earlierDispatchHeld). GitHub is a
-// fake App webhook that holds one failed delivery, which a sweep clear of every hold asks for.
 type handoff struct {
-	t      *testing.T
-	pool   *store.Pool
-	limits *ratelimit.Store
-	// state is the bucket as the listener's sweep opened it, which made it.
+	t        *testing.T
+	pool     *store.Pool
+	limits   *ratelimit.Store
 	state    bus.KeyValue
 	carry    *holdCarry
 	webhook  *githubtest.Webhook
 	clock    *clocktest.Fake
 	listener *redeliver.Sweeper
-	// app is Dispatch's own App client, which records a limit GitHub answers it with in the ledger
-	// under the App's scope (githubapp.AppScope), whatever call of the App's key met it.
-	app  *githubapp.Client
-	hook string
-	// natsURL is the NATS server the bucket is on, for a subcommand's NATS_URLS.
-	natsURL string
+	app      *githubapp.Client
+	hook     string
+	natsURL  string
 }
 
 func newHandoff(t *testing.T, hook string) *handoff {
@@ -116,7 +104,6 @@ func newHandoff(t *testing.T, hook string) *handoff {
 	return h
 }
 
-// carryOnce is one pass of this release's carry (holdCarry.carry), the handoff.
 func (h *handoff) carryOnce() {
 	h.t.Helper()
 	if err := h.carry.carry(h.t.Context()); err != nil {
@@ -124,8 +111,6 @@ func (h *handoff) carryOnce() {
 	}
 }
 
-// sweep is one sweep of the listener's at the fake clock's now, and the listing and redelivery
-// requests it sent GitHub.
 func (h *handoff) sweep() (report redeliver.Report, listings, redeliveries int) {
 	h.t.Helper()
 	listed, requested := h.webhook.Listings(), len(h.webhook.Requests())
@@ -136,9 +121,6 @@ func (h *handoff) sweep() (report redeliver.Report, listings, redeliveries int) 
 	return report, h.webhook.Listings() - listed, len(h.webhook.Requests()) - requested
 }
 
-// bucketHold is the hold the bucket keeps for the handoff's hook, read as the listener's sweep
-// reads it: the key hold, or <hook>.hold for a named hook, whose value holds until, strikes,
-// struck_at and owed. It is zero where the bucket keeps none.
 func (h *handoff) bucketHold() redeliver.Hold {
 	h.t.Helper()
 	key := "hold"
@@ -164,7 +146,6 @@ func (h *handoff) bucketHold() redeliver.Hold {
 	return redeliver.Hold(stored)
 }
 
-// row is scope's row of the ledger, and whether it has one.
 func (h *handoff) row(scope string) (ratelimit.Row, bool) {
 	h.t.Helper()
 	limit, found, err := h.limits.Get(h.t.Context(), scope)
@@ -174,17 +155,13 @@ func (h *handoff) row(scope string) (ratelimit.Row, bool) {
 	return limit, found
 }
 
-// strike is the strike an earlier Dispatch's sweep wrote under its backoff's scope at a limited
-// answer that asked for wait (ratelimit.Store.Strike, which that build's sweep called).
 func (h *handoff) strike(scope string, wait time.Duration) {
 	h.t.Helper()
-	if _, err := h.limits.Strike(h.t.Context(), scope, wait); err != nil {
+	if _, err := h.limits.Strike(h.t.Context(), scope, wait, githubrate.CauseOwnBackoff); err != nil {
 		h.t.Fatalf("strike %s: %v", scope, err)
 	}
 }
 
-// limitApp has Dispatch's App client meet a limit for which GitHub asks wait: its client records
-// it under the App's scope, as every call the App's key signs does.
 func (h *handoff) limitApp(wait time.Duration) {
 	h.t.Helper()
 	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {strconv.Itoa(int(wait.Seconds()))}})
@@ -196,9 +173,6 @@ func (h *handoff) limitApp(wait time.Duration) {
 	}
 }
 
-// age moves scope's row back by d, its until, struck_at and updated_at alike, as d passing on the
-// database's clock leaves it: how these tests reach a deadline the database's clock judges without
-// waiting for it.
 func (h *handoff) age(scope string, d time.Duration) {
 	h.t.Helper()
 	tag, err := h.pool.Exec(h.t.Context(), `
@@ -212,13 +186,6 @@ func (h *handoff) age(scope string, d time.Duration) {
 	}
 }
 
-// earlierDispatchHeld is the read a build of Dispatch that ran the sweep itself made before each
-// request of its sweep, and whether it held the request: the limit in force, by the database's
-// clock, that ends last of its backoff's scope, its App's scope and the primary App's, which are
-// both githubapp.AppScope for the server's sweep (cybermonklabs/legion e8e1d26bdf2,
-// packages/envoy/internal/dispatch/redeliver/sweep.go, Sweeper.limitHeld). That build's loop runs a
-// sweep at most redeliver.Interval, two minutes, after the one before (Sweeper.Run there), so it
-// asks GitHub again within two minutes of the moment this answers false.
 func (h *handoff) earlierDispatchHeld() (limitstate.Limit, bool) {
 	h.t.Helper()
 	limit, found, err := h.limits.InForce(h.t.Context(), ratelimit.RedeliveryScope(h.hook), githubapp.AppScope, githubapp.AppScope)
@@ -240,9 +207,8 @@ func (h *handoff) earlierDispatchHeld() (limitstate.Limit, bool) {
 func TestAnEarlierDispatchsRateLimitHoldsTheListenersSweepAfterTheHandoff(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		meet func(h *handoff)
-		// scope is the ledger's scope whose limit the listener must wait out.
+		name  string
+		meet  func(h *handoff)
 		scope string
 	}{
 		{"the earlier sweep's own backoff, longer than the App's limit", func(h *handoff) {
@@ -346,7 +312,7 @@ func TestTheListenersRateLimitHoldsAnEarlierDispatchAfterARollback(t *testing.T)
 				t.Fatalf("at the deadline the earlier Dispatch is still held, until %s", limit.Until.Format(time.RFC3339Nano))
 			}
 
-			strike, err := h.limits.Strike(t.Context(), scope, 0)
+			strike, err := h.limits.Strike(t.Context(), scope, 0, githubrate.CauseOwnBackoff)
 			if err != nil {
 				t.Fatalf("the earlier Dispatch's next strike: %v", err)
 			}
@@ -444,7 +410,7 @@ func TestAHandoffShortensNoHold(t *testing.T) {
 func TestAHandoffWithNoBucketCarriesNothingAndMakesNone(t *testing.T) {
 	t.Parallel()
 	limits := ratelimit.New(storetest.Open(t).Pool)
-	if _, err := limits.Strike(t.Context(), ratelimit.RedeliveryScope(""), time.Minute); err != nil {
+	if _, err := limits.Strike(t.Context(), ratelimit.RedeliveryScope(""), time.Minute, githubrate.CauseOwnBackoff); err != nil {
 		t.Fatalf("strike: %v", err)
 	}
 	_, url := testnats.Start(t)

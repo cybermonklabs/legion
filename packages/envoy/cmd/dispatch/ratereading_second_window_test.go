@@ -53,9 +53,6 @@ func TestRateReadingWritesBothWindowsOfOneCounter(t *testing.T) {
 				if lines[1]["error"] != nil || lines[1][resource+"_used"] != float64(5477) || lines[1][resource+"_reset"] != rfc3339(answerReset) {
 					t.Errorf("the second line is %v, want no error and the answer's window: %s_used 5477, %s_reset %s", lines[1], resource, resource, rfc3339(answerReset))
 				}
-				// The reading's own calls are core calls: the listing and the workflows read at the
-				// first pass, the workflows read alone at the second, which the remembered
-				// repository spares a listing. It makes no GraphQL query.
 				var want []lineWindow
 				switch {
 				case resource == githubrate.GraphQL && !second:

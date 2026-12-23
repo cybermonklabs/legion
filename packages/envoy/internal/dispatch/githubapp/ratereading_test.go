@@ -19,12 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rateGitHub is a GitHub App API for the rate reading's own methods: the App (GET /app, answered
-// with app), its installation list (installations, read under the App's JWT and counted), token
-// mints of any installation, and the calls a token makes, each answered with the installation's
-// counter in GitHub's X-RateLimit headers. limitedPath is answered as GitHub answers a spent
-// budget: 403 with no requests remaining; secondaryPath as it answers a secondary limit: 403 with
-// requests remaining and Retry-After 90.
 type rateGitHub struct {
 	mu            sync.Mutex
 	app           string
@@ -36,11 +30,9 @@ type rateGitHub struct {
 	secondaryPath string
 	requests      []string
 	reset         int64
-	// permissions is the JSON object every token mint answers as the token's permissions; empty
-	// answers none (answerPermissions).
-	permissions string
-	granted     string
-	mintStatus  int
+	permissions   string
+	granted       string
+	mintStatus    int
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -119,8 +111,6 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, `{"state":"open"}`)
 }
 
-// startRateGitHub starts the fake with one installation, 7, and builds a client against it with
-// options.
 func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	t.Helper()
 	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
@@ -133,14 +123,12 @@ func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	return fake, client
 }
 
-// sent is the requests the fake was sent, in order.
 func (g *rateGitHub) sent() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.requests...)
 }
 
-// answerPermissions makes every later token mint answer permissions, a JSON object, as the token's.
 func (g *rateGitHub) answerPermissions(permissions string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -625,7 +613,6 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 		}
 		done <- err
 	}()
-	// The reading is the requests GitHub has answered so far; the held one is not among them.
 	testwait.Until(t, "ReadPastHold's request to reach GitHub, which holds it while the row expires its token", func() ([]string, bool) {
 		answered := fake.sent()
 		select {
@@ -651,11 +638,6 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	}
 }
 
-// holdingLimits is the shared ledger (Limits) with a limit in force on held for the next half hour
-// and on no other scope, none when held is empty; that limit holds every transport, or REST calls
-// alone where restOnly is set, as a REST call's primary limit does. It keeps the scope of each
-// limit it is asked to record, in order, and by scope the last wait a limit was recorded with; a
-// strike answers the wait it was recorded with.
 type holdingLimits struct {
 	held     string
 	restOnly bool
@@ -688,7 +670,7 @@ func (l *holdingLimits) Held(ctx context.Context, scope string) ([]limitstate.Li
 	return []limitstate.Limit{limit}, nil
 }
 
-func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
+func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.recorded = append(l.recorded, scope)
@@ -696,15 +678,16 @@ func (l *holdingLimits) Record(_ context.Context, scope string, wait time.Durati
 		l.waits = map[string]time.Duration{}
 	}
 	l.waits[scope] = wait
-	return limitstate.Limit{Scope: scope, Until: time.Now().Add(wait), Wait: wait}, nil
+	now := time.Now()
+	return limitstate.Limit{Scope: scope, Until: now.Add(wait), Wait: wait, Cause: cause, StartedAt: now}, nil
 }
 
-func (l *holdingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
-	return l.Record(ctx, scope, wait)
+func (l *holdingLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
+	return l.Record(ctx, scope, wait, cause)
 }
 
-func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration) (limitstate.Limit, error) {
-	return l.Record(ctx, scope, wait)
+func (l *holdingLimits) Strike(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
+	return l.Record(ctx, scope, wait, cause)
 }
 
 func (l *holdingLimits) recordedScopes() []string {
@@ -713,7 +696,6 @@ func (l *holdingLimits) recordedScopes() []string {
 	return append([]string(nil), l.recorded...)
 }
 
-// recordedWait is the last wait a limit under scope was recorded with, and false when none was.
 func (l *holdingLimits) recordedWait(scope string) (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

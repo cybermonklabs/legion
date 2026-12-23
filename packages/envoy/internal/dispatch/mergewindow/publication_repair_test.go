@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -150,8 +151,6 @@ func TestACreateLogsItsRunBeforeRecordingTheVerdict(t *testing.T) {
 	})
 }
 
-// logJSON points e's log at a buffer of JSON lines and answers the buffer, which the goroutines of
-// a pass may write while the test reads it.
 func logJSON(e *mergewindow.Evaluator) *logtest.Buffer {
 	logged := &logtest.Buffer{}
 	e.Log = slog.New(slog.NewJSONHandler(logged, nil))
@@ -180,7 +179,7 @@ func TestALocallyRefusedReplacementKeepsTheConfirmedRun(t *testing.T) {
 	h.Pass()
 	first := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	before := h.GitHub.Attempts()
-	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour); err != nil {
+	if _, err := limits.Record(t.Context(), githubapp.InstallationScope(1), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	h.Settle(2, x.q, "ci-ok")
@@ -238,7 +237,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			if err != nil || !terminated {
 				t.Fatalf("terminate the exact held merge-window session: terminated=%t error=%v", terminated, err)
 			}
-			// Waiting on the lock itself establishes that termination released it, without polling.
 			publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 			h.Evaluator = replica(old)
 			h.Evaluator.GitHub = h.GitHubClient()
@@ -251,8 +249,6 @@ func TestALostPublicationLeaseCannotOverwriteItsSuccessor(t *testing.T) {
 			if !ok || conclusion != "success" || title != freeTitle(1) || id != successor.ID {
 				t.Errorf("old pass overwrote successor journal: got %s %q run %d (%t), successor=%+v", conclusion, title, id, ok, successor)
 			}
-			// A request already sent cannot be un-sent. If it lands late, the next unchanged G
-			// pass must repair GitHub, not trust G's completed fingerprint indefinitely.
 			h.Clock.Advance(mergewindow.PassInterval)
 			h.Pass()
 			requireLatestPublication(t, h, x.p, "success", freeTitle(1))

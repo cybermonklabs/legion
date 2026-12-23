@@ -10,11 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deliveryProvenanceBase is the newest migration main had when the deploy provenance tables were
-// written: a database through it holds the delivery schema the release before them writes.
 const deliveryProvenanceBase = "20261215080501"
 
-// deliveryProvenanceBaseKey is the key of the template OpenBeforeDeliveryProvenance clones.
 const deliveryProvenanceBaseKey = "this tree's runner through " + deliveryProvenanceBase + " (storetest.OpenBeforeDeliveryProvenance)"
 
 // OpenBeforeDeliveryProvenance returns a store carrying every embedded migration through
@@ -34,9 +31,6 @@ func OpenBeforeDeliveryProvenance(t testing.TB) *store.Store {
 	})
 }
 
-// deliveryProvenanceBaseSet is the embedded set without every file whose version is above
-// deliveryProvenanceBase. It refuses a set that holds no file of that version, or none above it,
-// since a set made from it would not be the base release's or would leave nothing for Migrate.
 func deliveryProvenanceBaseSet() (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")

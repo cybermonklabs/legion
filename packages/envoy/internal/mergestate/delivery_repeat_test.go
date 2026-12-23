@@ -114,7 +114,6 @@ func TestARepeatAfterTheMergedRecordRetiredOwesNoRead(t *testing.T) {
 	}
 }
 
-// githubGUID is the n-th delivery GUID of GitHub's form, a 36-byte UUID.
 func githubGUID(n int) string { return fmt.Sprintf("%08x-0000-4000-8000-%012x", n, n) }
 
 func basePushBody() map[string]any {
@@ -187,7 +186,6 @@ func TestARedeliveredCloseOwesNoReadAfterTheScanCompactedItsRecord(t *testing.T)
 		now := t0
 		l, b, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
 		l.Now = func() time.Time { return now }
-		// The session's first scan gives the pull request its record, so the later scan owes no read.
 		if err := l.Scan(); err != nil {
 			t.Fatal(err)
 		}
@@ -232,7 +230,6 @@ func TestARedeliveredCloseOwesNoReadAfterTheScanCompactedItsRecord(t *testing.T)
 		if err := l.Observe(context.Background(), "guid-close-1", "pull_request", closing); err != nil {
 			t.Fatal(err)
 		}
-		// The pull request reopens on the next day, and the listener never takes that delivery.
 		laterClose := t0.Add(59 * 24 * time.Hour)
 		now = laterClose
 		if err := l.Observe(context.Background(), "guid-close-2", "pull_request", closing); err != nil {

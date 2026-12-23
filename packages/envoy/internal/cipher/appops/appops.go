@@ -1,10 +1,3 @@
-// Package appops is the broker's typed GitHub App operations, POST /v1/github/app-operations: the
-// four operations a caller may name (wire.AppOperationRequest), each one fixed request to GitHub's
-// API made as the App its caller's binding names (BROKER_GITHUB_APP_OPERATIONS), with a JSON Web
-// Token the broker signs and keeps (secrets.GitHubApp.AppOperation). The caller is answered
-// GitHub's status, the headers it pages and waits by, and the body, and no token, key or other
-// header reaches it. Which caller may name which operation is the API package's table of caller
-// names, beside the power the route needs.
 package appops
 
 import (
@@ -28,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
-// All is every operation, each a read of the App and its installations: GET /app,
-// GET /app/installations, GET /app/installations/{id} and GET /repos/{owner}/{repo}/installation.
 var All = []string{
 	wire.AppOperationGetApp,
 	wire.AppOperationListInstallations,
@@ -37,35 +28,23 @@ var All = []string{
 	wire.AppOperationGetRepositoryInstallation,
 }
 
-// maxPerPage is the most installations GitHub lists on one page.
 const maxPerPage = 100
 
-// ErrInvalid is a body naming no operation, or arguments its operation does not take or refuses.
 var ErrInvalid = errors.New("not an App operation the broker makes")
 
-// ErrRepositoryUnnamed is an operation the table marks as naming a repository whose Call names
-// none: a fault of the broker's own table, refused before anything is signed, since the route
-// holds an account to its repositories by the repository a Call names.
 var ErrRepositoryUnnamed = errors.New("the App operation names a repository its call does not carry")
 
-// Call is one operation a body asked for, checked: its name, the one request GitHub is sent, and
-// the repository it names, owner/name, "" for an operation that names none.
 type Call struct {
 	Operation  string
 	Request    secrets.AppRequest
 	Repository string
 }
 
-// ValidRepositoryPattern is whether pattern is a repository scope's entry: owner/name, a GitHub
-// login and a repository's name, or owner/*, every repository of that owner.
 func ValidRepositoryPattern(pattern string) bool {
 	owner, name, ok := strings.Cut(pattern, "/")
 	return ok && githubname.ValidLogin(owner) && (name == "*" || githubname.ValidRepositoryName(name))
 }
 
-// InRepositories is whether repository, owner/name, is one patterns names: an owner/name pattern
-// of it, or owner/* of its owner. GitHub's logins and repository names ignore letter case, so the
-// match does too.
 func InRepositories(patterns []string, repository string) bool {
 	owner, _, _ := strings.Cut(repository, "/")
 	for _, pattern := range patterns {
@@ -76,9 +55,6 @@ func InRepositories(patterns []string, repository string) bool {
 	return false
 }
 
-// operation is one App operation: the arguments it takes, by their JSON names, whether it names a
-// repository, and the Call a body of it is, its request and the repository it names, or why its
-// arguments are refused.
 type operation struct {
 	takes           []string
 	namesRepository bool
@@ -131,7 +107,6 @@ func get(path string, query url.Values) secrets.AppRequest {
 	return secrets.AppRequest{Method: http.MethodGet, Path: path, Query: query}
 }
 
-// perPage refuses a body whose per_page is not 1 to maxPerPage.
 func perPage(body wire.AppOperationRequest) error {
 	if body.PerPage < 1 || body.PerPage > maxPerPage {
 		return fmt.Errorf("%w: %s needs a per_page from 1 to %d", ErrInvalid, body.Operation, maxPerPage)
@@ -139,8 +114,6 @@ func perPage(body wire.AppOperationRequest) error {
 	return nil
 }
 
-// given is the arguments body sets, by their JSON names in sorted order: each one that is not its
-// zero value.
 func given(body wire.AppOperationRequest) []string {
 	var set []string
 	for _, argument := range [...]struct {
@@ -160,16 +133,10 @@ func given(body wire.AppOperationRequest) []string {
 	return set
 }
 
-// CallOf checks body, a decoded POST /v1/github/app-operations body, and answers the Call its
-// operation makes (callOf on the operations table).
 func CallOf(body wire.AppOperationRequest) (Call, error) {
 	return callOf(operations, body)
 }
 
-// callOf checks body against table's entry for its operation and answers that entry's Call. An
-// operation table does not hold, an argument the operation does not take, and an argument the
-// operation refuses are each ErrInvalid, naming which; an entry that names a repository and
-// answers a Call naming none is ErrRepositoryUnnamed.
 func callOf(table map[string]operation, body wire.AppOperationRequest) (Call, error) {
 	op, known := table[body.Operation]
 	if !known {
@@ -191,46 +158,26 @@ func callOf(table map[string]operation, body wire.AppOperationRequest) (Call, er
 	return call, nil
 }
 
-// Binding is one entry of BROKER_GITHUB_APP_OPERATIONS: the stored github-app or github-app-kms
-// secret a caller's operations are made as, by its policy name, and the App id that secret must
-// name.
 type Binding struct {
 	Source string
 	AppID  string
 }
 
-// Answer is GitHub's answer to one operation as the broker carries it: its status, the headers a
-// caller reads (keptHeader), and its whole body.
 type Answer struct {
 	Status int
 	Header http.Header
 	Body   []byte
 }
 
-// OperationMessage is logged, at INFO, for each operation GitHub answered, followed by caller=,
-// operation=, app=, source= and status=. None of them is a credential.
 const OperationMessage = "broker: GitHub answered a GitHub App operation"
 
-// The failures of an operation before or after GitHub's answer that are the broker's own, each
-// wrapping its cause where it has one. Cloud KMS's failure to sign is secrets.ErrKMSUnsigned, and
-// the failures of an operation GitHub did not answer are secrets.ErrAppNotBound,
-// secrets.ErrAppUnsigned and secrets.ErrAppUnanswered.
 var (
-	// ErrUnbound is a caller BROKER_GITHUB_APP_OPERATIONS binds to no App.
-	ErrUnbound = errors.New("no App is bound to this caller's operations")
-	// ErrSourceUnserved is a binding whose source the live policy serves as no github-app or
-	// github-app-kms secret: absent, refused, or of another type.
-	ErrSourceUnserved = errors.New("the policy serves the binding's source as no GitHub App")
-	// ErrSourceUnreadable is a binding whose source's value the store did not answer.
+	ErrUnbound          = errors.New("no App is bound to this caller's operations")
+	ErrSourceUnserved   = errors.New("the policy serves the binding's source as no GitHub App")
 	ErrSourceUnreadable = errors.New("the binding's source could not be read")
-	// ErrIncomplete is an answer GitHub began and the broker did not read whole: cut off, past
-	// wire.AppOperationAnswerLimit, or ended by the request's deadline.
-	ErrIncomplete = errors.New("GitHub's answer to the App operation did not arrive whole")
+	ErrIncomplete       = errors.New("GitHub's answer to the App operation did not arrive whole")
 )
 
-// Executor makes the App operations of the callers Bindings binds: each read of its binding's
-// source from the live policy (Policy) and the store (Store), and signed and sent by GitHub, the
-// broker's GitHub App minter. A nil Executor binds no caller.
 type Executor struct {
 	Policy   *policy.Current
 	Store    secretstore.Reader
@@ -238,9 +185,6 @@ type Executor struct {
 	Bindings map[string]Binding
 }
 
-// Do makes call as caller's binding names: it reads the binding's source as the live policy serves
-// it and the store holds it now, and has GitHub answer the call's one request as that App. It reads
-// the answer whole, up to wire.AppOperationAnswerLimit, and keeps the headers a caller reads.
 func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, error) {
 	if e == nil {
 		return Answer{}, ErrUnbound
@@ -274,11 +218,6 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 	return Answer{Status: response.StatusCode, Header: kept(response.Header), Body: body}, nil
 }
 
-// Unresolved is a line for each caller whose every operation the route would refuse, in caller
-// order: what the boot logs. listed is each caller name BROKER_API_ACCOUNTS lists that may make App
-// operations, and one with no binding is a line; so is each binding whose source set, a live
-// policy, serves as no App, whose value the store does not answer, or whose value names another
-// App than the binding, each read as an operation reads it (servedApp, Store.Read).
 func (e *Executor) Unresolved(ctx context.Context, set *policy.Set, listed []string) []string {
 	var bindings map[string]Binding
 	if e != nil {
@@ -317,7 +256,6 @@ func (e *Executor) Unresolved(ctx context.Context, set *policy.Set, listed []str
 	return lines
 }
 
-// appIDOf is the App id value, a github-app or github-app-kms secret's, names.
 func appIDOf(secretType, value string) (string, error) {
 	parsed, err := secrets.ParseValue(secretType, value)
 	if err != nil {
@@ -326,11 +264,6 @@ func appIDOf(secretType, value string) (string, error) {
 	return cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID), nil
 }
 
-// servedApp is the type and store source of name, a github-app or github-app-kms secret, as set
-// serves it, and whether it does. Such a secret is served through its profiles and access words alone
-// (policy.ReasonGitHubAppByName), each of which carries its source's type and store source, so it
-// is read from the first of them set serves: name's own profile, else one of another name. A
-// source all of whose profiles set refuses, or whose value it refused, is served by none.
 func servedApp(set *policy.Set, name string) (secretType, storeSource string, served bool) {
 	for _, candidate := range append([]string{name}, set.ProfilesOf(name)...) {
 		secret, ok := set.Secrets[candidate]
@@ -345,9 +278,6 @@ func servedApp(set *policy.Set, name string) (secretType, storeSource string, se
 	return "", "", false
 }
 
-// keptHeader is whether an answer carries GitHub's header name: its body's type, its pages
-// (Link), its rate limits (X-RateLimit-*), how long it asks a caller to wait (Retry-After), and
-// the id GitHub's support names a request by. No other header of GitHub's reaches the caller.
 func keptHeader(name string) bool {
 	switch name {
 	case "Content-Type", "Link", "Retry-After", "X-Github-Request-Id":
@@ -356,7 +286,6 @@ func keptHeader(name string) bool {
 	return strings.HasPrefix(name, "X-Ratelimit-")
 }
 
-// kept is header's headers that keptHeader keeps, by their canonical names.
 func kept(header http.Header) http.Header {
 	out := http.Header{}
 	for name, values := range header {

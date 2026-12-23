@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// storedListing is the running sweeps' listing progress as the bucket records it: the start of the
-// sweep that last read the newest attempts, and each stretch it still owes, newest first.
 type storedListing struct {
 	At   time.Time `json:"at"`
 	Owed []struct {
@@ -30,7 +28,6 @@ type storedListing struct {
 	} `json:"owed"`
 }
 
-// readListing reads the listing progress the bucket holds, and whether it holds one.
 func (h *harness) readListing() (storedListing, bool) {
 	h.t.Helper()
 	entry, err := h.state.Get("listing")
@@ -47,9 +44,6 @@ func (h *harness) readListing() (storedListing, bool) {
 	return stored, true
 }
 
-// linkDepth is how far up GitHub's listing the page link starts: the place in the fake's log of the
-// attempt its cursor names, so a link further down the listing has a smaller depth. The newest
-// page, an empty link, starts above every attempt.
 func (h *harness) linkDepth(link string) int {
 	h.t.Helper()
 	log := h.webhook.Log()
@@ -73,13 +67,6 @@ func (h *harness) linkDepth(link string) int {
 	return 0
 }
 
-// sweepChecked runs one sweep of sweeper, logs what it cost, and fails the test at a named
-// checkpoint unless the sweep made progress on both ends of the listing: it sent no more listing
-// requests than its cap (cap); cut short, it left the listing's start at its own start
-// (head-start-moves) and, when oldestMoves, the oldest stretch owed before it ended or further down
-// GitHub's listing (oldest-stretch-moves); complete, it wrote its cursor at its start and left no
-// progress (complete-writes-cursor). A merge of the two oldest stretches past maxOwed starts the
-// merged one at the newer one's page, so a test that makes one passes oldestMoves false.
 func (h *harness) sweepChecked(sweeper *redeliver.Sweeper, label string, oldestMoves bool) redeliver.Report {
 	h.t.Helper()
 	before, held := h.readListing()
@@ -114,10 +101,6 @@ func (h *harness) sweepChecked(sweeper *redeliver.Sweeper, label string, oldestM
 	return report
 }
 
-// burstOfFour records the burst the webhook listener met: 400 failed attempts of four deliveries, a
-// hundred each and the oldest delivery's first, 2 ms apart, from 5.8 s to 5 s before now; GitHub
-// lists each delivery on a page of its own. It returns the newest attempt of each delivery, newest
-// delivery first.
 func (h *harness) burstOfFour() []githubtest.Delivery {
 	h.t.Helper()
 	newest := make([]githubtest.Delivery, 4)
@@ -156,9 +139,6 @@ func TestABurstLargerThanTheCapEndsInACompleteSweep(t *testing.T) {
 			h := newHarness(t)
 			h.sweep()
 			newest := h.burstOfFour()
-			// The head of sweep n reads back to sweep n-1's start less cursorOverlap, and sweep 1
-			// starts 5 s after the burst's newest attempt: clear is the first sweep whose head the
-			// burst has left.
 			const age = 5 * time.Second
 			clear := 2 + int((redeliver.CursorOverlap-age+row.step-1)/row.step)
 			within := clear + 1
@@ -186,11 +166,6 @@ func TestABurstLargerThanTheCapEndsInACompleteSweep(t *testing.T) {
 	}
 }
 
-// cutHeadFixture is a sweep capped at four pages that leaves the last page of its listing owed, a
-// failure (old) at the bottom of it, and then, an interval on, a failure (unread) dated a second
-// before that sweep that GitHub logs under two pages of failures of a delivery an earlier sweep
-// closed: the next sweep's head reads those two pages, its share of the cap, and is cut short above
-// unread. It returns the capped sweeper and the two failures.
 func (h *harness) cutHeadFixture() (*redeliver.Sweeper, githubtest.Delivery, githubtest.Delivery) {
 	h.t.Helper()
 	h.sweep()

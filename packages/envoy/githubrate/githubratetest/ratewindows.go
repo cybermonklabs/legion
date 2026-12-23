@@ -16,11 +16,10 @@ import (
 // each with its own used count, limit and reset, the endpoint deciding which answers a call. Route
 // names the window of each request.
 type RateWindows struct {
-	route   func(*http.Request) string
-	clock   func() time.Time
-	mu      sync.Mutex
-	windows map[string]*RateWindow
-	// calls and refusals are the answered and the refused calls of each window.
+	route           func(*http.Request) string
+	clock           func() time.Time
+	mu              sync.Mutex
+	windows         map[string]*RateWindow
 	calls, refusals map[string]int
 }
 
@@ -30,7 +29,6 @@ type RateWindow struct {
 	Reset       time.Time
 }
 
-// refusal is GitHub's body of the primary refusal of an installation token's REST call.
 const refusal = `{"message":"API rate limit exceeded for installation.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
 
 // NewRateWindows is a stand-in whose route names the window of each request ("" for a request

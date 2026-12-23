@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 )
 
-// wantUntried requires resets' untried resets at now to be want, in any order.
 func wantUntried(t *testing.T, resets *githubrate.Resets, now time.Time, what string, want ...time.Time) {
 	t.Helper()
 	got := resets.Untried(now)
@@ -60,23 +59,17 @@ func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 	if resets.UntriedInLastMinute(inX) {
 		t.Fatalf("X, read in its last minute at %s, is still untried there", inX.Format(time.TimeOnly))
 	}
-	// X's header drifts later; a reading after X's last-minute pass, outside the drifted reset's
-	// last minute, keeps X tried, so the drift asks for no second last-minute pass.
 	drift := x.Add(30 * time.Second)
 	now = x.Add(-40 * time.Second)
 	observe(5100, drift)
 	resets.Read(snapshotWindows(counter, "77", githubrate.Core), drift, now)
 	wantUntried(t, &resets, now, "X's reset drifted 30 s after its last-minute read", y)
 
-	// A drifted reset that carries no window identity (a reading's own header, a client with no
-	// Counter) keeps the mark of the held reset within ResetDrift of it, so it too asks for no second
-	// last-minute pass.
 	var plain githubrate.Resets
 	plain.Read([]githubrate.Window{{Used: 5076, Limit: 15000, Reset: x}, {Used: 803, Limit: 15000, Reset: y}}, x, inX)
 	plain.Read([]githubrate.Window{{Used: 5100, Limit: 15000, Reset: drift}, {Used: 803, Limit: 15000, Reset: y}}, drift, now)
 	wantUntried(t, &plain, now, "a reset with no identity drifted 30 s after its last-minute read", y)
 
-	// After X's reset, Untried answers Y alone.
 	wantUntried(t, &resets, drift.Add(time.Second), "after X's reset", y)
 	inY := y.Add(-githubrate.BeforeReset)
 	resets.Tried(inY)
@@ -85,8 +78,6 @@ func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 		t.Fatalf("a line at %s is not in Y's last minute", inY.Format(time.TimeOnly))
 	}
 
-	// A zero own reset is a line that did not read the counter: the resets held stay, each marked
-	// tried where the line is in its last minute.
 	var unread githubrate.Resets
 	unread.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, y, start)
 	unread.Read(nil, time.Time{}, inY)
@@ -95,23 +86,18 @@ func TestResetsKeepEveryWindowsLastMinute(t *testing.T) {
 	}
 	wantUntried(t, &unread, inY, "Y, marked tried by a line in its last minute that read nothing")
 
-	// With no window (a client with no Counter, or an idle counter), the reading's own reset is
-	// the one held.
 	var own githubrate.Resets
 	own.Read(nil, x, start)
 	wantUntried(t, &own, start, "no window and the reading's own reset", x)
 
-	// The reading's own reset within ResetDrift of a window's is that window's: one reset.
 	var near githubrate.Resets
 	near.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, y.Add(-time.Minute), start)
 	wantUntried(t, &near, start, "the reading's own reset within ResetDrift of Y's", y)
 
-	// The reading's own reset further than ResetDrift from every window's is held beside them.
 	var apart githubrate.Resets
 	apart.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, x.Add(-time.Minute), start)
 	wantUntried(t, &apart, start, "the reading's own reset apart from Y's", x.Add(-time.Minute), y)
 
-	// An untried reset is answered by none once it passes.
 	var expiring githubrate.Resets
 	expiring.Read([]githubrate.Window{{Used: 803, Limit: 15000, Reset: y}}, y, start)
 	wantUntried(t, &expiring, y.Add(-time.Second), "Y before its reset", y)
@@ -213,7 +199,6 @@ func TestAFailedProbeKeepsEveryWindowTheCounterHolds(t *testing.T) {
 	resets.Read(snapshotWindows(counter, "77", githubrate.GraphQL), x, start)
 	wantUntried(t, &resets, start, "the line that read X", x)
 
-	// An ordinary query opens Y; the next line's probe of the counter fails.
 	now = start.Add(5 * time.Minute)
 	if _, err := counter.Observe("77", githubrate.GraphQL, githubrate.Bucket{Used: 40, Limit: 5000, Reset: y}); err != nil {
 		t.Fatal(err)
@@ -226,7 +211,6 @@ func TestAFailedProbeKeepsEveryWindowTheCounterHolds(t *testing.T) {
 	resets.Read(snapshotWindows(counter, "77", githubrate.GraphQL), time.Time{}, inX)
 	wantUntried(t, &resets, inX, "a failed probe in X's last minute", y)
 
-	// With no window the counter holds, a failed probe keeps the resets held before.
 	var bare githubrate.Resets
 	bare.Read(nil, y, start)
 	bare.Read(nil, time.Time{}, start.Add(time.Minute))

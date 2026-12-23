@@ -64,6 +64,7 @@ go_test(
         "file_test.go",
         "graphql_slots_test.go",
         "graphql_wait_test.go",
+        "holds_test.go",
         "installations_test.go",
         "issue_close_events_test.go",
         "limit_record_context_test.go",
@@ -89,7 +90,6 @@ go_test(
         "window_holds_test.go",
     ],
     embed = [":githubapp"],
-    # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
     deps = [
         "//packages/envoy/githubrate",
@@ -115,7 +115,6 @@ go_test(
     ],
 )
 
-# The nested models command validates this path in the committed manifest.
 # keep
 exports_files(
     ["client.go"],

@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// windowRig is two Dispatch processes, A and B, each a client with a rate Counter of its own, on
-// one database through a pool each, calling one GitHub whose installation 7 has two REST windows:
-// GitHub sends /repos/acme/web/issues/... to X, which is at its limit and resets in 30 minutes, and
-// /repos/acme/web/pulls/... to Y, which has budget and resets in 50 minutes.
 type windowRig struct {
 	fake           *limitGitHub
 	windows        *githubratetest.RateWindows
@@ -67,8 +63,6 @@ func newWindowRig(t *testing.T) *windowRig {
 	return r
 }
 
-// sent requires process name's read of path through client with token to reach GitHub and be
-// answered status.
 func (r *windowRig) sent(t *testing.T, name string, client *Client, token, path string, status int) {
 	t.Helper()
 	_, got, _, err := client.Read(t.Context(), token, path)
@@ -77,7 +71,6 @@ func (r *windowRig) sent(t *testing.T, name string, client *Client, token, path 
 	}
 }
 
-// held requires process name's read of path to be held, sent nowhere, under scope.
 func (r *windowRig) held(t *testing.T, name string, client *Client, token, path, scope string) {
 	t.Helper()
 	_, _, _, err := client.Read(t.Context(), token, path)
@@ -87,7 +80,6 @@ func (r *windowRig) held(t *testing.T, name string, client *Client, token, path,
 	}
 }
 
-// refusals requires the stand-in's window name to have refused want calls.
 func (r *windowRig) refusals(t *testing.T, name string, want int) {
 	t.Helper()
 	if got := r.windows.Refusals(name); got != want {
@@ -95,7 +87,6 @@ func (r *windowRig) refusals(t *testing.T, name string, want int) {
 	}
 }
 
-// reads is every read of acme/web GitHub got under an installation token, in order.
 func (r *windowRig) reads() []string {
 	r.fake.mu.Lock()
 	defer r.fake.mu.Unlock()
@@ -110,7 +101,6 @@ func (r *windowRig) reads() []string {
 	return reads
 }
 
-// inForce is installation 7's rows of github_rate_limits in force, by scope, with each one's end.
 func (r *windowRig) inForce(t *testing.T) map[string]time.Time {
 	t.Helper()
 	rows, err := r.database.Pool.Query(context.Background(), `
@@ -136,9 +126,6 @@ func (r *windowRig) inForce(t *testing.T) map[string]time.Time {
 	return limits
 }
 
-// throughIssuesSix runs the steps of a window's refusal: A meets X's refusal on issues/1, and its
-// later issues read is held while its pulls read is sent; B, whose own memory knows no issues
-// route yet, sends its issues read once, is refused, and holds the next.
 func (r *windowRig) throughIssuesSix(t *testing.T) {
 	t.Helper()
 	xScope := WindowScope(InstallationScope(7), githubrate.Core, r.x)
@@ -279,7 +266,7 @@ func TestACoreWindowRefusalHoldsNoGraphQLQuery(t *testing.T) {
 	if got := r.fake.count("POST /graphql"); got != 1 {
 		t.Fatalf("GitHub got %d queries, want A's one", got)
 	}
-	row, err := ratelimit.New(r.database.Pool).Record(ctx, InstallationScope(7), time.Minute)
+	row, err := ratelimit.New(r.database.Pool).Record(ctx, InstallationScope(7), time.Minute, githubrate.CauseSecondaryLimit)
 	if err != nil {
 		t.Fatalf("record a limit that named no window: %v", err)
 	}
@@ -366,9 +353,6 @@ func TestOnlyANamedPrimaryRefusalNamesAWindowScope(t *testing.T) {
 	}
 }
 
-// rowsLimits is a ledger that answers every row a test sets to every scope, in the order the test
-// sets them, each in force until its end (an hour on where the test names none), so heldRoute
-// alone decides which row holds a call; it records nothing.
 type rowsLimits struct {
 	Limits
 	rows []string
@@ -670,7 +654,7 @@ func TestAnAnswerCutShortTeachesItsRouteNoWindow(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), `update github_rate_limits set until = now() where scope = $1`, installation); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := limits.Record(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y), time.Hour); err != nil {
+	if _, err := limits.RecordRESTPrimary(t.Context(), WindowScope(InstallationScope(7), githubrate.Core, y), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatal(err)
 	}
 	if _, status, _, err := client.Read(t.Context(), token, "/repos/acme/web/issues/3"); err != nil || status != http.StatusOK {

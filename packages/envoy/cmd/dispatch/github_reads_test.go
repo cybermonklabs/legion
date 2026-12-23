@@ -23,28 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// gitHubReadsSigningKey is DISPATCH_SIGNING_KEY for both processes of the check below, which
-// serve one database at once: a process refuses to join a live peer whose key set it does not
-// share (registry.go).
 const gitHubReadsSigningKey = "github-reads-signing-key"
 
-// The check c-health-github (INFRA-4324): the real envoy-dispatch binary, on a database and a NATS
-// of its own and a GitHub App whose every call goes to a loopback GitHub, names the CI reconcile
-// pass's newest attempt in /healthz's github member. While GitHub answers every request 503 with a
-// body of about 4 KiB, the entry reads failed, with its time and its first failure: the client's
-// own text of that answer, cut to 1,024 bytes on a rune boundary though a three-byte character
-// straddles byte 1,024 of it, and ended with how long it was. The probe still answers 200 with ok
-// true, and the two reads that sent nothing (no architecture source, no delivery settings) read
-// no_attempt. Once GitHub answers the pass's reads of its one unread head, the entry reads
-// succeeded, with no cause and a later time. A process of the same binary on the same database
-// with no GitHub App names no read: github is null.
-//
-// The first pass can meet NATS still connecting and record nothing, so each wait polls. Each
-// wait's failure prints the last status and body /healthz answered, which is what the check's
-// negative control reads: a build without the member answers 200, ok true and no github at all.
 func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	t.Parallel()
-	// Two Dispatch processes at once: the one with no App runs while the App's process starts.
 	dispatchSlots.reserve(t, 2)
 	database := storetest.Open(t)
 	seedCIReconcileHead(t, database)
@@ -54,15 +36,6 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
 	})
 
-	// While failing holds, GitHub answers every request 503, and texts holds, by its
-	// "<METHOD> <URL>: status 503: " start, the failure the client notes for each request so
-	// answered (githubapp's failedAnswer), with the body as githubapp.ShownBody shows it: its
-	// first 512 runes and its length. Each body is padded so that a three-byte character starts at
-	// byte 1,023 of its request's text, and is three-byte characters from there on, so one
-	// straddles byte 1,024 and one straddles the cut inside it, wherever the marker's length puts
-	// the cut. The pass's first request is whichever its code sends first, so each request carries
-	// a body padded for its own text. Once failing ends, GitHub answers as the CI reconcile's tests'
-	// stand-in does.
 	var failing atomic.Bool
 	failing.Store(true)
 	var base atomic.Pointer[string]
@@ -88,10 +61,8 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	// Shorten the wait for the next pass from the production interval, and take the first at start.
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "100ms"
 	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
-	// The process with no App took the bus first, and the harness provisioned the stream for it.
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: gitHubReadsSigningKey, Env: env,
 	})
@@ -152,16 +123,6 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 }
 
-// startup_github_loops.go and startup_delivery.go give each of the three loops that read GitHub under a lease its recorder, and each its
-// own read's name: the real binary, with NATS, the App's settings and a loopback GitHub that
-// answers every request 503, and a database holding what makes each loop send a request (an open
-// pull request's head no CI pass has taken up and the CI state bucket, the delivery settings, and
-// one enabled architecture source), names all three failed, each with a cause that names a request
-// of its own loop. A loop left without its recorder leaves its entry no_attempt, and two loops
-// given each other's names put a cause under the wrong key; either fails naming the entry.
-//
-// The test settings shorten the CI reconcile's interval and make the CI reconcile, delivery
-// reconcile and architecture import tick at startup.
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -216,9 +177,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		scheduled.PassAt.IsZero() || scheduled.Project != "ARCH" || scheduled.Requests != 1 {
 		t.Fatalf("Dispatch logged %v for the architecture pass; want one structured source line for ARCH with one GitHub request", lines)
 	}
-	// What a request of each loop names: the repository of the CI reconcile's unread head, the
-	// delivery settings' deploy repository, and the architecture source's repository or its
-	// installation's token mint, whichever the import's resolve sends first.
 	names := map[githubreads.Read][]string{
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
 		githubreads.DeliveryReconcile:  {"acme/deploy"},
@@ -232,9 +190,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	}
 }
 
-// healthzAnswer is one /healthz answer as the GitHub read tests read it: its status and its body
-// as written, which every failure prints; ok; github as written, nil when absent and `null` when
-// null; and github's entries by read, where it is an object.
 type healthzAnswer struct {
 	status int
 	body   string
@@ -243,16 +198,12 @@ type healthzAnswer struct {
 	reads  map[string]gitHubReadAnswer
 }
 
-// gitHubReadAnswer is one entry of github as written.
 type gitHubReadAnswer struct {
 	State string  `json:"state"`
 	At    *string `json:"at"`
 	Cause *string `json:"cause"`
 }
 
-// readHealthz reads the process's /healthz once, under ctx: the shared wait's (testwait.Context),
-// so a probe that hangs fails the test near the binary's deadline. A wait that reads it on every
-// attempt makes ctx once, before the wait.
 func (p *dispatchProcess) readHealthz(t *testing.T, ctx context.Context) healthzAnswer {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url("/healthz"), nil)
@@ -280,9 +231,6 @@ func (p *dispatchProcess) readHealthz(t *testing.T, ctx context.Context) healthz
 	return answer
 }
 
-// waitForGitHubReads reads /healthz through the shared wait until missing finds nothing lacking in
-// an answer ("") and returns that answer. The wait's failure prints what missing last found
-// lacking, the last status and body /healthz answered, and the process's output.
 func (p *dispatchProcess) waitForGitHubReads(t *testing.T, missing func(healthzAnswer) string) healthzAnswer {
 	t.Helper()
 	reading := testwait.Context(t)
@@ -295,8 +243,6 @@ func (p *dispatchProcess) waitForGitHubReads(t *testing.T, missing func(healthzA
 	return last
 }
 
-// failedOn503 is what keeps read's entry in answer from being a failed attempt whose cause holds
-// GitHub's 503, "" when nothing does.
 func failedOn503(answer healthzAnswer, read githubreads.Read) string {
 	entry := answer.reads[string(read)]
 	if entry.State == "failed" && entry.Cause != nil && strings.Contains(*entry.Cause, "status 503") {
@@ -305,7 +251,6 @@ func failedOn503(answer healthzAnswer, read githubreads.Read) string {
 	return fmt.Sprintf("%s is %q, not failed with a cause holding status 503", read, entry.State)
 }
 
-// attemptTime is the time read's entry in answer names, which must be RFC 3339 in UTC.
 func attemptTime(t *testing.T, answer healthzAnswer, read githubreads.Read) time.Time {
 	t.Helper()
 	entry := answer.reads[string(read)]

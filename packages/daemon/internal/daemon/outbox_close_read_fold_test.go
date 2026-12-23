@@ -16,16 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// closeReadFoldedLine is the line a close read whose read failed logs for each read of its issue
-// that waited and that its retry folded into its own row.
 const closeReadFoldedLine = "outbox close read failed with another read of its issue waiting; the waiting read is folded into this row"
 
-// closeReadFoldRig is the rig of these tests on the wall clock, since the fold reads leases on the
-// database's clock (record.Store.FoldCloseReads), with one read of the issue's checks at 12 failed
-// attempts, due now, whose results read applies a result recorded on the issue: the result asks
-// for a read while that row runs, which queues a second row (queued), due at queuedAt. Where lapse
-// is set, the running row's lease lapses on the database's clock before the result is recorded, as
-// a read that outlasts its lease leaves it.
 type closeReadFoldRig struct {
 	*closeReadLeftRig
 	running  int64
@@ -65,7 +57,6 @@ func newCloseReadFoldRig(t *testing.T) *closeReadFoldRig {
 	return r
 }
 
-// wantQueued fails the test where the result recorded during the read queued no second row.
 func (r *closeReadFoldRig) wantQueued() {
 	r.t.Helper()
 	if r.queued == 0 {
@@ -73,7 +64,6 @@ func (r *closeReadFoldRig) wantQueued() {
 	}
 }
 
-// describe is each row of ids with its failed attempts and due time, for a failure's text.
 func (r *closeReadLeftRig) describe(ids []int64) string {
 	r.t.Helper()
 	if len(ids) == 0 {
@@ -87,8 +77,6 @@ func (r *closeReadLeftRig) describe(ids []int64) string {
 	return strings.Join(parts, ", ")
 }
 
-// lease writes row id's lease as a runner of token takes it, live until the database's now() plus
-// interval, a Postgres interval such as '1 hour' or '-1 second'.
 func (r *closeReadLeftRig) lease(id int64, token, interval string) {
 	r.t.Helper()
 	if _, err := r.pool.Exec(r.ctx, "update outbox set lease_token = $2, lease_until = now() + $3::interval where id = $1", id, token, interval); err != nil {
@@ -96,10 +84,6 @@ func (r *closeReadLeftRig) lease(id int64, token, interval string) {
 	}
 }
 
-// closeReadLeases are the two ways a run holds its row while an event asks for a read: under a
-// live lease, and past its lease, which lapsed while the run goes on. A row a run has claimed does
-// not wait either way (record.Store.OutboxWaiting): the run may have read Dispatch before the event,
-// and may still finish the row.
 var closeReadLeases = []struct {
 	name  string
 	lapse bool
@@ -289,7 +273,6 @@ func TestAFoldOfAReadDueLaterWaitsOnTheGreaterClimb(t *testing.T) {
 	}
 }
 
-// failingFold is the record store whose fold fails, as one whose statements the database refuses.
 type failingFold struct{ record.Store }
 
 func (failingFold) FoldCloseReads(context.Context, pgx.Tx, record.OutboxRow) ([]record.FoldedRead, int, error) {
@@ -354,8 +337,6 @@ func TestAFoldKeepsTheEarlierRunOfFailures(t *testing.T) {
 	}
 }
 
-// remembered answers whether the runner's memory of its failing reads (closeReadStreaks) holds row
-// id.
 func (r *closeReadLeftRig) remembered(id int64) bool {
 	r.runner.closeReads.mu.Lock()
 	defer r.runner.closeReads.mu.Unlock()
@@ -432,8 +413,6 @@ func TestTheOutboxForgetsAFailingReadItsIssuesLeaveDropped(t *testing.T) {
 	}
 }
 
-// closeReadUndecodedLine is the line the outbox logs, at ERROR, as it finishes a row whose payload
-// it cannot decode.
 const closeReadUndecodedLine = "outbox row's payload does not decode, so the row is finished: this daemon can run no row like it"
 
 // A read of an issue's checks whose row this daemon cannot decode, as a row a later release queued

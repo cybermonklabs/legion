@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// githubCalls is the github_calls an access-log line writes.
 var githubCalls = regexp.MustCompile(` github_calls=(\d+)(?: |$)`)
 
 // The access line counts, as github_calls, the requests its request sent to GitHub on its own
@@ -53,11 +53,9 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 		limit = 1 << 20
 	)
 	for _, row := range []struct {
-		name  string
-		serve func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
-		// options are the App client's (githubapp.New).
-		options []githubapp.Option
-		// calls is the line's github_calls, and received the requests the fake answered.
+		name     string
+		serve    func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
+		options  []githubapp.Option
 		calls    int
 		received []string
 	}{
@@ -187,8 +185,6 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 	}
 }
 
-// appHeld is the shared ledger of GitHub's rate limits (githubapp.Limits) with a limit in force on
-// the App's scope for the next hour and on no other scope, and that records nothing.
 type appHeld struct{}
 
 func (appHeld) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
@@ -212,14 +208,14 @@ func (h appHeld) Held(ctx context.Context, scope string) ([]limitstate.Limit, er
 	return []limitstate.Limit{limit}, nil
 }
 
-func (appHeld) Record(context.Context, string, time.Duration) (limitstate.Limit, error) {
+func (appHeld) Record(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
 	return limitstate.Limit{}, nil
 }
 
-func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration) (limitstate.Limit, error) {
+func (appHeld) RecordRESTPrimary(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
 	return limitstate.Limit{}, nil
 }
 
-func (appHeld) Strike(context.Context, string, time.Duration) (limitstate.Limit, error) {
+func (appHeld) Strike(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
 	return limitstate.Limit{}, nil
 }

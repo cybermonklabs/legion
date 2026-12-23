@@ -7,28 +7,21 @@ import (
 	"time"
 )
 
-// Window is one live window of an installation's counter as a Counter holds it (Snapshot): the
-// largest used count GitHub's answers named in it, its limit, its latest reset, and the program's
-// own calls in it by caller kind.
+// Window is one live counter window, as read by Snapshot or Windows.
 type Window struct {
-	Used, Limit int
-	Reset       time.Time
-	Own         map[string]int
-	// first is the window's first reset, which identifies it across drift (Resets.Read). A Window no
-	// Counter made has none, and is matched by its reset.
-	first time.Time
+	Resource  string         `json:"resource"`
+	Limit     int            `json:"limit"`
+	Remaining int            `json:"remaining"`
+	Used      int            `json:"used"`
+	Reset     time.Time      `json:"reset"`
+	Own       map[string]int `json:"-"`
+	first     time.Time
 }
 
-// counterKey is one counter of one installation: the key of that counter's live windows.
 type counterKey struct {
 	installation, counter string
 }
 
-// counted is one GitHub window of one counter: its first reset, which bounds the resets that are
-// its own (ResetDrift), its latest reset, which ends it, its largest used count and its limit, its
-// own calls by caller kind, and for a GraphQL window the largest used count its counted answers
-// named (ownUsed), and by caller kind the points their rises measured and the point bound of those
-// that had none to rise from, each map nil until it holds a kind.
 type counted struct {
 	first, reset time.Time
 	used, limit  int
@@ -38,25 +31,16 @@ type counted struct {
 	bound        map[string]int
 }
 
-// observe takes one answer of installation's resource counter, read at now, into the window it
-// names. It answers that window (nil where the answer counts in none) and whether the answer
-// counts. The caller holds c.mu.
-//
-// An answer goes to the live window whose first reset lies within ResetDrift of its reset
-// (nearest), and opens a window of its own where none does and its reset is still ahead. An answer
-// that names no window opens none: an idle answer (used 0) moves nothing and counts in the window
-// its reset matches, else in the only live window, else in none; an answer with no reset counts in
-// the only live window, else in none; and a non-idle answer whose reset has passed counts in none.
 func (c *Counter) observe(installation, resource string, answer Bucket, now time.Time) (w *counted, accepted bool) {
 	key := counterKey{installation: installation, counter: resource}
 	live := c.live(key, now)
 	switch {
-	case answer.Used == 0: // idle: moves nothing, opens nothing
+	case answer.Used == 0:
 		if w = nearest(live, answer.Reset); w == nil && len(live) == 1 {
 			w = live[0]
 		}
 		return w, true
-	case answer.Reset.IsZero(): // no reset: only the one live window takes it
+	case answer.Reset.IsZero():
 		if len(live) != 1 {
 			return nil, false
 		}
@@ -79,8 +63,6 @@ func (c *Counter) observe(installation, resource string, answer Bucket, now time
 	return w, true
 }
 
-// live is key's windows whose reset is still ahead of now, in the order they opened. It drops
-// every other window from the Counter, so a window leaves at its own reset. The caller holds c.mu.
 func (c *Counter) live(key counterKey, now time.Time) []*counted {
 	windows := c.counts[key]
 	kept := slices.DeleteFunc(windows, func(w *counted) bool { return !w.reset.After(now) })
@@ -94,9 +76,6 @@ func (c *Counter) live(key counterKey, now time.Time) []*counted {
 	return kept
 }
 
-// nearest is the window of live whose first reset lies within ResetDrift of reset either way, the
-// nearest where two do and the earlier first reset on a tie; nil for a zero reset or no such
-// window.
 func nearest(live []*counted, reset time.Time) *counted {
 	if reset.IsZero() {
 		return nil
@@ -115,9 +94,6 @@ func nearest(live []*counted, reset time.Time) *counted {
 	return best
 }
 
-// anchor is nearest's window for a hold (MatchesWindow): the window of live whose first reset lies
-// within ResetDrift of reset and nearest to it, and unique false where another window's first reset
-// lies as near, since a reset as near to two windows is neither's for a hold.
 func anchor(live []*counted, reset time.Time) (w *counted, unique bool) {
 	w = nearest(live, reset)
 	if w == nil {
@@ -164,9 +140,6 @@ func (c *Counter) Own(installation string) (core, graphql map[string]int) {
 	return OwnOf(c.windows(installation, Core, c.now())), OwnOf(c.windows(installation, GraphQL, c.now()))
 }
 
-// points is the GraphQL points installation's own calls measured, and the point bound of those it
-// could not measure, each by caller kind and summed over its live GraphQL windows at now: each
-// empty, never nil, where no live window holds any. The caller holds c.mu.
 func (c *Counter) points(installation string, now time.Time) (points, bound map[string]int) {
 	points, bound = map[string]int{}, map[string]int{}
 	for _, w := range c.live(counterKey{installation: installation, counter: GraphQL}, now) {
@@ -180,9 +153,6 @@ func (c *Counter) points(installation string, now time.Time) (points, bound map[
 	return points, bound
 }
 
-// windows is each live window of installation's counter, core or graphql, at now, ordered by
-// reset, each with a copy of its own counts: empty, never nil, where no window is live. The caller
-// holds c.mu.
 func (c *Counter) windows(installation, counter string, now time.Time) []Window {
 	live := c.live(counterKey{installation: installation, counter: counter}, now)
 	windows := make([]Window, 0, len(live))

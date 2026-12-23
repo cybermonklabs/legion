@@ -4,7 +4,10 @@ go_library(
     name = "revisionfence",
     srcs = ["revisionfence.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/revisionfence",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
@@ -15,6 +18,7 @@ go_library(
 
 go_analysis_test(
     name = "revisionfence_test",
+    size = "small",
     srcs = ["revisionfence_test.go"],
     data = glob(["testdata/**"]),
     deps = [

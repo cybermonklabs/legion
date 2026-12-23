@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -22,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// reSaveSource runs the settings PUT's own upsert (api/architecture_source.go's
-// putArchitectureSource) for CORE's legion/arch source on its unchanged branch: the person saves
-// the same repository and branch again, which clears last_sync_at, last_commit, last_tree_sha and
-// last_error.
 func reSaveSource(t *testing.T, process *Importer) {
 	t.Helper()
 	if _, err := process.store.Pool.Exec(context.Background(), reSave, reSaveArgs...); err != nil {
@@ -33,10 +30,6 @@ func reSaveSource(t *testing.T, process *Importer) {
 	}
 }
 
-// beginReSave writes reSaveSource's save in a transaction it leaves open, for the test to commit:
-// until then a load of the row reads it as it was before the save, and a write that takes the
-// row's lock (lockSourceRow) waits for the commit, then finds the row written since that load.
-// The transaction is rolled back when the test ends uncommitted.
 func beginReSave(t *testing.T, process *Importer) pgx.Tx {
 	t.Helper()
 	tx, err := process.store.Pool.Begin(context.Background())
@@ -50,7 +43,6 @@ func beginReSave(t *testing.T, process *Importer) pgx.Tx {
 	return tx
 }
 
-// reSave and reSaveArgs are the settings PUT's upsert of CORE's source on its unchanged branch.
 const reSave = `
 	insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 	values ($1, $2, $3, true, $4, $5)
@@ -143,7 +135,7 @@ func TestAHeldGitHubRateLimitEmitsOneSyncFailedEvent(t *testing.T) {
 	}
 	importer := NewImporter(database, client, events.NewBroker())
 
-	if _, err := limits.Record(ctx, githubapp.AppScope, time.Hour); err != nil {
+	if _, err := limits.Record(ctx, githubapp.AppScope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("record the App's rate limit: %v", err)
 	}
 
@@ -195,8 +187,6 @@ func TestALeasedImportPassRecordsTheRetryOfASupersededTryNotItsFailure(t *testin
 		defer close(passed)
 		pass()
 	}()
-	// The first try loaded the row before its head lookup, so a save while the lookup is held
-	// makes that try's record of the 503 stale.
 	branch.waitHeld(t)
 	reSaveSource(t, other)
 	branch.releaseHeld()
@@ -251,10 +241,6 @@ func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothi
 		defer close(passed)
 		pass()
 	}()
-	// The first try loaded the row before its head lookup, so the save's commit once the lookup
-	// has arrived makes that try's record of its failure stale. The lookup is released only once
-	// the pass has ended, so GitHub answers it nothing within the flight's bound, which ends once
-	// the test moves the fake past it.
 	branch.waitHeld(t)
 	if err := save.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the settings save: %v", err)
@@ -270,8 +256,6 @@ func TestALeasedImportPassKeepsASupersededTrysFailureWhenItsRetryAsksGitHubNothi
 		t.Fatalf("the pass whose superseded try's head lookup GitHub never answered, and whose retry asked GitHub nothing, recorded %+v; "+
 			"want one failed %s attempt whose cause is that lookup's deadline", got, githubreads.ArchitectureImport)
 	}
-	// The save superseded the first try, which so recorded nothing on the row, and the retry
-	// ended before it had anything to record.
 	var lastCommit, lastError string
 	if err := database.Pool.QueryRow(context.Background(),
 		`select coalesce(last_commit, ''), coalesce(last_error, '') from architecture_sources where project_key = 'CORE'`).Scan(&lastCommit, &lastError); err != nil {

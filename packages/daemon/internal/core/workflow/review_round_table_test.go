@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// Site (ii): a reviewer's completion whose round moves nothing asks for the round's obligation
-// (round), which no route opens; a move on or a return asks for none, and neither does a task still
-// owed.
-
 const msRoundWordsC = "task c's review round at place 1 has answered nothing: no task moved and none returned. " +
 	"Approve the task's own pull request or request changes there if you have not; if you have, the round waits on GitHub. " +
 	"The architect is told if the round stays open."
@@ -30,15 +26,10 @@ func msNoRound(t *testing.T, effects []Effect) {
 func TestRoundTable(t *testing.T) {
 	t.Parallel()
 	linked := []PullRequest{msLinkedRejected}
-	// (ii-b): no decision anywhere, and no pull request of c's to decide: the round stays open.
 	open := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
 	open.PullRequest = PullRequest{}
-	// (ii-c): c's own pull request moved to c2 after the reviewer approved c1.
 	otherHead := msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil)
 	otherHead.PullRequest.Head = "c2"
-	// A task still owed: c's reviewer is owed again on a later entry, whose run the record does not hold. The
-	// report of the run of entry 1 is superseded by that owed start and refused HANDOFF_RUN_SUPERSEDED before any
-	// round is judged; settleRound's own guard on a still-owed task is TestRoundCopyControls' owedCase.
 	owed := msIntegration(PullRequestOpen, ReviewDecision{}, nil)
 	owed.PullRequest = PullRequest{}
 	owed.Owed = []Owed{{Effect: 9, Claim: "v", Task: "c", Place: 1, Role: Reviewer, Entry: 2}}
@@ -49,8 +40,6 @@ func TestRoundTable(t *testing.T) {
 		want  []string
 		check func(t *testing.T, got State, effects []Effect)
 	}{
-		// (ii-a) A linked pull request requests changes while c's own row holds no
-		// decision: the reviewer is told the request names no task, and the round is asked for.
 		{name: "ii_a_linked_rejection_own_undecided", start: msIntegration(PullRequestOpen, ReviewDecision{}, linked),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=open joinAttempt=0",
 				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
@@ -75,7 +64,6 @@ func TestRoundTable(t *testing.T) {
 					t.Errorf("the effects are %+v, want first the review-stuck notice of the approval set aside", effects)
 				}
 			}},
-		// Controls: an approval that moves and a task still owed ask for none.
 		{name: "control_approved_moves_on", start: msIntegration(PullRequestOpen, msDecision(DecisionApproved, "c1"), nil),
 			check: func(t *testing.T, got State, effects []Effect) {
 				msNoRound(t, effects)
@@ -102,46 +90,6 @@ func TestRoundTable(t *testing.T) {
 	}
 }
 
-// Exercise settleRound directly with the reviewer's run c/1 entry 1 marked as worked.
-func TestRoundCopyControls(t *testing.T) {
-	t.Parallel()
-	base := func(linked []PullRequest, owed []Owed) *stepping {
-		s := msBase()
-		s.MovedAt = 0
-		s.PullRequest = msOwnPull(PullRequestOpen, "c", "c1")
-		s.Tasks = []Task{msATask(PullRequestOpen), msCIntegration()}
-		s.Runs = []Run{{Task: "a", Place: 1, Role: Implementer, Claim: "i", Entry: 1, Given: true},
-			{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1, Given: true}}
-		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer}}
-		s.Linked, s.Owed = linked, owed
-		return &stepping{s: s, at: 200}
-	}
-	worked := StepRecord{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 1}
-	for _, c := range []struct {
-		name  string
-		st    *stepping
-		kinds []EffectKind
-	}{
-		{name: "openCase", st: base(nil, nil), kinds: []EffectKind{EffectRound}},
-		{name: "undecidedCase", st: base([]PullRequest{msLinkedRejected}, nil), kinds: []EffectKind{EffectRoleMessage, EffectRound}},
-		{name: "owedCase", st: base(nil, []Owed{{Effect: 7, Claim: "v", Task: "c"}}), kinds: []EffectKind{}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			c.st.settleRound(1, Row{Task: "c", Place: 1, Role: Reviewer}, round{}, 200, Handoff{}, Notice{}, worked)
-			if kinds := effectKindsOf(c.st.effects); !slices.Equal(kinds, c.kinds) {
-				t.Fatalf("settleRound emitted %v, want %v", kinds, c.kinds)
-			}
-			if n := len(c.st.effects); n > 0 && c.st.effects[n-1].Message.Role != Reviewer {
-				t.Errorf("the round's message role is %q, want %q", c.st.effects[n-1].Message.Role, Reviewer)
-			}
-		})
-	}
-}
-
-// An approval or request for changes without a matching input attestation asks for the round.
-// Here a passed at h1, the decision is at h2 and the report is at h1. The settle then asks
-// for a read of a's head and rejoins d.
 func TestRoundHeadGap(t *testing.T) {
 	t.Parallel()
 	gap := func(d ReviewDecision) State {

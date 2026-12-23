@@ -36,7 +36,6 @@ import { rewriteScripts } from "./rewrite-scripts";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
-/** The parts of pmdoc's span escape table this row reads. */
 interface SpanEscapeTable {
   readonly marks: readonly { readonly mark: string; readonly attrs: { readonly by: string } }[];
   readonly cases: readonly {
@@ -48,15 +47,6 @@ interface SpanEscapeTable {
   }[];
 }
 
-/**
- * The `star` case of `packages/envoy/internal/dispatch/pmdoc/testdata/span-escape.json` under the
- * authorship mark: the paragraph's text before, under and after the mark, the person the mark
- * names (alice, whom the row types as), and the paragraph's line as the editor writes it, its
- * row for `proofAuthored` without the line's end. The Go reader's test
- * (`pmdoc/span_escape_test.go`) and the headless writer's test
- * (`packages/proof-editor/tests/span-escape.test.ts`) hold both writers and both readers to the
- * same table.
- */
 function starUnderAuthorship(): {
   after: string;
   before: string;
@@ -93,16 +83,12 @@ const {
   typed: TYPED,
 } = starUnderAuthorship();
 
-/** One inline node of a block: its text, the names of its marks, and the person its authorship
- *  mark names (`by`, which the editor draws as `data-by`), or null where no authorship mark is
- *  on it. */
 interface Run {
   readonly text: string;
   readonly marks: readonly string[];
   readonly by: string | null;
 }
 
-/** The paragraph after alice types: her stars as text under her authorship mark only, not bold. */
 const TYPED_PARAGRAPH = {
   type: "paragraph",
   runs: [
@@ -112,7 +98,6 @@ const TYPED_PARAGRAPH = {
   ],
 };
 
-/** A ProseMirror node of the editor's document, with only the parts this row reads. */
 interface CapturedNode {
   readonly type: { readonly name: string };
   readonly text?: string;
@@ -125,20 +110,17 @@ interface CapturedNode {
   child(index: number): CapturedNode;
 }
 
-/** A plugin of the editor's state: its key, and its spec's input-rules flag. */
 interface CapturedPlugin {
   readonly key: string;
   readonly spec: { readonly isInputRules?: boolean };
 }
 
-/** The editor's state, with only the parts this row reads. */
 interface CapturedState {
   readonly doc: CapturedNode;
   readonly plugins: readonly CapturedPlugin[];
   reconfigure(config: { plugins: readonly CapturedPlugin[] }): CapturedState;
 }
 
-/** The live editor's handle (`ProofEditorHandle`), with only the parts this row uses. */
 interface CapturedHandle {
   readonly view: {
     readonly dom: Element;
@@ -152,21 +134,12 @@ interface CapturedHandle {
 
 declare global {
   interface Window {
-    /** The receiver of the latest `setBlockMarks` call (`capturingHandles`). */
     __spanEscapeHandle?: CapturedHandle;
   }
 }
 
-/** A `setBlockMarks` call on a plain name: `handle.setBlockMarks(` as `ProofDocument.tsx` writes
- *  it when it binds an editor, and `c.setBlockMarks(` or `(e=b.current)==null||e.setBlockMarks(`
- *  as the build's minifier writes that call and the optional call of its effect. A name that
- *  follows `.`, `#`, a letter, a digit, `_` or `$` is a member or part of a longer name, so the
- *  rewrite leaves `a.b.setBlockMarks(` alone. It also leaves the method's definition,
- *  `setBlockMarks(marks) {`, alone, because no name and `.` come before it. */
 const SET_BLOCK_MARKS_CALL = /(?<![.\w$#])([A-Za-z_$][\w$]*)\.setBlockMarks\(/g;
 
-/** `source` with the receiver of each `setBlockMarks` call stored on the window before the call
- *  runs, and the number of calls rewritten. The call itself runs unchanged. */
 function capturingHandles(source: string): { code: string; rewritten: number } {
   let rewritten = 0;
   const code = source.replace(SET_BLOCK_MARKS_CALL, (_call, receiver: string) => {
@@ -176,7 +149,6 @@ function capturingHandles(source: string): { code: string; rewritten: number } {
   return { code, rewritten };
 }
 
-/** The first block of the captured editor's document: its type and its inline nodes (`Run`). */
 function firstBlock(page: Page): Promise<{ type: string; runs: Run[] }> {
   return page.evaluate(() => {
     const block = window.__spanEscapeHandle?.view.state.doc.firstChild;
@@ -198,7 +170,6 @@ function firstBlock(page: Page): Promise<{ type: string; runs: Run[] }> {
 }
 
 // SLOW(>=2s): a live spec in a browser that rewrites each script as it is served, typed into key
-// by key, then read back through the editor's own import and through Go's round-trip route.
 test("**Zed** typed into the spec editor without its input rules is written escaped inside its authorship span, and reads back as the same literal text in the browser and in Go", async ({
   browser,
 }) => {
@@ -214,7 +185,6 @@ test("**Zed** typed into the spec editor without its input rules is written esca
     const page = await context.newPage();
     await openSpec(page, issue.key, `${BEFORE}${AFTER}`);
 
-    // The rewrite reached the build's calls, and the handle it stored draws the live spec editor.
     expect(rewritten(), "no script the page loaded held a setBlockMarks call").toBeGreaterThan(0);
     const editor = documentEditor(page);
     await expect
@@ -226,7 +196,6 @@ test("**Zed** typed into the spec editor without its input rules is written esca
       )
       .toBe(true);
 
-    // Every input rules plugin goes, and none is left to take the stars.
     const inputRules = await page.evaluate(() => {
       const handle = window.__spanEscapeHandle;
       if (handle === undefined) throw new Error("no editor handle was captured");
@@ -252,8 +221,6 @@ test("**Zed** typed into the spec editor without its input rules is written esca
     await placeCaret(page, "before", AFTER);
     await page.keyboard.type(TYPED);
     await expect(editor).toContainText(`${BEFORE}${TYPED}${AFTER}`);
-    // The stars are text under alice's authorship mark and under no other mark: no rule made
-    // them bold.
     await expect.poll(() => firstBlock(page)).toEqual(TYPED_PARAGRAPH);
     await expect(editor.locator("strong")).toHaveCount(0);
 
@@ -266,15 +233,10 @@ test("**Zed** typed into the spec editor without its input rules is written esca
     expect(markdown).toContain(WRITTEN_LINE);
     expect(markdown).not.toContain(TYPED);
 
-    // Go reads the text back and writes it again as the same bytes, the stars still escaped
-    // between the span's two tags: what the server would store is what the editor wrote.
     const stored = (await markdownRoundTrip({ markdown })).markdown;
     await test.info().attach("Go read-back", { body: stored, contentType: "text/plain" });
     expect(stored).toBe(markdown);
 
-    // The editor's own import reads the text back as the paragraph alice typed: the stars as
-    // text under her authorship mark only. `setMarkdown` puts a new document in place of the
-    // typed one, so the block read next comes from the markdown and not from what was typed.
     const replaced = await page.evaluate((text) => {
       const handle = window.__spanEscapeHandle;
       if (handle === undefined) throw new Error("no editor handle was captured");

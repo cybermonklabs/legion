@@ -10,11 +10,8 @@ import (
 	"time"
 )
 
-// processStartChild tells the child process to write three readings to standard output.
 const processStartChild = "GITHUBRATE_PROCESS_START_CHILD"
 
-// Readings with the same host name must distinguish two runs. All three lines in a run, including
-// a failed reading and a reading with multiple windows, must name that process's own start.
 func TestEachProcessNamesItsStart(t *testing.T) {
 	if os.Getenv(processStartChild) == "1" {
 		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -42,7 +39,7 @@ func TestEachProcessNamesItsStart(t *testing.T) {
 		var named []string
 		for _, line := range strings.Split(string(out), "\n") {
 			if !strings.HasPrefix(line, "{") {
-				continue // the test binary's own PASS line
+				continue
 			}
 			var record map[string]any
 			if err := json.Unmarshal([]byte(line), &record); err != nil {

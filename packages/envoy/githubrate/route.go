@@ -13,21 +13,13 @@ import (
 // MintRoute is the route (Route) of an installation token's mint, which the App's JWT signs.
 const MintRoute = "POST /app/installations/{id}/access_tokens"
 
-// enterpriseRoot is a GitHub Enterprise Server's REST root, which Route leaves out, as
-// rateLimitPaths names it.
 const enterpriseRoot = "/api/v3"
 
-// endpoint is one endpoint Route knows, as its segments below its root: a literal, "{n}" for a
-// number, "{id}" for any one segment that names an item (a commit by any ref, a tree-ish, a
-// workflow's file name, a login), and a last "{ref}" or "{path}" for the rest of the path, a git
-// ref, a range of refs or a file path, which keeps its slashes; and folded, its route below the
-// root, the segments joined with each number written {id}, made once.
 type endpoint struct {
 	segments []string
 	folded   string
 }
 
-// endpoints is list as endpoint values, each with its folded route.
 func endpoints(list [][]string) []endpoint {
 	out := make([]endpoint, len(list))
 	for i, segments := range list {
@@ -43,8 +35,6 @@ func endpoints(list [][]string) []endpoint {
 	return out
 }
 
-// repositoryEndpoints are the endpoints below a repository, /repos/{owner}/{repo} or
-// /repositories/{id}, whose items Route folds, and rootEndpoints those below the API's root.
 var repositoryEndpoints = endpoints([][]string{
 	{}, {"installation"},
 	{"issues"}, {"issues", "{n}"}, {"issues", "{n}", "comments"}, {"issues", "{n}", "labels"},
@@ -83,11 +73,6 @@ var rootEndpoints = endpoints([][]string{
 	{"app", "hook", "deliveries", "{n}"}, {"app", "hook", "deliveries", "{n}", "attempts"},
 })
 
-// branchEndpoints are the endpoints of one branch beside the branch itself, each the segments that
-// end its path after /branches/{branch}: a branch name keeps its slashes, so Route leaves a path
-// whose last segments are one of these as it is rather than read a branch's protection as the
-// branch, and folds every other path below /branches as the branch, {ref}. The segments are
-// compared whole and unescaped, so a branch named release%2Fprotection is a branch.
 var branchEndpoints = [][]string{
 	{"protection"}, {"protection", "required_status_checks"}, {"protection", "required_status_checks", "contexts"},
 	{"protection", "enforce_admins"}, {"protection", "required_pull_request_reviews"}, {"protection", "required_signatures"},
@@ -158,8 +143,6 @@ func Route(method, escapedPath string) string {
 	return method + " " + path
 }
 
-// match is the folded route of the first of endpoints that parts, a path's unescaped segments
-// below its root, matches (Route), and false where none does.
 func match(endpoints []endpoint, parts []string) (string, bool) {
 	for _, e := range endpoints {
 		if e.matches(parts) {
@@ -169,8 +152,6 @@ func match(endpoints []endpoint, parts []string) (string, bool) {
 	return "", false
 }
 
-// matches is whether parts are a call of e: each literal equal, each {n} a number, each {id} a
-// segment that is not empty, and a last {ref} or {path} at least one more segment.
 func (e endpoint) matches(parts []string) bool {
 	for i, segment := range e.segments {
 		if segment == "{ref}" || segment == "{path}" {
@@ -194,8 +175,6 @@ func (e endpoint) matches(parts []string) bool {
 	return len(parts) == len(e.segments)
 }
 
-// isNumber is whether segment is digits alone: an issue's, a pull request's or a run's number, or
-// an id.
 func isNumber(segment string) bool {
 	if segment == "" {
 		return false
@@ -218,7 +197,6 @@ func WithRoute(ctx context.Context, route string) context.Context {
 	return context.WithValue(ctx, routeKeyCtx{}, route)
 }
 
-// routeOf is the route of a call: the one its context names (WithRoute), else request's own.
 func routeOf(request *http.Request) string {
 	if route, _ := request.Context().Value(routeKeyCtx{}).(string); route != "" {
 		return route
@@ -252,9 +230,6 @@ func NamedWindow(header http.Header) (resource string, reset time.Time, ok bool)
 	return resource, reset, true
 }
 
-// isRedirect is whether an answer of status with header is a redirect a client follows: GitHub's
-// answer to a renamed or moved repository's path, whose window the hop it leads to names, not
-// this hop.
 func isRedirect(status int, header http.Header) bool {
 	switch status {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
@@ -264,8 +239,6 @@ func isRedirect(status int, header http.Header) bool {
 	}
 }
 
-// routeKey is one route (Route) of one installation, and routeWindow the window the last answer on
-// it named: its X-RateLimit-Resource and its X-RateLimit-Reset.
 type routeKey struct{ installation, route string }
 
 type routeWindow struct {
@@ -273,13 +246,8 @@ type routeWindow struct {
 	reset    time.Time
 }
 
-// routeMemory bounds the routes a Counter remembers: a new route past it clears the memory. Route
-// names a route by its endpoint, so a process calls a few hundred of them; the bound is for the
-// paths Route leaves exact, and its clearing costs at most one more refused call per route.
 const routeMemory = 4096
 
-// noteRoute remembers that the last answer on key named window. A new key that would take the
-// memory past routeMemory clears it first. The caller holds c.mu.
 func (c *Counter) noteRoute(key routeKey, named routeWindow) {
 	if _, known := c.routes[key]; !known && len(c.routes) >= routeMemory {
 		clear(c.routes)

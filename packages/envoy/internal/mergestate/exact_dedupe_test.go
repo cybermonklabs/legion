@@ -17,19 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// errCrash is the write a process died at: it and every write after it fail (crashBucket).
 var errCrash = errors.New("the process died at this write")
 
-// errRefused is a write the bucket refused while the process lives on (crashBucket.failAt).
 var errRefused = errors.New("the bucket refused this write")
 
-// crashBucket is a bucket whose process dies at one write: the write numbered crashAt, counting
-// record writes and receipt writes alike from 1, or the first receipt write when crashAtReceipt is
-// set. The write it dies at lands nowhere, and so does every write after it, as a killed process
-// writes nothing more. restart is the next process on the same bucket. failAt is a write the
-// bucket refuses alone, after which the process writes on. afterWrite runs after each record write
-// that landed, for a test that interleaves another delivery there. ttls keeps the lifetime each
-// receipt write asked for.
 type crashBucket struct {
 	Bucket
 	crashAt        int
@@ -110,8 +101,6 @@ func (c *crashBucket) PutExpiring(key string, value []byte, ttl time.Duration) e
 
 func (c *crashBucket) restart() { c.dead, c.crashAt, c.crashAtReceipt = false, 0, false }
 
-// countingPublisher counts each publish, so a test sees a second notification the stream would
-// deduplicate.
 type countingPublisher struct {
 	Publisher
 	sent int
@@ -122,12 +111,10 @@ func (p *countingPublisher) Publish(env contracts.Envelope) error {
 	return p.Publisher.Publish(env)
 }
 
-// onMain is the n-th pull request of testPR's repository on main.
 func onMain(n int) PullRequest {
 	return PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: strconv.Itoa(n)}
 }
 
-// seedOnMain gives each of prs a record on main that owes nothing.
 func seedOnMain(t *testing.T, b Bucket, prs ...PullRequest) {
 	t.Helper()
 	for _, p := range prs {
@@ -639,11 +626,6 @@ func TestTheRecordsFilterNamesNoReceipt(t *testing.T) {
 	}
 }
 
-// laggingReceipts is a bucket read through a copy of its stream that has stored no receipt yet: a
-// direct get, which any copy of a bucket that allows direct gets may answer, finds no receipt key,
-// while every other key and the read from the stream's leader (GetFromLeader) answer what the
-// bucket holds. The leader's read reaches the bucket below through an assertion, so this file
-// builds where Bucket has no such read too.
 type laggingReceipts struct{ Bucket }
 
 func (b laggingReceipts) Get(key string) ([]byte, uint64, error) {

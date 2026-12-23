@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "githubratetest_test",
+    size = "small",
     srcs = ["ratewindows_test.go"],
     embed = [":githubratetest"],
 )

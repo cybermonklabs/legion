@@ -20,34 +20,20 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 )
 
-// Subscribers answers which pull requests have a session subscribed to their topics: an interest
-// row, of a live session or one not yet reaped, whose pattern names the pull request's number and
-// matches its merge-state topic (NamesPullRequest). A session subscribed to every pull request
-// (notifications.github.> or pr.>) is a monitor, not a pull request's owner, and reading every open
-// pull request for it would spend GitHub's budget on no owner, so it does not count.
 type Subscribers interface {
-	// Sessions lists the sessions subscribed to p's topics by its number, sorted.
 	Sessions(p PullRequest) []string
-	// Subscriptions lists every pull request a session's interest names by its number, with its
-	// sessions.
 	Subscriptions() ([]Subscription, error)
 }
 
-// Subscription is a pull request and the sessions subscribed to its topics by its number.
 type Subscription struct {
 	PullRequest
 	Sessions []string
 }
 
-// Publisher publishes an envelope on the bus: the listener's publisher, the one user that may
-// publish on the GitHub lane.
 type Publisher interface {
 	Publish(contracts.Envelope) error
 }
 
-// Listener is the webhook listener's half: it owes reads on the deliveries of a pull request with a
-// subscriber and on finding a subscriber with no record, and publishes the events Dispatch's reader
-// decided.
 type Listener struct {
 	Bucket      Bucket
 	Subscribers Subscribers
@@ -55,23 +41,15 @@ type Listener struct {
 	Log         *slog.Logger
 	Now         func() time.Time
 	scanned     map[PullRequest]bool
-	// retired is each merged pull request whose record the scan deleted while a session still
-	// subscribes to it: the scan gives it no record again, and a delivery of it owes no read
-	// (retiredNow). The scan writes it and the webhook path reads it, under retiredMu.
-	retired   map[PullRequest]bool
-	retiredMu sync.Mutex
+	retired     map[PullRequest]bool
+	retiredMu   sync.Mutex
 }
 
-// PublishInterval is how often the listener looks for decided events, and ScanInterval how often
-// it looks for a subscriber with no record.
 const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
 )
 
-// headActions are the pull_request actions that bring a head to read: a new pull request, one
-// reopened, a push to its head, and one leaving draft. An edit owes a read only when it moves the
-// base (changes.base).
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
 
 type webhookTrigger struct {
@@ -109,24 +87,6 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// Observe records a tracked delivery, by GitHub's delivery GUID, when the merge-state store is
-// ready. GitHub sends a redelivery under the delivery's own GUID, and each delivery is applied to a
-// record at most once, in this order of writes:
-//
-//  1. A receipt of the delivery (receiptKey) that has not outlived receiptLifetime says every record
-//     the delivery reached has it: the repeat renews the receipt and writes no record.
-//  2. Otherwise each record the delivery reaches takes it in one compare-and-swap write that holds
-//     both its effect and its token (Record.InFlight; take). A record that holds the token already,
-//     or whose read finds the receipt written meanwhile, owes nothing again.
-//  3. Once every record took it, the listener writes the receipt, which the bucket removes
-//     receiptLifetime after it is written (Bucket.PutExpiring).
-//
-// A crash before a record's write leaves that record to the repeat GitHub sends, and a crash after
-// it leaves the token there, so a repeat owes that record nothing; a crash before the receipt costs
-// the repeat only the record writes that renew the tokens. A record drops a token at its next
-// delivery once the receipt exists (settle). The error of any write fails the delivery, so GitHub's
-// redelivery finishes it. An empty GUID names no delivery: it is applied every time, and leaves no
-// token and no receipt.
 func (l *Listener) Observe(ctx context.Context, delivery, event string, body map[string]any) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
@@ -159,11 +119,6 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 	return l.receive(token, now)
 }
 
-// received reports whether the receipt of the delivery whose token is token says the delivery was
-// applied: it exists and the listener took the delivery no more than receiptLifetime before now.
-// The receipt is read from the stream's leader (Bucket.GetFromLeader), never from a copy a write
-// behind: a record drops a token once a read finds its receipt, so a read that missed a receipt
-// the bucket had acknowledged would find a record without the token and apply its delivery again.
 func (l *Listener) received(token string, now time.Time) (bool, error) {
 	value, _, err := l.Bucket.GetFromLeader(receiptKey(token))
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -179,8 +134,6 @@ func (l *Listener) received(token string, now time.Time) (bool, error) {
 	return ms(now)-receipt.At <= receiptLifetime.Milliseconds(), nil
 }
 
-// receive writes the receipt of the delivery whose token is token, taken at now, to last
-// receiptLifetime.
 func (l *Listener) receive(token string, now time.Time) error {
 	value, err := json.Marshal(Receipt{At: ms(now)})
 	if err != nil {
@@ -192,12 +145,6 @@ func (l *Listener) receive(token string, now time.Time) error {
 	return nil
 }
 
-// take has r take the delivery whose token is token at now, in the write that applies the
-// delivery's effect, and reports whether r owes the effect. A record that holds the token owes
-// nothing and renews the token's time, which the write keeps. A record whose receipt exists owes
-// nothing and is not written (ErrUnchanged): the receipt is read after the record, so a record
-// that lacks the token while the receipt is missing has never taken the delivery, since a token
-// goes only once the receipt exists. An empty token is always owed and kept nowhere.
 func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
 	if token == "" {
 		return true, nil
@@ -222,8 +169,6 @@ func (l *Listener) take(r *Record, token string, now time.Time) (bool, error) {
 	return true, nil
 }
 
-// settle drops each token of r whose delivery is done: its receipt exists, or the listener last
-// took it more than receiptLifetime before now, past which GitHub sends it no more.
 func (l *Listener) settle(r *Record, now time.Time) error {
 	for token, at := range r.InFlight {
 		if ms(now)-at > receiptLifetime.Milliseconds() {
@@ -241,17 +186,12 @@ func (l *Listener) settle(r *Record, now time.Time) error {
 	return nil
 }
 
-// retiredNow reports whether p is a merged pull request whose record the scan retired (retired). A
-// merged pull request takes no push, reopen or second close, so a delivery of it that comes after
-// is a repeat GitHub sent again, whose token left with the record, and owes no read.
 func (l *Listener) retiredNow(p PullRequest) bool {
 	l.retiredMu.Lock()
 	defer l.retiredMu.Unlock()
 	return l.retired[p]
 }
 
-// headPushed retains a known trigger, and enables its read only while a session subscribes. It
-// reports whether a record took the delivery (take).
 func (l *Listener) headPushed(token string, now time.Time, p PullRequest, base string) (bool, error) {
 	if l.retiredNow(p) {
 		return false, nil
@@ -276,7 +216,6 @@ func (l *Listener) headPushed(token string, now time.Time, p PullRequest, base s
 	return reached, err
 }
 
-// closePushed blocks stale standing copies, without reading GitHub for an unsubscribed pull request.
 func (l *Listener) closePushed(token string, now time.Time, p PullRequest, base string, merged bool) (bool, error) {
 	if l.retiredNow(p) {
 		return false, nil
@@ -304,8 +243,6 @@ func (l *Listener) closePushed(token string, now time.Time, p PullRequest, base 
 	return reached, err
 }
 
-// basePushed retains a trigger for each known, open pull request on this base. Without a
-// subscriber the interest lease expires immediately: its next session must refresh before copying.
 func (l *Listener) basePushed(ctx context.Context, token string, now time.Time, owner, repo, branch string) (bool, error) {
 	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
 	if err != nil {
@@ -337,8 +274,6 @@ func (l *Listener) basePushed(ctx context.Context, token string, now time.Time, 
 	return reached, errors.Join(errs...)
 }
 
-// RefreshSubscribed owes a fresh read of each retained canonical record with a subscriber. Startup calls it
-// before publishing, because webhooks may have arrived while the merge-state store was unavailable.
 func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -362,9 +297,6 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// Scan gives each pull request with a subscriber and no record a record that owes a read (a
-// session that subscribed after its pull request's last delivery), and sends each subscribed
-// session that a standing conflict's event never reached a copy of it (copyOne).
 func (l *Listener) Scan() error {
 	subscriptions, err := l.Subscribers.Subscriptions()
 	if err != nil {
@@ -438,9 +370,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return err
 		}
 		if !r.TopicOnly && !r.Merged {
-			// A closed pull request can reopen. Retire transient read state, never its sent
-			// identities nor the tokens of deliveries still in flight (Record.InFlight), which a
-			// later close's redelivery meets; clearing ClosedAt makes this compaction idempotent.
 			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
 				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued, InFlight: r.InFlight}
 			value, err = json.Marshal(compact)
@@ -454,8 +383,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return err
 		}
 		if len(r.InFlight) != 0 {
-			// A delivery the record took has no receipt yet: the record stays, so GitHub's
-			// redelivery finds the token, and a later scan retires it.
 			return nil
 		}
 		err = l.Bucket.Delete(key, revision)
@@ -478,10 +405,6 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 	return fmt.Errorf("retire merge-state record %s: %d writers moved it first", key, updateAttempts)
 }
 
-// copyOne sends each of sessions that p's standing conflict never reached (it subscribed after the
-// event was published, or no session was subscribed then) a copy on its own topic, while no event
-// waits to be published and no trigger waits on a read, and records that it reached it. The copy's
-// dedupe key names the session and the head, so a copy sent again after a crash is stored once.
 func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	value, _, err := l.Bucket.Get(Key(p))
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -503,7 +426,6 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
-// scanOne gives p a record that owes a read, when it has none.
 func (l *Listener) scanOne(p PullRequest) error {
 	if l.retiredNow(p) {
 		return nil
@@ -537,7 +459,6 @@ func (l *Listener) scanOne(p PullRequest) error {
 	return err
 }
 
-// PublishPending publishes each decided event no listener has published yet.
 func (l *Listener) PublishPending(ctx context.Context) error {
 	recs, err := records(ctx, l.Bucket, AllKeys, l.log())
 	if err != nil {
@@ -561,8 +482,6 @@ func (l *Listener) PublishPending(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// publishOne retains each target before sending its copy. A retry completes every retained
-// target, even if it no longer subscribes, under the same (pull request, head, session) stream key.
 func (l *Listener) publishOne(r Record) error {
 	event := *r.Pending
 	r, err := l.queueCopies(r.PullRequest, event, l.Subscribers.Sessions(r.PullRequest))
@@ -611,8 +530,6 @@ func (l *Listener) publishQueued(r Record) error {
 	return nil
 }
 
-// Run publishes decided events every PublishInterval and scans for new subscribers every
-// ScanInterval until ctx ends.
 func (l *Listener) Run(ctx context.Context) {
 	publish, scan := time.NewTicker(PublishInterval), time.NewTicker(ScanInterval)
 	defer publish.Stop()
@@ -647,14 +564,10 @@ func (l *Listener) now() time.Time {
 	return time.Now()
 }
 
-// Topic is the merge-state topic of p, under pr.<n> so that a session subscribed to pr.<n>.>
-// receives it.
 func Topic(p PullRequest) string {
 	return contracts.GithubSubject(p.Owner, p.Repo, "pr."+p.Number+"."+TopicKind)
 }
 
-// Copy is the event of a standing conflict as a direct message to one session, on its own topic
-// (contracts.AgentSendEnvelope), under a key that names the session, the pull request and the head.
 func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	env := Envelope(p, e)
 	if e.Identity != nil {
@@ -667,8 +580,6 @@ func Copy(p PullRequest, e Event, session string) contracts.Envelope {
 	return env
 }
 
-// Payload is the event's payload: the pull request, its conflicting head and base, and GitHub's
-// answer.
 type Payload struct {
 	Kind        string `json:"kind"`
 	Repo        string `json:"repo"`
@@ -680,9 +591,6 @@ type Payload struct {
 	ConfirmedAt int64  `json:"confirmed_at"`
 }
 
-// Envelope is the event of a confirmed conflict of e.Head with e.Base. Its dedupe key names the
-// pull request and the head (contracts.DedupeKeyNamesTheUpstreamEvent), so the stream stores one
-// copy of it however often a listener publishes it within its duplicate window.
 func Envelope(p PullRequest, e Event) contracts.Envelope {
 	source := TopicKind + "." + p.Owner + "/" + p.Repo + ".pr." + p.Number + "." + e.Head
 	payload, _ := json.Marshal(Payload{
@@ -711,10 +619,6 @@ func short(sha string) string {
 	return sha
 }
 
-// NamesPullRequest reports the pull request a subscription pattern names by its number, whose
-// merge-state topic the pattern matches: notifications.github.<owner>.<repo>.pr.<n> followed by >,
-// * or merge_state. owner and repo are the pattern's segments, which a subject writes sanitized
-// (contracts.SanitizeSubjectSegment).
 func NamesPullRequest(pattern string) (PullRequest, bool) {
 	tokens := strings.Split(pattern, ".")
 	if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "github" || tokens[4] != "pr" {

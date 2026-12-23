@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// staleGateRead is the bucket as a listener whose read of one key is slow sees it: its first read
-// of key from the stream's leader (bus.KeyValue.NewestFromLeader, which the sweep reads the gate
-// and the hold with) reads the bucket, closes read, and answers what it read only once release
-// closes, so its answer can come after a write that changed the key.
 type staleGateRead struct {
 	natsgo.KeyValue
 	leader  bus.KeyValue
@@ -44,14 +40,19 @@ func (s *staleGateRead) NewestFromLeader(ctx context.Context, key string) (natsg
 	return entry, err
 }
 
-// slowListing is GitHub answering each listing request delay after it was sent.
 type slowListing struct {
 	redeliver.GitHub
 	delay time.Duration
 }
 
 func (s slowListing) DeliveryPage(ctx context.Context, status githubapp.DeliveryStatus, link string) (githubapp.DeliveryPage, error) {
-	time.Sleep(s.delay)
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return githubapp.DeliveryPage{}, ctx.Err()
+	case <-timer.C:
+	}
 	return s.GitHub.DeliveryPage(ctx, status, link)
 }
 
@@ -104,7 +105,9 @@ func TestAHandBackOutlastsARequestSentOnAGateReadBeforeTheClose(t *testing.T) {
 	}
 	done := make(chan handed, 1)
 	go func() {
-		report, err := handBackEarlierSweep(context.Background(), session, h.carry, "test", epoch, time.Sleep)
+		report, err := handBackEarlierSweep(context.Background(), session, h.carry, "test", epoch, func(d time.Duration) {
+			testwait.Span(t, d, "the release test uses the real clock for the listener's request deadline and the hand-back drain deadline")
+		})
 		done <- handed{report, err}
 	}()
 	testwait.Until(t, "the hand-back to close the gate", func() (redeliver.GateState, bool) {
@@ -112,9 +115,9 @@ func TestAHandBackOutlastsARequestSentOnAGateReadBeforeTheClose(t *testing.T) {
 		return gate, err == nil && gate.Until.IsZero()
 	})
 	closed := time.Now()
-	time.Sleep(5 * time.Second)
+	testwait.Span(t, 5*time.Second, "the stale gate read must cross the close by five seconds on the same clock as the listener's request deadline")
 	close(stale.release)
-	if err := <-swept; err != nil {
+	if err := testwait.Receive(t, "listener to answer the delayed sweep", swept); err != nil {
 		t.Fatalf("the listener's sweep: %v", err)
 	}
 	if listings := h.webhook.Listings(); listings != 1 {
@@ -124,15 +127,13 @@ func TestAHandBackOutlastsARequestSentOnAGateReadBeforeTheClose(t *testing.T) {
 	if !hold.Until.After(closed.Add(9 * time.Minute)) {
 		t.Fatalf("the listener's hold ends %s, want GitHub's ten minutes after its answer, about %s", hold.Until.Format(time.RFC3339Nano), closed.Add(10*time.Minute).Format(time.RFC3339))
 	}
-	result := <-done
+	result := testwait.Receive(t, "hand-back to copy the listener's hold", done)
 	if result.err != nil {
 		t.Fatalf("hand back: %v", result.err)
 	}
 	t.Logf("gate written %s open until %s; closed %s; the listener's listing struck its hold until %s; the hand-back carried %s and lowered the fence to %s",
 		opened.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano), closed.UTC().Format(time.RFC3339Nano),
 		hold.Until.UTC().Format(time.RFC3339Nano), result.report.hold.Until.UTC().Format(time.RFC3339Nano), result.report.fence.UTC().Format(time.RFC3339Nano))
-	// Postgres keeps the ledger's until to the microsecond; the hold, struck on the real clock, has
-	// nanoseconds.
 	if limit, found := h.earlierDispatchHeld(); !found || limit.Until.Before(hold.Until.Truncate(time.Microsecond)) {
 		t.Errorf("after the hand-back the earlier sweep reads %+v (found %v), want a limit to the listener's hold until %s: it resumes inside GitHub's limit",
 			limit, found, hold.Until.Format(time.RFC3339Nano))

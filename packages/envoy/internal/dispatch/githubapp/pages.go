@@ -33,8 +33,6 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 	if retry == nil {
 		return cache.get(ctx, key, installationLookupCalls, fetch)
 	}
-	// Retry outside the shared fetch so each try gets a fresh request budget and a
-	// caller in backoff doesn't keep other callers waiting on the cache's singleflight.
 	var result V
 	var failure error
 	retry(ctx, func(asked context.Context) ([]byte, int, http.Header, error) {
@@ -53,7 +51,7 @@ func readInstallation[K comparable, V any](ctx context.Context, cache *ttlCache[
 type pageWalk struct {
 	perPage, maxPages int
 	capped            error
-	consecutive       bool // Cancellation refuses a next link that skips or repeats a page.
+	consecutive       bool
 }
 
 func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, error) {
@@ -66,10 +64,6 @@ func (c *Client) pageTarget(path string, perPage int) (*url.URL, url.Values, err
 	return target, q, nil
 }
 
-// walkPages keeps the original request path and filters. GitHub's Link may use a
-// repository number instead of its name; only the SDK's page number is needed.
-// A zero cap is unlimited; a nil capped error takes the pages read up to the cap.
-// A callback may stop without an SDK response when it handles a terminal status itself.
 func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
 	target, q, err := c.pageTarget(path, walk.perPage)
 	if err != nil {
@@ -110,8 +104,6 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 	}
 }
 
-// walkPagesBackward starts at the last page, saving the first response so reaching
-// it needs no extra request. The cap counts requests, including the first.
 func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) ([]byte, *github.Response, error), visit func([]byte) (bool, error)) error {
 	target, q, err := c.pageTarget(path, perPage)
 	if err != nil {
@@ -208,11 +200,8 @@ func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage,
 	})
 }
 
-// nextLinkMaxBytes bounds each page-link target before the helper uses its page number or cursor.
 const nextLinkMaxBytes = 2048
 
-// checkPageRelation checks the link's size and origin. go-github parses the page
-// values, but does not check where the link points and silently ignores malformed URLs.
 func (c *Client) checkPageRelation(header http.Header, relation string) (bool, error) {
 	rel := `rel="` + relation + `"`
 	var found bool
@@ -242,9 +231,6 @@ func (c *Client) checkPageRelation(header http.Header, relation string) (bool, e
 	return found, nil
 }
 
-// linkedPage is page, the page go-github read from the Link header's relation, or 0 where the
-// header names no such relation. go-github reads only the first Link header and only a numeric
-// page, so a relation it read no page from is an error: the listing cannot follow it.
 func (c *Client) linkedPage(header http.Header, relation string, page int) (int, error) {
 	found, err := c.checkPageRelation(header, relation)
 	if err != nil || !found {
@@ -260,8 +246,6 @@ func (c *Client) linkedPage(header http.Header, relation string, page int) (int,
 // and GitHub's total_count.
 type ActionsPageDecode func([]byte) (count, total int, err error)
 
-// A run can hold a 65,536-character head commit message. The largest of 300
-// runs measured on GitHub was 79,943 bytes, so ten fit in the 1 MiB bound.
 const workflowRunsPageSize = 10
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
@@ -365,8 +349,6 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		}
 		listed += count
 		split := page == 1 && splitAt >= 0 && total > splitAt
-		// GitHub's count and an empty page end the listing too: a Link that repeats a page or
-		// goes back would never end it.
 		return response, split || count == 0 || listed >= pageTotal, nil
 	})
 	if err == nil && whole && listed < total {
@@ -610,8 +592,6 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		if rules == nil {
 			return nil, false, fmt.Errorf("branch rules of %s: expected a rules array", branch)
 		}
-		// Only a complete, short first page may be reused. A full first page
-		// can gain another page without changing its validator.
 		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
 			result.ETag = header.Get("ETag")
 		}
