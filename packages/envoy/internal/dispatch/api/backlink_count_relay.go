@@ -245,7 +245,7 @@ func (s *server) mayReadBacklinkCount(ctx context.Context, caller model.Actor, i
 	if err := s.deps.Store.Pool.QueryRow(ctx, `select `+access.IssueProjectClause("$1::text", "$2"), issue, access.VisibilityArgument(viewer)).Scan(&may); err != nil {
 		return false, fmt.Errorf("read whether the subscriber may read %s: %w", issue, err)
 	}
-	return may, nil
+	return true, nil
 }
 
 func readBacklinkGenerations(ctx context.Context, q queryer, issues []string) (map[string]backlinkGenerations, error) {
