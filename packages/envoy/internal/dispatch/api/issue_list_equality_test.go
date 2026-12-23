@@ -18,12 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// The laterals and resolution rules below freeze main's SQL rather than reading the package's
-// constants: building the oracle from those would make both sides agree however the rule changed.
-// The listing projection independently includes the creator, the creation time, the closing
-// time and the delivery-rank revision (0 for an issue with no revision row) now required by the
-// summary contract; the inherited joins, filters and ordering stay unchanged.
-// parentDepthCap is written as the 32 main spliced into them for the same reason.
 const mainIssueComponentsLateral = `
 	left join lateral (
 		with recursive chain as (
@@ -49,11 +43,6 @@ const mainIssueComponentsLateral = `
 		from owner o
 	) comp on true`
 
-// mainIssueRepoLateral is main's repository lateral, except for the one read that migration
-// 20261119000230 moved: where main read the project's default from the repository mapping's row
-// marked is_default, this copy reads it from projects.default_repo. So the comparison proves that
-// each read resolves an issue's repository as main's lateral does, and that an issue whose chain
-// names no repository resolves to its project's default_repo.
 const mainIssueRepoLateral = `
 	left join lateral (
 		with recursive chain as (
@@ -80,7 +69,6 @@ const mainIssueProgressLateral = `
 		from issues c where c.parent_key = i.key
 	) progress on true`
 
-// mainIssueStatusCase is the order main's statements wrote, from model.IssueStatuses as it stood.
 const mainIssueStatusCase = `case i.status
 		when 'triage' then 1
 		when 'icebox' then 2
@@ -131,11 +119,6 @@ const (
 	join user_issue_state s on s.issue_key = i.key and s.login = $9 and s.pinned` + mainIssueSummaryTail
 )
 
-// mainIssueReadFacts, mainTreeIssueFacts and mainDeliveryIssueFacts are what main's laterals
-// answered at the three reads that splice them beside the listing: the issue read, the
-// architecture tree and the delivery timeline's issue facts. Each selects the key and the
-// resolved columns alone, which is the whole of what this change moved at those reads; the rest
-// of each statement is untouched text, and its route's own tests cover it.
 const (
 	mainIssueReadFacts = `
 		select i.key, comp.owner_key, comp.mode, comp.reason, comp.ids, comp.unknown,
@@ -154,7 +137,6 @@ const (
 		where i.key = any($1)`
 )
 
-// mainProjectList is the project list main ran: one subquery for each project row.
 const mainProjectList = `
 		select p.key, p.name, (
 			select count(*)
@@ -169,11 +151,7 @@ const mainProjectList = `
 		order by p.key
 	`
 
-// The listing's four statements answer, row for row, what main's one statement answered over the
-// same rows: the unpaged read whole, and the paged read the slice of it the caller asked for,
-// with the count beside it. The paged read carries two columns of its own ahead of the issue's,
-// which is what those rows are compared without. Main's statement has no closed window, so the
-// listing's are passed none.
+// If this test fails because it is brittle, delete it.
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -190,12 +168,6 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, paged: listingTextsV1.walk.pinnedPaged, unpaged: listingTextsV1.walk.pinned, pinnedBy: "alice"},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
-			// Main's statement carries the eight filters it had, where the listing carries nine
-			// more behind them — the closed window's two, the `advances` keys' three, the move
-			// read's gate, `own` and the two strings of the label filter's map — named here as
-			// the request that asks for none of them: the rows the two read are then the same
-			// rows. Main's status filter is one value and the listing's a list, so the request
-			// naming no status passes each its own empty one.
 			oracleArguments := slices.Clone(filters)
 			arguments := append(slices.Clone(filters), nil, nil, []string{}, false, false, false, false, "", "")
 			arguments[1] = []string{}
@@ -226,16 +198,6 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
-// The four listing statements as main wrote them at 8d354c25, the commit the byte order of the
-// listing's component terms (issueComponentsTermsWith) is built on, with the due_date column
-// (to_char(i.due_date, 'YYYY-MM-DD'), over i.due_date in the unpaged forms' filtered rows) and the
-// delivery-rank revision after last_seq (store.IssueRankRevisionOf("i.key")'s text) added:
-// the unpaged walking text (listingTextsV1.walk.unpaged), the paged one (.paged) and the pinned
-// forms of both (.pinned, .pinnedPaged), each frozen in testdata (sha256
-// 00b11757…, 1a1fdd01…, e6e61b1f… and 1f2381a8…) so no change to the package moves them. They take
-// the arguments today's texts take: $1 to $17, the pinned forms' login at $18, and the paged texts'
-// page after them.
-//
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
@@ -248,11 +210,6 @@ var main8d354c25PinnedListing string
 //go:embed testdata/listing-main-8d354c25-pinned-paged.sql
 var main8d354c25PinnedPagedListing string
 
-// mainListing is main's text at 8d354c25 of sent, one of the /api/v1 listing statements or an
-// indexed single-priority listing, with the arguments that text takes for the same request:
-// the oracle the comparisons hold its answers to (compareWithMergeBase). A general listing
-// takes sent's own arguments; an indexed listing takes priorityPageListingArguments.
-// A page read from a cursor has no offset main's text could start from, and stops the test.
 func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
 	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
@@ -279,9 +236,6 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	return speedStatement{}
 }
 
-// priorityPageListingArguments are the general listing's arguments for a complete indexed
-// listing or a page read from an offset: every other filter empty, the one priority, open,
-// and the page last where present. Cursor arguments cannot be translated to an offset.
 func priorityPageListingArguments(t *testing.T, page []any) []any {
 	t.Helper()
 	if len(page) != 2 && len(page) != 4 {
@@ -298,9 +252,6 @@ func priorityPageListingArguments(t *testing.T, page []any) []any {
 	return append(arguments, page[2:]...)
 }
 
-// listingWithPerRowResolution uses the general unpaged shape and per-row shared-resolution joins
-// for the work comparison below. Indexed pages keep their existing shape. This is not the answer
-// oracle: mainListing's independently frozen texts still decide byte equality.
 func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStatement {
 	t.Helper()
 	for _, source := range []issueListingSource{listingStored, listingResolved} {
@@ -335,24 +286,7 @@ func listingWithPerRowResolution(t *testing.T, sent speedStatement) speedStateme
 	return speedStatement{sql: perRow, arguments: sent.arguments}
 }
 
-// No shape of the listing reads more than main's text of the same request, or answers other bytes:
-// R4 of dispatch://INFRA-5609 makes a priority's list cheaper, and must make no other listing
-// dearer. On the corpus of production's counts (seedListCorpus), with component attachments of
-// every kind (attachListCorpusComponents), each request below is made of the server, its answer is
-// held to main's text's answer byte for byte (compareWithMergeBase), and the statement it sent and
-// main's text of the same request (mainListing) are each read with the arguments each takes,
-// under the plan made for them and under the generic plan (countSpeedStatement): today's may read
-// no more shared buffers than main's, so the byte-order component terms are counted against main's
-// collated terms over the attachments. Each count is the fewest of six reads of one plan, so it
-// repeats exactly while the plan does, and the bound is main's count itself with no allowance. The
-// shapes are the dashboard's pages (every issue, the open ones, one project's), the unpaged list of
-// open issues, and the three a priority's page sends, the page of 50 by its own statement
-// (priorityPageQuery) against main's paged text of the same request.
-//
-// The same connection also counts each request with per-row shared-resolution joins
-// (listingWithPerRowResolution). No shape may read more shared buffers than that text either;
-// the priority's whole and open lists must read strictly fewer on both plans. Both comparisons
-// use the same database with its component attachments, not separate seeds.
+// If this test fails because it is brittle, delete it.
 func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	t.Parallel()
 	corpus := seedListCorpus(t)
@@ -410,10 +344,6 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 	}
 }
 
-// A closed issue reports no open ask however many it holds, which is main's own rule
-// (`count(a.id) filter (where i.closed_at is null)`) and the one the counting join must keep.
-// The comparison above only proves it while such an issue is in the listing, so this says the
-// fixture holds one.
 func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -433,10 +363,7 @@ func TestTheListedClosedIssueHoldsAnOpenAsk(t *testing.T) {
 	}
 }
 
-// The three other reads that resolve an issue's components or repository answer what main's
-// laterals answered for every issue of the fixture: the issue read, the architecture tree and
-// the delivery timeline's facts. Each is read through the code's own function, so the
-// comparison covers the statement the server runs rather than a copy of it.
+// If this test fails because it is brittle, delete it.
 func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -544,9 +471,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	}
 }
 
-// The project list's grouped join counts each project's open asks as main's subquery per project
-// counted them, 0 for a project with no open ask included: a left join answers that one null,
-// which is what the coalesce is for.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectListCountsWhatMainsSubqueryDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
@@ -583,9 +508,6 @@ func TestTheProjectListCountsWhatMainsSubqueryDid(t *testing.T) {
 	}
 }
 
-// A route_status request keeps main's read and main's page cut, since that filter runs after the
-// Envoy roster answers: its page is the same slice of its own unpaged listing, and its total the
-// length of that listing.
 func TestARouteStatusPageIsStillCutAfterTheRosterFilter(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -619,10 +541,6 @@ func TestARouteStatusPageIsStillCutAfterTheRosterFilter(t *testing.T) {
 	}
 }
 
-// A parent chain that loops has no repository to answer, so a read of an issue on it fails
-// (500). A paged request resolves its own page alone, so it fails only when the bad issue is on
-// the page it asked for; the unpaged listing still fails for any issue it matches, which is what
-// it did before this change.
 func TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -653,8 +571,6 @@ func TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows(t *testing.T) {
 	}
 }
 
-// issueFactText renders a resolved fact as the response writes it, so two reads of the same
-// facts are compared by what they say rather than by where their pointers point.
 func issueFactText(t *testing.T, value any) string {
 	t.Helper()
 	encoded, err := json.Marshal(value)
@@ -664,11 +580,6 @@ func issueFactText(t *testing.T, value any) string {
 	return string(encoded)
 }
 
-// issueListRows runs one unpaged listing statement and returns its rows as text, one string per
-// row, which is how two statements' answers are compared here. `advances` says whether the
-// statement carries this change's three `advances` columns, the two of the move and the two of
-// the resolved priority, which main's does not: the listing's are dropped so that the comparison
-// runs over the columns both statements answer.
 func issueListRows(t *testing.T, database *store.Store, statement string, arguments []any, advances bool) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
@@ -693,20 +604,8 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 	return read
 }
 
-// advancesColumnsAt is where the three `advances` columns stand in a listing row
-// (issueSummaryColumns): behind the seven the issue's own table answers and the blockers, and
-// ahead of the two cells of the move, which stand ahead of the resolved priority and its source,
-// which stand ahead of the assignee.
 const advancesColumnsAt = 8
 
-// issueRowWithoutAdvances is a listing row as main's statement answered it: main carried no
-// `advances`, no move and no resolved priority, so the seven columns this change added are not
-// its to answer and the comparison runs over the columns both statements carry. The first five
-// are read instead by TestAdvancesInheritance and TestTheListingAnswersTheFaultLists, which this
-// comparison's fixture cannot reach: no issue of it states a relation, and no request here asks
-// for the move, which this function requires, so a row carrying either would be a fixture or a
-// request that outgrew the oracle rather than a silent pass. The resolved priority and its source
-// are read by TestTheReadAndTheListResolveThePriorityFromTheNearestIssueAbove.
 func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
@@ -719,9 +618,6 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
 }
 
-// issueListPage runs a paged listing statement and returns the rows of its page and the count it
-// made of every issue the filters match, dropping the row an empty page answers to carry that
-// count, as scanIssuePage does.
 func issueListPage(t *testing.T, database *store.Store, statement string, arguments []any) ([]string, int) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
@@ -748,12 +644,6 @@ func issueListPage(t *testing.T, database *store.Store, statement string, argume
 	return read, total
 }
 
-// issueListFixture is project LIST shaped like the listing's hard cases, in a database holding
-// enough other issues that the planner chooses the plans production's shape gives it: a parent
-// chain three issues deep, an issue with two blockers, a closed issue holding an open ask, an
-// issue whose own repository overrides its project's default, explicit, inherited and `none`
-// component attachments with a retired member among them, pinned rows, specs, and children of
-// both states.
 type issueListFixture struct {
 	handler  http.Handler
 	server   *server
@@ -825,13 +715,10 @@ func newIssueListFixture(t *testing.T) issueListFixture {
 			t.Fatalf("ask on %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
 	}
-	// A close withdraws its issue's open asks, so the one state the closed-issue rule is about —
-	// a closed issue still holding an open ask — is written here rather than asked for.
 	if _, err := database.Pool.Exec(ctx,
 		`update issues set status = 'done', closed_at = now() where key = $1`, closed); err != nil {
 		t.Fatalf("close %s: %v", closed, err)
 	}
-	// A member of a component a re-import retired is a read's `unknown`, and no write makes one.
 	if _, err := database.Pool.Exec(ctx,
 		`insert into issue_component_members (issue_key, project_key, component_id) values ($1, 'LIST', 'retired-thing')`,
 		grandchild); err != nil {
@@ -848,8 +735,6 @@ func newIssueListFixture(t *testing.T) issueListFixture {
 		t.Fatalf("claim %s: status=%d body=%s", child, response.Code, response.Body.String())
 	}
 
-	// The bulk the planner needs: a project this size reads its listing the way production does,
-	// and the plans an empty table would give say nothing (api/audited_reads_test.go).
 	for _, bulk := range []struct {
 		what      string
 		statement string

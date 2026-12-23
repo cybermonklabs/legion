@@ -22,9 +22,6 @@ func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing
 	t.Parallel()
 	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
 	listener, state := newMentionListener(t)
-	// The server has no relay: this test runs the one outbox itself, through a publisher that
-	// refuses s2's subject, and a second outbox would publish the earlier event and it would never
-	// back off.
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
 	})

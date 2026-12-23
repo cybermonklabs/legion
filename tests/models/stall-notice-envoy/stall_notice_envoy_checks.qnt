@@ -1,7 +1,4 @@
 // -*- mode: Bluespec; -*-
-/// The model's instances at the models command's depths. Each instance fixes the
-/// bounds of stall_notice_envoy; the README gives the reason for each number. The ci and sim
-/// instances name each property the manifest checks, so the pipeline finds it in the module it runs.
 
 module stall_notice_envoy_scenarios {
   pure val idle = {
@@ -49,7 +46,6 @@ module stall_notice_envoy_scenarios {
 }
 
 
-/// Larger scenario counts and a head/base interaction, not their full Cartesian product.
 module stall_notice_envoy_deep {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(
@@ -102,9 +98,6 @@ module stall_notice_envoy_deep {
 }
 
 
-/// Three pull requests on one base, for the simulator: one push to the base owes reads of each
-/// subscribed one, as #6082 made #4206, #4230 and #6058 conflict at once, and one pull request's
-/// marks tell nothing of another's.
 module stall_notice_envoy_sim {
   import stall_notice_envoy(
     PRS = Set("A", "B", "C"),
@@ -159,8 +152,6 @@ module stall_notice_envoy_sim {
   temporal toldWithoutRetention = M::toldWithoutRetention
 }
 
-/// The instance Envoy's Go test replays (TestMergeStateAgreesWithTheModel): two pull requests under
-/// Envoy's code with the change, with every environment action the Go test can state.
 module stall_notice_envoy_conformance {
   import stall_notice_envoy(
     PRS = Set("A", "B"),
@@ -186,7 +177,6 @@ module stall_notice_envoy_conformance {
   }
 }
 
-// A reachable scenario pins late-session receipts and a publication retry, independent of random coverage.
 module stall_notice_envoy_delivery_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=1,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
@@ -215,8 +205,6 @@ module stall_notice_envoy_delivery_replay {
   }
 }
 
-// Closed-state compaction preserves sent identity across a reopen at the same SHA. A merged
-// record retires immediately. Both use the listener's production pruning path in Go replay.
 module stall_notice_envoy_lifetime_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
@@ -245,7 +233,6 @@ module stall_notice_envoy_lifetime_replay {
   }
 }
 
-// An open answer races a close; compaction restarts only the transient confirmation clock.
 module stall_notice_envoy_compacted_confirmation_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
@@ -272,7 +259,6 @@ module stall_notice_envoy_compacted_confirmation_replay {
   }
 }
 
-// S1 receives the head. S2's copy is stored but never consumed before the retirement time jump.
 module stall_notice_envoy_unread_expiry_replay {
   import stall_notice_envoy(
     PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
@@ -300,7 +286,6 @@ module stall_notice_envoy_unread_expiry_replay {
   }
 }
 
-// Unrestricted single-head/single-base cases and reachable finite prefixes for the other fast checks.
 module stall_notice_envoy_fast {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(
@@ -373,7 +358,6 @@ module stall_notice_envoy_fast {
         all {Set((5,10)).contains((mode,phase)),M::leave(i)},
         all {Set((5,11)).contains((mode,phase)),M::subscribe(i)},
         all {Set((5,12)).contains((mode,phase)),M::copyToLateSubscriber(i)},
-        // A no-op lets the healthy dedupe control continue when there is nothing to deliver.
         all {(mode==1 and phase>=11 and phase<20) or (mode==3 and phase>=13 and phase<20) or (mode==5 and phase>=14 and phase<20),M::stutter},
         all {(Set(13,14,15,18,19).contains(mode)) and phase<24, any {
           all {phase==0,M::applyHeadEvent(i)},
@@ -490,8 +474,6 @@ module stall_notice_envoy_claim_clock_replay {
   action step = M::claimClockStep
 }
 
-// The session prefixes are finite executions, followed by every operational continuation.
-// Keeping them in step also avoids Quint's init/step action-sharing translation limitation.
 module stall_notice_envoy_fast_liveness {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(

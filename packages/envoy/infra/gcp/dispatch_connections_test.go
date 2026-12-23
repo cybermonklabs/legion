@@ -15,27 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The component sizes the app pod's connections by envoy-dispatch's own count: a counted pool of
-// the server's store that grows without dispatchConnectionsPerPod following it fails here.
 func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, store.ConnectionsPerProcess, dispatchConnectionsPerPod,
 		"dispatchConnectionsPerPod must be envoy-dispatch's store.ConnectionsPerProcess")
 }
 
-// infra/README.md's production baseline for connectionBudget states roles.server as 5 times
-// dispatchConnectionsPerPod, and 6 times with migrateStep, says that account passes today's
-// instance budget of 632, gives a block the component accepts, and names what the app pods then
-// render. Each holds against this build's constant: a pool that grows changes
-// dispatchConnectionsPerPod (TestDispatchConnectionsPerPodIsTheServers), and the README's block
-// and sentences, written by hand, would otherwise go on stating the old account. The block is run
-// through newDispatchConnectionBudget at the baseline's 2 rolled replicas, and again with the
-// migrate Job and roles.server and maxConnections one dispatchConnectionsPerPod higher, where a
-// roles.server one connection lower is refused, so a block whose account does not fit its own
-// instance fails here too.
 func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	t.Parallel()
-	readme, err := os.ReadFile("../README.md")
+	readme, err := os.ReadFile("../docs/gcp-dispatch-inputs.md")
 	require.NoError(t, err)
 	text := string(readme)
 	const replicas, pods = 2, 5
@@ -52,14 +40,14 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 		"the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.",
 		"(the `leases` pool opens at most `store.LeasePoolSize`);",
 	} {
-		require.True(t, strings.Contains(text, sentence), "infra/README.md's connection baseline no longer says: %s", sentence)
+		require.True(t, strings.Contains(text, sentence), "infra/docs/gcp-dispatch-inputs.md's connection baseline no longer says: %s", sentence)
 	}
 	// A pool's size is named by its constant, never written as a number that the next pool change
 	// leaves stale: the baseline states no "pool's <n>".
-	require.False(t, regexp.MustCompile("pool's [0-9]").MatchString(text), "infra/README.md states a pool's size as a number; name its constant")
+	require.False(t, regexp.MustCompile("pool's [0-9]").MatchString(text), "infra/docs/gcp-dispatch-inputs.md states a pool's size as a number; name its constant")
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
-	require.NotNil(t, block, "infra/README.md has no ```yaml block of connectionBudget")
+	require.NotNil(t, block, "infra/docs/gcp-dispatch-inputs.md has no ```yaml block of connectionBudget")
 	var parsed struct {
 		ConnectionBudget struct {
 			MaxConnections int            `yaml:"maxConnections"`
@@ -74,13 +62,13 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	}
 	require.NoError(t, yaml.Unmarshal([]byte(block[1]), &parsed))
 	b := parsed.ConnectionBudget
-	require.Equal(t, server, b.Roles[dispatchServerRole], "infra/README.md's block sets roles.server %d; this build's pods need %d", b.Roles[dispatchServerRole], server)
+	require.Equal(t, server, b.Roles[dispatchServerRole], "infra/docs/gcp-dispatch-inputs.md's block sets roles.server %d; this build's pods need %d", b.Roles[dispatchServerRole], server)
 	others := 0
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 4, others, "infra/README.md's block declares %d other connections; its sentence says 4", others)
-	require.Greater(t, server+others, today, "infra/README.md says 5 × dispatchConnectionsPerPod + 4 passes %d; at this build's %d it is %d", today, dispatchConnectionsPerPod, server+others)
+	require.Equal(t, 4, others, "infra/docs/gcp-dispatch-inputs.md's block declares %d other connections; its sentence says 4", others)
+	require.Greater(t, server+others, today, "infra/docs/gcp-dispatch-inputs.md says 5 × dispatchConnectionsPerPod + 4 passes %d; at this build's %d it is %d", today, dispatchConnectionsPerPod, server+others)
 	args := &DispatchArgs{ConnectionBudget: &DispatchConnectionBudgetArgs{
 		MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles,
 	}}
@@ -89,7 +77,7 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 			DispatchProcessArgs{Kind: p.Kind, Count: p.Count, Connections: p.Connections})
 	}
 	got, err := newDispatchConnectionBudget(args, replicas, false, 0)
-	require.NoError(t, err, "infra/README.md says the component accepts its block; it refuses it")
+	require.NoError(t, err, "infra/docs/gcp-dispatch-inputs.md says the component accepts its block; it refuses it")
 	require.Equal(t, pods, got.processes, "the baseline's %d rolled replicas hold %d pods at one time", replicas, got.processes)
 
 	require.Equal(t, server, got.budget, "the app pods render roles.server, %d", server)
@@ -102,11 +90,11 @@ func TestTheREADMEsConnectionBaselineIsThisBuilds(t *testing.T) {
 	withJob.Roles = maps.Clone(b.Roles)
 	withJob.Roles[dispatchServerRole] += dispatchConnectionsPerPod
 	got, err = newDispatchConnectionBudget(&DispatchArgs{ConnectionBudget: &withJob}, replicas, false, dispatchConnectionsPerPod)
-	require.NoError(t, err, "infra/README.md says its block, with roles.server and maxConnections each one dispatchConnectionsPerPod higher, holds the migrate Job; it is refused")
-	require.Equal(t, pods+1, got.processes, "infra/README.md says the migrate Job is a sixth process; the roll holds %d", got.processes)
+	require.NoError(t, err, "infra/docs/gcp-dispatch-inputs.md says its block, with roles.server and maxConnections each one dispatchConnectionsPerPod higher, holds the migrate Job; it is refused")
+	require.Equal(t, pods+1, got.processes, "infra/docs/gcp-dispatch-inputs.md says the migrate Job is a sixth process; the roll holds %d", got.processes)
 	withJob.Roles[dispatchServerRole]--
 	_, err = newDispatchConnectionBudget(&DispatchArgs{ConnectionBudget: &withJob}, replicas, false, dispatchConnectionsPerPod)
-	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*dispatchConnectionsPerPod), "infra/README.md says roles.server is 6 times dispatchConnectionsPerPod with the migrate Job")
+	require.ErrorContains(t, err, fmt.Sprintf("raise roles.server to at least %d", 6*dispatchConnectionsPerPod), "infra/docs/gcp-dispatch-inputs.md says roles.server is 6 times dispatchConnectionsPerPod with the migrate Job")
 }
 
 func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
@@ -117,7 +105,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 		want int
 	}{
 		{"off", false, 0},
-		{"on", true, dispatchConnectionsPerPod},
+		{"on", true, store.ConnectionsPerProcess},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s, err := newDispatchSettings(&DispatchArgs{

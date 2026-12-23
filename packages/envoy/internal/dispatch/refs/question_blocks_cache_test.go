@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// makeLargeSpec builds a 45,793-byte markdown document (the benchmark's shape) declaring blocks.
 func makeLargeSpec(blocks ...string) string {
 	const targetBytes = 45_793
 	var b strings.Builder
@@ -37,15 +36,6 @@ func makeLargeSpec(blocks ...string) string {
 	return b.String()
 }
 
-// TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown verifies every rule of the parsed-blocks
-// cache: an unchanged version sends no markdown on the wire (under 1 KiB of rows
-// for a 45,793-byte spec) and scans no line; every write that can change a slot's markdown (insert,
-// delete + reuse of the number, raw markdown update, renumber/swap, move across documents) parses
-// once and agrees with a cold cache; every write that leaves the slot's markdown alone (summary,
-// accepted_from, null-markdown upload, answering an ask) parses nothing; a version returned to by
-// deleting a newer one is still kept; 10,000 other documents' maps evict nothing; document removal
-// drops its entries; a snapshot older than the kept stamp parses and keeps nothing; a second cache
-// reads once itself; and a queued text is parsed and never kept.
 func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -155,7 +145,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		return stamp
 	}
 
-	// 1. Two reads at version 1: first parses, second binds (1, stamp) with < 1 KiB and 0/0 counters.
 	m1, md1, p1, stmts1 := readMap(cache, mapConnection, doc)
 	if md1 != 1 || p1 != 1 {
 		t.Fatalf("first read: markdown=%d parses=%d, want 1, 1", md1, p1)
@@ -182,7 +171,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if !reflect.DeepEqual(m2.Questions, m1.Questions) {
 		t.Fatalf("second read map %#v != first %#v", m2.Questions, m1.Questions)
 	}
-	// Verify the map statement bound v1's number and stamp.
 	wantStamp1 := readStamp(doc, 1)
 	if len(rec.statements) != 1 {
 		t.Fatalf("second read recorded %d statements, want 1", len(rec.statements))
@@ -197,7 +185,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	mapConnection.Release()
 
-	// 2. Insert new version 2: parses once, then cached.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q1"))
 	mV2, mdV2, pV2, _ := readMap(cache, watched.Pool, doc)
 	if mdV2 != 1 || pV2 != 1 {
@@ -209,7 +196,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("insert v2 read 2: markdown=%d parses=%d, want 0, 0", mdV2b, pV2b)
 	}
 
-	// 3. Delete version 2 -> read version 1 without parsing (v1 entry still kept).
 	mustExec(`delete from artifact_versions where artifact_id = $1::uuid and number = 2`, doc)
 	mBack1, mdBack1, pBack1, _ := readMap(cache, watched.Pool, doc)
 	if mdBack1 != 0 || pBack1 != 0 {
@@ -217,8 +203,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("delete v2 back to v1", mBack1.Questions)
 
-	// 4. Reuse version 2 number with different question blocks -> parses once, then deleting it
-	// returns to v1 with 0/0.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q3"))
 	mReuse2, mdReuse2, pReuse2, _ := readMap(cache, watched.Pool, doc)
 	if mdReuse2 != 1 || pReuse2 != 1 {
@@ -236,7 +220,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 	assertMatchesCold("delete reused v2 back to v1", mBack1Again.Questions)
 
-	// 5. Raw SQL update markdown at version 1: once with +1 block, once with -1 block.
 	mustExec(`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, doc, block("q1")+"\n\n"+block("q2")+"\n\n"+block("q3"))
 	mPlus, mdPlus, pPlus, _ := readMap(cache, watched.Pool, doc)
 	if mdPlus != 1 || pPlus != 1 {
@@ -259,7 +242,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("raw markdown -1 block read 2: markdown=%d parses=%d, want 0, 0", mdMinus2, pMinus2)
 	}
 
-	// 6. Renumber / swap versions 1 and 2 through an unused slot (both warm first).
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 2, $2)`, doc, block("q3"))
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 1 || p != 1 {
 		t.Fatalf("warm v2 before swap: markdown=%d parses=%d, want 1, 1", md, p)
@@ -276,7 +258,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("after swap read 2: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 7. Move version artifact_id from another doc (read warm on otherDoc first).
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 1, $2)`, otherDoc, block("q2")+"\n\n"+block("q3"))
 	if _, md, p, _ := readMap(cache, watched.Pool, otherDoc); md != 1 || p != 1 {
 		t.Fatalf("warm otherDoc v1: markdown=%d parses=%d, want 1, 1", md, p)
@@ -291,7 +272,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("moved version read 2: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 8. Non-markdown updates: summary and accepted_from move neither counter.
 	mustExec(`update artifact_versions set summary = 'changed' where artifact_id = $1::uuid and number = 3`, doc)
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 0 || p != 0 {
 		t.Fatalf("summary update: markdown=%d parses=%d, want 0, 0", md, p)
@@ -301,13 +281,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("accepted_from update: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 9. Upload with null markdown at a higher number moves neither counter.
 	mustExec(`insert into artifact_versions (artifact_id, number, markdown) values ($1::uuid, 4, null)`, doc)
 	if _, md, p, _ := readMap(cache, watched.Pool, doc); md != 0 || p != 0 {
 		t.Fatalf("null markdown upload: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 10. Answering a block ask moves the document key, not the version stamp -> 0/0.
 	beforeDocRev := mMoved.DocumentRev
 	mustExec(`update asks set state = 'answered', answer = '{"text":"Monday"}' where id = $1::uuid`, q2)
 	mAns, mdAns, pAns, _ := readMap(cache, watched.Pool, doc)
@@ -318,13 +296,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("answer block ask did not move DocumentRev: before=%d after=%d", beforeDocRev, mAns.DocumentRev)
 	}
 
-	// 11. Older snapshot with lower stamp than kept parses its own markdown and keeps nothing.
 	txOld, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		t.Fatalf("begin older snapshot: %v", err)
 	}
 	defer func() { _ = txOld.Rollback(ctx) }()
-	// Pin txOld's snapshot before updating v3.
 	var snapCheck int
 	if err := txOld.QueryRow(ctx, `select 1`).Scan(&snapCheck); err != nil {
 		t.Fatalf("pin snapshot: %v", err)
@@ -339,13 +315,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("older snapshot read: md=%d p=%d questions=%#v; want 1, 1 and 2 questions", mdOlder, pOlder, mOlder.Questions)
 	}
 	_ = txOld.Rollback(ctx)
-	// Cache must still hold the newer stamp, so a pool read parses nothing.
 	mAfterOld, mdAfterOld, pAfterOld, _ := readMap(cache, pool, doc)
 	if mdAfterOld != 0 || pAfterOld != 0 || !reflect.DeepEqual(mAfterOld.Questions, mNewer.Questions) {
 		t.Fatalf("after older snapshot read: md=%d p=%d questions=%#v; want 0, 0 and %#v", mdAfterOld, pAfterOld, mAfterOld.Questions, mNewer.Questions)
 	}
 
-	// 12. Second cache (a second process) reads once itself.
 	cache2 := NewQuestionBlocksCache()
 	mC2, mdC2, pC2, _ := readMap(cache2, pool, doc)
 	if mdC2 != 1 || pC2 != 1 {
@@ -356,7 +330,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("second cache read 2: markdown=%d parses=%d, want 0, 0", md, p)
 	}
 
-	// 13. Queued text is parsed and never kept.
 	entriesBeforeQueued, _ := cache.Stats()
 	queued := queuedDocument{id: doc, markdown: block("q2") + "\n\n" + block("q3")}
 	beforeMDQ := cache.MarkdownReads()
@@ -375,12 +348,10 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if entriesAfterQueued != entriesBeforeQueued {
 		t.Fatalf("queued read changed cache entries from %d to %d", entriesBeforeQueued, entriesAfterQueued)
 	}
-	// Stored version is still cached and unchanged.
 	if mStored, md, p, _ := readMap(cache, pool, doc); md != 0 || p != 0 || len(mStored.Questions) != 1 {
 		t.Fatalf("after queued read: md=%d p=%d questions=%#v; want 0, 0 and stored q1 alone", md, p, mStored.Questions)
 	}
 
-	// 14. Document removal drops its entries from the cache.
 	dropDoc := mustQueryID(`
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values ('CACHE-1', 'CACHE', 'ephemeral', 'ephemeral.md', 'doc', false, '{"kind":"user","id":"alice"}')
@@ -402,7 +373,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 		t.Fatalf("document removal dropped %d entries (%d -> %d), want 2", entriesBeforeDrop-entriesAfterDrop, entriesBeforeDrop, entriesAfterDrop)
 	}
 
-	// 15. After reads of 10,000 other documents' maps, the first document's version is not evicted.
 	const otherDocs = 10_000
 	// A seed of a size no production statement writes, which the role's default can cut on a busy
 	// machine (storetest.WithoutStatementTimeout); the reads below keep it.
@@ -448,12 +418,6 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	}
 }
 
-// A version's question blocks are kept with strings of their own, never ones that slice the
-// markdown they were parsed from: pmdoc.QuestionBlocks answers ids that do (the control below),
-// and a cache entry holding one would keep that whole text alive, where the cache counts only the
-// ids (estimateQuestionBlocksBytes). The blocks are kept through the read's own path
-// (QuestionBlocksCache.versionBlocks), and every id and copied_from the cache keeps reads as the
-// parse answered it and lies outside the markdown's bytes.
 func TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown(t *testing.T) {
 	t.Parallel()
 	markdown := makeLargeSpec(

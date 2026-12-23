@@ -6,14 +6,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 )
 
-// equalYTextPText decides whether a write rewrites a text or leaves it alone. It used to build the
-// text's delta (yTextDeltaInTransaction, which the write itself still builds) and compare that
-// delta with the nodes; it now walks the items and compares each run as it grows. This test holds
-// the walk to the delta it replaced, over every text of every corpus document and over nodes
-// changed in the ways a write changes them, so a disagreement - a text rewritten that holds what
-// the write wants, or one left alone that does not - fails here.
-
-// equalYTextPTextByDelta is the predicate as it was: the whole delta, then a positional compare.
 func equalYTextPTextByDelta(text *crdt.YXmlText, nodes []*Node) bool {
 	delta, err := yTextDeltaInTransaction(text)
 	if err != nil {
@@ -36,8 +28,6 @@ func equalYTextPTextByDelta(text *crdt.YXmlText, nodes []*Node) bool {
 
 func TestEqualYTextPTextAnswersTheDeltaComparison(t *testing.T) {
 	t.Parallel()
-	// variants are the node runs each text is compared against: the run the document holds, and
-	// the ways a write changes one.
 	variants := func(nodes []*Node) [][]*Node {
 		out := [][]*Node{nodes, {}}
 		if len(nodes) == 0 {
@@ -87,7 +77,6 @@ func TestEqualYTextPTextAnswersTheDeltaComparison(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Each text of the written document beside the nodes it was written from.
 			var visit func(children []any, nodes []*Node)
 			visit = func(children []any, nodes []*Node) {
 				child, index := 0, 0

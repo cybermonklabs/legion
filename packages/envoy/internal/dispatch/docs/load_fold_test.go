@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A load of a log within foldBufferBytes reads its rows, ends its transaction and folds them
-// holding no connection of the rooms pool, which every room load and cold read waits on; a load of
-// a larger log folds it while it streams it inside the transaction, holding that one connection.
-// Either way a room's load (Load) and a cold read (LoadDocument) read the state the log makes: a
-// single row as stored, a folded log as its merge reads, a log with parked items keeping them, and
-// a log the fold cannot apply served merged, which a cold read refuses as ErrDocumentUnloadable.
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
 	fixtures := readHistoryFixtures(t)
@@ -125,20 +119,6 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 	}
 }
 
-// Buffered folds are bounded across the process (foldSlots): with one slot, a second load whose
-// rows it reads into memory waits for the slot, holding its read transaction, while the first is
-// inside its fold, and folds once the first gives the slot back; a waiter whose context ends
-// returns that context's error without folding.
-//
-// While the slot is held, each later load waits at foldRead's select for it and has not answered,
-// and nothing it read under could end that wait before the slot comes back: no deadline on its
-// context, no lock_timeout on its session, and no statement_timeout but the role's default
-// (store.RoleStatementTimeout), which ends a statement that runs past it and not a session idle in
-// its transaction between two statements, as each waiter's is (waitBounds, idleInTransaction). A
-// wait with nothing to end it early cannot give up early, so that rules out a load that stops
-// waiting and folds without the slot, where a span of the clock would only have watched for an
-// early answer. A timer inside foldRead's own select, which no statement carries, is the give-up
-// only a span would catch.
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -386,10 +366,6 @@ func idleInTransaction(t *testing.T, database *store.Store) int {
 	return sessions
 }
 
-// A fold of rows read into memory ends with its context, as a fold that streams them does: a load
-// or a cold read whose context ends once its read transaction has committed, before its fold
-// starts, returns the context's error and no state, and a fold whose context ends between two
-// updates applies none after it and returns that error.
 func TestABufferedFoldEndsWithItsContext(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -474,10 +450,6 @@ func (d *roomDecodes) of(room string) [][]byte {
 	return append([][]byte(nil), d.states[room]...)
 }
 
-// A room's load decodes the state its store read once, in the room's own load hook: ygo is handed
-// no bytes to decode. A single stored row is that decode alone, of the row as stored; a folded log
-// is decoded by the fold's read-back too, and then once in the room. Either room reads the text
-// its history wrote.
 // If this test fails because it is brittle, delete it.
 func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	t.Parallel()
@@ -540,12 +512,6 @@ func TestARoomLoadDecodesItsStoredStateOnceInTheRoom(t *testing.T) {
 	}
 }
 
-// A history that does not decode in the room fails the room as the check before the room's
-// decode (validateUpdate) failed it: the caller gets the error that check gives for the same bytes,
-// the room's failure holds it, its failed-room eviction runs, no room is published, and the next
-// access loads the history afresh and fails the same way. A single stored row that parks more
-// than the server's pending cap does not load, nor does a log the fold cannot apply, served
-// merged.
 // If this test fails because it is brittle, delete it.
 func TestARoomWhoseHistoryDoesNotDecodeFailsFromTheRoomsOwnDecode(t *testing.T) {
 	t.Parallel()

@@ -441,8 +441,8 @@
 // msg="dispatch: no connection budget is set" once.
 //
 // Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/README.md,
-// "gcp:Dispatch"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// counts the processes from the Deployment's update rule (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
+// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //

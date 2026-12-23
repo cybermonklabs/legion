@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// Every session Dispatch opens on its database runs with JIT off (sessionSettings says why): each
-// session eachSessionDispatchOpens walks, and CheckVersions' connection. The database is given
-// jit = on as its own default first, so a session that does not send the setting reads on whatever
-// the server's default is, and the control, a plain connection to the same database, must read on:
-// a row that reads off then reads what Dispatch sent.
 func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -50,12 +45,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		read(t, name, "off", query)
 	})
 
-	// CheckVersions' own connection, read from the database's side with no hook in Dispatch: the
-	// version table it reads is put behind a view, under the same name, whose filter refuses a
-	// session whose jit is not off. CheckVersions finds the table by information_schema.columns,
-	// which lists a view's columns too, and reads it in its read-only transaction, so the read
-	// answers only on a session that runs with jit = off. The control: the plain connection's read
-	// of the same view is refused. The table is put back after the check.
 	swap := []string{
 		`create function session_settings_test_jit_off() returns boolean language plpgsql volatile as $$
 		begin
@@ -90,7 +79,6 @@ func TestEverySessionDispatchOpensRunsWithJITOff(t *testing.T) {
 		}
 	}
 
-	// The setting replaces what the connection string asks for the same name.
 	asking, err := neturl.Parse(url)
 	if err != nil {
 		t.Fatalf("parse the database's URL: %v", err)

@@ -183,9 +183,6 @@ func refsFrom(t *testing.T, database *store.Store, fromKind, fromID string) []re
 
 const shipItSpec = ":::callout{#ship_it kind=\"note\" title=\"\"}\nShip it after dispatch://CORE-2.\n:::\n\nOther paragraph.\n"
 
-// An owed document is indexed whole by one tick: its blocks with their texts at its latest
-// version, the mention a block holds, dated from the document's own reference to that target on
-// this first indexing, the mention's excerpt, and the version recorded indexed.
 func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -252,14 +249,6 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 	}
 }
 
-// A first index whose new link names a target another block of the document already holds takes
-// no date or position from the document's own reference: that is no move of the document's
-// mention onto a block. Its plan dates the link at the version and leaves its position to the
-// pass's own publication event (graphstore.LatestEvent), and the row the insert writes takes
-// exactly that, so the pass finds the row unstamped and appends its event: one
-// references.published event for the document, whose id the new row carries as its source_seq and
-// its tuple as its legacy_source_seq, the row dated at the version, and the row of the block that
-// held the target before the pass standing as it was.
 func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -370,9 +359,6 @@ func TestAFirstIndexOfATargetAnotherBlockHeldPublishesItsTupleAtItsOwnEvent(t *t
 	}
 }
 
-// A document owed a settlement whose live text differs from its latest version is ahead of it:
-// indexing the live text at that version would date the later edit's blocks to it. It is skipped,
-// counted, and left owed.
 func TestBlockIndexSkipsADocumentWhoseLiveTextIsAheadOfItsVersion(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -397,9 +383,6 @@ func TestBlockIndexSkipsADocumentWhoseLiveTextIsAheadOfItsVersion(t *testing.T) 
 	}
 }
 
-// A closed issue's document is indexed as an open issue's is: owing a settlement, with its live
-// text its latest version's byte for byte, it is indexed at that version, where the index is
-// exact. The issue's close changes nothing of that.
 func TestBlockIndexIndexesAClosedDocumentWhoseLiveTextEqualsItsVersion(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -425,18 +408,6 @@ func TestBlockIndexIndexesAClosedDocumentWhoseLiveTextEqualsItsVersion(t *testin
 	}
 }
 
-// A closed issue's document is owed its block index as an open issue's is: the index reads no
-// issue's status, and a closed issue's document settles like any other. The spec of CORE-1, which
-// is closed, and its twin on CORE-2, which is open, each hold an edit no version holds. The first
-// tick, before any settlement, finds both live ahead, indexes neither and leaves both owed, since
-// indexing either at version 1 would date the edit's block to a version that lacks it. Each
-// document's settlement then writes version 2, the closed issue's as the open one's, and indexes
-// it there: the block the edit made is dated version 2, with its text.
-//
-// The control is the closed branch this replaced, indexOwedDocument's `if open` that indexed a
-// closed issue's document at its latest version from that version's rendering
-// (heldVersionBlocks): with it, the first tick indexes the closed document at version 1, and the
-// tick's assertion reads Documents 1 and LiveAhead 1.
 func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -515,10 +486,6 @@ func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T
 	}
 }
 
-// Twenty-five documents of an open issue whose ids sort first are skipped as live ahead, owed a
-// settlement that has not run. The keyset moves past them, so the document that sorts last is
-// indexed in the second batch rather than waiting behind them; they stay owed, and the next tick
-// starts over.
 func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -552,11 +519,6 @@ func TestBlockIndexIsNotHeldByDocumentsItSkips(t *testing.T) {
 	}
 }
 
-// A loop remembers the documents it found live ahead: one listed again at the same version, with
-// the same pending-settlement mark and no room resident, is counted live ahead without being read,
-// so a document whose settlement waits, on an open issue or a closed one, is not re-read every
-// tick. A live update, a new version or a resident room has the next tick read it again, and a
-// document indexed elsewhere is forgotten.
 // If this test fails because it is brittle, delete it.
 func TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves(t *testing.T) {
 	t.Parallel()
@@ -711,9 +673,6 @@ func indexedSpec(t *testing.T, database *store.Store, service *Service) string {
 	return spec
 }
 
-// A version a build without the block index writes during a roll is indexed by the next tick, with
-// no command run: the trigger on artifact_versions marked the document owed. The mention the version
-// added is dated by the version and the event that recorded it.
 func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -743,8 +702,6 @@ func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	}
 }
 
-// The link a tick moves from the document onto its block keeps its place in an incremental read:
-// GET /api/v1/references?since= lists it past the event before its version's, and not past its own.
 func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -774,11 +731,6 @@ func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 	}
 }
 
-// A comment and an issue message an older build wrote cite a block: the comment by its dashboard
-// URL, which that build indexed as the whole spec, the message by a pinned dispatch:// reference,
-// which it dropped. One tick indexes each with the block grammar: one edge each, to the block,
-// dated when the text was written and by no event. Nothing is left owed, and a second tick changes
-// nothing.
 func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -832,11 +784,6 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	}
 }
 
-// An edit of a comment that lands while the tick indexes it is not lost: the tick waits on the
-// comment's owner lock, which an edit holds from before its first read to its commit, finds the
-// edit moved the comment's owed row once it commits, and so writes nothing and leaves the
-// comment owed; the next tick indexes the edited text and settles it. Neither waits on the
-// other for good.
 func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -973,15 +920,6 @@ func checkItemBlock(t *testing.T, label string, blocks map[string]itemBlockRow, 
 	}
 }
 
-// A comment, an issue message and a direct message a build without item blocks inserted, and a
-// comment it edited after this build indexed it, are owed their blocks by the triggers, which no
-// write of theirs cleared. One tick indexes each, at the time its body was written (each post's
-// coalesce(edited_at, created_at), which for both messages here is their created_at): its
-// blocks, the links each holds, and for the comment and the issue message their own references;
-// the direct message holds no link.
-// The edit is indexed at the comment's next revision under ids aligned with the ones it held: the
-// moved blocks keep theirs and their changed revision, the reworded block keeps its id at the new
-// revision, and the new block takes the next id. Nothing is left owed.
 // If this test fails because it is brittle, delete it.
 func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	t.Parallel()
@@ -1102,8 +1040,6 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	}
 }
 
-// A comment or message rebuild-refs marks owed, already indexed, is re-indexed by the next tick
-// with nothing about its blocks changed: the same ids at the same revision.
 func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1207,9 +1143,6 @@ func seedItemsWithBlocks(t *testing.T, database *store.Store) (comment, message,
 	return comment, message, ask
 }
 
-// A document, a comment, a message and an ask whose blocks are indexed and whose windows are
-// not - every item written before meaning search moved to windows - take their windows from one
-// tick, and a tick after it rewrites none of them.
 func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1267,22 +1200,6 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 	}
 }
 
-// A document whose live text is ahead of its latest version, with a settlement pending that
-// will not run, is windowed all the same, and for the text that version holds: the arm reads
-// the stored markdown of the latest version whatever the settlement state, and gives its
-// blocks the ids the index holds for them (windowDocument, closedVersionBlocks).
-//
-// This is what lets a version write leave its windows to the tick (refs.BlockIndexing.Queue,
-// INFRA-988). Before it the arm refused such a document - `case pending && markdown !=
-// stored: return false, nil` - which was safe only because the version write had written its
-// windows itself; with the write no longer writing them, that refusal would leave a document
-// under continuous editing with no window at all.
-//
-// The control is that refusal: with it, the last assertion reads
-//
-//	the window arm gave windows to 0 owners (…), want the document
-//
-// and the document is left listed by refs.DocumentsOwedWindows for ever.
 func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1353,19 +1270,6 @@ func TestWindowArmWindowsTheStoredVersionOfADocumentWhoseLiveTextIsAhead(t *test
 	}
 }
 
-// Both arms of the block-index tick that write a document's rows - the owed arm indexing its
-// blocks (indexOwedDocument) and the window arm writing its windows (windowDocument) - take the
-// document owner's lock before they read what they write from (lockArtifactOwner), the lock every
-// writer of the document holds from before its first read. The test holds that lock and requires
-// the tick to wait for it having written nothing.
-//
-// The window arm writes its windows in one statement and appends no event, so waiting is enough:
-// without the lock it would not wait at all. The owed arm's write phase is a queued batch whose
-// first statements take locks of their own, so an owed arm that lost its read-phase lock still
-// waits, holding no transaction id; what it loses is the re-read under the lock. So the holder is
-// another indexer of the same version: while the arm waits it records the version indexed, as an
-// index of it does, and commits. Read under the lock, the document is owed nothing and the arm
-// indexes nothing; read before it, the arm indexes a version already indexed.
 func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -1464,14 +1368,6 @@ func TestTheBlockIndexArmsWaitForTheDocumentsOwnerLockHoldingNoTransactionID(t *
 	}
 }
 
-// An edit a build without the window path makes during the deploy re-indexes an item's blocks
-// and writes no window. The windows left behind hold the old text and cover blocks the item may
-// no longer have, and the tick would delete the whole-text row standing behind them. What the
-// drift arm reads of such an item is the marker the trigger set on the write of its text, which
-// that older build's index cannot clear because it does not name the column
-// (refs.ItemsOwedWindows), and one tick rewrites its windows. Skipping the window path is how
-// that older build is driven here: the item is re-indexed, and then its marker and the stamp of
-// its windows are put back as that build leaves them.
 func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1536,11 +1432,6 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	}
 }
 
-// A whole-text row stays while its owner's window holds no vector of its current text, and is
-// deleted once it holds one: the release before this one keeps finding the item until this one
-// can. A window the queue settled as nothing to embed (embedqueue's settledNothingToEmbed: its
-// embedded_hash set, its embedding null) is current and stands for nothing, so it retires no
-// row either. An issue's row is never retired, its trigger and its kind both standing.
 func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -1595,19 +1486,6 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 
 const retireVector = "array_fill(0.1::real, array[1536])::vector"
 
-// One pass of the retirement deletes exactly the whole-text rows whose owner holds a window
-// carrying a vector of its current text, and leaves the rest standing: a row whose window is
-// pending, stale or settled with no vector, a row with no window at all, and a row whose
-// window sits under an owner key that does not carry this kind's prefix, which names no row of
-// this kind. The walk reads the owner keys in order, an owner's windows costing it one place
-// however many it holds; a pass stops at the limit it is given and reads on from the cursor it
-// left, and passes of the production limit drain the kind.
-//
-// Both of the pass's statements are held to their plans as well: the delete reaches each row
-// through embeddings_pkey keyed on the row's own id, and the walk reads the owner keys through
-// embeddings_window_owner. A plan that reads every whole-text row of the kind instead is the
-// one INFRA-988 measured at 25 minutes a pass. Every kind of wholeTextOwners is checked, since
-// each reads an owner key prefix of its own.
 // If this test fails because it is brittle, delete it.
 func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 	t.Parallel()
@@ -1764,16 +1642,6 @@ func TestRetirementReachesEachWholeTextRowThroughItsPrimaryKey(t *testing.T) {
 	}
 }
 
-// The kinds of the retirement share one budget of rows deleted, and a kind the budget leaves
-// nothing for keeps the cursor it had. Before the fix this round made, retireWholeText wrote
-// tick.Cursor.Retire inside its loop alone, so a kind the budget skipped came out of the tick
-// with no cursor and walked its window owners from the start again on the next one. That costs
-// the kind a whole lap over its owners, one slice of them every BlockIndexReconcileInterval:
-// this walk reads every window owner of a kind, not only the owners that owe a delete.
-//
-// Three things are stated here: one tick deletes at most blockIndexRetireBatch rows, a kind the
-// budget skips comes back with the cursor it was handed, and the cursor a kind that did run
-// leaves is where the next tick reads that kind on from.
 // If this test fails because it is brittle, delete it.
 func TestRetirementSpendsOneBudgetAcrossTheKindsAndKeepsEveryKindsCursor(t *testing.T) {
 	t.Parallel()
@@ -1955,28 +1823,6 @@ func requireOwnersReadTheWindowIndex(t *testing.T, database *store.Store, owner 
 	}
 }
 
-// TestNoDocumentKeepsItsWindowMarkerForEver: windows_owed_at is read through a partial index
-// (20261107194001, 20261108070000), so a row that keeps the marker for ever is an entry every
-// later pass of the window arm pays for and that nothing ever removes - the cost the marker was
-// added to take away, growing with the deployment.
-//
-// A document that holds no block at a version of its own is the case that keeps it. A version
-// write (refs.BlockIndexing.Queue) writes its document_block_versions row with the marker set,
-// and then no arm lists it: the block arm does not, since the document is indexed at its
-// version, and refs.DocumentsOwedWindows does not, since its semi-join asks for a row of
-// document_blocks, which such a document has none of. WriteDocumentWindows is the only
-// statement that clears the marker and it runs only for a document the arm listed, so the row
-// stays marked.
-//
-// A document with no block is ordinary rather than contrived: an issue created with no spec
-// gets a spec.md whose markdown is empty. Driven against a Dispatch built from this head, two
-// such rows were left marked, the older for 57 minutes across the three ticks its log recorded
-// (INFRA-988).
-//
-// The property this holds the index to is the one a marker must have, whichever way it is kept:
-// after the arm has run, no owner is left marked that the arm will not list. Either such a
-// document is listed and windowed (its windows being none), or the version write leaves it
-// unmarked.
 func TestNoDocumentKeepsItsWindowMarkerForEver(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)

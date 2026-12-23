@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/lint/lockwaits"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // serverMigrations is the text of every forward migration of the server under root
@@ -62,7 +63,7 @@ func serverMigrations(root string) ([]string, error) {
 // function, or makes one take a lock alone or do more, fails here until the list says the same.
 func TestTheLockFunctionsAreTheLockWaitsAnalyzersList(t *testing.T) {
 	t.Parallel()
-	migrations, err := serverMigrations(moduleRoot)
+	migrations, err := serverMigrations(testcheckout.In(t, filepath.Join("..", "..", "..")))
 	if err != nil {
 		t.Fatal(err)
 	}

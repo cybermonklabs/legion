@@ -14,16 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// baseCommit is the commit of cybermonklabs/legion whose statements this package's oracle tests
-// freeze: main at fa1a7917.
 const baseCommit = "fa1a7917"
 
-// baseSessionIssuesStatement is sessionIssues' statement at fa1a7917 of cybermonklabs/legion
-// (legionfacts/feeds.go), frozen verbatim: the oracle a rewrite of the read answers the same
-// issues and filings as, and the control TestEachGrowingTableReadOfAPassStaysWithinItsBound holds
-// its bound check to failing. It reads every event of every session of the page once, in the
-// materialized `written` CTE, for both the issues the retitled sessions worked and the sessions'
-// filings.
 const baseSessionIssuesStatement = `
 		with written as materialized (
 			select event.id, event.type, event.issue_key, event.actor ->> 'id' as session
@@ -50,11 +42,6 @@ const baseSessionIssuesStatement = `
 		order by filed, key, id
 	`
 
-// baseSessionIssues is sessionIssues at fa1a7917 of cybermonklabs/legion, its Go and its
-// statement (baseSessionIssuesStatement) both frozen: the issues the page's titles name, the guard
-// that reads nothing where no session and no named issue stands, and the loop that splits the
-// statement's rows into the worked issues and the filings, in the order the statement answers
-// them.
 func baseSessionIssues(ctx context.Context, q store.Queryer, sessions, retitled, titles []string) ([]touch, []sessionFiling, error) {
 	named := make([]string, 0, len(titles))
 	for _, title := range titles {
@@ -88,8 +75,6 @@ func baseSessionIssues(ctx context.Context, q store.Queryer, sessions, retitled,
 	return worked, filed, nil
 }
 
-// sessionActorJSON is the actor of an event a session wrote under title, or under no title where
-// title is "", as Dispatch stores it.
 func sessionActorJSON(id, title string) string {
 	if title == "" {
 		return fmt.Sprintf(`{"kind":"session","id":%q}`, id)
@@ -97,24 +82,6 @@ func sessionActorJSON(id, title string) string {
 	return fmt.Sprintf(`{"kind":"session","id":%q,"origin":{"session_title":%q}}`, id, title)
 }
 
-// TestSessionIssuesAnswersTheBasesIssuesAndFilings (R2, the same filings): sessionIssues answers
-// the worked issues and the filings, each list in its order, that the base's read
-// (baseSessionIssues, fa1a7917) answers over one page's sessions, retitled sessions and titles:
-//
-//   - a retitled session that wrote on issues with a stored row (one of another project among
-//     them) and without one, on its project with no issue, and filed an issue that holds an
-//     issue_filings row;
-//   - a session not retitled that wrote 500 events, among them old filings with an issue_filings
-//     row and without one, one of an issue of another project;
-//   - the daemon's session, which carries no title, wrote on issues with stored rows and filed an
-//     issue;
-//   - titles that name a stored issue, an issue with a stored row the retitled session also
-//     worked, a key no issue holds, a controller and no Legion session;
-//   - a retitled session with no event at all.
-//
-// A person's events, a filing by a person and the events of a session the page does not name
-// stand beside them and are answered by neither. The base's answer is held to the issues and
-// filings the fixture states first, so the comparison runs over every case above.
 func TestSessionIssuesAnswersTheBasesIssuesAndFilings(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -158,7 +125,6 @@ func TestSessionIssuesAnswersTheBasesIssuesAndFilings(t *testing.T) {
 			('LEG-4', 'LEG', $1, 'implementer', 'LEG-1', 'in_tree_later'),
 			('LEG-5', 'LEG', $1, 'reviewer', 'LEG-3', 'out_of_tree')`, at)
 
-	// Each event takes its issue's next seq, or its project's for an event on no issue.
 	event := func(issue, actor, kind string, when time.Time) {
 		t.Helper()
 		if issue == "" {
@@ -175,7 +141,6 @@ func TestSessionIssuesAnswersTheBasesIssuesAndFilings(t *testing.T) {
 	}
 	minute := func(n int) time.Time { return at.Add(time.Duration(n) * time.Minute) }
 
-	// The filings, each the first event of its issue.
 	event("LEG-4", retitledActor, "issue.created", minute(1))
 	event("LEG-5", busyActor, "issue.created", minute(2))
 	event("LEG-6", busyActor, "issue.created", minute(3))
@@ -184,21 +149,16 @@ func TestSessionIssuesAnswersTheBasesIssuesAndFilings(t *testing.T) {
 	event("LEG-9", person, "issue.created", minute(6))
 	event("LEG-2", absentActor, "issue.created", minute(7))
 
-	// The retitled session's work: two issues with a stored row, one of them another project's, two
-	// without, and its project, which is no issue.
 	for index, issue := range []string{"LEG-1", "LEG-1", "LEG-2", "LEG-2", "OTH-1", "LEG-9"} {
 		event(issue, retitledActor, "comment.created", minute(10+index))
 	}
 	event("", retitledActor, "comment.created", minute(20))
-	// The daemon's session, on two issues with a stored row; a person, and a session the page does
-	// not name, on issues of every kind.
 	event("LEG-1", daemonActor, "comment.created", minute(21))
 	event("LEG-3", daemonActor, "comment.created", minute(22))
 	event("LEG-2", person, "comment.created", minute(23))
 	event("LEG-3", absentActor, "comment.created", minute(24))
 	event("LEG-7", absentActor, "comment.created", minute(25))
 
-	// The busy session's other events, on issues with a stored row and without, to its 500.
 	var written int
 	if err := pool.QueryRow(ctx, `select count(*) from events where actor ->> 'id' = $1`, busySession).Scan(&written); err != nil {
 		t.Fatalf("count the busy session's filings: %v", err)
