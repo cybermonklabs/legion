@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 +++ b/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
-@@ -175,11 +175,6 @@
+@@ -178,11 +178,6 @@
            "since": 16,
            "creatable_since": 16
          },

@@ -43,8 +43,8 @@ A daemon package without it would fail the driver at its first daemon read of a 
 
 Build outside the shared issue pod.
 Keep the source manifest unchanged.
-Use a Go overlay for each build to select its schema version and omit each node, mark, type, attribute and enum choice it cannot read, as `pmdoc.ManifestAsOfForTest` does:
-a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`).
+Use a Go overlay for each build to select its schema version and omit each node, mark, type, attribute, enum choice and `content_versions` entry it cannot read, as `pmdoc.ManifestAsOfForTest` does:
+a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`), or a `content_versions` entry whose `since` is (`contentRules`).
 Both builds use the checkout's migrations.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout lacks it, with [`fetch_base_commit`](lib/merge-base.md): one commit deep into a shallow checkout, and with its history into a whole one, which a depth would make shallow for every worktree of its clone.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
@@ -71,7 +71,9 @@ for version in 18 19; do
                 .value.choices |= map(select((($versions // {})[.].since // 1) <= $version))
                 | .value.choices as $kept
                 | if $versions then .value.choice_versions |= with_entries(select(.key | IN($kept[]))) else . end
-              else . end))
+              else . end)
+        | (.content_versions // {} | with_entries(select(.value.since <= $version))) as $read
+        | if $read == {} then del(.content_versions) else .content_versions = $read end)
   ' "$manifest" > "$scratch/blocks-$version.json"
   jq -n --arg source "$manifest" --arg replacement "$scratch/blocks-$version.json" \
     '{Replace: {($source): $replacement}}' > "$scratch/overlay-$version.json"
@@ -130,7 +132,7 @@ An upload over an open anchor writes its target into a copy of the document firs
 Two whole-document uploads of `stored-anchored.md`, from the token of its live text holding the comment, repeat `a`'s size as `90m` and then as `90`, each giving `b`, a paragraph outside the quote, new text.
 Each is taken; its version, the live text and `/api/v2`'s read hold `b`'s new text and `a` with `size="90m"`, every read and the daemon's plan read give 90, and the comment still reads open, anchored on its quote and not orphaned.
 The update of a typed block's attribute by the ordinary build's browser editor is not the driver's: the editor of block schema 18 refuses it itself, which two tests of `packages/proof-editor/tests/manifest-schema.test.ts` hold.
-In "task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", the editor of the version before this manifest throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
+In "task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", the editor of version 18 throws on `setBlockAttributes("task", { size: 90 })` for a task that holds no size; in "a size a task holds as a build of 16 stored it is kept, which the editor of version 18 cannot change and this manifest's editor changes", it throws on `setBlockAttributes("task", { size: 45 })` for a task that holds the stored `size="90m"`, which keeps 90.
 
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
 Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
