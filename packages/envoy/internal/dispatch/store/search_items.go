@@ -384,6 +384,27 @@ var oweSearchItemsQuery = `
 // whole vector (oweSearchItemsQuery), in the same transaction, so a reader of its row by key reads
 // that vector from the commit on. A document is owed by its version's write (20261221070000).
 func writeSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64, error) {
+	written, err := upsertSearchItems(ctx, tx, items, searchItem.rowVector)
+	if err != nil {
+		return 0, err
+	}
+	var owedKinds, owedIDs, owedVectors []string
+	for _, item := range items {
+		if item.chunked() && item.kind != "document" {
+			owedKinds, owedIDs, owedVectors = append(owedKinds, item.kind), append(owedIDs, item.id), append(owedVectors, item.vector)
+		}
+	}
+	if len(owedIDs) > 0 {
+		if _, err := tx.Exec(ctx, oweSearchItemsQuery, owedKinds, owedIDs, owedVectors); err != nil {
+			return 0, fmt.Errorf("owe %d search items over the row bound their builds: %w", len(owedIDs), err)
+		}
+	}
+	return written, nil
+}
+
+// upsertSearchItems writes items, each row holding the vector vector gives its item, and answers
+// how many rows it inserted or changed.
+func upsertSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem, vector func(searchItem) string) (int64, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
@@ -398,25 +419,16 @@ func writeSearchItems(ctx context.Context, tx pgx.Tx, items []searchItem) (int64
 	names := make([]string, len(items))
 	texts := make([]string, len(items))
 	searches := make([]string, len(items))
-	var owedKinds, owedIDs, owedVectors []string
 	for i, item := range items {
 		kinds[i], ids[i] = item.kind, item.id
 		projectKeys[i], issueKeys[i], authors[i] = item.projectKey, item.issueKey, item.author
 		writtenAts[i], nodeKinds[i], nodeIDs[i] = item.writtenAt, item.nodeKind, item.nodeID
-		names[i], texts[i], searches[i] = item.name, item.text, item.rowVector()
-		if item.chunked() && item.kind != "document" {
-			owedKinds, owedIDs, owedVectors = append(owedKinds, item.kind), append(owedIDs, item.id), append(owedVectors, item.vector)
-		}
+		names[i], texts[i], searches[i] = item.name, item.text, vector(item)
 	}
 	tag, err := tx.Exec(ctx, upsertSearchItemsQuery,
 		kinds, ids, projectKeys, issueKeys, authors, writtenAts, nodeKinds, nodeIDs, names, texts, searches)
 	if err != nil {
 		return 0, fmt.Errorf("write %d search items: %w", len(items), err)
-	}
-	if len(owedIDs) > 0 {
-		if _, err := tx.Exec(ctx, oweSearchItemsQuery, owedKinds, owedIDs, owedVectors); err != nil {
-			return 0, fmt.Errorf("owe %d search items over the row bound their builds: %w", len(owedIDs), err)
-		}
 	}
 	return tag.RowsAffected(), nil
 }
@@ -450,11 +462,18 @@ func (gins searchItemGINs) entries(item searchItem) int {
 	if item.chunked() {
 		return 0
 	}
+	return gins.wholeEntries(item)
+}
+
+// wholeEntries is the GIN entries a write of item's whole vector into its row enters: its lexemes
+// once in each GIN that holds such a row, the small items' partial GIN only an item's within
+// SearchItemsRowLexemeBound.
+func (gins searchItemGINs) wholeEntries(item searchItem) int {
 	holding := 0
 	if gins.every {
 		holding++
 	}
-	if gins.small && item.kind != "document" {
+	if gins.small && !item.chunked() {
 		holding++
 	}
 	if gins.posts && (item.kind == "comment" || item.kind == "ask" || item.kind == "message") {
@@ -466,9 +485,16 @@ func (gins searchItemGINs) entries(item searchItem) int {
 // withinGINEntryBudget is how many of items, from the first, one transaction writes: while their
 // GIN entries stay within SearchItemsGINEntryBudget, the first whatever its entries.
 func (gins searchItemGINs) withinGINEntryBudget(items []searchItem) int {
+	return withinGINEntries(items, gins.entries)
+}
+
+// withinGINEntries is how many of items, from the first, one transaction writes: while the GIN
+// entries entries counts for them stay within SearchItemsGINEntryBudget, the first whatever its
+// entries.
+func withinGINEntries(items []searchItem, entries func(searchItem) int) int {
 	entered := 0
 	for at, item := range items {
-		entered += gins.entries(item)
+		entered += entries(item)
 		if at > 0 && entered > SearchItemsGINEntryBudget {
 			return at
 		}

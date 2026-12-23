@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  envoy-dispatch search-items-restore, run before a rollback to a build that reads every search item's
+  vector from its row: once the small items' partial GIN serves and the item fill is done, it drops
+  search_items_search, writes each row this release left with an empty search whole again in bounded
+  batches, builds search_items_search again and records itself done. With -final-drain, once no
+  process of this release is left, it queues each row still empty for the earlier build's worker; with
+  -roll-forward it clears its record before this release is deployed again.
+time: 2026-12-23T10:00:00Z
+custom:
+    Issue: LINUX-2878

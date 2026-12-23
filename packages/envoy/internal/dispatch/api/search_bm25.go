@@ -2223,9 +2223,10 @@ func (s *server) prepareSearchOfThePresent(ctx context.Context) (store.SearchInd
 // once every one is built. The search reads around them (searchBM25ReadSQL): under load a
 // background build can take over an hour. Its answer says it read around them
 // (contracts.SearchDegradedIndexesBuilding, runSearch). A search
-// at a past time reads none of these indexes and reads no catalog here. Nothing drops an index at
-// run time, so the server reads the catalog only until it reads every index built
-// (server.searchIndexesBuilt).
+// at a past time reads none of these indexes and reads no catalog here. Nothing drops at run time an
+// index a search of the present reads: the restore of search_items drops search_items_search only
+// once the small items' partial GIN serves in its place (store.StepSearchItemsRestore). So the
+// server reads the catalog only until it reads every index built (server.searchIndexesBuilt).
 func (s *server) searchIndexesMissing(ctx context.Context) (store.SearchIndexSet, error) {
 	if s.searchIndexesBuilt.Load() {
 		return 0, nil

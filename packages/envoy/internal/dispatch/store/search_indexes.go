@@ -454,6 +454,15 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
+		if index.Name == searchItemsSearchIndex {
+			var restoring bool
+			if err := conn.QueryRow(ctx, `select `+searchItemsRestoring).Scan(&restoring); err != nil {
+				return built, fmt.Errorf("read whether a restore of search_items walks: %w", err)
+			}
+			if restoring {
+				continue
+			}
+		}
 		bm25 := strings.Contains(index.Statement, searchBM25ConfigMarker)
 		if bm25 {
 			if configLiteral == "" {
@@ -744,11 +753,18 @@ func (s *Store) SearchIndexesBuilt(ctx context.Context, names ...string) (bool, 
 }
 
 // SearchIndexesReady is whether every one of searchIndexes is valid, ready and live on its table
-// (SearchIndexesBuilt), which ends the background build's task.
+// (SearchIndexesBuilt), which ends the background build's task: but search_items_search while a
+// restore of search_items walks (searchItemsRestoring), which no build of this release builds then.
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
-	names := make([]string, len(searchIndexes))
-	for i, index := range searchIndexes {
-		names[i] = index.Name
+	var restoring bool
+	if err := s.Pool.QueryRow(ctx, `select `+searchItemsRestoring).Scan(&restoring); err != nil {
+		return false, fmt.Errorf("read whether a restore of search_items walks: %w", err)
+	}
+	var names []string
+	for _, index := range searchIndexes {
+		if !restoring || index.Name != searchItemsSearchIndex {
+			names = append(names, index.Name)
+		}
 	}
 	return s.SearchIndexesBuilt(ctx, names...)
 }

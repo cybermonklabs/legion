@@ -386,6 +386,23 @@ func EarlierSearchChunks(ctx context.Context, db store.Queryer) (bool, error) {
 		"read whether a Dispatch process of a build that reads document_search alone is in the fleet")
 }
 
+// selectSearchChunksInFleet finds a server_processes row whose heartbeat is within $1 seconds of
+// now() and whose search chunk registration is above 0, a process of a build that reads owners
+// from their search chunks and writes their search_items rows with an empty search.
+const selectSearchChunksInFleet = `
+	select exists (
+		select from server_processes p join server_process_search_chunks c on c.instance = p.instance
+		where p.heartbeat_at > now() - make_interval(secs => $1) and c.search_chunks > 0)`
+
+// SearchChunksInFleet reports whether a process of a build that reads owners from their search
+// chunks has heartbeated within store.OwnerLockLegacyWindow of the database's now(): the final
+// drain of search-items-restore runs only once none has (store.StepSearchItemsFinalDrain), since
+// such a process writes a row empty again.
+func SearchChunksInFleet(ctx context.Context, db store.Queryer) (bool, error) {
+	return earlierInFleet(ctx, db, selectSearchChunksInFleet,
+		"read whether a Dispatch process of a build that reads the search chunks is in the fleet")
+}
+
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
