@@ -3551,7 +3551,7 @@ test("the controller reads the state without a grant and sets an issue's status 
     [{ op: "fresh_session", role: "implementer" }, "fresh_session requires issue"],
     [
       { op: "fresh_session", issue: "LEGION-209", role: "implementer", status: "todo" },
-      'fresh_session does not accept field "status"; it takes issue, role, claim',
+      'fresh_session does not accept field "status"; it takes issue, role, claim, planTask',
     ],
     [
       { op: "read_state", to: "planning" },
@@ -3780,7 +3780,7 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     [{ op: "suspend", role: "tester" }, "suspend requires issue"],
     [
       { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role, claim',
+      'resume_agent does not accept field "reason"; it takes issue, role, claim, planTask',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -3817,6 +3817,39 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     { type: "text", text: expect.stringContaining("SUSPENDED_BY_OPERATOR") },
   ]);
 });
+
+test.each([
+  ["resume_agent", "/legion/v1/agents/resume", "agent-resume.json"],
+  ["stop", "/legion/v1/agents/stop", "agent-stop.json"],
+  ["retry", "/legion/v1/agents/retry", "agent-retry.json"],
+  ["suspend", "/legion/v1/agents/suspend", "agent-suspend.json"],
+  ["compact", "/legion/v1/claims/compact", "compact.json"],
+  ["fresh_session", "/legion/v1/claims/fresh-session", "fresh-session.json"],
+] as const)(
+  "%s sends the selector for one of several agents of the same role",
+  async (op, route, fixture) => {
+    const { posted, daemon } = goldenDaemon({ [route]: [fixture, fixture, fixture] });
+    const tool = controllerTool(daemon, []);
+    const target = { issue: "LEGION-209", role: "implementer" };
+    for (const selector of [
+      { planTask: "add-route" },
+      { planTask: "update-form" },
+      { claim: "legion-omp-legion-209-implementer-2" },
+    ]) {
+      const parameters = { op, ...target, ...selector };
+      const result = await tool.execute(
+        "",
+        parameters,
+        undefined,
+        undefined,
+        context("ses_controller")
+      );
+      expect(result.isError).toBeUndefined();
+      expect((tool.parameters as z.ZodType).parse(parameters)).toEqual(parameters);
+      expect(posted.at(-1)).toEqual([route, { grantId: "controller-grant-1", ...target, ...selector }]);
+    }
+  }
+);
 
 // The controller's replace_pod names the issue alone, mints the controller's grant as set_status
 // does, and returns the daemon's answer whole: the round over the issue's pod, its reasons, and

@@ -84,7 +84,7 @@ export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSes
  * `role`: the two recoveries and the four the operator runs as `legion claims` commands, which the
  * daemon serves the controller alone, on routes of their own. Declared before every other list of
  * the tool's operations, which take them from here: an agent action added to this list is offered
- * to the controller, takes the agent's two fields, and reaches its own branch of `execute`, so
+ * to the controller, takes the shared targeting fields, and reaches its own branch of `execute`, so
  * none can fall through into another operation's. */
 const AGENT_ACTIONS = [
   "fresh_session",
@@ -100,8 +100,7 @@ type AgentAction = (typeof AGENT_ACTIONS)[number];
 const isAgentAction = (operation: string): operation is AgentAction =>
   (AGENT_ACTIONS as readonly string[]).includes(operation);
 
-/** The issue and role identify an agent; claim selects one when the role is shared. */
-const AGENT_FIELDS = ["issue", "role", "claim"] as const;
+const AGENT_FIELDS = ["issue", "role", "claim", "planTask"] as const;
 
 /** Each session kind's operations, in the order the tool's `op` enum lists them. The phase ops
  * (`@legion/pi-shared/legion-phase-ops`) are an architect's too, and `read_build` is every
@@ -202,6 +201,7 @@ async function agentAction(
     readonly issue: string;
     readonly role: LegionStepRole;
     readonly claim?: string;
+    readonly planTask?: string;
   }
 ): Promise<ToolResult> {
   switch (operation) {
@@ -747,6 +747,10 @@ function toolSchema(pi: PiApi): unknown {
     claim: z
       .string()
       .describe("The claim token from read_state, selecting one agent for a controller action")
+      .optional(),
+    planTask: z
+      .string()
+      .describe("The task ID in the issue's plan, for a controller action")
       .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
@@ -1416,8 +1420,8 @@ export function createLegionTool(deps: {
         "reaches, or left working under a relaunch the wake pacing parked " +
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
         "and for role controller. " +
-        "stop, retry, suspend and resume_agent, with fresh_session and compact, name an agent by issue and role. " +
-        "When a role has multiple claims, add its claim token from read_state; the daemon refuses an ambiguous role. " +
+        "The six agent actions are stop, retry, suspend, resume_agent, compact and fresh_session. Each takes `issue` and `role`. " +
+        "When several tasks on that issue share a role, add `planTask` (task ID) or `claim` (agent token from `read_state`). " +
         "The four lifecycle actions are the operator's own. Each answers " +
         "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
@@ -1563,12 +1567,17 @@ export function createLegionTool(deps: {
               parameters.claim === undefined
                 ? undefined
                 : requiredString(parameters, operation, "claim");
+            const planTask =
+              parameters.planTask === undefined
+                ? undefined
+                : requiredString(parameters, operation, "planTask");
             const { grantId } = await controllerGrant(active.sessionID);
             return await agentAction(client, operation, {
               grantId,
               issue,
               role,
               ...(claim === undefined ? {} : { claim }),
+              ...(planTask === undefined ? {} : { planTask }),
             });
           }
           // The project's pause and its resume name no issue: the daemon acts on its own project.
