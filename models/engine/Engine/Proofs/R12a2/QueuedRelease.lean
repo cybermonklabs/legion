@@ -1220,6 +1220,37 @@ theorem repeatedReleaseFromBootKeepsExactTicket (merge : OpaqueMerge.State) (inp
       rw [frames.2] at cancelled
       exact (neverChoseSendOrCancel merge k).2 i cancelled
 
+private theorem repeatedReleaseFinishes (merge : OpaqueMerge.State) (k : Nat) :
+    ∃ m ≥ k, ∃ episode, Seen (repeatedReleaseFromBoot merge) m (.finishRelease episode) := by
+  refine ⟨13 + (5 * k + 3), by omega, 2 + k, ?_⟩
+  change timedEvent ((repeatedReleaseFromBoot merge).event (13 + (5 * k + 3))) = _
+  rw [(suffixAtBoot merge (5 * k + 3)).2]
+  have div : (5 * k + 3) / 5 = k := by omega
+  have rem : (5 * k + 3) % 5 = 3 := by omega
+  change timedEvent (roundEvent ((5 * k + 3) / 5) ((5 * k + 3) % 5)) = _
+  rw [div, rem] <;> rfl
+
+/-- In a booted execution, episode two completes and the queued third pause
+reopens no opportunity to send or obsolete the original carried ticket. -/
+theorem repeatedReleaseFromBootRefutesProgress (merge : OpaqueMerge.State) (inputs : InputTrace) :
+    ¬ ReleaseProgress (repeatedReleaseFromBoot merge) (project (repeatedReleaseFromBoot merge) inputs) := by
+  have kept := repeatedReleaseFromBootKeepsExactTicket merge inputs
+  exact undrainedTicketBreaksReleaseProgress (n := 16) (episode := 2) (id := 3) (ticket := ticket)
+    rfl rfl ⟨rfl, rfl, rfl, rfl⟩ (kept 17 (by decide)).2
+    ⟨18, by decide, (by intro impossible; cases impossible),
+      fun m later _ => kept m (by omega)⟩
+
+theorem repeatedReleaseFromBootHasExactTrigger (merge : OpaqueMerge.State) (inputs : InputTrace) :
+    let r := repeatedReleaseFromBoot merge
+    Seen r 16 (.finishRelease 2) ∧ PendingStart (r.state 17) 3 ticket ∧
+    ¬ StartNoLongerOwed r (project r inputs) 17 3 ticket.key ∧
+    ∀ k ≥ 16, ∃ m ≥ k, ∃ episode, Seen r m (.finishRelease episode) :=
+  ⟨rfl, ⟨rfl, rfl, rfl, rfl⟩, (repeatedReleaseFromBootKeepsExactTicket merge inputs 17 (by decide)).2,
+    fun k _ => repeatedReleaseFinishes merge k⟩
+
+#print axioms repeatedReleaseFromBootRefutesProgress
+#print axioms repeatedReleaseFromBootHasExactTrigger
+
 #print axioms repeatedReleaseFromBootOperator
 #print axioms repeatedReleaseFromBootKeepsExactTicket
 
