@@ -21,40 +21,23 @@ import { HandoffTurn } from "./HandoffTurn";
 import { HeldUntilNear } from "./held-until-near";
 import { useDrawnCount } from "./use-drawn-count";
 
-/** What a card's controls do, each the tab's own move as its latest render defines it. The tab
- *  hands every card one object that never changes (`ConversationTurn`), so a render of the tab
- *  draws no card again for a control's sake. */
 export interface ConversationActions {
   readonly commentAction: (id: string, kind: CommentAction) => void;
   readonly openPhoneThread: (rootId: string) => void;
-  /** A comment's Reply on a phone, which answers in its thread (`usePhoneThread`'s `beginReply`). */
   readonly phoneReply: (target: ReplyTarget) => boolean;
   readonly pin: (id: string) => void;
-  /** A Quote reply on a message's words, which answers in the docked composer. */
   readonly quote: QuoteReply;
-  /** A Reply that answers in the docked composer. */
   readonly reply: (target: ReplyTarget) => boolean;
   readonly retryCommentAction: () => void;
   readonly setEditing: (rootId: string, id: string | undefined) => void;
   readonly setThreadOpen: (rootId: string, open: boolean) => void;
 }
 
-/** What every card of the tab draws from alike, memoized on its own values. Where a card's
- *  composer's draft lives - the issue, the tab's send name, the phone layout that moves a
- *  comment's reply into its thread - is handed each card on its own (`ConversationTurnProps`), so
- *  none of this decides it. Each value changes only by the reader's own act or the issue's: a
- *  send, the issue closing, a document of it added or moved, another person signing in (which
- *  mounts the shell afresh). The rows of the parties the tab's deliveries are aimed at, whose read
- *  settles after the tab mounts, are no value here but the tab's store's (`tab-values.ts`), with
- *  the reader's unread boundary, so a change of either draws again only the parts that read it
- *  (`useTabAgents`, `useUnread`), not every card. */
 export interface TurnShared {
   readonly actions: ConversationActions;
-  /** The docked composer, or one beneath its send name, has a send out: every Reply holds. */
   readonly composerSending: boolean;
   readonly isClosed: boolean;
   readonly issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
-  /** Read the seed's time when an ask card draws; a fresh answer alone changes no card. */
   readonly readAskThreadSeedTime: () => number | undefined;
   readonly viewerLogin: string;
 }
@@ -66,14 +49,9 @@ export interface ConversationTurnProps {
   readonly isPhoneViewport: boolean;
   readonly issueKey: string;
   readonly pinned: boolean;
-  /** The read mark's ref, which only the newest card carries. */
   readonly register: DwellRef | undefined;
-  /** The tab's send name, beneath which a comment's card names its own reply's send. */
   readonly sendKey: MutationKey;
   readonly shared: TurnShared;
-  /** A comment's own: its decision's refusal, whether the docked composer answers it, the comment
-   *  whose editor is open in its thread, whether its thread is open inline and whether a decision
-   *  on it is out. Every other card is handed none, so their changes draw only the comment's. */
   readonly actionFailure: CommentActionFailure | undefined;
   readonly editingCommentId: string | undefined;
   readonly expanded: boolean;
@@ -87,8 +65,6 @@ interface DrawnTurnProps extends ConversationTurnProps {
   readonly firstScreen: boolean;
 }
 
-/** Whether a card drawn from `next` draws what one drawn from `previous` did: every prop the same
- *  value, and the conversation the same records (`sameConversation`). */
 function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
   return (Object.keys(next) as (keyof DrawnTurnProps)[]).every((key) =>
     key === "item"
@@ -97,17 +73,10 @@ function sameTurn(previous: DrawnTurnProps, next: DrawnTurnProps): boolean {
   );
 }
 
-/**
- * One card of the list, drawn again only when what it draws changes (`sameTurn`): its
- * conversation's records, its own place in the tab's state, or what every card shares. The tab
- * renders on every keystroke of the docked composer and every read that answers, the list on
- * every step of its draw (`DrawnTurns`), and the largest issue holds a thousand cards: a card
- * drawn on each of those renders would cost the page the square of the list.
- */
 const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): ReactNode {
   return (
     <HeldUntilNear cards={props.cards} first={props.first} id={props.item.id}>
-      {/* The first card's byline is the tab's first screen (`lib/first-load.ts`). */}
+      {}
       <TurnFirstScreen.Provider value={props.firstScreen ? "issue-panel-content" : undefined}>
         {turnBody(props)}
       </TurnFirstScreen.Provider>
@@ -211,16 +180,10 @@ function turnBody({
       ref={register}
     >
       <div className="min-w-0 flex-1">
-        {/* The wrapper takes the card's own top margin, which an urgent ask carries for its
-            notch, so the corner mark sits on the card's edge either way. */}
+        {}
         <div className="relative">
           <UnreadMark at={item.at} corner />
-          {/* The margin shows this same open ask beside the document, so a full two-row
-              composer here is the question, its options and its answer controls twice on one
-              screen. The list is the record: it carries the compact density, whose options
-              answer in one click and whose note field stays behind its own disclosure. The
-              row's own thread seeds the card, so a page of asks makes no per-ask thread
-              request. */}
+          {}
           <AskCard
             ask={item.ask}
             currentReplyId={currentReplyId}
@@ -237,20 +200,6 @@ function turnBody({
   );
 }
 
-/**
- * The cards of the list drawn so far: the first of `shown`, more in each task after
- * (`useDrawnCount`), from the first again on another `resetKey` (another issue or filter), each
- * held until it comes near the screen (`HeldUntilNear`). A card drawn stays drawn while `shown`
- * holds it and the `resetKey` stands, whatever is listed above it. The steps are this component's
- * own state, so a step draws this list alone and not the tab around it: the tab's commit measures
- * the reader's place (`ViewportAnchor`, whose `enabled` reads the page's style to find what
- * scrolls) and draws the docked composer again, which on the largest issue would cost each step
- * tens of milliseconds at 390 px. A step only adds cards below the ones drawn, so it moves nothing
- * above the reader, which is all a commit of the tab measures for. `turnProps` gives each card's
- * props as the tab's latest render defines them. The tab waits for the card a link names to be on
- * the page, so this tells it whether that card (`focusId`) is drawn (`onFocusDrawn`) each time
- * that changes, and the tab renders for it then alone.
- */
 export function DrawnTurns({
   cards,
   focusId,
@@ -272,11 +221,6 @@ export function DrawnTurns({
   useEffect(() => {
     onFocusDrawn(focusDrawn ? focusId : undefined);
   }, [focusDrawn, focusId, onFocusDrawn]);
-  // Each card's element, kept for as long as the tab's render that defined `turnProps` and
-  // `shown` stands: a step draws the elements of the cards it adds and hands React the very
-  // element it drew every other card with, which React goes past without drawing its wrapper or
-  // comparing its props, so a step allocates for its own cards alone. A render of the tab hands
-  // a new `turnProps`, and every card's element is drawn anew from it.
   const elements = useMemo(() => new Map<string, ReactNode>(), [cards, shown, turnProps]);
   return shown.slice(0, drawnCount).map((item, index) => {
     const kept = elements.get(item.id);
