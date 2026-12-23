@@ -4,10 +4,15 @@
 # nothing for a path the commit lacks; a directory's path, which writes each file below it as the
 # commit holds them; a file's path the commit holds as a directory, a symbolic link or a submodule
 # refused by name, and a directory's path it holds as a file or with a symbolic link or a
-# submodule below it; a commit a clone one commit deep lacks, fetched from its origin with no ref,
-# shallow list or object of the clone's written and no scratch left, also where the origin is a
-# path relative to the clone; and a commit no one holds, a checkout with no origin, a directory
-# that is no checkout, and bad arguments refused.
+# submodule below it; --name's listing, named: each file of the whole commit whose own name
+# matches a pattern, nested ones and one whose name holds a newline among them, NUL-terminated and
+# in byte order, empty where none matches, absent without --name, and a symbolic link or a
+# submodule of a matching name refused; the blobs a partial clone lacks below a directory's path,
+# fetched in one request; a commit a clone one commit deep lacks, fetched from its
+# origin with no ref, shallow list or object of the clone's written and no scratch left, also
+# where the origin is a path relative to the clone, its named listing read from the fetch; and a
+# commit no one holds, a checkout with no origin, a directory that is no checkout, and bad
+# arguments refused.
 #
 # Run from anywhere: bash bazel/change-base.test.sh
 set -euo pipefail
@@ -78,6 +83,7 @@ done
 check "the file of NUL, CR and non-UTF-8 bytes keeps its 8 bytes" "$(is "$(wc -c < "$out/files/bytes.bin")" 8)"
 check "it writes nothing for the paths the commit lacks" \
   "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./bytes.bin ./run.sh ./top.txt ./web/scripts/baseline.json")"
+check "without --name it writes no named" "$(is "$(test -e "$out/named" && echo true || echo false)" false)"
 out=$work/second
 run "$out" "$origin" "$second" "$out" web/scripts/baseline.json
 check "another commit's bytes are its own" \
@@ -117,6 +123,87 @@ for given in "top.txt/|holds top.txt as a blob of mode 100644, not as a director
   check "$path: it names what the commit holds" "$(contains "$err" "${given#*|}")"
 done
 
+# named_is <out> <path>...: true where <out>/named holds exactly the paths, in that order, each
+# followed by a NUL byte, and is empty where no path is given.
+named_is() {
+  local out=$1
+  shift
+  if [ "$#" -eq 0 ]; then
+    [ -f "$out/named" ] && [ ! -s "$out/named" ] && echo true || echo false
+    return
+  fi
+  cmp -s "$out/named" <(printf '%s\0' "$@") && echo true || echo false
+}
+# has <text> <string>: true where the text holds the string as it is, with no pattern read.
+has() { [[ $1 == *"$2"* ]] && echo true || echo false; }
+
+echo "case: --name lists each file of the whole commit whose own name matches a pattern"
+# A commit of migration-named files at the root and in nested directories, one whose name holds a
+# newline, a rollback script and another file; then a symbolic link of a matching name, then (the
+# link gone) a submodule of one.
+named_origin=$work/named-origin
+newline_name=$'a/0004_new\nline.up.sql'
+mkdir -p "$named_origin/a/migrations" "$named_origin/a/b/c"
+printf 'root\n' > "$named_origin/0003_root.up.sql"
+printf 'x\n' > "$named_origin/a/migrations/0001_x.up.sql"
+printf 'x down\n' > "$named_origin/a/migrations/0001_x.down.sql"
+printf 'y\n' > "$named_origin/a/b/c/0002_y.up.sql"
+printf 'newline\n' > "$named_origin/$newline_name"
+printf 'notes\n' > "$named_origin/notes.txt"
+git -C "$named_origin" init -q
+git -C "$named_origin" add -A
+plain=$(commit "$named_origin" plain)
+ln -s ../0003_root.up.sql "$named_origin/a/link.up.sql"
+git -C "$named_origin" add -A
+linked=$(commit "$named_origin" linked)
+git -C "$named_origin" rm -q a/link.up.sql
+git -C "$named_origin" update-index --add --cacheinfo "160000,$plain,sub/0005_module.up.sql"
+moduled=$(commit "$named_origin" moduled)
+
+out=$work/named-up
+run "$out" --name '*.up.sql' "$named_origin" "$plain" "$out" notes.txt
+check "it exits 0" "$(is "$status" 0)"
+check "it lists each matching file, nested and newline-named ones among them, NUL-terminated in byte order" \
+  "$(named_is "$out" 0003_root.up.sql "$newline_name" a/b/c/0002_y.up.sql a/migrations/0001_x.up.sql)"
+check "it still writes the paths it reads" \
+  "$(cmp -s "$out/files/notes.txt" <(git -C "$named_origin" cat-file blob "$plain:notes.txt") && echo true || echo false)"
+out=$work/named-two
+run "$out" --name '*.up.sql' --name '*.down.sql' "$named_origin" "$plain" "$out" notes.txt
+check "two patterns: it exits 0" "$(is "$status" 0)"
+check "two patterns: it lists the files that match either, once each, in byte order" \
+  "$(named_is "$out" 0003_root.up.sql "$newline_name" a/b/c/0002_y.up.sql a/migrations/0001_x.down.sql a/migrations/0001_x.up.sql)"
+for pattern in '*.nothing' migrations; do
+  out=$work/named-none-${pattern//[^a-z]/}
+  run "$out" --name "$pattern" "$named_origin" "$plain" "$out" notes.txt
+  check "'$pattern', which no file's name matches: it exits 0" "$(is "$status" 0)"
+  check "'$pattern', which no file's name matches: it writes named empty" "$(named_is "$out")"
+done
+
+echo "case: --name refuses a symbolic link or a submodule of a matching name"
+for given in "$linked|holds a/link.up.sql, whose name matches *.up.sql, as a blob of mode 120000, not as a file" \
+  "$moduled|holds sub/0005_module.up.sql, whose name matches *.up.sql, as a commit of mode 160000, not as a file"; do
+  out=$work/named-kind-${given%%|*}
+  run "$out" --name '*.up.sql' "$named_origin" "${given%%|*}" "$out" notes.txt
+  check "${given#*|}: it exits 1" "$(is "$status" 1)"
+  check "${given#*|}: it names the entry" "$(has "$err" "${given#*|}")"
+done
+out=$work/named-kind-other
+run "$out" --name '*.down.sql' "$named_origin" "$linked" "$out" notes.txt
+check "a link whose name no pattern matches: it exits 0" "$(is "$status" 0)"
+check "a link whose name no pattern matches: it is not listed" "$(named_is "$out" a/migrations/0001_x.down.sql)"
+
+echo "case: a partial clone that lacks the blobs below a directory's path fetches them in one request"
+partial=$work/partial
+git clone -q --no-checkout --filter=blob:none "file://$origin" "$partial"
+promisors() { find "$partial/.git/objects/pack" -name '*.promisor' | wc -l; }
+before=$(promisors)
+out=$work/partial-dir
+run "$out" "$partial" "$first" "$out" dir/
+check "a partial clone: it exits 0" "$(is "$status" 0)"
+check "a partial clone: it writes each file below dir/" \
+  "$(is "$(cd "$out/files" && find . -type f | sort | paste -sd ' ')" "./dir/inside.txt ./dir/nested/deep.txt")"
+check "a partial clone: it fetches the two blobs it lacks in one request" "$(is "$(($(promisors) - before))" 1)"
+
 echo "case: a commit a clone one commit deep lacks, which its origin holds"
 clone=$work/clone
 git clone -q --depth=1 "file://$origin" "$clone"
@@ -141,6 +228,13 @@ check "the clone's configuration is as it was" "$(is "$(cat "$clone/.git/config"
 check "the clone still lacks the first commit" \
   "$(git -C "$clone" cat-file -e "$first^{commit}" 2> /dev/null && echo false || echo true)"
 check "no scratch repository is left" "$(is "$(find "$out" -maxdepth 1 -name '.fetch.*' | wc -l)" 0)"
+out=$work/fetched-named
+run "$out" --name '*.txt' "$clone" "$first" "$out" top.txt
+check "--name over a fetched commit: it exits 0" "$(is "$status" 0)"
+check "--name over a fetched commit: it lists the fetched commit's matching files" \
+  "$(named_is "$out" dir/inside.txt dir/nested/deep.txt linked/beside.txt top.txt)"
+check "--name over a fetched commit: no scratch repository is left" \
+  "$(is "$(find "$out" -maxdepth 1 -name '.fetch.*' | wc -l)" 0)"
 
 echo "case: a clone whose origin is a path relative to the clone"
 relative=$work/relative
@@ -186,6 +280,14 @@ done
 run "$out" "$origin" main "$out" top.txt
 check "a branch name for a commit id: it exits 1" "$(is "$status" 1)"
 check "it says it is no full commit id" "$(contains "$err" "main is not a full commit id")"
+run "$out" --name '' "$origin" "$first" "$out" top.txt
+check "an empty --name: it exits 2" "$(is "$status" 2)"
+run "$out" --name a/b "$origin" "$first" "$out" top.txt
+check "a --name pattern that holds /: it exits 2" "$(is "$status" 2)"
+check "it says what --name takes" "$(contains "$err" "--name takes a pattern of a file's own name, which holds no /")"
+run "$out" --name
+check "--name with no pattern: it exits 2" "$(is "$status" 2)"
+check "the bad arguments wrote no named" "$(is "$(test -e "$out/named" && echo true || echo false)" false)"
 check "the bad arguments wrote no file" "$(is "$(find "$out" -path "$out/files/*" -type f | wc -l)" 0)"
 
 summary "change-base.sh writes the change base's files from the checkout or its origin, and refuses what it cannot read"

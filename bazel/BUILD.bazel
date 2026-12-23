@@ -56,16 +56,25 @@ tool_harness_test(
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
 # repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
-# below a directory's path, a path held as no file or no directory refused, a commit a shallow
-# clone lacks fetched from its origin with nothing of the clone's written, and a commit no one
-# holds refused.
+# below a directory's path, a path held as no file or no directory refused, --name's listing of the
+# whole commit's files of a matching name, a commit a shallow clone lacks fetched from its origin
+# with nothing of the clone's written, the blobs a partial clone lacks fetched in one request, and
+# a commit no one holds refused.
 harness_test(
     name = "change_base_test",
+    size = "small",
     src = "change-base.test.sh",
     data = [
         "change-base.sh",
         "//.github/scripts:test-lib.sh",
     ],
+)
+
+# The squawk-migrations harness reads its fixtures' bases with the change-base reader, as
+# @envoy_migrations_base reads the change base.
+exports_files(
+    ["change-base.sh"],
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # Job test-arm64: change-base-archive.sh, which writes the files.tar of a change_base repository

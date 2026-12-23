@@ -16,15 +16,15 @@ A change_base repository holds:
   files/<p>  under `base`, the bytes the base holds at each path p that it holds as a file, and at
              each file below a directory's path, which bazel/change-base.sh reads from the
              checkout's objects, or from its origin where the checkout lacks the commit;
-  files.tar  with archive = True, in place of files/: those files as one tar, which
-             bazel/change-base-archive.sh writes, its entries the files alone, at their paths
-             below files/, sorted, of mode 0644, time 0 and owner 0, so its bytes are those of the
-             files and their paths alone. A directory of the base that holds a BUILD file is a
-             package of its own below files/, whose files :base's glob does not take, so a test
-             that compares such directories (a tree of Go packages) takes the archive;
-and one target, :base, whose file is state and whose runfiles hold paths and files/ (or
-files.tar). None of them holds the base's commit id: a test's key holds the bytes it compares, so a
-new base that holds the same bytes leaves the key, and the cached result, as they were.
+  files.tar  with archive = True, in place of files/: those files packed by
+             bazel/change-base-archive.sh, sorted at their paths below files/, with mode 0644,
+             time 0 and owner 0. A directory that holds a BUILD file is a package of its own
+             that :base's glob cannot read, so a test that compares it uses the archive;
+  names      with names: the filename patterns, one per line;
+  named      under `base`, with names: the byte-sorted, NUL-terminated paths of files anywhere
+             in the base whose own names match one of the patterns (change-base.sh --name).
+The :base target holds state as its file and the other outputs as runfiles. None of the outputs
+holds the commit id, so changing to a base with the same contents preserves the test key.
 
 A CI_COMPARISON_KIND other than none, that fact beside a LEGION_BASE_SHA, and a base
 change-base.sh cannot read (a LEGION_BASE_SHA that is no full commit id among them: a key on a ref
@@ -35,13 +35,15 @@ _BUILD = """\
 filegroup(
     name = "base",
     srcs = ["state"],
-    data = ["paths"] + glob(["files/**"], allow_empty = True) +
-           glob(["files.tar"], allow_empty = True),
+    data = {data} + glob(["files/**"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """
 
 def _change_base_impl(rctx):
+    for pattern in rctx.attr.names:
+        if not pattern or "/" in pattern or "\n" in pattern:
+            fail("change_base: names holds %r: a pattern of a file's own name holds no / and no newline" % pattern)
     commit = rctx.getenv("LEGION_BASE_SHA", "")
     kind = rctx.getenv("CI_COMPARISON_KIND", None)
     if kind != None:
@@ -55,7 +57,9 @@ def _change_base_impl(rctx):
         reader = rctx.path(rctx.attr._reader)
         rctx.watch(reader)
         result = rctx.execute(
-            ["bash", reader, rctx.path(rctx.attr._workspace).dirname, commit, rctx.path(".")] + rctx.attr.paths,
+            ["bash", reader] +
+            [flag for pattern in rctx.attr.names for flag in ("--name", pattern)] +
+            [rctx.path(rctx.attr._workspace).dirname, commit, rctx.path(".")] + rctx.attr.paths,
             timeout = 600,
         )
         if result.return_code != 0:
@@ -70,12 +74,21 @@ def _change_base_impl(rctx):
         state = "unset"
     rctx.file("state", state + "\n", executable = False)
     rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
-    rctx.file("BUILD.bazel", _BUILD, executable = False)
+    data = ["paths"]
+    if state == "base" and rctx.attr.archive:
+        data.append("files.tar")
+    if rctx.attr.names:
+        rctx.file("names", "".join([pattern + "\n" for pattern in rctx.attr.names]), executable = False)
+        data.append("names")
+    if state == "base" and rctx.attr.names:
+        data.append("named")
+    rctx.file("BUILD.bazel", _BUILD.format(data = repr(data)), executable = False)
 
 change_base = repository_rule(
     implementation = _change_base_impl,
     attrs = {
         "archive": attr.bool(doc = "Hold the files as files.tar (bazel/change-base-archive.sh) in place of files/, for paths whose directories hold BUILD files."),
+        "names": attr.string_list(doc = "Patterns of a file's own name, as bash's [[ == ]] matches them, each with no / and no newline: the repository holds them in names and, under a base, named, the path of every file the base holds whose own name matches one. Empty: neither file."),
         "paths": attr.string_list(mandatory = True, allow_empty = False, doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
         "_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),
         "_workspace": attr.label(default = "//:MODULE.bazel", allow_single_file = True),
