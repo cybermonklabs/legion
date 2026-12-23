@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestMergeBotStacksSetting(t *testing.T) {
 	t.Parallel()
 	t.Run("normalized names reach boot and the bot", func(t *testing.T) {

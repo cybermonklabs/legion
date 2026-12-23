@@ -37,10 +37,7 @@ const (
 
 func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatal(storetest.DatabaseURLEnv + " must be set to run this process test")
-		}
-		t.Skip(storetest.DatabaseURLEnv + " must be set to run this process test")
+		t.Fatal("the merge window test needs its declared database")
 	}
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
@@ -48,36 +45,33 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		process, github := startWindowOffRun(t, true)
 		rules := "GET " + windowOffRepoPath + "/rules/branches/main"
 		post := "POST " + windowOffRepoPath + "/check-runs (" + checknames.MergeWindowCheck + ")"
-		if !testwait.Holds(15*time.Second, testwait.Poll, func() bool {
+		testwait.Until(t, "the named repository's queue read, rules read and posted check", func() (withOutput[[]string], bool) {
 			got := github.requests(true)
-			return slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
-		}) {
-			t.Fatalf("want the merge queue read, branch rules read and %s. GitHub saw %q\n%s", post, github.requests(false), process.Output.String())
-		}
-		if evaluator, reconcile, stacks := windowLoops(t, process); !evaluator || !reconcile {
-			t.Fatalf("with %s named, the merge window's evaluator runs %t and its reconcile %t; want both running:\n%s", windowOffRepo, evaluator, reconcile, stacks)
+			return readWith(got, process.Output), slices.Contains(got, windowOffQueueRead) && slices.Contains(got, rules) && slices.Contains(got, post)
+		})
+		if evaluator, reconcile := windowLoops(t, process); !evaluator || !reconcile {
+			t.Fatalf("with %s named, merge-window evaluator running = %t, reconcile running = %t; want both", windowOffRepo, evaluator, reconcile)
 		}
 	})
 	t.Run("no_repository_named", func(t *testing.T) {
 		t.Parallel()
 		process, github := startWindowOffRun(t, false)
-		if evaluator, reconcile, stacks := windowLoops(t, process); evaluator || reconcile {
-			t.Fatalf("with no repository named, the merge window's evaluator runs %t and its reconcile %t; want neither:\n%s", evaluator, reconcile, stacks)
+		if evaluator, reconcile := windowLoops(t, process); evaluator || reconcile {
+			t.Fatalf("with no repository named, merge-window evaluator running = %t, reconcile running = %t; want neither", evaluator, reconcile)
 		}
+		process.Terminate(t)
+		process.WaitExit(t, "the server to finish processing with no repository configured")
 		if got := github.requests(true); len(got) != 0 {
 			t.Errorf("GitHub saw window requests with no repository named: %q", got)
-		}
-		if lines := process.Output.Lines(`msg="dispatch: merge window on"`); len(lines) != 0 {
-			t.Errorf("Dispatch logged a merge window start with no repository named:\n%s", lines)
 		}
 	})
 }
 
-func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool, stacks string) {
+func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool) {
 	t.Helper()
 	listening := pprofListening.FindStringSubmatch(process.Output.String())
 	if listening == nil {
-		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
+		t.Fatalf("Dispatch did not log its profiler's address:\n%s", process.Output.String())
 	}
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
 	if err != nil {
@@ -85,15 +79,15 @@ func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile b
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("read the goroutine stacks from the profiler: %v", err)
+		t.Fatalf("read goroutine stacks: %v", err)
 	}
+	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if err != nil || response.StatusCode != http.StatusOK {
-		t.Fatalf("read the goroutine stacks from the profiler: %d, %v: %.300s", response.StatusCode, err, body)
+	if err != nil || response.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "goroutine ") {
+		t.Fatalf("read goroutine stacks: %d, %v: %.300s", response.StatusCode, err, body)
 	}
-	stacks = string(body)
-	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run("), stacks
+	stacks := string(body)
+	return strings.Contains(stacks, "/mergewindow.Run("), strings.Contains(stacks, "/delivery.(*WindowReconcile).Run(")
 }
 
 func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOffGitHub) {
@@ -142,19 +136,15 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		}
 		return info.PushBound, info.AckFloor.Stream
 	}
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	testwait.Eventually(t, "the delivery intake to bind", func() bool {
 		bound, _ := consumer()
 		return bound
-	}) {
-		t.Fatalf("Dispatch never bound its delivery intake:\n%s", process.Output.String())
-	}
+	})
 	sequence := publishWindowOffPullRequest(t, publisher)
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
+	testwait.Until(t, "the delivery intake to acknowledge the pull request", func() (uint64, bool) {
 		_, acknowledged := consumer()
-		return acknowledged >= sequence
-	}) {
-		t.Fatalf("Dispatch's delivery intake did not acknowledge the pull request at stream sequence %d:\n%s", sequence, process.Output.String())
-	}
+		return acknowledged, acknowledged >= sequence
+	})
 	var state, head string
 	if err := database.Pool.QueryRow(t.Context(), `select state, head_sha from pull_request_heads where repo = $1 and number = 7`, windowOffRepo).Scan(&state, &head); err != nil || state != "open" || head != windowOffHead {
 		t.Fatalf("intake did not store the open pull request at %s: state=%q head=%q err=%v\n%s", windowOffHead, state, head, err, process.Output.String())

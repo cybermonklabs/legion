@@ -40,8 +40,7 @@ CONTAINER_PARTS = {
         "TestADesignGateChangeOfNoStepEndsEveryStepsGateSpan",
     ],
     "telemetry_containers_prerequisite_edges_test": [
-        "TestAStackedPullRequestIsABlockedByEdgeWithNoLink",
-        "TestLegionReaderReadsTheStackEdgesOfAPublicProjectAlone",
+        "TestPrerequisiteEdges",
     ],
     "telemetry_containers_project_deploys_test": [
         "TestEveryDeployOfAProjectsRepositories",
@@ -56,11 +55,8 @@ CONTAINER_PARTS = {
         "TestAStepRunAndItsOverlappingLaunchAreOneVisit",
     ],
     "telemetry_containers_check_attempts_test": [
-        "TestACheckResultIsItsRecordingIssuesOwn",
-        "TestAPrivateChecksResultReachesNoPublicVisit",
-        "TestAVisitLinksTheNextComparableCheck",
-        "TestCheckResultsKeepTheRowIssueFactsKeeps",
-        "TestEveryCheckRunHasItsStageRecord",
+        "TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit",
+        "TestTimelineCheckAttempts",
     ],
     "telemetry_containers_timeline_volume_test": [
         "TestTheTimelineReadsOneIssueInUnderASecond",
@@ -87,6 +83,13 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_deliveries_projection_test": [
         "TestAClosedPullRequestReadReadsTheKindTimeProjection",
+    ],
+    "telemetry_containers_deliveries_parsed_test": [
+        "TestTheParsedDeliveryFieldsEqualTheLiveParse",
+    ],
+    "telemetry_containers_tree_facts_test": [
+        "TestTheStoredTreeFactsEqualTheLiveViews",
+        "TestTheStoredTreeFactsReadRightWithTheQueryConditionCacheOn",
     ],
     "telemetry_containers_timeline_figures_test": [
         "TestTheTimelinesFiguresByIssueType",
@@ -137,31 +140,34 @@ CONTAINER_PARTS = {
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_6_test": [
-        "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
-        "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
+        "TestStoreIngestionAndSchemaLogin",
+    ],
+    "telemetry_containers_reference_columns_test": [
         "TestTheReferencePageListsEveryColumn",
-        "TestTheSchemaLoginHoldsNoSettingsProfileGrant",
     ],
     "telemetry_containers_7_test": [
         "TestLegionReaderReadsTheTimelineOfAPublicProjectAlone",
+    ],
+    "telemetry_containers_timeline_farm_issue_test": [
         "TestTheTimelineOfAFarmRunIssue",
+    ],
+    "telemetry_containers_timeline_legion_issue_test": [
         "TestTheTimelineOfALegionRunIssue",
+    ],
+    "telemetry_containers_timeline_reopen_test": [
         "TestTheTimelineOfStepsAReopenAndAnOpenVisit",
     ],
     "telemetry_containers_8_test": [
-        "TestAGithubDeliveryInsertReadsOnlyItsPullRequestsCredits",
-        "TestALiveDispatchEventOutranksItsHistoryCopy",
-        "TestAVisibilityChangeOnlyInHistoryGuardsTheReaders",
+        "TestTimelineHistoryAndCredits",
+    ],
+    "telemetry_containers_private_repository_migration_test": [
         "TestLegionReaderReadsNoCICopyOfAPrivateRepository",
-        "TestTheHistoryCheckFindsACrossKeyPairUntilTheRepair",
     ],
     "telemetry_containers_9_test": [
-        "TestEachVisitNamesItsWorkflowVersion",
-        "TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts",
-        "TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst",
-        "TestIssueFactsKeepARepairCommentWhole",
+        "TestTelemetryVisibilityAndDeliveryReads",
+    ],
+    "telemetry_containers_visibility_migration_test": [
         "TestTheMigrationKeepsTheStoredVisibilityUntilTheNextSnapshot",
-        "TestTwoRepositoriesOfOneNameReadAsTwo",
     ],
     "telemetry_containers_10_test": [
         "TestIssueCIWaitIntervals",
@@ -177,7 +183,9 @@ CONTAINER_PARTS = {
         "TestStageVisitSegmentsAddUpToTheVisit",
     ],
     "telemetry_containers_13_test": [
+        "TestAHeadlessCIMarkerMarksTheIssuesOfItsJobOrRun",
         "TestIssueCIWaitMarksStaleOpenUnknown",
+        "TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst",
     ],
     "telemetry_containers_14_test": [
         "TestStageVisitSegmentsSpecLockFollowsTheDesignGateChanges",
@@ -197,10 +205,13 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_versions_blockers_test": [
         "TestLegionReaderReadsTheVersionsPromptsAndWaitsOfAPublicProjectAlone",
+        "TestTheDocumentVersionsOfAnIssueReadInLinearMemory",
         "TestTheHoursIssuesWaitedOnABlocker",
         "TestThePromptsCountDeliveriesNotSends",
         "TestTheReleaseAResumedSessionLoaded",
         "TestTheSpecAndPlanVersionsOfAnIssue",
+        "TestTheStoredBlockedByEdgesEqualTheLiveView",
+        "TestTheStoredBlockerWaitsEqualTheLiveViews",
     ],
 }
 
@@ -228,6 +239,7 @@ _EXPANDED_CLICKHOUSE = ("clickhouse_volume", 2500)
 _CLICKHOUSE_SERVICE = {
     "telemetry_containers_2_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_3_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_7_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_8_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_9_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_check_attempts_test": _EXPANDED_CLICKHOUSE,
@@ -239,10 +251,15 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_github_use_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_linear_views_claims_test": ("clickhouse_claims", 3000),
     "telemetry_containers_one_record_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_private_repository_migration_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_review_rounds_read_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_timeline_farm_issue_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_timeline_legion_issue_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_timeline_refresh_test": _EXPANDED_CLICKHOUSE,
-    "telemetry_containers_timeline_volume_test": ("clickhouse_volume", 1500),
+    "telemetry_containers_timeline_reopen_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_timeline_volume_test": _EXPANDED_CLICKHOUSE,
     "telemetry_containers_visibility_bootstrap_test": _EXPANDED_CLICKHOUSE,
+    "telemetry_containers_visibility_migration_test": _EXPANDED_CLICKHOUSE,
 }
 
 # keep
@@ -268,12 +285,14 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "acceptance_edges_test.go",
+        "blocker_waits_stored_test.go",
         "ci_wait_test.go",
         "ci_wait_volume_test.go",
         "design_gate_golden_test.go",
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
         "github_rate_test.go",
@@ -301,6 +320,7 @@ go_test(
         "timeline_visit_records_test.go",
         "timeline_volume_test.go",
         "timeline_waits_test.go",
+        "tree_facts_stored_test.go",
         "versions_blockers_test.go",
         "visit_segments_test.go",
         "visit_versions_test.go",
@@ -367,8 +387,13 @@ filegroup(
             "telemetry_containers_github_rate_visibility_test",
             "telemetry_containers_4_test",
             "telemetry_containers_5_test",
-            "telemetry_containers_7_test",
+            "telemetry_containers_timeline_farm_issue_test",
+            "telemetry_containers_timeline_legion_issue_test",
+            "telemetry_containers_timeline_reopen_test",
+            "telemetry_containers_visibility_migration_test",
             "telemetry_containers_9_test",
+            "telemetry_containers_deliveries_parsed_test",
+            "telemetry_containers_tree_facts_test",
         ] else []),
         deadline = budget[1],
         services = [

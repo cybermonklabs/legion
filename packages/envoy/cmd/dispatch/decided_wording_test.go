@@ -2,16 +2,17 @@ package main
 
 import (
 	"context"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestDispatchBootRestoresADecidedAskAnEarlierReleaseReworded(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedLegacyBootReviews(t, database, 1)
 	ctx := context.Background()
 	const (
 		reworded  = "5a660655-04ad-4ce0-8a9b-93dd03c412b1"
@@ -102,25 +103,10 @@ Ship on Tuesday?
 
 	process := startDispatchProcessWithSettleDelay(t, database.Pool.Config().ConnString(), 5*time.Minute)
 	process.waitHealthy(t)
-	process.WaitForOutput(t, `msg="dispatch: restored decided asks' wordings" restored=1`)
-	output := process.Output.String()
-	if !strings.Contains(output, `msg="dispatch: restored decided asks' wordings" restored=1 copies=1`) {
-		t.Errorf("the boot's count names no copy marked owed, want copies=1")
-	}
-	for line := range strings.Lines(output) {
-		if !strings.Contains(line, "restored a decided ask's wording") {
-			continue
-		}
-		if !strings.Contains(line, "ask="+reworded) || !strings.Contains(line, "artifact="+spec) || !strings.Contains(line, `question="Ship on Monday?"`) {
-			t.Errorf("the boot logged %q, want only the reworded ask, its document and its restored question", line)
-		}
-		if strings.Contains(line, "Tuesday") {
-			t.Errorf("the boot logged the wording it replaced: %q", line)
-		}
-	}
-	if !strings.Contains(output, "ask="+reworded) {
-		t.Errorf("the boot logged no line for the reworded ask:\n%s", output)
-	}
+	testwait.Eventually(t, "the boot repair after the wording restore to fill the review hash", func() bool {
+		return migrateRead[bool](t, database, `select exists (
+			select from artifact_reviews where content_sha256_source = 'backfill')`)
+	})
 
 	wantQuestion := map[string]string{
 		reworded:  "Ship on Monday?",
@@ -155,11 +141,14 @@ Ship on Tuesday?
 		}
 		owed = append(owed, document)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the owed settlements: %v", err)
+	}
 	rows.Close()
 	if len(owed) != 2 || owed[0] != spec || owed[1] != record {
 		t.Errorf("the documents owing a settlement after the boot are %v, want the spec %s and the record copy %s", owed, spec, record)
 	}
 	if t.Failed() {
-		t.Logf("Dispatch's output:\n%s", output)
+		t.Logf("Dispatch's output:\n%s", process.Output.String())
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,51 +42,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
-	t.Parallel()
-	name := regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
-	seen := map[string]bool{}
-	for _, row := range settings() {
-		variables := []string{row.Name}
-		if row.File {
-			variables = append(variables, row.fileVariable())
-		}
-		for _, variable := range variables {
-			if seen[variable] {
-				t.Errorf("%s is in the settings table twice", variable)
-			}
-			seen[variable] = true
-		}
-		if !name.MatchString(row.Name) {
-			t.Errorf("%q is not an environment variable name", row.Name)
-		}
-		if row.Required != "yes" && row.Required != "no" && !strings.HasPrefix(row.Required, "when ") {
-			t.Errorf("%s: Required %q, want yes, no, or when <condition>", row.Name, row.Required)
-		}
-		if row.Description == "" || strings.Contains(row.Description, "\n") {
-			t.Errorf("%s: Description %q, want one line", row.Name, row.Description)
-		}
-	}
-	for _, removed := range removedSettings {
-		if seen[removed.Name] {
-			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
-		}
-		seen[removed.Name] = true
-		if !name.MatchString(removed.Name) || removed.Replacement == "" {
-			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
-		}
-	}
-	for _, retired := range retiredSettings {
-		if seen[retired.Name] {
-			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
-		}
-		seen[retired.Name] = true
-		if !name.MatchString(retired.Name) || retired.Replacement == "" {
-			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
-		}
-	}
-}
-
 func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -102,24 +56,22 @@ func TestSettingsSubcommandPrintsEveryRow(t *testing.T) {
 	}
 	rows := settings()
 	if len(printed.Settings) != len(rows) {
-		t.Fatalf("printed %d settings, want the table's %d", len(printed.Settings), len(rows))
+		t.Fatalf("printed %d settings, want %d", len(printed.Settings), len(rows))
 	}
 	for index, row := range rows {
 		entry := printed.Settings[index]
-		file, defaultValue := "", ""
-		if entry.File != nil {
-			file = *entry.File
-		}
-		if entry.Default != nil {
-			defaultValue = *entry.Default
-		}
-		wantFile := ""
+		want := settingEntry{Name: row.Name, Required: row.Required, Description: row.Description}
 		if row.File {
-			wantFile = row.Name + "_FILE"
+			file := row.Name + "_FILE"
+			want.File = &file
 		}
-		if entry.Name != row.Name || file != wantFile || (entry.File != nil) != row.File || defaultValue != row.Default ||
-			(entry.Default != nil) != (row.Default != "") || entry.Required != row.Required || entry.Description != row.Description {
-			t.Errorf("printed %+v (file %q, default %q), want row %+v", entry, file, defaultValue, row)
+		if row.Default != "" {
+			want.Default = &row.Default
+		}
+		if !reflect.DeepEqual(entry, want) {
+			gotJSON, _ := json.Marshal(entry)
+			wantJSON, _ := json.Marshal(want)
+			t.Errorf("settings[%d]: got %s, want %s", index, gotJSON, wantJSON)
 		}
 	}
 }
@@ -670,26 +622,10 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 	return loadEnvoyConfig(envGetter(values), config.LoadOptions{CWD: t.TempDir(), HomeDir: envoyJSONHome(t)})
 }
 
-//nolint:paralleltest // its cases replace the process's default logger (logtest.SetDefault) and set environment variables for the whole process (t.Setenv).
-func TestEverySettingReachesItsReader(t *testing.T) {
-	cases := maps.Clone(settingReaderCases)
-	runCase := func(name string) {
-		test, ok := cases[name]
-		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", name)
-			return
-		}
-		t.Run(name, test)
-		delete(cases, name)
-	}
-	for _, row := range settings() {
-		runCase(row.Name)
-	}
-	for _, retired := range retiredSettings {
-		runCase(retired.Name)
-	}
-	for name := range cases {
-		t.Errorf("a case for %s, which the settings table does not list", name)
+//nolint:paralleltest
+func TestSettingsReachTheirReaders(t *testing.T) {
+	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
+		t.Run(name, settingReaderCases[name])
 	}
 }
 

@@ -550,7 +550,7 @@ func TestAClosedIssueTakesItsRoleHolders(t *testing.T) {
 	requireHeldRole(t, database, issue, "ses-a", "tester")
 }
 
-func TestARoleTheDeploymentDefinesHoldsARoleOfAnIssue(t *testing.T) {
+func TestARoleThePlanDefinesHoldsARoleOfAnIssue(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
 	issue := roleHolderIssue(t, handler)

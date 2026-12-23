@@ -53,14 +53,15 @@ type Publisher interface {
 }
 
 type Deps struct {
-	Pool           *store.Pool
-	Publisher      Publisher
-	Commit         string
-	TupleKinds     func() []string
-	MembershipWake <-chan struct{}
-	AnnouncedWake  <-chan struct{}
-	Lists          BuildLists
-	Agreed         func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
+	Pool                     *store.Pool
+	Publisher                Publisher
+	Commit                   string
+	TupleKinds               func() []string
+	MembershipWake           <-chan struct{}
+	AnnouncedWake            <-chan struct{}
+	Lists                    BuildLists
+	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
+	TestCutoverHoldDirectory string
 }
 
 type Announcer struct {
@@ -169,7 +170,7 @@ type announced struct {
 }
 
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
-	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
+	ctx, cancel := context.WithTimeout(ctx, announcementTimeout(a.deps.TestCutoverHoldDirectory))
 	defer cancel()
 	tx, err := a.deps.Pool.Begin(ctx)
 	if err != nil {
@@ -210,6 +211,11 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
 				latest, read.unpublished = &commit, true
 			}
+		}
+	}
+	if CutoverTestHooks && committed != nil && a.deps.TestCutoverHoldDirectory != "" {
+		if err := holdRankCutover(ctx, a.deps.TestCutoverHoldDirectory); err != nil {
+			return announced{}, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

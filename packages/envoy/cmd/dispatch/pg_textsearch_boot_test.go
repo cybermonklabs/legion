@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
 	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))

@@ -29,6 +29,7 @@ const personDropOrigin = "https://dispatch-under-test.example"
 
 const personDropSession = "ses_person_drop_agent"
 
+// If this test fails because it is brittle, delete it.
 func TestADropByAPersonScopedBrokerTokenUnderTheBaseStays(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

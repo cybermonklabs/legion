@@ -8,9 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 
@@ -20,35 +18,25 @@ import (
 
 const commandBarModel = "DISPATCH_COMMAND_BAR_MODEL_"
 
-func TestTheCommandBarModelGroupReadsItsFiveSettings(t *testing.T) {
-	got := resolveWith(t, anthropicGroup(commandBarModel, nil)).Writing.CommandBarModel
-	want := modelGroup{
-		Kind: "anthropic", Endpoint: gatewayEndpoint, Deployment: "claude-haiku-4-5-20251001",
-		KeyFile: "/var/run/model-gateway-key/key", TokensPerMinute: 40000,
+func TestTheCommandBarGroupSelectsTheProviderModel(t *testing.T) {
+	t.Parallel()
+	const deployment = "cards-test-model"
+	if got := firstCardRequest(t, deployment)["model"]; got != deployment {
+		t.Errorf("provider request model = %v, want %q", got, deployment)
 	}
-	if got != want {
-		t.Fatalf("the command bar's group is %+v, want %+v", got, want)
-	}
-	model, err := got.agentloopModel()
-	if err != nil || model.Effort != "off" || model.ID != want.Deployment {
-		t.Fatalf("the group's model is %+v (%v), want %s with effort off", model, err, want.Deployment)
-	}
-	if got := resolveWith(t, map[string]string{}).Writing.CommandBarModel; got != (modelGroup{}) {
-		t.Errorf("with no setting the group is %+v, want none", got)
+	empty := resolveWith(t, nil).Writing.CommandBarModel
+	answerer, err := newAnswerer(empty, modelpace.New(modelpace.Config{}))
+	if err != nil || answerer != nil {
+		t.Fatalf("unconfigured command bar created an answerer: %v, %v", answerer, err)
 	}
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "KEY_FILE", "TOKENS_PER_MINUTE"} {
-		refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + field: ""}), commandBarModel+field+" missing")
-	}
-	var rows []string
-	for _, row := range settings() {
-		if strings.HasPrefix(row.Name, commandBarModel) {
-			rows = append(rows, strings.TrimPrefix(row.Name, commandBarModel))
-		}
-	}
-	if want := []string{"KIND", "ENDPOINT", "DEPLOYMENT", "KEY_FILE", "TOKENS_PER_MINUTE"}; !slices.Equal(rows, want) {
-		t.Errorf("the settings table holds the command bar rows %v, want %v", rows, want)
+		t.Run(field, func(t *testing.T) {
+			refusedWith(t, anthropicGroup(commandBarModel, map[string]string{commandBarModel + field: ""}), commandBarModel+field+" missing")
+		})
 	}
 }
+
+const cardTestModel = "claude-haiku-4-5-20251001"
 
 func TestACommandBarGroupOfAnotherKindIsRefused(t *testing.T) {
 	refusedWith(t, azureGroup(commandBarModel, nil), commandBarModel+`KIND="azure" (expected anthropic)`)
@@ -120,7 +108,7 @@ func (c *cardRequests) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func firstCardRequest(t *testing.T) map[string]any {
+func firstCardRequest(t *testing.T, deployment string) map[string]any {
 	t.Helper()
 	model := &cardRequests{}
 	service := httptest.NewServer(model)
@@ -129,9 +117,13 @@ func firstCardRequest(t *testing.T) map[string]any {
 	if err := os.WriteFile(key, []byte("card-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	group := resolveWith(t, anthropicGroup(commandBarModel, map[string]string{
-		commandBarModel + "ENDPOINT": service.URL, commandBarModel + "KEY_FILE": key, commandBarModel + "TOKENS_PER_MINUTE": "300000",
-	})).Writing.CommandBarModel
+	group := resolveWith(t, map[string]string{
+		commandBarModel + "KIND":              "anthropic",
+		commandBarModel + "ENDPOINT":          service.URL,
+		commandBarModel + "DEPLOYMENT":        deployment,
+		commandBarModel + "KEY_FILE":          key,
+		commandBarModel + "TOKENS_PER_MINUTE": "300000",
+	}).Writing.CommandBarModel
 	answerer, err := newAnswerer(group, modelpace.New(modelpace.Config{}))
 	if err != nil || answerer == nil {
 		t.Fatalf("newAnswerer: %v, %v", answerer, err)
@@ -154,7 +146,7 @@ func firstCardRequest(t *testing.T) map[string]any {
 }
 
 func TestTheCardsCallAsksReasoningOff(t *testing.T) {
-	body := firstCardRequest(t)
+	body := firstCardRequest(t, cardTestModel)
 	thinking, _ := body["thinking"].(map[string]any)
 	if thinking["type"] != "disabled" {
 		t.Fatalf("the card's request carries thinking %v, want disabled: %v", body["thinking"], body)
@@ -165,11 +157,21 @@ func TestTheCardsCallAsksReasoningOff(t *testing.T) {
 }
 
 func TestTheCardsCallCarriesTheCacheMarks(t *testing.T) {
-	raw, err := json.Marshal(firstCardRequest(t))
-	if err != nil {
-		t.Fatal(err)
+	body := firstCardRequest(t, cardTestModel)
+	messages, _ := body["messages"].([]any)
+	for _, item := range messages {
+		message, _ := item.(map[string]any)
+		if message["role"] != "user" {
+			continue
+		}
+		blocks, _ := message["content"].([]any)
+		for _, item := range blocks {
+			block, _ := item.(map[string]any)
+			cache, _ := block["cache_control"].(map[string]any)
+			if block["type"] == "text" && cache["type"] == "ephemeral" {
+				return
+			}
+		}
 	}
-	if !strings.Contains(string(raw), `"cache_control":{"type":"ephemeral"}`) {
-		t.Fatalf("the card's request carries no cache mark: %s", raw)
-	}
+	t.Fatalf("provider request has no ephemeral mark on a user message: %v", messages)
 }

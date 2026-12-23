@@ -39,6 +39,7 @@ func bootHNSWIndexes(t *testing.T, database *store.Store) []string {
 
 const bootServesWithin = 2 * time.Minute
 
+// If this test fails because it is brittle, delete it.
 func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -75,7 +75,9 @@ func startTwoBuildPair(t *testing.T, b *twoBuilds, executable twoBuildExecutable
 }
 
 func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	b.startPrevious(t, checkedPageSettleEnv)
 	b.startCurrent(t, checkedPageSettleEnv)
 	skipBesideAChecker(t, b)
@@ -116,6 +118,7 @@ func TestAHeadProcessAppliesAMainProcesssOutOfSchemaUpdateAsStored(t *testing.T)
 }
 
 func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
@@ -165,7 +168,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 			t.Fatalf("age the document's rows: %v", err)
 		}
 	}
-	if _, err := b.database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction'`); err != nil {
+	if _, err := b.database.Pool.Exec(ctx, `delete from duty_passes where lease = 'document-compaction' or lease like 'document-compaction/%'`); err != nil {
 		t.Fatalf("free this hour's compaction sweep: %v", err)
 	}
 	earlier := b.startPrevious(t, checkedPageSettleEnv)
@@ -232,6 +235,7 @@ func TestAMainProcessLoadsWhatTheHeadStoredWithAMarker(t *testing.T) {
 }
 
 func TestAMainProcessServesWhatTheHeadRewroteAfterAParkedRefusal(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
 	current := b.startCurrent(t, checkedPageSettleEnv)
 	t.Logf("the earlier build is commit %s", b.build.commit)
@@ -314,7 +318,9 @@ type checkedPageDeletions struct {
 }
 
 func TestTwoConcurrentRowDeletionsMatchTheEarlierBuild(t *testing.T) {
+	t.Parallel()
 	b := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	t.Logf("the earlier build is commit %s", b.build.commit)
 	head := runTwoBuildRowDeletionVariants(t, b, "this-tree", b.currentName(), b.executable, "")
 	earlier := runTwoBuildRowDeletionVariants(t, b, "earlier-build", b.previousName(), b.build.executable(), b.build.path("web"))

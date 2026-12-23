@@ -61,6 +61,7 @@ func (w issueSessionsLockWaiter) String() string {
 	return fmt.Sprintf("pid=%d mode=%s app=%q query=%q", w.pid, w.mode, w.applicationName, w.query)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 	t.Parallel()
 

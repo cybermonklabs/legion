@@ -7,11 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// hostShapeRows are the hosts of the proxyrules package's own tests of proxyrules.HostShapeOK:
-// every row of TestHostShapeOK (airlock_test.go) and every host of TestModelAgreesOnHostShapes
-// (airlock_fuzz_test.go), which holds Go's Validate to the Lean model's. They are copied here
-// because a test of another package cannot read them; the two lists overlap, and each host is
-// read once.
 var hostShapeRows = []string{
 	"slack.com", "*.googleapis.com", "API.GitHub.com", "a-b.example.com", "localhost",
 	"1e100.net", "*.0.example.com", "xn--p1ai", "93.184.216.34", "*.216.34", "*.34", "8080",
@@ -20,18 +15,12 @@ var hostShapeRows = []string{
 	"slack_com", "*.*.com", "sl\u212aack.com",
 }
 
-// refusalRow is one host spelling the grammar refuses, and the form its refusal names: the
-// grammar's spelling of the same host, the address in netaddr.Canonical's form, or "" for none.
 type refusalRow struct {
 	name string
 	host string
 	form string
 }
 
-// refusalRows is every host spelling outside the one grammar a rules host is written in, one row
-// per way out of it. A row names the form to write where the host has one, and no form otherwise.
-// cmd/cipherd drives a few of these spellings through `profiles check` and the boot, the ones a
-// reader of the profiles file could change before Refusal reads them.
 var refusalRows = func() []refusalRow {
 	longLabel := strings.Repeat("a", 64) + ".example"
 	longName := strings.Repeat(strings.Repeat("b", 63)+".", 4) + "example"
@@ -130,27 +119,14 @@ var refusalRows = func() []refusalRow {
 	}
 }()
 
-// longestHost is a name of 253 characters, the longest the grammar reads, and longestLabel a name
-// whose first label is 63 characters, the longest label it reads: a row one character past either
-// is refused, and these two are read.
 var (
 	longestHost  = strings.Repeat(strings.Repeat("c", 63)+".", 3) + strings.Repeat("c", 61)
 	longestLabel = strings.Repeat("d", 63) + ".example"
 )
 
-// canonicalHosts are hosts the grammar reads, one of each shape a deployment's rules file names -
-// a name, a wildcard, a name with a hyphen and a digit in a label, an internationalized name as
-// its punycode, a single-label name, and a name in upper or mixed case, which proxyrules.HostShapeOK
-// accepts and proxyrules.HostBound folds on both sides, the punycode in upper case among them, which
-// the grammar reads as its lower case - and the edges of the grammar it reads: the longest name,
-// the longest label, and a number as a label other than the last.
 var canonicalHosts = []string{"api.github.com", "*.googleapis.com", "s3.us-east-1.amazonaws.com", "xn--bcher-kva.example", "localhost",
 	"API.GitHub.com", "*.GoogleAPIs.com", "XN--BCHER-KVA.example", longestHost, longestLabel, "123.foo"}
 
-// TestRefusalRefusesEveryHostTheProxyNeverCompares: a rules host is served only in the one grammar
-// a rules host is written in, the one spelling the proxy compares a request's host in, and every
-// other spelling is refused, naming the form to write where one exists. The control is a host of
-// each shape a deployment names, in the grammar's spelling: each is served and names no form.
 func TestRefusalRefusesEveryHostTheProxyNeverCompares(t *testing.T) {
 	for _, c := range refusalRows {
 		t.Run(c.name, func(t *testing.T) {
@@ -172,15 +148,6 @@ func TestRefusalRefusesEveryHostTheProxyNeverCompares(t *testing.T) {
 	})
 }
 
-// FuzzRefusalIsNoLooserThanHostShapeOK holds the grammar to proxyrules.HostShapeOK, the Lean-proved
-// shape proxyrules.Validate holds every host to: a host Refusal serves (an empty reason) is one
-// HostShapeOK accepts, so policy.ParseProfiles, which reads every host of a proxy block here
-// first, never passes a host for Validate to refuse in words that quote it. It holds by
-// construction: Refusal serves a host only where why does, and why serves one only on its branch
-// for a host HostShapeOK accepts; without that branch's test the grammar's own refusals past it
-// read no character and no empty label, and the seeds below fail. The seeds are the proxyrules
-// package's own hosts and the shapes of this program's host rows; go test runs each seed, and go
-// test -fuzz searches beyond them.
 func FuzzRefusalIsNoLooserThanHostShapeOK(f *testing.F) {
 	for _, host := range hostShapeRows {
 		f.Add(host)

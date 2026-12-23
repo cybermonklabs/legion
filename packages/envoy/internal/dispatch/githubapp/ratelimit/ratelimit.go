@@ -79,21 +79,30 @@ type Limit struct {
 	Strikes   int
 	Cause     Cause
 	StartedAt time.Time
+	RESTOnly  bool
 	updatedAt time.Time
 	revision  int64
 }
 
-const columns = `scope, until, extract(epoch from until - now()), strikes, coalesce(cause, ''), started_at, updated_at, coalesce(revision, 0)`
+const columns = `scope, until, extract(epoch from until - now()), strikes, coalesce(cause, ''), started_at, updated_at, coalesce(revision, 0), ` + restOnly
 
 const sharedEnd = `coalesce(shared_until, until)`
 
-const sharedColumns = `scope, ` + sharedEnd + `, extract(epoch from ` + sharedEnd + ` - now()), strikes, coalesce(cause, ''), started_at, updated_at, coalesce(revision, 0)`
+const restOnly = `until > ` + sharedEnd
+
+const (
+	sharedCause   = `case when ` + restOnly + ` then '` + string(githubrate.CauseSecondaryLimit) + `' else cause end`
+	sharedStarted = `case when ` + restOnly + ` then shared_started_at else started_at end`
+)
+
+const sharedColumns = `scope, ` + sharedEnd + `, extract(epoch from ` + sharedEnd + ` - now()), strikes, coalesce(` + sharedCause + `, ''), ` +
+	sharedStarted + `, updated_at, coalesce(revision, 0), false`
 
 func scan(row pgx.Row) (Limit, error) {
 	var limit Limit
 	var seconds float64
 	var started *time.Time
-	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.Cause, &started, &limit.updatedAt, &limit.revision)
+	err := row.Scan(&limit.Scope, &limit.Until, &seconds, &limit.Strikes, &limit.Cause, &started, &limit.updatedAt, &limit.revision, &limit.RESTOnly)
 	nanos := seconds * float64(time.Second)
 	switch {
 	case nanos >= math.MaxInt64:
@@ -162,11 +171,33 @@ func (s *Store) Get(ctx context.Context, scope string) (limit Limit, found bool,
 
 func setsEnd(newUntil string) string { return newUntil + ` >= l.until or l.cause is null` }
 
-func heldBy(newUntil string) string {
+const (
+	oldRESTOnly      = `l.until > coalesce(l.shared_until, l.until)`
+	oldSharedEnd     = `coalesce(l.shared_until, l.until)`
+	oldSharedCause   = `case when ` + oldRESTOnly + ` then '` + string(githubrate.CauseSecondaryLimit) + `' else l.cause end`
+	oldSharedStarted = `case when ` + oldRESTOnly + ` then l.shared_started_at else l.started_at end`
+)
+
+func sharedStart(newEnd string) string {
+	return `case when (` + newEnd + ` >= ` + oldSharedEnd + ` or (` + oldSharedCause + `) is null)
+			and not (` + oldSharedEnd + ` > now() and (` + oldSharedCause + `) is not distinct from excluded.cause)
+			then now() else coalesce(` + oldSharedStarted + `, now()) end`
+}
+
+func heldBy(newEnd string) string {
+	start := sharedStart(newEnd)
+	return `cause = case when ` + setsEnd(newEnd) + ` then excluded.cause else l.cause end,
+		set_by = case when ` + setsEnd(newEnd) + ` then excluded.set_by else l.set_by end,
+		started_at = case when ` + setsEnd(newEnd) + ` then ` + start + ` else coalesce(l.started_at, now()) end,
+		shared_started_at = case when l.until > greatest(` + oldSharedEnd + `, ` + newEnd + `) then ` + start + ` end`
+}
+
+func heldByREST(newUntil string) string {
 	return `cause = case when ` + setsEnd(newUntil) + ` then excluded.cause else l.cause end,
 		set_by = case when ` + setsEnd(newUntil) + ` then excluded.set_by else l.set_by end,
 		started_at = case when (` + setsEnd(newUntil) + `) and not (l.until > now() and l.cause is not distinct from excluded.cause)
-			then now() else coalesce(l.started_at, now()) end`
+			then now() else coalesce(l.started_at, now()) end,
+		shared_started_at = case when greatest(l.until, ` + newUntil + `) > ` + oldSharedEnd + ` then ` + oldSharedStarted + ` end`
 }
 
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, cause Cause) (Limit, error) {
@@ -179,7 +210,7 @@ func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, ca
 			shared_until_writes = coalesce(l.shared_until_writes, 0) + 1,
 			`+heldBy(`excluded.until`)+`,
 			updated_at = now()
-		returning `+columns)
+		returning `+sharedColumns)
 }
 
 func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause Cause) (Limit, error) {
@@ -190,7 +221,7 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 			until = greatest(l.until, excluded.until),
 			shared_until = coalesce(l.shared_until, l.until),
 			shared_until_writes = coalesce(l.shared_until_writes, 0) + 1,
-			`+heldBy(`excluded.until`)+`,
+			`+heldByREST(`excluded.until`)+`,
 			updated_at = now()
 		returning `+columns)
 }

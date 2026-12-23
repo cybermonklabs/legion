@@ -78,7 +78,7 @@ func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
 	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
 	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)
 	t.Logf("issue B (%s) reached stream sequence %d, after A at %d", keyB, seqB, seqA)
-	after := logStreamWitnessConfig(t, js, "after reconnect and the keeper interval")
+	after := logStreamWitnessConfig(t, js, "after the first post-reconnect publish")
 	if !reflect.DeepEqual(before.Config, after.Config) || !before.Created.Equal(after.Created) {
 		t.Errorf("Dispatch did not leave the stream configuration and creation time unchanged")
 	}

@@ -214,12 +214,20 @@ const owedWork = `
 
 func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
+	wakeTwoBuildBlockIndex(t, database)
 	ctx := context.Background()
 	testwait.Until(t, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
 		var counts [10]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
 			&counts[5], &counts[6], &counts[7], &counts[8], &counts[9]); err != nil {
 			t.Fatalf("count the owed work: %v", err)
+		}
+		if counts[9] != 0 {
+			if _, err := database.Pool.Exec(ctx, `
+				update document_edit_notices set due_at = now() where due_at > now()
+			`); err != nil {
+				t.Fatalf("make the pending edit notices due: %v", err)
+			}
 		}
 		owed, err := refs.DocumentsOwedWindows(ctx, database.Pool, "", 1)
 		if err != nil {
@@ -584,9 +592,12 @@ func recordManifest(t *testing.T, p *dispatchProcess, reads []versionRead) versi
 }
 
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	previous := builds.startPrevious(t, nil)
+	dispatchSlots.reserve(t, 2)
+	env := map[string]string{blockIndexWakeSetting: "1"}
+	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
 	awaitNothingOwed(t, builds.database)
@@ -657,7 +668,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	}
 
 	builds.migrateLane(t, builds.executable)
-	current := builds.startCurrent(t, nil)
+	current := builds.startCurrent(t, env)
 	if !hasTable(t, builds.database, "artifact_version_forms") {
 		t.Fatalf("the %s's migrate step ran on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
@@ -909,16 +920,19 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 const registeredVersionForms = 2
 
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	builds.startPrevious(t, nil)
+	dispatchSlots.reserve(t, 2)
+	env := map[string]string{blockIndexWakeSetting: "1"}
+	builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	previousForms := "no row"
 	if hasTable(t, builds.database, "server_process_version_forms") {
 		previousForms = strconv.Itoa(registeredVersionForms)
 	}
 	builds.migrateLane(t, builds.executable)
-	builds.startCurrent(t, nil)
+	builds.startCurrent(t, env)
 	sides := builds.documentSides(t)
 	previousSide, currentSide := &sides[0], &sides[1]
 	previous := previousSide.process

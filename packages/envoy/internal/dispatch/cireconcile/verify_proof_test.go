@@ -29,6 +29,7 @@ type proofWriter struct {
 	afterRequests func()
 	deleteRequest func(context.Context, contracts.CIHead, uint64) error
 	afterCarriage func(cistore.Carriage)
+	afterCarries  func(cistore.Carriage)
 	afterClear    func(bool)
 }
 
@@ -53,6 +54,14 @@ func (w *proofWriter) DoneVerifying(ctx context.Context, head contracts.CIHead, 
 		return w.deleteRequest(ctx, head, revision)
 	}
 	return w.Writer.DoneVerifying(ctx, head, revision)
+}
+
+func (w *proofWriter) CarriesHead(owner, repo, number, sha string) (cistore.Carriage, error) {
+	carriage, err := w.Writer.CarriesHead(owner, repo, number, sha)
+	if err == nil && w.afterCarries != nil {
+		w.afterCarries(carriage)
+	}
+	return carriage, err
 }
 
 func (w *proofWriter) ReadHead(owner, repo, number, sha string) (cistore.HeadRecord, error) {

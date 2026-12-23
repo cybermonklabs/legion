@@ -63,8 +63,8 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 
 	_, fromA := a.holds.Take("7")
 	_, fromB := b.holds.Take("7")
-	if len(fromA) != 1 {
-		t.Fatalf("A, which set the hold, reported %d holds of installation 7, want 1: %+v", len(fromA), fromA)
+	if len(fromA) == 0 {
+		t.Fatalf("A, which set the hold, reported no hold of installation 7")
 	}
 	if len(fromB) != 0 {
 		t.Fatalf("B, which only read the hold, reported %d holds of installation 7, want none: %+v", len(fromB), fromB)
@@ -87,25 +87,22 @@ func TestTwoDispatchProcessesReadingOneHoldReportOneHold(t *testing.T) {
 	if cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-a/1" {
 		t.Fatalf("the row of installation 7 holds cause %s and set_by %s, want primary_limit set by dispatch-a/1", cause, setBy)
 	}
-	want := githubrate.HoldID(InstallationScope(7), started)
-	if fromA[0].HoldID != want || !fromA[0].Until.Equal(until) {
-		t.Fatalf("A's hold is %q until %s, want %q, the row's scope and start, until the row's end %s", fromA[0].HoldID, fromA[0].Until, want, until)
-	}
+	restResources := []string{githubrate.Core, "search", "code_search"}
+	wantRESTOnlyHolds(t, fromA, InstallationScope(7), "7", started, until, githubrate.CausePrimaryLimit, restResources)
 
 	b.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: 2 * time.Hour}, true)
 	later, _, cause, setBy := row()
 	_, fromB = b.holds.Take("7")
-	if len(fromB) != 1 || fromB[0].HoldID != want || !later.After(until) || !fromB[0].Until.Equal(later) {
-		t.Fatalf("B's later write of the row A set reported %+v, want one hold named %q, A's, until the row's later end %s", fromB, want, later)
+	if !later.After(until) {
+		t.Fatalf("B's later write left the row's end at %s, want it after A's %s", later, until)
 	}
+	wantRESTOnlyHolds(t, fromB, InstallationScope(7), "7", started, later, githubrate.CausePrimaryLimit, restResources)
 	if cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-b/1" {
 		t.Fatalf("after B's later write the row holds cause %s set by %s, want primary_limit set by dispatch-b/1", cause, setBy)
 	}
 	a.client.recordRESTLimit(ctx, InstallationScope(7), &RateLimitError{Wait: time.Minute}, true)
 	_, fromA = a.holds.Take("7")
-	if len(fromA) != 1 || fromA[0].HoldID != want || !fromA[0].Until.Equal(later) {
-		t.Fatalf("A's shorter write reported %+v, want one hold named %q until the row's latest end %s", fromA, want, later)
-	}
+	wantRESTOnlyHolds(t, fromA, InstallationScope(7), "7", started, later, githubrate.CausePrimaryLimit, restResources)
 	if _, _, cause, setBy := row(); cause != string(githubrate.CausePrimaryLimit) || setBy != "dispatch-b/1" {
 		t.Fatalf("after A's shorter write the row holds cause %s set by %s, want B's: primary_limit set by dispatch-b/1", cause, setBy)
 	}
@@ -200,6 +197,7 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 		id              string
 		stops           githubrate.Stops
 		stopsName       string
+		restResources   []string
 		cause           githubrate.Cause
 	}{{
 		name: "a REST read with no request remaining",
@@ -210,7 +208,7 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 			_, _ = fmt.Fprint(w, `{"message":"API rate limit exceeded for installation ID 7."}`)
 		},
 		minted: true, scope: InstallationScope(7), key: "7", kind: githubrate.ScopeInstallation, id: "7",
-		stops: githubrate.StopsAll, cause: githubrate.CausePrimaryLimit,
+		restResources: []string{githubrate.Core, "search", "code_search"}, cause: githubrate.CausePrimaryLimit,
 	}, {
 		name:   "a REST read GitHub answers with its secondary-limit wording and a Retry-After",
 		answer: func(w http.ResponseWriter, _ *http.Request) { githubtest.WriteSecondaryLimit(w, "60") },
@@ -278,6 +276,10 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 				t.Errorf("the row of %s holds cause %s set by %s, want %s set by dispatch-causes/1", row.scope, deref(cause), deref(setBy), row.cause)
 			}
 			_, got := holds.Take(row.key)
+			if row.restResources != nil {
+				wantRESTOnlyHolds(t, got, row.scope, row.id, started, until, row.cause, row.restResources)
+				return
+			}
 			if len(got) != 1 {
 				t.Fatalf("the message of %s carries %d holds, want the one on %s: %+v", row.key, len(got), row.scope, got)
 			}
@@ -287,6 +289,99 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 					row.scope, hold, githubrate.HoldID(row.scope, started), until, row.kind, row.id, row.stops, row.stopsName, row.cause)
 			}
 		})
+	}
+}
+
+func TestARESTOnlyHoldIsReportedForTheCallsItStops(t *testing.T) {
+	_, pemText := githubtest.Key(t)
+	started := time.Now().UTC().Truncate(time.Millisecond)
+	until := started.Add(time.Hour)
+	resource := func(scope, kind, id, name string) githubrate.Hold {
+		return githubrate.Hold{HoldID: githubrate.HoldID(scope+"/"+name, started), ScopeKind: githubrate.ScopeKind(kind), ScopeID: id,
+			Stops: githubrate.StopsResource, StopsName: name, StartedAt: started, Until: until, Cause: githubrate.CausePrimaryLimit}
+	}
+	for _, row := range []struct {
+		scope, key string
+		want       []githubrate.Hold
+	}{{
+		scope: InstallationScope(7), key: "7",
+		want: []githubrate.Hold{
+			resource(InstallationScope(7), "installation", "7", githubrate.Core),
+			resource(InstallationScope(7), "installation", "7", "search"),
+			resource(InstallationScope(7), "installation", "7", "code_search"),
+		},
+	}, {
+		scope: UserScope(9), key: githubrate.None,
+		want: []githubrate.Hold{resource(UserScope(9), "user", "9", githubrate.Core)},
+	}, {
+		scope: AppScope, key: githubrate.AppKey("4242"),
+		want: []githubrate.Hold{resource(AppScope, "app", "4242", githubrate.Core)},
+	}} {
+		holds := githubrate.NewAccumulator()
+		counter := githubrate.NewCounter()
+		counter.SetAccumulator(holds, false)
+		client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.restonly", PEM: pemText}, "", WithRateCounter(counter))
+		if err != nil {
+			t.Fatalf("new client: %v", err)
+		}
+		client.reportHold(ratelimit.Limit{Scope: row.scope, Until: until, StartedAt: started, Cause: githubrate.CausePrimaryLimit, RESTOnly: true}, 0)
+		_, got := holds.Take(row.key)
+		byID := map[string]githubrate.Hold{}
+		for _, hold := range got {
+			hold.Detail = ""
+			byID[hold.HoldID] = hold
+		}
+		if len(got) != len(row.want) {
+			t.Errorf("the REST-only hold on %s is reported as %+v, want %+v", row.scope, got, row.want)
+			continue
+		}
+		for _, want := range row.want {
+			if hold, ok := byID[want.HoldID]; !ok || !reflect.DeepEqual(hold, want) {
+				t.Errorf("the REST-only hold on %s reports %+v (found %t), want %+v", row.scope, hold, ok, want)
+			}
+		}
+	}
+}
+
+func TestTwoHoldsOfOneAppScopeThatStartInOneMillisecondHaveTwoIDs(t *testing.T) {
+	_, pemText := githubtest.Key(t)
+	started := time.Now().UTC().Truncate(time.Millisecond)
+	holds := githubrate.NewAccumulator()
+	counter := githubrate.NewCounter()
+	counter.SetAccumulator(holds, false)
+	client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.appholds", PEM: pemText}, "", WithRateCounter(counter))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+	client.reportHold(ratelimit.Limit{Scope: AppScope, Until: started.Add(time.Hour), StartedAt: started, Cause: githubrate.CausePrimaryLimit, RESTOnly: true}, 0)
+	client.reportHold(ratelimit.Limit{Scope: AppScope, Until: started.Add(time.Minute), StartedAt: started, Cause: githubrate.CauseSecondaryLimit}, 0)
+	_, got := holds.Take(githubrate.AppKey("4242"))
+	ids := map[string]bool{}
+	for _, hold := range got {
+		ids[hold.HoldID] = true
+	}
+	if len(got) != 2 || len(ids) != 2 {
+		t.Fatalf("the App's REST-only hold and its hold of every transport, both started at %s, are reported as %+v; want two holds with two ids", started, got)
+	}
+}
+
+func wantRESTOnlyHolds(t *testing.T, got []githubrate.Hold, scope, id string, started, until time.Time, cause githubrate.Cause, resources []string) {
+	t.Helper()
+	byName := map[string]githubrate.Hold{}
+	for _, hold := range got {
+		byName[hold.StopsName] = hold
+	}
+	if len(got) != len(resources) || len(byName) != len(resources) {
+		t.Fatalf("the REST-only hold on %s is reported as %+v, want one hold for each of %v", scope, got, resources)
+	}
+	for _, resource := range resources {
+		hold, ok := byName[resource]
+		wantID := githubrate.HoldID(scope+"/"+resource, started)
+		if !ok || hold.HoldID != wantID || hold.ScopeKind != githubrate.ScopeInstallation || hold.ScopeID != id ||
+			hold.Stops != githubrate.StopsResource || !hold.StartedAt.Equal(started) || !hold.Until.Equal(until) || hold.Cause != cause {
+			t.Errorf("the REST-only hold on %s for %s is %+v (found %t); want id %s, installation %s, stops resource %s from %s until %s, cause %s",
+				scope, resource, hold, ok, wantID, id, resource, started, until, cause)
+		}
 	}
 }
 

@@ -26,11 +26,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-//nolint:paralleltest // it starts a second process of the earlier build while its first runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
 func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T) {
+	t.Parallel()
 	b := unmigratedPair(t, openPreviousBuild(t))
 	binary := candidateWithLaneMigration(t, "blocked", `alter table projects add column twobuild_pending int;`)
 	var old [2]*dispatchProcess
+	dispatchSlots.reserve(t, len(old))
 	var pids [len(old)]int
 	var instances [len(old)]string
 	for i := range old {
@@ -66,7 +67,8 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		stream.waitForAnswer(t)
 		reads = append(reads, stream)
 	}
-	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t))
+	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t),
+		"DISPATCH_TEST_HOOKS=1", migrateTestRetryBudgetSetting+"=6s")
 	testwait.Eventually(t, "the planted migration waiting for ACCESS EXCLUSIVE on projects", func() bool {
 		select {
 		case <-step.Exited:

@@ -69,14 +69,34 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 }
 
 func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
+	s.runBlockIndexReconciliation(ctx, leases, nil)
+}
+
+// RunBlockIndexReconciliationOnWake lets tests wake the same index pass and lease without
+// waiting for the next periodic attempt. Normal dispatch starts the periodic worker.
+func (s *Service) RunBlockIndexReconciliationOnWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+	s.runBlockIndexReconciliation(ctx, leases, wake)
+}
+
+func (s *Service) runBlockIndexReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
 	ctx = poolguard.WithTransactionTracking(ctx)
 	var cursors BlockIndexCursors
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+	pass := func(ctx context.Context) time.Duration {
 		var wait time.Duration
 		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		return wait
+	}
+	if wake != nil {
+		duty.RunWoken(ctx, duty.WokenLoop{
+			Lease: BlockIndexLease, Leases: leases, Logger: s.logger, Wake: wake, Retry: blockIndexStep,
+			Pass: func(ctx context.Context) time.Time { return time.Now().Add(pass(ctx)) },
+		})
+		return
+	}
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+		return pass(ctx)
 	})
 }
 

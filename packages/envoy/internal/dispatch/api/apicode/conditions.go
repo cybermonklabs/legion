@@ -290,6 +290,7 @@ var (
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
+	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
@@ -439,10 +440,19 @@ var (
 )
 
 var (
-	DeploymentMemberScoped           = Condition{"deployment member written under a project scope"}
-	CallerProvesNoService            = Condition{"caller proves no service"}
-	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
-	AdmissionBlocksScoped            = Condition{"admission blocks requested under a project scope"}
+	DeploymentMemberScoped             = Condition{"deployment member written under a project scope"}
+	CallerProvesNoService              = Condition{"caller proves no service"}
+	CallerReadsNoProjectRepositories   = Condition{"caller reads no project repositories"}
+	CallerConsumesNoSessionMoves       = Condition{"caller consumes no session moves"}
+	SessionMoveUnheld                  = Condition{"no live session move or assignment names the Sandbox"}
+	SessionMoveSandboxHeld             = Condition{"the Sandbox is already reserved or assigned"}
+	SessionMoveOwnerConflict           = Condition{"the move does not match the session's recorded owner"}
+	SessionMoveSessionMismatch         = Condition{"the expected session id does not match the reservation"}
+	SessionMoveRegistrationNonPerson   = Condition{"the authenticated registration names a service principal"}
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	SessionMoveStale                   = Condition{"the current assignment supersedes the report, reservation, or retry"}
+	AdmissionBlocksScoped              = Condition{"admission blocks requested under a project scope"}
 )
 
 var (

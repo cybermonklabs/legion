@@ -39,6 +39,7 @@ func withoutTheEightAskAttributes(markdown string) string {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

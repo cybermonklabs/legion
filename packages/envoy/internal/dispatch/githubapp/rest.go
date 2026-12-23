@@ -358,12 +358,17 @@ func (c *Client) countRefused(ctx context.Context, scope, authorization, resourc
 	c.rate.Refused(ctx, authorization, resource)
 }
 
+const (
+	searchResource     = "search"
+	codeSearchResource = "code_search"
+)
+
 func restResource(path string) string {
 	switch {
 	case strings.HasPrefix(path, "/search/code"):
-		return "code_search"
+		return codeSearchResource
 	case strings.HasPrefix(path, "/search/"):
-		return "search"
+		return searchResource
 	}
 	return githubrate.Core
 }

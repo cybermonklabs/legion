@@ -38,6 +38,8 @@ import (
 
 const receiverMigration = "20261211035406"
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
 	for _, setting := range []string{storetest.DatabaseURLEnv, cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
@@ -51,8 +53,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		base = openAPILiveBinary(t, "ISSUE_CREATE_BASE_BIN")
 	}
 	brokerBinary := openAPILiveBinary(t, "ISSUE_CREATE_BROKER_BIN")
-	source := testcheckout.Dir(t)
-	root := filepath.Clean(filepath.Join(source, "../../../.."))
+	script, cli, _ := issueCreateClientPaths(t, "issue-create-receiver.ts", "")
 	private := t.TempDir()
 	if err := os.Chmod(private, 0o700); err != nil {
 		t.Fatal("make credential scratch private")
@@ -151,7 +152,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 	}
 	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	config := receiverClientConfig{
-		Root: root, Private: private, Broker: brokerURL, Person: cookiePerson,
+		Script: script, CLI: cli, Private: private, Broker: brokerURL, Person: cookiePerson,
 		APIToken: apiToken, RegistrarToken: registrarToken, PodEnrollment: podEnrollment,
 		RoleSubjectFile: roleFile, ControllerEnrollment: controllerEnrollment,
 		ControllerSubjectFile: controllerFile, Proxy: proxy.URL,
@@ -424,7 +425,8 @@ func receiverEvidence(t *testing.T, directory, name string, value any) {
 }
 
 type receiverClientConfig struct {
-	Root                  string `json:"root"`
+	Script                string `json:"-"`
+	CLI                   string `json:"cli"`
 	Private               string `json:"private"`
 	Dispatch              string `json:"dispatch"`
 	Proxy                 string `json:"proxy"`
@@ -455,10 +457,28 @@ func receiverPodClaims(account string, pod receiverPod) map[string]any {
 
 func receiverClient(t *testing.T, config *receiverClientConfig, mode string) {
 	t.Helper()
-	issueCreateClient(t, config.Root, config.Private, "issue-create-receiver.ts", config, mode)
+	issueCreateClient(t, config.Script, config.Private, config, mode)
 }
 
-func issueCreateClient(t *testing.T, root, private, script string, config any, mode string) {
+func issueCreateClientPaths(t *testing.T, source, cliRoot string) (script, cli, playwrightFrom string) {
+	t.Helper()
+	script, cli = os.Getenv("ISSUE_CREATE_SCRIPT"), os.Getenv("ISSUE_CREATE_CLI")
+	if script != "" || cli != "" {
+		if script == "" || cli == "" {
+			t.Fatal("ISSUE_CREATE_SCRIPT and ISSUE_CREATE_CLI must both name declared bundles")
+		}
+		return script, cli, script
+	}
+	root := filepath.Clean(filepath.Join(testcheckout.Dir(t), "../../../.."))
+	if !filepath.IsAbs(cliRoot) {
+		cliRoot = filepath.Join(root, cliRoot)
+	}
+	return filepath.Join(root, "scripts/e2e", source),
+		filepath.Join(cliRoot, "packages/envoy-client/bin/dispatch.ts"),
+		filepath.Join(root, "packages/dispatch/package.json")
+}
+
+func issueCreateClient(t *testing.T, script, private string, config any, mode string) {
 	t.Helper()
 	raw, err := json.Marshal(config)
 	if err != nil {
@@ -468,8 +488,8 @@ func issueCreateClient(t *testing.T, root, private, script string, config any, m
 	if err != nil {
 		t.Fatalf("the real-process proof's client runs under bun: %v", err)
 	}
-	cmd := exec.CommandContext(testwait.Context(t), bun, filepath.Join(root, "scripts/e2e", script), mode)
-	cmd.Dir = root
+	cmd := exec.CommandContext(testwait.Context(t), bun, script, mode)
+	cmd.Dir = private
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + private, "TMPDIR=" + private}
 	cmd.Stdin = bytes.NewReader(raw)
 	procgroup.Prepare(cmd)

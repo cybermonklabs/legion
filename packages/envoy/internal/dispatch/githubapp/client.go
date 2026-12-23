@@ -212,7 +212,20 @@ func (c *Client) reportHold(limit ratelimit.Limit, struck int) {
 	if !ok {
 		return
 	}
-	c.addHold(limit, held, struck)
+	if !limit.RESTOnly || held.Stops != githubrate.StopsAll {
+		c.addHold(limit, held, struck)
+		return
+	}
+	resources := []string{githubrate.Core}
+	if held.Kind == githubrate.ScopeInstallation {
+		resources = append(resources, searchResource, codeSearchResource)
+	}
+	for _, resource := range resources {
+		one, named := held, limit
+		one.Stops, one.StopsName = githubrate.StopsResource, resource
+		named.Scope = limit.Scope + "/" + resource
+		c.addHold(named, one, struck)
+	}
 }
 
 func (c *Client) ReportCallerHold(caller string) func(limit ratelimit.Limit, struck int) {

@@ -88,7 +88,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
 			request.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()
-			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 			return response.Code, errorCode(response)
 		}
 		brokerOf := func(issuer *oidctest.Issuer, kid string) string {

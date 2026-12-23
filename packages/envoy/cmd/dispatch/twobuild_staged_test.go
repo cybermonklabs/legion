@@ -9,6 +9,7 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)

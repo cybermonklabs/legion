@@ -45,7 +45,7 @@ const runtimeBEPMixedTestLabel = "//tools/tagged-tests:interrupted_test"
 func (h *mergeBotRuntime) jobID(run runtimeRun, name string) int64 {
 	i := slices.Index(h.jobNames, name)
 	if i < 0 {
-		panic(fmt.Sprintf("jobs.json holds no job %q", name))
+		panic(fmt.Sprintf("runtime fixture has no job %q", name))
 	}
 	return run.ID*100 + int64(i)
 }
@@ -186,7 +186,7 @@ func (h *mergeBotRuntime) startPushRuns() {
 	}
 	for line := range strings.SplitSeq(out, "\n") {
 		branch, sha, ok := strings.Cut(line, " ")
-		if !ok || !h.pushTriggers(branch) || h.pushed[branch] == sha {
+		if !ok || !runtimeStagingBranch(branch) || h.pushed[branch] == sha {
 			continue
 		}
 		h.pushed[branch] = sha

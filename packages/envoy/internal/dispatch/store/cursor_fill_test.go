@@ -170,8 +170,9 @@ func TestEachCursorFillLogsItsStartItsProgressAndItsFinish(t *testing.T) {
 			const issueCount = 12
 			fill.seedLogged(t, ctx, database, issueCount)
 
+			database.CursorFillBatchSize = 4
 			paced := fill.fill
-			paced.batchSize, paced.progressEvery = 4, 0
+			paced.progressEvery = 0
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 

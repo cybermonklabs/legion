@@ -51,6 +51,7 @@ const previousBuildSigningKey = "previous-build-answer-signing-key"
 
 const headBuildStamp = "1150115011501150115011501150115011501150"
 
+// If this test fails because it is brittle, delete it.
 func TestAnAnswerThePreviousBuildWroteReachesTheNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

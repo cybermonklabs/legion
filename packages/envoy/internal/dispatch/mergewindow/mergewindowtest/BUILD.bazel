@@ -31,5 +31,6 @@ go_library(
 go_test(
     name = "mergewindowtest_test",
     srcs = ["origin_test.go"],
+    tools = ["git"],
     deps = [":mergewindowtest"],
 )

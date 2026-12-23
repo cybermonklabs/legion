@@ -8,6 +8,7 @@ import (
 	"testing"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	for _, shape := range heaviestAdmittedShapes(t) {

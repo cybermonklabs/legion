@@ -102,24 +102,26 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 
 	appKey := githubrate.AppKey(strconv.Itoa(appID))
 	wants := []struct {
-		key, scope string
-		kind       githubrate.ScopeKind
-		id         string
-		stops      githubrate.Stops
-		stopsName  string
-		cause      githubrate.Cause
+		key, scope    string
+		kind          githubrate.ScopeKind
+		id            string
+		stops         githubrate.Stops
+		stopsName     string
+		cause         githubrate.Cause
+		restResources []string
 	}{
-		{"7", githubapp.InstallationScope(7), githubrate.ScopeInstallation, "7", githubrate.StopsAll, "", githubrate.CausePrimaryLimit},
-		{"8", githubapp.InstallationScope(8), githubrate.ScopeInstallation, "8", githubrate.StopsAll, "", githubrate.CauseSecondaryLimit},
-		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit},
-		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor},
+		{"7", githubapp.InstallationScope(7), githubrate.ScopeInstallation, "7", githubrate.StopsResource, "", githubrate.CausePrimaryLimit,
+			[]string{githubrate.Core, "search", "code_search"}},
+		{"8", githubapp.InstallationScope(8), githubrate.ScopeInstallation, "8", githubrate.StopsAll, "", githubrate.CauseSecondaryLimit, nil},
+		{appKey, githubapp.GraphQLScope, githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsResource, "graphql", githubrate.CauseSecondaryLimit, nil},
+		{appKey, "redelivery", githubrate.ScopeApp, strconv.Itoa(appID), githubrate.StopsCaller, "webhook_redelivery", githubrate.CauseBudgetFloor, nil},
 	}
 	taken, rows := map[string][]githubrate.Hold{}, map[string]int{}
 	for _, want := range wants {
 		if _, ok := taken[want.key]; !ok {
 			_, taken[want.key] = holds.Take(want.key)
 		}
-		rows[want.key]++
+		rows[want.key] += max(len(want.restResources), 1)
 	}
 	for key, got := range taken {
 		if len(got) != rows[key] {
@@ -136,23 +138,33 @@ func TestEachHoldCarriesItsCauseScopeAndWhatItStops(t *testing.T) {
 		if cause == nil || *cause != string(want.cause) || setBy == nil || *setBy != "dispatch-holds/1" {
 			t.Errorf("the row of %s holds cause %s and set_by %s, want %s set by dispatch-holds/1", want.scope, nullable(cause), nullable(setBy), want.cause)
 		}
-		var got []githubrate.Hold
-		for _, hold := range taken[want.key] {
-			if hold.HoldID == githubrate.HoldID(want.scope, started) {
-				got = append(got, hold)
+		type held struct{ scope, stopsName string }
+		helds := []held{{want.scope, want.stopsName}}
+		if want.restResources != nil {
+			helds = nil
+			for _, resource := range want.restResources {
+				helds = append(helds, held{want.scope + "/" + resource, resource})
 			}
 		}
-		if len(got) != 1 {
-			t.Errorf("the message of %s carries %d holds on %s, want one: %+v", want.key, len(got), want.scope, taken[want.key])
-			continue
-		}
-		hold := got[0]
-		if hold.HoldID != githubrate.HoldID(want.scope, started) || hold.ScopeKind != want.kind || hold.ScopeID != want.id ||
-			hold.Stops != want.stops || hold.StopsName != want.stopsName || hold.Cause != want.cause ||
-			!hold.Until.Equal(until) || !hold.StartedAt.Equal(started) || hold.Detail == "" {
-			t.Errorf("the hold on %s is %+v; want id %s, scope %s %s, stops %s %q, cause %s, from %s until %s, and a line of detail",
-				want.scope, hold, githubrate.HoldID(want.scope, started), want.kind, want.id, want.stops, want.stopsName, want.cause,
-				started.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+		for _, one := range helds {
+			id := githubrate.HoldID(one.scope, started)
+			var got []githubrate.Hold
+			for _, hold := range taken[want.key] {
+				if hold.HoldID == id {
+					got = append(got, hold)
+				}
+			}
+			if len(got) != 1 {
+				t.Errorf("the message of %s carries %d holds on %s, want one: %+v", want.key, len(got), one.scope, taken[want.key])
+				continue
+			}
+			hold := got[0]
+			if hold.ScopeKind != want.kind || hold.ScopeID != want.id || hold.Stops != want.stops || hold.StopsName != one.stopsName ||
+				hold.Cause != want.cause || !hold.Until.Equal(until) || !hold.StartedAt.Equal(started) || hold.Detail == "" {
+				t.Errorf("the hold on %s is %+v; want id %s, scope %s %s, stops %s %q, cause %s, from %s until %s, and a line of detail",
+					one.scope, hold, id, want.kind, want.id, want.stops, one.stopsName, want.cause,
+					started.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano))
+			}
 		}
 	}
 

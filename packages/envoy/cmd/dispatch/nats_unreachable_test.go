@@ -96,6 +96,8 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	process.requireAgentViewRelays(t, testnats.Connect(t, natsURL))
 }
 
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break (the 5 s within which /healthz must report the cut).
 func TestAProcessReportsASilentNATSCutWithinSeconds(t *testing.T) {
 	database := storetest.Open(t)

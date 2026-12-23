@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
@@ -268,7 +269,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	ciReconcilerFor := func(t *testing.T) *cireconcile.Reconciler {
 		t.Helper()
 		requests := newCIVerifyWatch()
-		t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
+		t.Cleanup(func() { endCIVerifyWatch(clock.Real(), requests.End, time.Time{}) })
 		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests)
 		if err != nil || reconciler == nil {
 			t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -170,14 +171,15 @@ func newStaleLensRoll(t *testing.T) *staleLensRoll {
 
 func requireTheStoreMigration(t *testing.T, variable, commit string, holds bool) {
 	t.Helper()
-	held := holdsTheStore(commit)
+	const graphMigration = "packages/envoy/internal/dispatch/store/migrations/20261109013400_graph_store.up.sql"
+	held := exec.Command("git", "cat-file", "-e", commit+":"+graphMigration).Run() == nil
 	switch {
 	case holds && !held:
 		t.Fatalf("%s names %s, whose migrations lack 20261109013400 (graph_store, %s), so it is no build of cybermonklabs/legion#4173, whose create writes the document's node and whose removal states it gone: set %s to %s, the merge commit of cybermonklabs/legion#4173 on main, as this file's run command sets it",
-			variable, commit, predicateCostStoreMigration, variable, staleLensBaseCommit)
+			variable, commit, graphMigration, variable, staleLensBaseCommit)
 	case !holds && held:
 		t.Fatalf("%s names %s, whose migrations hold 20261109013400 (graph_store, %s), so it is no build of main that writes no node: set %s to %s, the commit of main before cybermonklabs/legion#3178 added the graph store, as this file's run command sets it",
-			variable, commit, predicateCostStoreMigration, variable, staleLensMainCommit)
+			variable, commit, graphMigration, variable, staleLensMainCommit)
 	}
 	t.Logf("%s names %s, which holds the migration that made the store: %t", variable, commit, held)
 }

@@ -382,7 +382,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 	}
 }
 
-func TestAStepOfADeploymentRoleReadsAlikeOnBothSides(t *testing.T) {
+func TestAStepOfAPlanRoleReadsAlikeOnBothSides(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := t.Context()
 	start := time.Date(2026, 11, 10, 4, 0, 0, 0, time.UTC)

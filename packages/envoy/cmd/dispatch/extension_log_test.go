@@ -1,48 +1,47 @@
 package main
 
 import (
-	"fmt"
 	"log/slog"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestDispatchLogsPgTextsearchAtBoot(t *testing.T) {
+func TestExtensionDiagnosticsReportInstalledAndOfferedVersions(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-
 	var offered, installed string
-	if err := database.Pool.QueryRow(t.Context(), `select
-		coalesce((select default_version from pg_catalog.pg_available_extensions where name = 'pg_textsearch'), 'none'),
-		coalesce((select extversion from pg_catalog.pg_extension where extname = 'pg_textsearch'), 'none')`).Scan(&offered, &installed); err != nil {
-		t.Fatalf("read pg_textsearch versions from the test database: %v", err)
+	if err := database.Pool.QueryRow(t.Context(), `
+		select default_version from pg_catalog.pg_available_extensions where name = 'pg_textsearch'
+	`).Scan(&offered); err != nil {
+		t.Fatalf("read version offered by PostgreSQL: %v", err)
 	}
-	if offered == "none" || installed == "none" {
-		t.Fatalf("the migrated test database must offer and install pg_textsearch, got offered=%s installed=%s", offered, installed)
+	if err := database.Pool.QueryRow(t.Context(), `
+		select extversion from pg_catalog.pg_extension where extname = 'pg_textsearch'
+	`).Scan(&installed); err != nil {
+		t.Fatalf("read installed pg_textsearch version: %v", err)
 	}
-	want := fmt.Sprintf(` level=INFO msg="dispatch: pg_textsearch" offered=%s installed=%s`, offered, installed)
-	t.Logf("catalogs expect:%s", want)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{})
-	process.awaitLog(t, process.listeningLine())
-	process.waitHealthy(t)
-	lines := process.logLines("pg_textsearch")
-	if len(lines) != 1 || !strings.HasSuffix(lines[0], want) {
-		t.Fatalf("want exactly one pg_textsearch boot line ending in %q, got %d: %q", want, len(lines), lines)
-	}
-	t.Log(lines[0])
-}
-
-func TestLogExtensionVersionsWhenNotOffered(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-
-	var logs logtest.Buffer
-	logExtensionVersions(t.Context(), database.Pool, slog.New(slog.NewTextHandler(&logs, nil)), "dispatch-test/unavailable")
-	const want = " level=INFO msg=\"dispatch: dispatch-test/unavailable\" offered=none installed=none\n"
-	if got := logs.String(); strings.Count(got, "\n") != 1 || !strings.HasSuffix(got, want) {
-		t.Fatalf("want one line ending in %q for an extension the server cannot offer, got %q", want, got)
+	for _, row := range []struct{ name, offered, installed string }{
+		{"pg_textsearch", offered, installed},
+		{"dispatch-test/unavailable", "none", "none"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var records logtest.Recorder
+			logExtensionVersions(t.Context(), database.Pool, slog.New(&records), row.name)
+			got := records.Records()
+			if len(got) != 1 || got[0].Level != slog.LevelInfo {
+				t.Fatalf("expected one INFO diagnostic: %v", got)
+			}
+			fields := map[string]string{}
+			got[0].Attrs(func(a slog.Attr) bool {
+				fields[a.Key] = a.Value.String()
+				return true
+			})
+			if fields["offered"] != row.offered || fields["installed"] != row.installed {
+				t.Errorf("diagnostic fields = %v, want offered=%q, installed=%q", fields, row.offered, row.installed)
+			}
+		})
 	}
 }

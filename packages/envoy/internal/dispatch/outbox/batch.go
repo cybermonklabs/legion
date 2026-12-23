@@ -63,6 +63,7 @@ type batchEvent struct {
 	resolveErr     error
 	resolveLost    bool
 	mentionPending bool
+	directRefusals map[string]struct{}
 	incomplete     bool
 	sends          []*chainSend
 	held           []blocker

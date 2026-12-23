@@ -38,8 +38,8 @@ type checkedPageStack struct {
 func newCheckedPageStack(t *testing.T) *checkedPageStack {
 	t.Helper()
 	head := checkedPageHeadBinary(t)
-	dispatchSlots.reserve(t, 2)
 	s := &checkedPageStack{pair: newPair(t), head: head}
+	dispatchSlots.reserve(t, 2)
 	s.startHeads(t)
 	checkedPageLogBuild(t, "A", s.pair.a)
 	return s
@@ -63,17 +63,17 @@ func checkedPageHeadBinary(t *testing.T) string {
 
 func (s *checkedPageStack) start(t *testing.T) *dispatchProcess {
 	t.Helper()
-	p := startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
-		NATSURL: s.pair.nats, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
+	return startDispatchProcessWith(t, s.pair.databaseURL(t), dispatchOptions{
+		NATSURL: s.pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Binary: s.head, SettleDelay: time.Hour,
 	})
-	p.waitHealthy(t)
-	return p
 }
 
 func (s *checkedPageStack) startHeads(t *testing.T) {
 	t.Helper()
 	s.pair.a = s.start(t)
 	s.pair.b = s.start(t)
+	s.pair.a.waitHealthy(t)
+	s.pair.b.waitHealthy(t)
 }
 
 func (s *checkedPageStack) restartHeads(t *testing.T) {

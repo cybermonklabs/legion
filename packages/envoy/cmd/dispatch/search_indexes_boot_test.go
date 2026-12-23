@@ -36,6 +36,7 @@ func requireBootSearchIndexesReady(t *testing.T, database *store.Store, want boo
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes(t *testing.T) {
 	t.Parallel()
 	database := withoutSearchIndexesForBoot(t)

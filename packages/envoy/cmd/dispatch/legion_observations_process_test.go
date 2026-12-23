@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestLegionObservationsProcess(t *testing.T) {
 	t.Parallel()
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {

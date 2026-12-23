@@ -1,4 +1,3 @@
-// Package workflow applies the daemon-owned phase transition table inside intake's transaction.
 package workflow
 
 import (
@@ -18,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Hook is one hook of the deployment as the engine runs it: its words are the text, never a
-// path. The configuration holds the same hook with the path a deployment may have written
-// instead (config.Hook), and boot reads that file, so nothing here opens one.
 type Hook struct {
 	Name   string
 	On     string
@@ -30,15 +26,8 @@ type Hook struct {
 	Prompt string
 }
 
-// HookEventWorkBack is the one event a hook of this engine stands on: an issue's work went back
-// a phase, which the daemon counts by the move's own `<from>-<to>` pair (phase.MovePairs).
-// It is the word the configuration spells as well (config.HookEventWorkBack), written out again
-// here because this package imports no configuration: a hook reaches the engine with its event
-// as the operator wrote it, and recordPass fires the hooks that name this one.
 const HookEventWorkBack = "work_back"
 
-// Config supplies the project-scoped workflow limits and the clock used only to stamp durable
-// outbox deadlines. Zero limits take their shipped defaults.
 type Config struct {
 	Project              string
 	Pods                 Pods
@@ -76,8 +65,6 @@ type Config struct {
 	WorkspaceDir         WorkspaceDir
 }
 
-// Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
-// and writes only records and outbox rows through the supplied Store.
 type Engine struct {
 	store                 record.Store
 	cfg                   Config
@@ -91,10 +78,6 @@ type Engine struct {
 
 var _ intake.Handler = (*Engine)(nil)
 
-// New constructs a workflow engine, taking the shipped production check bound, default steps,
-// deployment and clock for every one of them a caller omits, and the daemon's own slot rule
-// (record.MainRule) where it names none. The engine settles its issues through the workflow
-// core built by core (CoreDoor).
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
@@ -123,36 +106,21 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
-// Now is the engine's clock, which a runner built over the engine reads (corerun.Clock), so the
-// times the workflow core writes are the engine's.
 func (e *Engine) Now() time.Time { return e.now() }
 
-// SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
-// named none): the rule the admission pass that shares the engine judges by too, so the slot mark
-// of each start and the pass's judgement read one rule.
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
-// ExperimentSource is the random source every `random` experiment is drawn with
-// (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
-// tree and issue it records, which reads it here rather than holding a second one.
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
-// RepositoryRenames is the deployment's repository equivalence (Config.RepositoryRenames), which
-// admission hands the reads of the record it makes outside the engine (PhaseFinished,
-// PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
-// are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
-// Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
-// every externally visible consequence is an outbox row committed with the record change.
-//
-// After applying a fact, askMergeState schedules a read if the round needs one. A refused
-// fact asks for no read. The central switch keeps an early return from a handler from
-// silently stopping the ladder.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := e.apply(ctx, tx, fact)
 	if err != nil || result.Refusal != nil {
 		return result, err
+	}
+	if _, sync := fact.(intake.PullRequestSynchronized); sync {
+		return result, nil
 	}
 	return result, e.askMergeState(ctx, tx, fact)
 }
@@ -202,7 +170,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact)
+		return e.pullRequestSynchronized(ctx, tx, fact, true)
 	case intake.Push:
 		result, err := e.push(ctx, tx, fact)
 		if err != nil {
@@ -230,8 +198,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
-	case intake.StackedCarryReadDone:
-		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
@@ -352,29 +318,21 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
-		holding: beneathHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
-		},
-		retro:      beneathAccepted + ". Run each one to done, or end it.",
+		holding:    beneathHolding,
+		close:      "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
+		retro:      "A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.",
 		childRules: true,
 	},
 	signOffRestingRoot: {
 		holding: restingHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + restingHolding + ": %[2]s. " + restingAcceptedAfter + " Sign off again once each one is done or out of the workflow",
-			actCloseRoot: "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
-		},
-		retro: restingAcceptedAfter,
+		close:   "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
+		retro:   restingAfter + " is accepted after them. " + restingTreeMover,
 	},
 	signOffChildOpen: {
 		holding: openChildHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
-		},
-		retro:      childrenAcceptedAfter + " " + ownTreeChildMover,
+		close:   "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
+		retro: "A parent is accepted after its children, a child that runs as a tree of its own included: run each one to done, releasing one that was never released. " +
+			otherProjectChild + " " + ownTreeChildMover,
 		childRules: true,
 	},
 }

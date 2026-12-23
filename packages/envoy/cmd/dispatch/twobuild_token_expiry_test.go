@@ -16,8 +16,10 @@ import (
 const agentTokenExpiryVersion = 20261222114300
 
 func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T) {
+	t.Parallel()
 	build := openPreviousBuild(t)
 	builds := &twoBuilds{dispatchPair: newPairOn(t, previousBuildDatabase(t, build)), build: build, executable: twoBuildCurrentBeside(t, build)}
+	dispatchSlots.reserve(t, 2)
 	ctx := context.Background()
 	previous := builds.startPrevious(t, nil)
 	var previousKnowsExpiry bool

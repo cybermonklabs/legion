@@ -35,6 +35,7 @@ func runtimeResultsStepsAfterFirstGroup(output string) int {
 	return strings.Count(after, runtimeResultsLine)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
 	if control := *mergeBotRuntimeControl; control != "" {

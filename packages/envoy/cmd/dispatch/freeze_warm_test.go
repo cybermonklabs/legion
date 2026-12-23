@@ -44,15 +44,15 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	})
 	post := func(path, body string) []byte {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
 		req.Header = asUser(dispatchTestLogin)
 		req.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		seed.ServeHTTP(response, req)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("seed %s: status %d, want 201: %s", path, response.Code, response.Body.String())
+		out := httptest.NewRecorder()
+		seed.ServeHTTP(out, req)
+		if out.Code != http.StatusCreated {
+			t.Fatalf("seed %s: status %d, want 201: %s", path, out.Code, out.Body.String())
 		}
-		return response.Body.Bytes()
+		return out.Body.Bytes()
 	}
 	post("/api/v1/projects", `{"key":"STOP","name":"Shutdown"}`)
 	var created struct {
@@ -61,7 +61,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 	}
 	answer := post("/api/v1/issues", `{"project":"STOP","title":"Settle at shutdown","spec":"before"}`)
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" || created.Document == "" {
-		t.Fatalf("create the fixture issue and spec: %v: %s", err, answer)
+		t.Fatalf("create fixture issue and spec: %v: %s", err, answer)
 	}
 	issue, document := created.Key, created.Document
 	items := make(map[refs.ItemKind]string)

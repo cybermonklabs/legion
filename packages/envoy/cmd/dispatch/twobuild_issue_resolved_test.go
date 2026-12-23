@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,7 +88,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 	write(moveUnder(d, ""))
 	check("the previous build moves " + d + " up to the root")
 
-	seeded := 2*store.IssueResolvedBatch + store.IssueResolvedBatch/2
+	seeded := 2*cursorFillFixtureBatch + 2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, d})
 	requireIssueResolvedEqualTheWalk(t, builds, fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, d))
 
@@ -103,6 +102,7 @@ func TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk(t *testing.T) {
 		patchIssue(b, map[string]any{"components": map[string]any{"mode": "inherit"}}),
 		patchIssue(a, map[string]any{"priority": 2}),
 	}, older, olderID, []string{"issue_resolved_fill"}, issueResolvedFillDone)
+	requireCursorFillFixtureBatch(t, "issue_resolved", walking)
 	requireIssueResolvedEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 	for _, path := range []string{listing, paged} {
 		if read := readStoredAndWalked(t, resolved, walking, path, "the fill"); read.stored != read.walked {

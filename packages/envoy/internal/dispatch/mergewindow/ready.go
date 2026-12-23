@@ -39,13 +39,17 @@ func (pr PullRequest) unreadAs(fact, text string) Readiness {
 	return Readiness{Unread: text, Fact: fact, Cause: pr.UnreadCauses[fact]}
 }
 
+func (pr PullRequest) stateUnread() bool {
+	return pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState)
+}
+
 func ApprovalReadiness(pr PullRequest, required []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	return ApprovalReadinessWithChecks(pr, required, required, apps, approval)
 }
 
 func ApprovalReadinessWithChecks(pr PullRequest, rules, checks []string, apps map[string][]int64, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
-	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
+	if pr.stateUnread() {
 		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
 	}
 	if pr.Mergeable == MergeableConflicting {
@@ -104,29 +108,35 @@ func reviewApproval(pr PullRequest) Readiness {
 		return Readiness{Unread: fmt.Sprintf("the code owners of #%d", pr.Number), Fact: UnreadCodeOwners}
 	}
 	for _, set := range pr.CodeOwners {
-		member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
-		if met, at := approvalsSince(pr.Approvals, 1, member); met == 1 {
-			if at.After(since) {
-				since = at
-			}
-			continue
+		met, at, refusal := ownersStand(pr, set, short)
+		if !met {
+			return refusal
 		}
-		if set.Team && pr.ReviewDecision == ReviewDecisionApproved {
-			continue
+		if at.After(since) {
+			since = at
 		}
-		if set.Team && pr.ReviewDecision == "" {
-			return Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
-		}
-		if slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }) {
-			return Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
-		}
-		reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
-		if set.Team {
-			reason += ", and GitHub's review decision is " + pr.ReviewDecision
-		}
-		return Readiness{Reason: reason}
 	}
 	return Readiness{Ready: true, Basis: "approved at " + approved[:min(7, len(approved))], Since: since}
+}
+
+func ownersStand(pr PullRequest, set CodeOwnerSet, short string) (met bool, at time.Time, refusal Readiness) {
+	member := func(reviewer string) bool { return slices.Contains(set.Members, strings.ToLower(reviewer)) }
+	if n, dated := approvalsSince(pr.Approvals, 1, member); n == 1 {
+		return true, dated, Readiness{}
+	}
+	switch {
+	case set.Team && pr.ReviewDecision == ReviewDecisionApproved:
+		return true, time.Time{}, Readiness{}
+	case set.Team && pr.ReviewDecision == "":
+		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("GitHub's review decision of #%d at %s", pr.Number, short), Fact: UnreadCodeOwners}
+	case slices.ContainsFunc(set.Owners, func(owner string) bool { return !strings.HasPrefix(owner, "@") }):
+		return false, time.Time{}, Readiness{Unread: fmt.Sprintf("the owners of %s in #%d", set.Path, pr.Number), Fact: UnreadCodeOwners}
+	}
+	reason := fmt.Sprintf("no approval by an owner of %s (%s) stands at %s", set.Path, strings.Join(set.Owners, " "), short)
+	if set.Team {
+		reason += ", and GitHub's review decision is " + pr.ReviewDecision
+	}
+	return false, time.Time{}, Readiness{Reason: reason}
 }
 
 func approvalsSince(approvals []Approval, need int, counts func(reviewer string) bool) (int, time.Time) {
@@ -262,4 +272,29 @@ func settledNotReady(pr PullRequest, r Readiness, checks []string, apps map[stri
 	}
 	_, failed := FirstUnsuccessfulCheck(pr, checks, apps)
 	return failed
+}
+
+func approvalRefused(pr PullRequest, approval ApprovalCheck, checkMode bool) bool {
+	if pr.Queued || QueuePlaceUnread(pr) {
+		return false
+	}
+	short := pr.Head[:min(7, len(pr.Head))]
+	if checkMode {
+		approved := checkApproval(pr, approval, short)
+		return !approved.Ready && approved.Unread == ""
+	}
+	if slices.Contains(pr.Unread, UnreadReviews) {
+		return false
+	}
+	need := 1
+	if !slices.Contains(pr.Unread, UnreadReviewRules) {
+		need = max(1, pr.ReviewRules.Approvals)
+	}
+	if stand, _ := approvalsSince(pr.Approvals, need, func(string) bool { return true }); len(pr.ChangesRequested) > 0 || stand < need {
+		return true
+	}
+	return !slices.Contains(pr.Unread, UnreadCodeOwners) && slices.ContainsFunc(pr.CodeOwners, func(set CodeOwnerSet) bool {
+		met, _, refusal := ownersStand(pr, set, short)
+		return !met && refusal.Unread == ""
+	})
 }

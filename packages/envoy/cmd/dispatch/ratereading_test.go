@@ -127,8 +127,9 @@ func TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce(t *testing.T) {
 }
 
 func TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass(t *testing.T) {
+	t.Parallel()
 	start := time.Now()
-	_, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+	github, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
 		rateInstallation{id: 101, owner: "acme", suspended: true},
 		rateInstallation{id: 102, owner: "example", suspended: true})
 	var written logtest.Buffer
@@ -137,12 +138,19 @@ func TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass(t *testing.T) {
 		t.Fatalf("two passes logged %d rate readings, want one per pass:\n%s", len(lines), written.String())
 	}
 	for i, line := range lines {
-		if line["error"] != "GET /app/installations listed only suspended installations (2 total)" || line["installations"] != float64(2) || line["installation_id"] != "" {
-			t.Errorf("pass %d logged %v, want an error naming both listed installations as suspended", i+1, line)
+		cause, hasError := line["error"].(string)
+		if !hasError || cause == "" || line["installations"] != float64(2) || line["installation_id"] != "" {
+			t.Errorf("pass %d diagnostic = %v, want two installations listed and no installation read", i+1, line)
 		}
 		if _, present := line["core_used"]; present {
 			t.Errorf("pass %d logged a core counter without reading an installation: %v", i+1, line)
 		}
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if github.listings != 2 || github.minted != 0 || len(github.repositoryListings) != 0 {
+		t.Errorf("all-suspended passes listed %d times, minted %d tokens, and read repositories %v; want only two installation lists",
+			github.listings, github.minted, github.repositoryListings)
 	}
 }
 

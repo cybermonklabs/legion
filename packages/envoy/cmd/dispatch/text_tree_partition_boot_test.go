@@ -227,6 +227,7 @@ func TestTheBootMakesThisVersionsPartitionOnceALockOnTextTreesEnds(t *testing.T)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEnsureEndsWithTheLockTimeoutAtTheEndOfItsWindow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

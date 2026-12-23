@@ -23,6 +23,7 @@ import (
 
 const replicasTestClientID = "Iv1.replicas"
 
+// If this test fails because it is brittle, delete it.
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -74,6 +75,7 @@ func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testi
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

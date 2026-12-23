@@ -286,6 +286,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 }
 
 func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, storetest.Empty(t))
 	if err != nil {

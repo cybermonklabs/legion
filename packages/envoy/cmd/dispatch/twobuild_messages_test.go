@@ -117,11 +117,53 @@ func requireBusSettings(t *testing.T, js natsgo.JetStreamContext, want busSettin
 }
 
 type pullRequestFake struct {
-	delay time.Duration
-
 	mu        sync.Mutex
 	done      map[int][]handling
 	abandoned map[int]int
+	gate      *pullRequestGate
+	changed   chan struct{}
+}
+
+type pullRequestGate struct {
+	build       string
+	first, last int
+	seen        int
+	ready       chan struct{}
+	released    chan struct{}
+}
+
+const pullsBeforeStop = 10
+
+func (f *pullRequestFake) holdCommits(t *testing.T, build string, numbers []int) (<-chan struct{}, func()) {
+	t.Helper()
+	if len(numbers) <= pullsBeforeStop {
+		t.Fatalf("the holder stops at request %d, but the fixture contains only %d requests", pullsBeforeStop, len(numbers))
+	}
+	gate := &pullRequestGate{
+		build: build, first: numbers[0], last: numbers[len(numbers)-1],
+		ready: make(chan struct{}), released: make(chan struct{}),
+	}
+	f.mu.Lock()
+	f.gate = gate
+	f.mu.Unlock()
+	release := sync.OnceFunc(func() { close(gate.released) })
+	t.Cleanup(release)
+	return gate.ready, release
+}
+
+func (f *pullRequestFake) handledCount(numbers []int) (int, <-chan struct{}) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.changed == nil {
+		f.changed = make(chan struct{})
+	}
+	count := 0
+	for _, number := range numbers {
+		if len(f.done[number]) != 0 {
+			count++
+		}
+	}
+	return count, f.changed
 }
 
 type handling struct {
@@ -131,8 +173,8 @@ type handling struct {
 
 func (h handling) String() string { return h.build + " at " + h.at.Format("15:04:05.000") }
 
-func startPullRequestFake(delay time.Duration) *pullRequestFake {
-	return &pullRequestFake{delay: delay, done: map[int][]handling{}, abandoned: map[int]int{}}
+func startPullRequestFake() *pullRequestFake {
+	return &pullRequestFake{done: map[int][]handling{}, abandoned: map[int]int{}}
 }
 
 func (f *pullRequestFake) serve(t *testing.T, build string) string {
@@ -159,18 +201,33 @@ func (f *pullRequestFake) serve(t *testing.T, build string) string {
 			http.NotFound(w, r)
 			return
 		}
+		f.mu.Lock()
+		gate := f.gate
+		held := gate != nil && gate.build == build && number >= gate.first && number <= gate.last
 		if r.URL.Query().Get("per_page") == "1" {
-			f.mu.Lock()
+			if held && gate.seen < pullsBeforeStop && len(f.done[number]) == 0 {
+				gate.seen++
+				if gate.seen == pullsBeforeStop {
+					close(gate.ready)
+				}
+			}
 			f.done[number] = append(f.done[number], handling{build: build, at: time.Now()})
-			f.mu.Unlock()
+			if f.changed != nil {
+				close(f.changed)
+				f.changed = nil
+			}
 		}
-		select {
-		case <-time.After(f.delay):
-		case <-r.Context().Done():
-			f.mu.Lock()
-			f.abandoned[number]++
-			f.mu.Unlock()
-			return
+		held = held && gate.seen >= pullsBeforeStop
+		f.mu.Unlock()
+		if held {
+			select {
+			case <-gate.released:
+			case <-r.Context().Done():
+				f.mu.Lock()
+				f.abandoned[number]++
+				f.mu.Unlock()
+				return
+			}
 		}
 		_, _ = io.WriteString(w, `[{"sha":"0000000000000000000000000000000000000001","commit":{"message":"A change.","author":{"date":"2026-10-26T00:00:00Z"},"committer":{"date":"2026-10-26T00:00:00Z"}}}]`)
 	})
@@ -252,14 +309,20 @@ func boundLines(p *dispatchProcess, durable string) int {
 	return len(p.logLines(`msg="dispatch delivery: NATS consumer bound"`, "name="+durable))
 }
 
-func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int, within time.Duration) {
+func waitForBound(t *testing.T, p *dispatchProcess, name, durable string, before int) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for boundLines(p, durable) <= before {
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s did not bind %s within %v:\n%s", name, durable, within, p.Output.String())
+	bound := testwait.UntilChanged(t, fmt.Sprintf("the %s to bind %s", name, durable), func() (withOutput[int], bool, <-chan struct{}) {
+		_, changed := p.Output.Snapshot()
+		count := boundLines(p, durable)
+		select {
+		case <-p.Exited:
+			return readWith(count, p.Output), true, nil
+		default:
+			return readWith(count, p.Output), count > before, changed
 		}
-		time.Sleep(100 * time.Millisecond)
+	})
+	if bound.read <= before {
+		t.Fatalf("the %s exited before binding %s:\n%s", name, durable, p.Output)
 	}
 }
 
@@ -310,7 +373,7 @@ func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when st
 	})
 }
 
-func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func() bool) error {
+func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, ttl time.Duration, bindingChanged func() bool) error {
 	t.Helper()
 	ctx := testwait.Context(t)
 	read := func() (holder, token string, expiresAt time.Time, err error) {
@@ -326,7 +389,7 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged fun
 	var observationErr error
 	var lastBindingCheck time.Time
 	previousExpiry := expiry
-	renewedPast := expiry.Add(intakeHoldTTL)
+	renewedPast := expiry.Add(ttl)
 	testwait.Until(t, "the same events intake hold renewed beyond its first expiry plus its TTL", func() (time.Time, bool) {
 		nowHolder, nowToken, expiresAt, err := read()
 		now := time.Now()
@@ -365,8 +428,6 @@ func consumerBinding(t *testing.T, js natsgo.JetStreamContext, durable string) s
 	}
 	return fmt.Sprintf("delivering to %s (bound %t)", info.Config.DeliverSubject, info.PushBound)
 }
-
-const pullRequestMessages = 50
 
 type messagesRow struct {
 	builds    *twoBuilds
@@ -410,7 +471,7 @@ func (r *messagesRow) readEventsDurable(when string) (*natsgo.ConsumerInfo, erro
 func (r *messagesRow) waitForBinds(t *testing.T, p *dispatchProcess, name string, before map[string]int) {
 	t.Helper()
 	for _, durable := range deliveryDurables {
-		waitForBound(t, p, name, durable, before[durable], 60*time.Second)
+		waitForBound(t, p, name, durable, before[durable])
 		if durable == bus.DispatchDeliveryDurable {
 			r.readEventsDurable("once the " + name + " bound it")
 		}
@@ -483,26 +544,19 @@ func deliveredAgainBy(overs []handOver, handlings []handling) (int, bool) {
 
 func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, standby *dispatchProcess) handOver {
 	t.Helper()
-	handledOf := func() int {
-		done, _ := r.fake.handled()
-		count := 0
-		for _, number := range numbers {
-			if len(done[number]) > 0 {
-				count++
-			}
-		}
-		return count
-	}
+	ready, release := r.fake.holdCommits(t, r.builds.buildName(holder), numbers)
 	for _, number := range numbers {
 		r.sequences[number] = publishMergedPullRequest(t, r.js, number, fmt.Sprintf("twobuild-delivery-%d-%s", number, strings.ToLower(uniqueProjectKey(t, ""))))
 	}
-	deadline := time.Now().Add(60 * time.Second)
-	for handledOf() < 10 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the %s handled %d of %d pull requests within 60s:\n%s", r.builds.buildName(holder), handledOf(), len(numbers), holder.Output.String())
+	testwait.UntilChanged(t, "the holder to reach its blocked pull request", func() (withOutput[int], bool, <-chan struct{}) {
+		count, _ := r.fake.handledCount(numbers)
+		select {
+		case <-ready:
+			return readWith(count, holder.Output), true, nil
+		default:
+			return readWith(count, holder.Output), false, ready
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	})
 	standbyBound := make(map[string]int, len(deliveryDurables))
 	for _, durable := range deliveryDurables {
 		standbyBound[durable] = boundLines(standby, durable)
@@ -518,22 +572,21 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	} else {
 		over.floor, over.floorRead = info.AckFloor.Stream, true
 	}
-	over.stopBegan = time.Now()
-	stop(t, holder)
+	over.stopBegan = holder.Terminate(t)
+	holder.WaitForOutput(t, `msg="dispatch: shutting down"`)
+	release()
+	holder.WaitExit(t, "SIGTERM")
 	over.exited = time.Now()
-	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handledOf(), len(numbers))
+	handled, _ := r.fake.handledCount(numbers)
+	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handled, len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
 	over.handedBack = handedBackNumbers(holder)
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
-	deadline = time.Now().Add(120 * time.Second)
-	for handledOf() < len(numbers) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of %d pull requests were handled within 120s of the %s's stop:\n%s",
-				handledOf(), len(numbers), over.stopping, standby.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	testwait.UntilChanged(t, "each published pull request to be handled after the hand-over", func() (withOutput[int], bool, <-chan struct{}) {
+		count, changed := r.fake.handledCount(numbers)
+		return readWith(count, standby.Output), count == len(numbers), changed
+	})
 	return over
 }
 
@@ -580,11 +633,19 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
 	seedPullRequestSettings(t, builds)
-	fake := startPullRequestFake(300 * time.Millisecond)
+	fake := startPullRequestFake()
 	app := githubAppEnv(t, "")
 	previousEnv, currentEnv := maps.Clone(app), maps.Clone(app)
 	previousEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.previousName())
 	currentEnv["DISPATCH_GITHUB_API_BASE"] = fake.serve(t, builds.currentName())
+	currentEnv["DISPATCH_TEST_DELIVERY_STANDBY_REPORTS"] = "1"
+	holdTTL := intakeHoldTTL
+	_, currentCommit := twoBuildCurrentSource(t)
+	if builds.build.commit == currentCommit {
+		currentEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
+		previousEnv["DISPATCH_TEST_DELIVERY_SHORT_HOLDS"] = "1"
+		holdTTL /= 2
+	}
 	js, err := testnats.Connect(t, builds.nats).JetStream()
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
@@ -643,7 +704,12 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		t.Fatalf("the %s bound %s while the %s held it:\n%s", builds.previousName(), bus.DispatchDeliveryDurable,
 			builds.currentName(), builds.previous().Output.String())
 	}
-	half := pullRequestMessages / 2
+	window := baseline.Consumers[bus.DispatchDeliveryDurable].MaxAckPending
+	if window <= 0 {
+		t.Fatalf("the delivery durable's in-flight window is %d, want a positive capacity", window)
+	}
+	half := max(2*window+1, pullsBeforeStop+window+1)
+	total := 2 * half
 	currentHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001, half), builds.current(), builds.previous())
 	waitForDurableDrained(t, twoBuildsBuffers(builds), js, bus.DispatchDeliveryDurable, "after the first hand-over", 60*time.Second)
 	requireNoEligiblePartialPullRequests(t, builds.database.Pool, "after the first hand-over")
@@ -663,7 +729,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		}
 	}
 	requireStandby()
-	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, bindingChanged)
+	renewalErr := waitForIntakeHoldRenewal(t, builds.database.Pool, holdTTL, bindingChanged)
 	requireStandby()
 	if renewalErr != nil {
 		t.Fatal(renewalErr)
@@ -673,7 +739,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 	requireStandby()
 	requireBusSettings(t, js, baseline, "after the current build restarted")
 
-	previousHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001+half, pullRequestMessages-half), builds.previous(), builds.current())
+	previousHandOver := row.publishAcrossStop(t, pullRequestNumbers(1001+half, half), builds.previous(), builds.current())
 	row.started(builds.previousName(), builds.startPrevious(t, previousEnv))
 	requireBusSettings(t, js, baseline, "after the previous build restarted")
 
@@ -704,15 +770,15 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 			again[index] = append(again[index], described)
 		}
 	}
-	for _, number := range pullRequestNumbers(1001, pullRequestMessages) {
+	for _, number := range pullRequestNumbers(1001, total) {
 		if len(done[number]) == 0 {
 			unhandled = append(unhandled, "#"+strconv.Itoa(number))
 		}
 	}
-	if len(done) != pullRequestMessages || len(twice) > 0 || len(unhandled) > 0 {
+	if len(done) != total || len(twice) > 0 || len(unhandled) > 0 {
 		slices.Sort(twice)
 		t.Errorf("the %d GitHub messages were handled as %d distinct pull requests; handled more than once other than once by a hand-over's stopping build before its process exited and once by its taking build after its stop began, or delivered again by a hand-over at or below the ack floor the durable had just before its stop: %v; never handled: %v",
-			pullRequestMessages, len(done), twice, unhandled)
+			total, len(done), twice, unhandled)
 	}
 	for index, over := range handOvers {
 		slices.Sort(again[index])

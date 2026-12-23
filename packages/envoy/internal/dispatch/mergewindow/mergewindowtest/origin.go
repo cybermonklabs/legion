@@ -114,7 +114,7 @@ func (o *Origin) Clone(t testing.TB) string {
 }
 
 func (o *Origin) clone(ctx context.Context, work string) error {
-	if _, err := o.run(ctx, filepath.Dir(work), nil, "clone", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work); err != nil {
+	if _, err := o.run(ctx, filepath.Dir(work), nil, "clone", "--template=", "--quiet", "--no-checkout", o.URL()+"/o/r.git", work); err != nil {
 		return err
 	}
 	return o.fetchRefs(ctx, work)
@@ -126,7 +126,7 @@ func (o *Origin) fetchRefs(ctx context.Context, work string) error {
 }
 
 func (o *Origin) Environment() []string {
-	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TEMPLATE_DIR=", "GIT_TERMINAL_PROMPT=0",
+	return []string{"HOME=" + o.home, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=3", "GIT_CONFIG_KEY_0=protocol.file.allow", "GIT_CONFIG_VALUE_0=always",
 		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_CONFIG_KEY_2=maintenance.auto", "GIT_CONFIG_VALUE_2=false"}

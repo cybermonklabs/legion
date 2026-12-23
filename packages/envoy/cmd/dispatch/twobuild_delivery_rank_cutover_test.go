@@ -23,8 +23,10 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 	"20261207062052_project_rank_orders_one_board_order.down.sql")
 
 func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
+	t.Parallel()
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp, serverTag)
+	dispatchSlots.reserve(t, 3)
 	startCurrent := func() *dispatchProcess {
 		options := builds.options(nil)
 		options.Binary = stamped

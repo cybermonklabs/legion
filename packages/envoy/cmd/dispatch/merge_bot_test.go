@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

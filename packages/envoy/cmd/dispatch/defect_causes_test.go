@@ -266,6 +266,7 @@ func defectsDatabase(t *testing.T) string {
 	return testdb.DatabaseOn(t, admin.String(), "", "dispatch_defects")
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	ctx := context.Background()
 	base := strings.TrimSpace(os.Getenv(defectsServerBinaryEnv))

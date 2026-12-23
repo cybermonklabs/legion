@@ -151,7 +151,7 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t *testing.T) {
+func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})

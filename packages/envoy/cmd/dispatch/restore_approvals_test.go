@@ -267,6 +267,7 @@ func requireEveryAskBlockKept(t *testing.T, ctx context.Context, database *pgx.C
 	return states, copies
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	ctx := context.Background()
 	builds := prepareRestoreBuilds(t)

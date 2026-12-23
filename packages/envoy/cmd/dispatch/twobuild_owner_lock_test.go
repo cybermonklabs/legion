@@ -251,10 +251,14 @@ func startProtocolZeroBuild(t *testing.T, builds *twoBuilds, legacy previousBuil
 }
 
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
+	t.Parallel()
 	legacy := openFirstRolloutBuild(t)
+	control := newTwoBuilds(t)
+	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 
 	t.Run("control: c-gate-retired without the refusal trigger the build publishes", func(t *testing.T) {
-		builds := newTwoBuilds(t)
+		builds := control
 		ctx := t.Context()
 		if _, err := builds.database.Pool.Exec(ctx, `drop trigger dashboard_builds_owner_lock_legacy_arrival on public.dashboard_builds`); err != nil {
 			t.Fatalf("drop the dashboard publish refusal trigger: %v", err)
@@ -279,7 +283,6 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 		})
 	})
 
-	builds := newTwoBuilds(t)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "PUB")
 	current.createProject(t, project, "Protocol zero publication")
@@ -305,6 +308,7 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsPublish(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // while the refused build boots, it holds this build's heartbeat row to processes.LiveWindow, a wall-clock bound that load could break.
 func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 	legacy := openFirstRolloutBuild(t)
 
@@ -374,9 +378,11 @@ func TestABuildAtOwnerLockProtocolZeroIsRefusedAtItsRegistration(t *testing.T) {
 }
 
 func TestAProtocolZeroProcessLiveBeforeTheMigrationHoldsOffThisBuild(t *testing.T) {
+	t.Parallel()
 	legacy := openFirstRolloutBuild(t)
 	url := storetest.Empty(t)
 	_, nats := multiprocessNATS(t)
+	dispatchSlots.reserve(t, 2)
 	previousOptions := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: legacy.path("web")}
 	previous := legacy.executable().start(t, url, previousOptions)
 	waitTwoBuildHealthy(t, previous)

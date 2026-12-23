@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -21,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const cursorFillFixtureBatch = 16
 
 func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	t.Parallel()
@@ -163,7 +166,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	check("the previous build's "+appendToN.what, held...)
 	requireTheNewestEventIsTheAppended(t, builds, stored, fromIssues, first, n)
 
-	seeded := 2*store.PriorityMembersBatch + store.PriorityMembersBatch/2
+	seeded := 2*cursorFillFixtureBatch + 2
 	makeIssuesForTheFill(t, builds, previous, project, seeded, [2]string{c, e})
 	madeMany := fmt.Sprintf("the previous build makes %d issues under %s and %s", seeded, c, e)
 	requirePriorityMembersEqualTheWalk(t, builds, madeMany)
@@ -183,6 +186,9 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	}, older, olderID, fills, func(t *testing.T, builds *twoBuilds) bool {
 		return priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds) && priorityMembersOrderFillDone(t, builds)
 	})
+	for _, fill := range []string{"priority_members", "priority_members fields", "priority_members order"} {
+		requireCursorFillFixtureBatch(t, fill, fromIssues, walking)
+	}
 	requirePriorityMembersEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 }
 
@@ -337,13 +343,29 @@ func startWalkingBeside(t *testing.T, builds *twoBuilds, table, path string, don
 func startBehind(t *testing.T, builds *twoBuilds, olderID, table, path string, done func(*testing.T, *twoBuilds) bool) *dispatchProcess {
 	t.Helper()
 	holdBehind(t, builds, olderID, table)
-	process := builds.executable.start(t, builds.databaseURL(t), builds.options(nil))
+	process := builds.executable.start(t, builds.databaseURL(t), builds.options(map[string]string{
+		cursorFillBatchSetting: strconv.Itoa(cursorFillFixtureBatch),
+	}))
 	waitTwoBuildHealthy(t, process)
 	getJSON(t, process, path, nil)
 	if done(t, builds) {
 		t.Fatalf("the %s record reads done after the new process's first read of %s, while transaction %s holds the fill back, so that process may read what that fill writes", table, path, olderID)
 	}
 	return process
+}
+
+func requireCursorFillFixtureBatch(t *testing.T, fill string, readers ...*dispatchProcess) {
+	t.Helper()
+	start := "dispatch: the " + fill + " fill began"
+	want := "batch=" + strconv.Itoa(cursorFillFixtureBatch)
+	testwait.Eventually(t, start+" with "+want, func() bool {
+		for _, reader := range readers {
+			if slices.Contains(strings.Fields(reader.Output.Lines(start)), want) {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func holdBehind(t *testing.T, builds *twoBuilds, olderID, table string) {

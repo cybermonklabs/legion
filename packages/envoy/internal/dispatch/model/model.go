@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,8 @@ type Credential struct {
 	ProjectScope         string
 	Principal            string
 	PersonPod            bool
+	BoxMachine           string `json:"-"`
+	KeyThumbprint        string `json:"-"`
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
@@ -105,6 +108,17 @@ func (a Actor) Recorded() Actor {
 func (a Actor) Reader() Actor {
 	a.Credential = nil
 	return a
+}
+
+type socketReaderKey struct{}
+
+func WithSocketReader(ctx context.Context, reader Actor) context.Context {
+	return context.WithValue(ctx, socketReaderKey{}, reader)
+}
+
+func SocketReader(ctx context.Context) (Actor, bool) {
+	reader, ok := ctx.Value(socketReaderKey{}).(Actor)
+	return reader, ok
 }
 
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}

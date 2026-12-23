@@ -104,11 +104,12 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			run := memorySnapshotRunKey(t)
 			writes := memorySnapshotFromSeed(t, "writes "+history.name+" "+run, func(t *testing.T, memory *memoryHarness) createdIssue {
 				t.Logf("building the log of the history %q", history.name)
-				writer := memory.startWriter(t)
+				writer := memory.startWriter(t, "GOGC=200")
 				issue := history.write(t, writer)
-				memory.waitForSettled(t, issue.PrimaryArtifactID)
+				artifactID := issue.PrimaryArtifactID
+				memory.waitForSettled(t, artifactID)
 				writer.kill(t)
-				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, issue.PrimaryArtifactID))
+				t.Logf("stored before reading: %d bytes", memory.storedUpdateBytes(t, artifactID))
 				return issue
 			})
 			textDB, issue := writes.open(t)

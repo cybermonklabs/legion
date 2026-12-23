@@ -3,32 +3,25 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func backDateKeyLease(t *testing.T, database *store.Store, key string, by time.Duration) time.Time {
+func setKeyLeaseAge(t *testing.T, database *store.Store, key string, age time.Duration) {
 	t.Helper()
-	tag, err := database.Pool.Exec(context.Background(), `
-		update request_keys set leased_at = leased_at - make_interval(secs => $2)
+	tag, err := database.Pool.Exec(t.Context(), `
+		update request_keys set leased_at = clock_timestamp() - make_interval(secs => $2)
 		where idempotency_key = $1 and status is null and leased_at is not null
-	`, key, by.Seconds())
-	if err != nil {
-		t.Fatalf("back-date the lease of %s: %v", key, err)
+	`, key, age.Seconds())
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("set the age of the %s lease: %v, %d affected rows; want one held key", key, err, tag.RowsAffected())
 	}
-	if rows := tag.RowsAffected(); rows != 1 {
-		t.Fatalf("back-date the lease of %s: %d rows, want the one the dead process holds", key, rows)
-	}
-	return time.Now()
 }
 
 const leaseMargin = 10 * time.Second
@@ -47,30 +40,23 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 
 	first := make(chan error, 1)
 	go func() {
-		answer, err := pair.a.trySend(http.MethodPost, path, body, asKeyed(dispatchTestLogin, "killed-press"))
-		if err == nil {
-			err = errors.New("process A answered the held write: " + answer.String())
-		}
+		_, err := pair.a.trySend(http.MethodPost, path, body, asKeyed(dispatchTestLogin, "killed-press"))
 		first <- err
 	}()
-	held := func() bool {
-		var rows int
-		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select count(*) from request_keys where idempotency_key = 'killed-press' and status is null`).Scan(&rows); err != nil {
+	testwait.Eventually(t, "process A to acquire the unfinished key lease", func() bool {
+		var leased bool
+		if err := pair.database.Pool.QueryRow(t.Context(), `
+			select exists (select from request_keys where idempotency_key = 'killed-press' and status is null and leased_at is not null)
+		`).Scan(&leased); err != nil {
 			t.Fatal(err)
 		}
-		return rows == 1
-	}
-	for deadline := time.Now().Add(30 * time.Second); !held(); time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("process A never claimed the key:\n%s", pair.a.Output.String())
-		}
-	}
+		return leased
+	})
 	if err := pair.a.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill process A: %v", err)
 	}
-	<-pair.a.Exited
-	if err := <-first; err == nil {
+	testwait.Receive(t, "the holder process exit", pair.a.Exited)
+	if err := testwait.Receive(t, "the interrupted client's result", first); err == nil {
 		t.Fatal("the held write's client saw no failure when its process died")
 	}
 
@@ -85,20 +71,13 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 	if answer.code() != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a repeat inside the dead run's lease: code %s, want %s", answer.code(), contracts.IdempotencyKeyInFlight)
 	}
-	backDateKeyLease(t, pair.database, "killed-press", contracts.IdempotencyLease-leaseMargin)
+	setKeyLeaseAge(t, pair.database, "killed-press", contracts.IdempotencyLease-leaseMargin)
 	if answer = repeat(); answer.status != http.StatusConflict || answer.code() != contracts.IdempotencyKeyInFlight {
 		t.Fatalf("a repeat %v before the dead run's lease ends: %v, want 409 %s: the key is still the dead run's "+
 			"until its %v lease is out", leaseMargin, answer, contracts.IdempotencyKeyInFlight, contracts.IdempotencyLease)
 	}
-	lapsed := backDateKeyLease(t, pair.database, "killed-press", leaseMargin+time.Second)
-	for answer.status == http.StatusConflict {
-		if time.Since(lapsed) > 30*time.Second {
-			t.Fatalf("process B never took the key over: still %v %v after the dead run's lease lapsed",
-				answer, time.Since(lapsed))
-		}
-		time.Sleep(200 * time.Millisecond)
-		answer = repeat()
-	}
+	setKeyLeaseAge(t, pair.database, "killed-press", contracts.IdempotencyLease+time.Second)
+	answer = repeat()
 	if answer.status != http.StatusCreated || answer.header.Get(contracts.IdempotencyReplayedHeader) != "" {
 		t.Fatalf("the repeat once the lease lapsed: %v replayed=%q, want the write made by process B", answer,
 			answer.header.Get(contracts.IdempotencyReplayedHeader))
@@ -107,9 +86,8 @@ func TestAKeyedWriteAProcessDiedRunningIsTakenOverOnceItsLeaseLapses(t *testing.
 		t.Fatalf("a repeat after the takeover: %v, want the takeover's answer replayed", answer)
 	}
 	var comments int
-	if err := pair.database.Pool.QueryRow(context.Background(),
-		`select count(*) from comments where issue_key = $1 and body = 'Made once, whoever makes it.'`, issue).Scan(&comments); err != nil &&
-		!errors.Is(err, pgx.ErrNoRows) {
+	if err := pair.database.Pool.QueryRow(t.Context(),
+		`select count(*) from comments where issue_key = $1 and body = 'Made once, whoever makes it.'`, issue).Scan(&comments); err != nil {
 		t.Fatal(err)
 	}
 	if comments != 1 {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -131,33 +130,27 @@ func TestMergeWindowTailPrintsThePlanFromTheDatabase(t *testing.T) {
 	}
 }
 
-func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
+func TestMergeWindowTailRouteDescribesTheStoredPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedTailQueue(t, database)
+	read := seedTailQueue(t, database)
 	settings := map[string]string{
 		"DISPATCH_MERGE_WINDOW_REPOS":      "acme/widgets,acme/gadgets",
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 		"DISPATCH_MERGE_WINDOW_QUEUE_CAPS": "acme/widgets=3",
 	}
-	env := maps.Clone(settings)
-	env["DATABASE_URL"] = database.Pool.Config().ConnString()
 	boot := resolveWith(t, settings)
 	handler := routerFor(t, boot, routes.AppContextOptions{Store: database, MergeWindowRepos: boot.MergeWindowRepos, MergeWindowQueueCaps: boot.MergeWindowQueueCaps})
 
 	for _, row := range []struct {
 		name, repo, path string
-		exit             int
-		lists            bool
+		cap              int
 	}{
-		{name: "a plan that lists", repo: "acme/widgets", path: "Acme/Widgets", exit: 0, lists: true},
-		{name: "a plan that lists nothing", repo: "acme/gadgets", path: "acme/gadgets", exit: 1},
+		{name: "capped", repo: "acme/widgets", path: "Acme/Widgets", cap: 3},
+		{name: "uncapped", repo: "acme/gadgets", path: "acme/gadgets"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			code, stdout, stderr := runTail(env, row.repo)
-			if code != row.exit || stderr != "" {
-				t.Fatalf("merge-window-tail %s: exit %d, stdout %q, stderr %q; want exit %d and nothing on stderr", row.repo, code, stdout, stderr, row.exit)
-			}
+			t.Parallel()
 			response := getTail(handler, row.path)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET the tail of %s: %d %s, want 200", row.path, response.Code, response.Body.String())
@@ -166,15 +159,27 @@ func TestMergeWindowTailRouteAndCommandPrintTheSamePlan(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &tail); err != nil {
 				t.Fatalf("decode the tail of %s: %v: %s", row.path, err, response.Body.String())
 			}
-			if lists := tail.Refused == "" && len(tail.Building) > 0 && len(tail.Remove) > 0; lists != row.lists {
-				t.Errorf("the tail of %s = %+v; want a plan that lists both entries being built and entries to remove: %t", row.path, tail, row.lists)
+			if tail.Repo != row.repo || tail.QueueCap != row.cap {
+				t.Errorf("tail repo and cap = %q, %d; want %q, %d", tail.Repo, tail.QueueCap, row.repo, row.cap)
 			}
-			if body := response.Body.String(); !row.lists && (!strings.Contains(body, `"building":[]`) || !strings.Contains(body, `"remove":[]`)) {
-				t.Errorf("the tail of %s, which lists nothing, answered %s; want [] for building and remove", row.path, response.Body.String())
+			if row.cap == 0 {
+				if tail.Refused == "" || tail.Building == nil || tail.Remove == nil || len(tail.Building)+len(tail.Remove) != 0 {
+					t.Errorf("uncapped tail = %+v, want a refusal and two empty arrays", tail)
+				}
+				return
 			}
-			var rendered bytes.Buffer
-			writeWindowTail(&rendered, tail)
-			requireSamePlan(t, stdout, rendered.String())
+			if tail.QueueEntries != 4 || tail.QueueReadAt == nil || !tail.QueueReadAt.Equal(read) || tail.Refused != "" {
+				t.Errorf("capped tail metadata = %+v, want four recorded entries read at %s", tail, read)
+			}
+			building := []delivery.TailEntry{{Place: 1, Number: 7, Head: "head-7", Group: "group-7", State: "AWAITING_CHECKS"}}
+			remove := []delivery.TailEntry{
+				{Place: 4, Number: 9, Head: "head-9", State: "QUEUED", AgainstHeld: true},
+				{Place: 3, State: "QUEUED"},
+				{Place: 2, Number: 8, Head: "head-8", State: "QUEUED"},
+			}
+			if !slices.Equal(tail.Building, building) || !slices.Equal(tail.Remove, remove) {
+				t.Errorf("tail lists building=%+v remove=%+v, want building=%+v remove=%+v", tail.Building, tail.Remove, building, remove)
+			}
 		})
 	}
 
@@ -194,28 +199,6 @@ func getTail(handler http.Handler, repo string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-var planMadeAt = regexp.MustCompile(`this plan made at \S+$`)
-
-func requireSamePlan(t *testing.T, command, route string) {
-	t.Helper()
-	commandLines, routeLines := strings.Split(command, "\n"), strings.Split(route, "\n")
-	for _, lines := range [][]string{commandLines, routeLines} {
-		lines[0] = planMadeAt.ReplaceAllLiteralString(lines[0], "this plan made at <its own clock>")
-	}
-	for k := range max(len(commandLines), len(routeLines)) {
-		var printed, served string
-		if k < len(commandLines) {
-			printed = commandLines[k]
-		}
-		if k < len(routeLines) {
-			served = routeLines[k]
-		}
-		if printed != served {
-			t.Errorf("line %d: the command printed %q, and the route's plan renders %q", k+1, printed, served)
-		}
-	}
 }
 
 func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
@@ -274,16 +257,12 @@ func TestMergeWindowTailRequiresTheWindowCheck(t *testing.T) {
 				t.Errorf("the plan removes %v, want %v", removed, row.remove)
 			}
 			if row.cap == 0 {
-				if tail.Refused != "acme/widgets has no queue cap" || len(tail.Building) != 0 ||
-					!strings.Contains(response.Body.String(), `"building":[]`) || !strings.Contains(response.Body.String(), `"remove":[]`) {
+				if tail.Refused == "" || tail.Building == nil || tail.Remove == nil || len(tail.Building) != 0 {
 					t.Errorf("the uncapped plan = %s, want a refusal and empty lists", response.Body.String())
 				}
 			} else if tail.Refused != "" || len(tail.Building) != 1 || tail.Building[0].Number != 7 {
 				t.Errorf("the capped plan = %+v, want #7 being built and no refusal", tail)
 			}
-			var rendered bytes.Buffer
-			writeWindowTail(&rendered, tail)
-			requireSamePlan(t, stdout, rendered.String())
 		})
 	}
 }

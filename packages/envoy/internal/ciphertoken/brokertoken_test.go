@@ -307,8 +307,9 @@ func TestAConsentedTokenCarriesOnlyReaderSupportedScopes(t *testing.T) {
 			token := "consented-" + strings.ReplaceAll(name, " ", "-")
 			rig.broker.Says(token, tc.answer)
 			got, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-			if err != nil || !reflect.DeepEqual(got, tc.want) {
-				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, tc.want)
+			want := verifiedCaller(tc.want, caller.jkt)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("Verify(%s) = %+v, %v; want %+v", name, got, err, want)
 			}
 		})
 	}
@@ -390,6 +391,10 @@ func TestANamedAnswerNamingNoProjectIsAPublicSession(t *testing.T) {
 		},
 	} {
 		decided, err := decide()
+		want := want
+		if name == "Verify" {
+			want = verifiedCaller(want, caller.jkt)
+		}
 		if err != nil || !reflect.DeepEqual(decided, want) {
 			t.Errorf("%s = %+v, %v; want %+v", name, decided, err, want)
 		}
@@ -415,6 +420,10 @@ func TestANamedAnswerNamingNoPersonIsItsAccount(t *testing.T) {
 		"SessionCaller": func() (ciphertoken.Caller, error) { return ciphertoken.SessionCaller(answer) },
 	} {
 		decided, err := decide()
+		want := want
+		if name == "Verify" {
+			want = verifiedCaller(want, caller.jkt)
+		}
 		if err != nil || !reflect.DeepEqual(decided, want) {
 			t.Errorf("%s = %+v, %v; want %+v", name, decided, err, want)
 		}
@@ -466,8 +475,9 @@ func TestCallerCarriesTheProjects(t *testing.T) {
 		token := "a-" + name + "-token-with-projects"
 		rig.broker.Says(token, c.answer)
 		decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-		if err != nil || !reflect.DeepEqual(decided, c.want) {
-			t.Errorf("Verify(%s) = %+v, %v; want %+v", name, decided, err, c.want)
+		want := verifiedCaller(c.want, caller.jkt)
+		if err != nil || !reflect.DeepEqual(decided, want) {
+			t.Errorf("Verify(%s) = %+v, %v; want %+v", name, decided, err, want)
 		}
 	}
 }
@@ -483,8 +493,8 @@ func TestATokenNamingAServiceAndNoPersonIsASessionsCredential(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Verify refused a token naming a service and no person: %v", err)
 	}
-	if !reflect.DeepEqual(decided, want) {
-		t.Fatalf("Verify = %+v, want %+v: the session and the service, with no person and no project", decided, want)
+	if verified := verifiedCaller(want, caller.jkt); !reflect.DeepEqual(decided, verified) {
+		t.Fatalf("Verify = %+v, want %+v", decided, verified)
 	}
 	live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 	if err != nil || !reflect.DeepEqual(live, want) {
@@ -551,8 +561,8 @@ func TestAReadOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) {
 				}
 
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
 				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
@@ -603,10 +613,14 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 			t.Fatalf("the golden answer %s carries the project scope %q, which is no narrowed word", kind, answer.ProjectScope)
 		}
 		narrowedWords[answer.ProjectScope] = true
-		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: ciphertoken.Caller{
+		want := ciphertoken.Caller{
 			Session: session, Person: answer.Person, Service: answer.Service, Projects: answer.Projects,
 			ProjectScope: base, ReadOnly: true, Cut: cuts[kind],
-		}})
+		}
+		if answer.Person != "" && !answer.PersonPod {
+			want.BoxMachine = answer.Machine
+		}
+		rows = append(rows, row{name: "the golden answer " + kind, answer: answer, with: want})
 	}
 	if len(narrowedWords) != len(bases) {
 		t.Fatalf("the golden answers carry the narrowed words %v, want each of %v", slices.Sorted(maps.Keys(narrowedWords)), slices.Sorted(maps.Keys(bases)))
@@ -695,8 +709,8 @@ func TestANarrowedAnswerIsACallerOnlyToAVerifierThatServesReadOnly(t *testing.T)
 				}
 
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Fatalf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
 				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {
@@ -780,6 +794,13 @@ func TestShapeOfReadsTheScopeAsASet(t *testing.T) {
 	}
 }
 
+func verifiedCaller(want ciphertoken.Caller, thumbprint string) ciphertoken.Caller {
+	if want.Session != "" {
+		want.KeyThumbprint = thumbprint
+	}
+	return want
+}
+
 func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
@@ -791,13 +812,14 @@ func TestALiveTokenWithASoundProofIsAccepted(t *testing.T) {
 		t.Fatalf("Verify refused a live token with a sound proof: %v", err)
 	}
 	wantCaller := ciphertoken.Caller{
-		Session:      "ses_a1b2c3",
-		Person:       "sjawhar",
-		Projects:     []string{"INFRA"},
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		Session:       "ses_a1b2c3",
+		Person:        "sjawhar",
+		Projects:      []string{"INFRA"},
+		ProjectScope:  ciphertoken.ProjectScopeNamed,
+		KeyThumbprint: caller.jkt,
 	}
 	if !reflect.DeepEqual(decided, wantCaller) {
-		t.Fatalf("Verify = %+v, want the session, the person, the project and its scope and nothing else of the answer", decided)
+		t.Fatalf("Verify = %+v, want %+v", decided, wantCaller)
 	}
 	if rig.broker.Count() != 1 {
 		t.Fatalf("the broker was asked %d times, want once", rig.broker.Count())
@@ -820,6 +842,7 @@ func TestAPersonScopedTokenNamesNoProject(t *testing.T) {
 		t.Fatalf("Verify refused a person-scoped token: %v", err)
 	}
 	want := ciphertoken.Caller{Session: "ses_a1b2c3", Person: "sjawhar", ProjectScope: ciphertoken.ProjectScopePerson}
+	want = verifiedCaller(want, caller.jkt)
 	if !reflect.DeepEqual(decided, want) {
 		t.Fatalf("Verify = %+v, want the session and the person with the person scope and no project", decided)
 	}

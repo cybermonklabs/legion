@@ -83,7 +83,8 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	options.ClickHouseMemory = linearViewsClickHouseMemory
-	store := migratedStoreWith(t, options)
+	store := telemetrytest.Start(t, options)
+	store.MigrateSchema(t)
 	holdTimelineRefreshes(t, store)
 	admin := store.Client(telemetrytest.Admin)
 	for _, statement := range claimsFill {
@@ -184,8 +185,13 @@ func quadraticInPlace(t *testing.T, store *telemetrytest.Store, view string) (re
 
 func refreshSelect(t *testing.T) string {
 	t.Helper()
-	statement := timelineStatement(t, "CREATE MATERIALIZED VIEW IF NOT EXISTS events."+timelineRefresh+"\n")
-	const as = "SQL SECURITY DEFINER AS\n"
+	create := "CREATE MATERIALIZED VIEW IF NOT EXISTS events." + timelineRefresh + "\n"
+	modify := "ALTER TABLE events." + timelineRefresh + " MODIFY QUERY\n"
+	start, as := create, "SQL SECURITY DEFINER AS\n"
+	if newestMigrationHolding(t, modify) > newestMigrationHolding(t, create) {
+		start, as = modify, modify
+	}
+	statement := timelineStatement(t, start)
 	at := strings.Index(statement, as)
 	if at < 0 {
 		t.Fatalf("events.%s's statement holds no %q", timelineRefresh, as)

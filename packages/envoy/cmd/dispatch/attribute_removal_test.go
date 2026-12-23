@@ -154,6 +154,7 @@ func versionHashOf(t *testing.T, ctx context.Context, database *pgx.Conn, docume
 	return stored, reviewed
 }
 
+// If this test fails because it is brittle, delete it.
 func TestAnApprovalCarriesAcrossTheRemovalOfTheServerOwnedAskAttributes(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)

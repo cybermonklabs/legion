@@ -28,8 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestGitHubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T) {
-	store := migratedStore(t)
+func githubCIReceiptsStayOutOfDeliveryAndCIFacts(t *testing.T, store *telemetrytest.Store) {
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PRIVATE", Visibility: model.ProjectPrivate, EventID: 2, Repositories: []string{"acme/private"}},
 		{Project: "PUBLIC", Visibility: model.ProjectPublic, EventID: 1, Repositories: []string{"acme/public"}},
@@ -302,10 +301,16 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"ci_jobs", "ci_runs", "ci_markers", "github_rate", "github_rate_hour_cells", "github_rate_stream_hours", "github_rate_stream_days",
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings", githubUseEngine, "code_repositories",
 	"issue_facts", "check_results", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
-	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "state_unknown_intervals",
-	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
+	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows", "issue_root_paths", "tree_fact_rows",
+	"state_unknown_intervals", "pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary",
 	"ci_run_requests", "ci_job_steps", "repository_ci_heads", "repository_ci_double_runs", "repository_ci_queue_moves", "pull_request_reviews"}, timelineViews,
-	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews)
+	versionsBlockersViews, acceptanceEdgesViews, projectDeploysViews, prerequisiteEdgesObjects, repositoryCIViews, reviewRoundsViews, dispatchReadViews, storedCIObjects,
+	storedBlockerObjects)
+
+var storedCIObjects = []string{"issue_ci_rows", "pull_request_heads_of", "issue_ci_run_attempts_of", "issue_ci_jobs_of", "issue_ci_runs_of",
+	"issue_ci_summary_of", "issue_design_gate_holds_of", "stored_visit_segments"}
+
+var storedBlockerObjects = []string{"issue_blocker_waits_rules", "issue_blocked_by_edges_rules", "issue_blocker_wait_rows", "issue_blocked_by_edge_rows"}
 
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",
 	"issue_intervals", "issue_timeline", "issue_events", "issues_finished", "stage_stats", "issue_type_summaries", "issue_roots", "first_starts",
@@ -331,7 +336,8 @@ var reviewRoundsViews = []string{"review_rounds"}
 var dispatchReadViews = []string{"issue_segment_figures", "issue_stage_figures", "project_ci_runs", "project_ci_jobs", "project_lead_times"}
 
 var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')": "'2026-01-01 00:00:00'",
-	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']"}
+	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
+	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
 
 func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
 	t.Helper()
@@ -456,8 +462,20 @@ func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	}
 }
 
-func TestTheSchemaLoginHoldsNoSettingsProfileGrant(t *testing.T) {
+func TestStoreIngestionAndSchemaLogin(t *testing.T) {
 	store := migratedStore(t)
+	t.Run("TestTheSchemaLoginHoldsNoSettingsProfileGrant", func(t *testing.T) {
+		schemaLoginHoldsNoSettingsProfileGrant(t, store)
+	})
+	t.Run("TestADispatchRowOfNoProjectCarriesItsOwnerAndParties", func(t *testing.T) {
+		dispatchRowOwnerAndParties(t, store)
+	})
+	t.Run("TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone", func(t *testing.T) {
+		githubRateDuplicateAndRetiredSubject(t, store)
+	})
+}
+
+func schemaLoginHoldsNoSettingsProfileGrant(t *testing.T, store *telemetrytest.Store) {
 	if grants := store.Query(t, telemetrytest.Admin, "SHOW GRANTS FOR "+telemetrytest.Schema.User); strings.Contains(grants, "SETTINGS PROFILE") {
 		t.Errorf("legion_schema holds %q, which names CREATE SETTINGS PROFILE: the migrations need no settings profile", grants)
 	}
@@ -487,10 +505,12 @@ const (
 	tooManyRows         = 396
 	tooManyBytes        = 307
 	constraintViolation = 452
+	memoryLimitExceeded = 241
 )
 
 func TestTheReferencePageListsEveryColumn(t *testing.T) {
-	store := migratedStore(t)
+	store := sharedStore.Start(t, telemetrytest.EnvOptions())
+	store.MigrateSchema(t)
 	columns, problems := storeColumns(t, store)
 	for _, problem := range problems {
 		t.Error(problem)
@@ -961,8 +981,7 @@ func recordUnder(t *testing.T, subject string, publish telemetrytest.Publish) te
 	return telemetrytest.Publish{Route: "stored", Subject: subject, Body: messages[0].Data}
 }
 
-func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
-	store := migratedStore(t)
+func dispatchRowOwnerAndParties(t *testing.T, store *telemetrytest.Store) {
 	carol := "Carol@Example.com"
 	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
 	cases := []struct {

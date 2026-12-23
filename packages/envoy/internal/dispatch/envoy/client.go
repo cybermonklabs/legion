@@ -625,6 +625,53 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return c.readSession(ctx, sessionID, includeUnresponsiveAndStopped)
 }
 
+func (c *Client) LiveMoveRegistration(ctx context.Context, sessionID string) (listenerwire.LiveMoveRegistration, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "?view="+listenerwire.LiveMoveRegistrationView)
+	if err != nil {
+		return listenerwire.LiveMoveRegistration{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.LiveMoveRegistration{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.LiveMoveRegistration{}, unavailableGetStatus(response, route)
+	}
+	var registration listenerwire.LiveMoveRegistration
+	if err := json.NewDecoder(response.Body).Decode(&registration); err != nil {
+		return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: decode live move registration: %v", ErrUnavailable, err)
+	}
+	if registration.SessionID == sessionID && registration.RegistrationPrincipal != "" {
+		return registration, nil
+	}
+	return listenerwire.LiveMoveRegistration{}, fmt.Errorf("%w: invalid live move registration", ErrUnavailable)
+}
+
+func (c *Client) StoppedMoveOwner(ctx context.Context, sessionID string) (listenerwire.StoppedMoveOwner, error) {
+	route := "/v1/registry/" + url.PathEscape(sessionID)
+	response, err := c.get(ctx, route, "?view="+listenerwire.StoppedMoveOwnerView)
+	if err != nil {
+		return listenerwire.StoppedMoveOwner{}, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return listenerwire.StoppedMoveOwner{}, ErrNotFound
+	}
+	if response.StatusCode != http.StatusOK {
+		return listenerwire.StoppedMoveOwner{}, unavailableGetStatus(response, route)
+	}
+	var owner listenerwire.StoppedMoveOwner
+	if err := json.NewDecoder(response.Body).Decode(&owner); err != nil {
+		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: decode stopped move owner: %v", ErrUnavailable, err)
+	}
+	if owner.SessionID != sessionID || (owner.NonPerson && owner.Unsupported) ||
+		(owner.Person != "") == (owner.NonPerson || owner.Unsupported) {
+		return listenerwire.StoppedMoveOwner{}, fmt.Errorf("%w: ambiguous stopped move owner", ErrUnavailable)
+	}
+	return owner, nil
+}
+
 func (c *Client) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
 	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsive)
 	return info.Plugin, info.PluginVersion, err

@@ -288,12 +288,14 @@ func idleTimeoutOutlastsTheBalancer(server *http.Server) error {
 	return nil
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheServerKeepsAnIdleConnectionOpenPastTheLoadBalancersBackendKeepalive(t *testing.T) {
 	if err := idleTimeoutOutlastsTheBalancer(newHTTPServer(http.NotFoundHandler(), time.Now, nil)); err != nil {
 		t.Fatal(err)
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheIdleCheckFailsAtOrBelowSixHundredSeconds(t *testing.T) {
 	for _, row := range []struct {
 		idle   time.Duration

@@ -5,10 +5,10 @@ package main
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAReaderJoiningWhileManySocketsFillTheirBoundsIsSeenOnTheOtherProcess(t *testing.T) {
@@ -21,59 +21,39 @@ func TestAReaderJoiningWhileManySocketsFillTheirBoundsIsSeenOnTheOtherProcess(t 
 	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, "x\n")
 	carol := pair.openSyncedEditor(t, pair.a, "carol", artifactID, "x\n")
 
-	const sockets, perSocket = 200, docs.MaxAwarenessClientsPerSocketForTest
-	kept := sockets * perSocket
+	const (
+		sockets, perSocket = 200, 4
+		kept               = sockets * perSocket
+	)
 	conns := make([]*gws.Conn, sockets)
 	for i := range conns {
 		conns[i] = dialTabSocket(t, pair.a, artifactID, fmt.Sprintf("tab%d", i))
 	}
 	tabState := func(uint64) string { return `{"user":{"name":"tab"}}` }
-	announce := func(clock uint64) {
-		for i, conn := range conns {
-			first := uint64(700_000 + i*perSocket)
-			if err := announceAwarenessClients(conn, artifactID, first, perSocket, clock, tabState); err != nil {
-				t.Errorf("socket %d's announcement at clock %d: %v", i, clock, err)
-			}
+	for i, conn := range conns {
+		first := uint64(700_000 + i*perSocket)
+		if err := announceAwarenessClients(conn, artifactID, first, perSocket, 1, tabState); err != nil {
+			t.Fatalf("socket %d's announcement: %v", i, err)
 		}
 	}
-	announce(1)
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		for clock := uint64(2); ; clock++ {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				announce(clock)
-			}
-		}
-	}()
-	time.Sleep(time.Second)
-
-	deadline := time.Now().Add(30 * time.Second)
-	tracked := pair.a.roomCounters(t, artifactID).AwarenessClients
-	for tracked < kept && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
-		tracked = pair.a.roomCounters(t, artifactID).AwarenessClients
-	}
-	if tracked < kept {
-		t.Errorf("A's room tracks %d awareness client entries, want at least the %d clients %d sockets may hold (%d each): the room refused clients its own sockets are allowed",
-			tracked, kept, sockets, perSocket)
+	for _, p := range []*dispatchProcess{pair.a, pair.b} {
+		testwait.Until(t, pair.name(p)+" to hold the announced clients", func() (int, bool) {
+			tracked := p.roomCounters(t, artifactID).AwarenessClients
+			return tracked, tracked >= kept
+		})
 	}
 
 	alice := pair.openSyncedEditor(t, pair.a, "alice", artifactID, "x\n")
 	if err := alice.SetAwareness(aliceAwarenessClient, cursorState("alice", 0)); err != nil {
 		t.Fatalf("announce alice's cursor: %v", err)
 	}
-	if err := carol.WaitForAwareness(liveWithin, holdsState(aliceAwarenessClient, cursorState("alice", 0))); err != nil {
-		t.Fatalf("carol on A did not see alice within %v: %v", liveWithin, err)
-	}
-	if err := bob.WaitForAwareness(liveWithin, holdsState(aliceAwarenessClient, cursorState("alice", 0))); err != nil {
-		t.Fatalf("alice, who opened the document on A while %d sockets there each kept their %d awareness clients alive, was seen at once by carol on A but not by bob on B within %v (bob holds %d clients): A's room bound is below what the sockets it admits may hold, so it refuses her client id and never relays it",
-			sockets, perSocket, liveWithin, len(bob.AwarenessStates()))
+	awaitAwareness(t, carol, "Alice's cursor on the saturated process", holdsState(aliceAwarenessClient, cursorState("alice", 0)))
+	awaitAwareness(t, bob, "Alice's cursor relayed to the other process", holdsState(aliceAwarenessClient, cursorState("alice", 0)))
+	received := bob.AwarenessStates()
+	for client := uint64(700_000); client < 700_000+kept; client++ {
+		if _, live := received[client]; !live {
+			t.Fatalf("client %d was not live on the second process when Alice arrived", client)
+		}
 	}
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {

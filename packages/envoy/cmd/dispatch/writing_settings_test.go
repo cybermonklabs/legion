@@ -156,6 +156,7 @@ func TestATestModelNamedWithAnEffortAsksForIt(t *testing.T) {
 	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": ":off=azure,claude-haiku-5-5=anthropic"}), `DISPATCH_TEST_MODELS names ":off=azure"`)
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTheTestModels(t *testing.T) {
 	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
 	want := map[string]modelGroup{

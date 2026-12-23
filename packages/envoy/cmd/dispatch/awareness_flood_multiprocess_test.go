@@ -6,87 +6,65 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 )
 
-func TestAReaderJoiningAfterAnAwarenessFloodIsSeenOnTheOtherProcess(t *testing.T) {
+func TestAReaderSurvivesAnAwarenessFlood(t *testing.T) {
 	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
-	project := uniqueProjectKey(t, "FLD")
-	pair.a.createProject(t, project, "Awareness flood")
-	_, artifactID := pair.a.createIssueIn(t, project, "Flooded", "x")
-	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, "x\n")
-	carol := pair.openSyncedEditor(t, pair.a, "carol", artifactID, "x\n")
+	for _, row := range []struct {
+		name  string
+		stays bool
+	}{
+		{"tab disconnects", false},
+		{"tab stays connected", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dispatchSlots.reserve(t, 2)
+			pair := startPair(t, nil)
+			project := uniqueProjectKey(t, "FLD")
+			pair.a.createProject(t, project, "Awareness flood")
+			_, artifactID := pair.a.createIssueIn(t, project, "Flooded", "x")
+			bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, "x\n")
+			carol := pair.openSyncedEditor(t, pair.a, "carol", artifactID, "x\n")
 
-	flood := dialTabSocket(t, pair.a, artifactID, "mallory")
-	const invented = 2048
-	if err := announceAwarenessClients(flood, artifactID, 500_000, invented, 1, inventedState(500_000)); err != nil {
-		t.Fatalf("send the flooding frame: %v", err)
-	}
-	if err := bob.WaitForAwareness(5*time.Second, func(states map[uint64]json.RawMessage) bool { return len(states) > 0 }); err != nil {
-		t.Fatalf("none of the flooding frame's clients reached bob on B: %v", err)
-	}
-	flood.Close()
-	time.Sleep(time.Second)
+			flood := dialTabSocket(t, pair.a, artifactID, "mallory")
+			const first, invented = 500_000, 2048
+			states := inventedState(first)
+			if err := announceAwarenessClients(flood, artifactID, first, invented, 1, states); err != nil {
+				t.Fatalf("send the flooding frame: %v", err)
+			}
+			awaitAwareness(t, bob, "the first client from the flood on the other process", holdsState(first, json.RawMessage(states(first))))
+			if !row.stays {
+				if err := flood.Close(); err != nil {
+					t.Fatalf("close the flooding tab: %v", err)
+				}
+				awaitAwareness(t, bob, "the flooding tab's removal on the other process", func(received map[uint64]json.RawMessage) bool {
+					_, present := received[first]
+					return !present
+				})
+			}
 
-	alice := pair.openSyncedEditor(t, pair.a, "alice", artifactID, "x\n")
-	if err := alice.SetAwareness(aliceAwarenessClient, cursorState("alice", 0)); err != nil {
-		t.Fatalf("announce alice's cursor: %v", err)
-	}
-	if err := carol.WaitForAwareness(liveWithin, holdsState(aliceAwarenessClient, cursorState("alice", 0))); err != nil {
-		t.Fatalf("carol on A did not see alice, who joined A after the flood, within %v: %v", liveWithin, err)
-	}
-	if err := bob.WaitForAwareness(liveWithin, holdsState(aliceAwarenessClient, cursorState("alice", 0))); err != nil {
-		t.Fatalf("alice, who opened the document on A a second after one tab's %d-client awareness frame, was seen at once by carol on A but not by bob on B within %v: B's room still counts the frame's clients, the tombstones of the ones that left included, against its bound, and drops every client it has not seen before",
-			invented, liveWithin)
+			alice := pair.openSyncedEditor(t, pair.a, "alice", artifactID, "x\n")
+			state := cursorState("alice", 0)
+			if err := alice.SetAwareness(aliceAwarenessClient, state); err != nil {
+				t.Fatalf("announce Alice's cursor: %v", err)
+			}
+			awaitAwareness(t, carol, "Alice's cursor on the process she joined", holdsState(aliceAwarenessClient, state))
+			awaitAwareness(t, bob, "Alice's cursor on the other process", holdsState(aliceAwarenessClient, state))
+			_, stillPresent := bob.AwarenessStates()[first]
+			if stillPresent != row.stays {
+				t.Errorf("flooded client visible after Alice joined = %t, want %t", stillPresent, row.stays)
+			}
+		})
 	}
 }
 
-func TestAReaderJoiningDuringALiveAwarenessFloodIsSeenOnTheOtherProcess(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
-	project := uniqueProjectKey(t, "FLL")
-	pair.a.createProject(t, project, "Live awareness flood")
-	_, artifactID := pair.a.createIssueIn(t, project, "Flooded live", "x")
-	bob := pair.openSyncedEditor(t, pair.b, "bob", artifactID, "x\n")
-	carol := pair.openSyncedEditor(t, pair.a, "carol", artifactID, "x\n")
-
-	flood := dialTabSocket(t, pair.a, artifactID, "mallory")
-	const invented = 2048
-	announce := func(clock uint64) {
-		if err := announceAwarenessClients(flood, artifactID, 600_000, invented, clock, inventedState(600_000)); err != nil {
-			t.Errorf("announce the flooding tab's clients at clock %d: %v", clock, err)
-		}
-	}
-	announce(1)
-	stop := make(chan struct{})
-	defer close(stop)
-	go func() {
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		for clock := uint64(2); ; clock++ {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				announce(clock)
-			}
-		}
-	}()
-	time.Sleep(time.Second)
-
-	alice := pair.openSyncedEditor(t, pair.a, "alice", artifactID, "x\n")
-	if err := alice.SetAwareness(aliceAwarenessClient, cursorState("alice", 0)); err != nil {
-		t.Fatalf("announce alice's cursor: %v", err)
-	}
-	if err := carol.WaitForAwareness(liveWithin, holdsState(aliceAwarenessClient, cursorState("alice", 0))); err != nil {
-		t.Fatalf("carol on A did not see alice within %v: %v", liveWithin, err)
-	}
-	if err := bob.WaitForAwareness(liveWithin, holdsState(aliceAwarenessClient, cursorState("alice", 0))); err != nil {
-		t.Fatalf("alice, who opened the document on A while one tab there kept %d invented awareness clients alive, was seen at once by carol on A but not by bob on B within %v: A's room is full of that tab's clients and never relays hers",
-			invented, liveWithin)
+func awaitAwareness(t *testing.T, peer *docstest.Peer, what string, has func(map[uint64]json.RawMessage) bool) {
+	t.Helper()
+	if err := peer.AwaitAwareness(t, has); err != nil {
+		t.Fatalf("wait for %s: %v", what, err)
 	}
 }
 

@@ -43,6 +43,7 @@ type targetedAnswersBuildCase struct {
 	CommandOutcome string `json:"command_outcome,omitempty"`
 }
 
+// If this test fails because it is brittle, delete it.
 func TestSessionAnswersAddsOnlyTargetedAcrossNamedBuilds(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(evidenceVariable)) == "" {
 		couldNotRun(t, "EVIDENCE_DIR is unset: name a directory outside the checkout for the raw responses and case map")
