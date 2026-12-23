@@ -223,19 +223,18 @@ func TestWriteNativeRunFiles(t *testing.T) {
 // one-times phase of 5 minutes, its trace off; no other file holds one. The margin file of each
 // arm at each bracket count, of seed 20903 alone, holds one phase, margin, at ten times after a
 // ramp of 2 minutes, its raise_partition event at its start climbing rungs of 3 minutes measured
-// over their last 2, to rung 29, with a drain bound of 10: a step for each of its 30 rungs, each
-// step's read of the stored kinds in the run's duration; no other file holds the event. Fan-out's
-// decision trace is off in every measured phase, the load files' one-times and ten-times phases,
-// the margin phase and each stress profile's and fault's phase, and on in the full-store phase.
-// Each replica's proxy file the driver writes for the run adds no delay between fan-out and any
-// server, and each server's route proxy file adds production's reading of its link alone; the
+// over their last 2, to rung 29, with a drain bound of 10: one step, 90 minutes of rungs at the
+// most, its one read of the stored kinds in the run's duration; no other file holds the event.
+// Fan-out's decision trace is off in every measured phase, the load files' one-times and ten-times
+// phases, the margin phase and each stress profile's and fault's phase, and on in the full-store
+// phase. Each replica's proxy file the driver writes for the run adds no delay between fan-out and
+// any server, and each server's route proxy file adds production's reading of its link alone; the
 // driver writes both from the run alone, so every phase runs through the same proxies.
 func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 	t.Parallel()
 	type phase struct {
 		scale, event, owner, fault string
 		trace                      bool
-		steps                      int
 		duration                   time.Duration
 	}
 	cases := []struct {
@@ -257,8 +256,8 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 		{"runs/native/router/kill-router-owner-p16-s20905.yaml", NativeLayoutRouter, 16, 20905, 0, []phase{{scale: "10", event: "kill_delivering_replica", owner: killOwnerRouter}}},
 		{"runs/native/router/kill-nats-server-p1-s20903.yaml", NativeLayoutRouter, 1, 20903, 1, []phase{{scale: "1", event: "kill_nats_server"}}},
 		{"runs/native/scan/paused-former-holder-p32-s20904.yaml", NativeLayoutScan, 32, 20904, 0, []phase{{scale: "1", fault: "paused_former_holder"}}},
-		{"runs/native/router/margin-p8-s20903.yaml", NativeLayoutRouter, 8, 20903, 1, []phase{{scale: "10", event: raisePartition, steps: 30}}},
-		{"runs/native/scan/margin-p1-s20903.yaml", NativeLayoutScan, 1, 20903, 1, []phase{{scale: "10", event: raisePartition, steps: 30}}},
+		{"runs/native/router/margin-p8-s20903.yaml", NativeLayoutRouter, 8, 20903, 1, []phase{{scale: "10", event: raisePartition}}},
+		{"runs/native/scan/margin-p1-s20903.yaml", NativeLayoutScan, 1, 20903, 1, []phase{{scale: "10", event: raisePartition}}},
 		{"runs/native/scan/short-p2-s20903.yaml", NativeLayoutScan, 2, 20903, 1, []phase{{scale: "1", duration: 5 * time.Minute}, {scale: "1", event: "fill_mailboxes", trace: true}}},
 		{"runs/native/router/short-p2-s20903.yaml", NativeLayoutRouter, 2, 20903, 1, []phase{{scale: "1", duration: 5 * time.Minute}, {scale: "1", event: "fill_mailboxes", trace: true}}},
 	}
@@ -299,13 +298,10 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			if len(eff.Phases) != len(c.phases) {
 				t.Fatalf("the rendered run has %d phases, want %d", len(eff.Phases), len(c.phases))
 			}
-			reads := 0
 			for i, want := range c.phases {
 				got := eff.Phases[i]
-				steps := max(want.steps, 1)
-				reads += steps
-				if len(got.Profiles) != steps || slices.ContainsFunc(got.Profiles, func(p ResolvedProfile) bool { return p.Scale != want.scale }) {
-					t.Errorf("phase %s runs %+v, want %d steps at scale %s", got.Name, got.Profiles, steps, want.scale)
+				if len(got.Profiles) != 1 || got.Profiles[0].Scale != want.scale {
+					t.Errorf("phase %s runs %+v, want scale %s", got.Name, got.Profiles, want.scale)
 				}
 				var event, owner, fault string
 				if len(got.Events) > 0 {
@@ -328,9 +324,9 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 				}
 				if event == raisePartition && (got.Name != "margin" || got.Ramp != 2*time.Minute || got.Events[0].At != 0 || i != 0 ||
 					got.Margin == nil || *got.Margin != (marginSpec{Rung: 3 * time.Minute, Window: 2 * time.Minute, DrainBound: 10 * time.Minute, Ceiling: 29}) ||
-					got.Length != 2*time.Minute+30*3*time.Minute+10*time.Minute) {
-					t.Errorf("the margin phase is %s at %d, ramp %s, ladder %+v, length %s, its event %+v; want margin alone, a ramp of 2m, rungs of 3m measured over 2m to rung 29 with a drain bound of 10m, 102m long, raise_partition at 0",
-						got.Name, i, got.Ramp, got.Margin, got.Length, got.Events[0])
+					got.Duration != 30*3*time.Minute || got.Length != 2*time.Minute+30*3*time.Minute+10*time.Minute) {
+					t.Errorf("the margin phase is %s at %d, ramp %s, ladder %+v, duration %s, length %s, its event %+v; want margin alone, a ramp of 2m, rungs of 3m measured over 2m to rung 29 in 90m with a drain bound of 10m, 102m long, raise_partition at 0",
+						got.Name, i, got.Ramp, got.Margin, got.Duration, got.Length, got.Events[0])
 				}
 				if got.DecisionTrace != want.trace {
 					t.Errorf("phase %s runs with fan-out's decision trace %t, want %t", got.Name, got.DecisionTrace, want.trace)
@@ -338,7 +334,7 @@ func TestTheNativeRunFilesRenderIntoTheirArmsAndFaults(t *testing.T) {
 			}
 			// Each step's read of the stored kinds is part of the run, so its bound is in the
 			// run's duration beside the build allowance, the settle bound and each phase.
-			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(reads)*storedKindsReadBound
+			want := DefaultLoadBuildAllowance + eff.Settle + time.Duration(len(c.phases))*storedKindsReadBound
 			for _, p := range eff.Phases {
 				want += p.Length
 			}

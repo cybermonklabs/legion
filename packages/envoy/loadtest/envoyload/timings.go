@@ -157,7 +157,9 @@ func (w *loadWorkload) publishOfferedSeq(ctx context.Context, subject string, en
 	if err == nil {
 		seq = ack.Sequence
 		answer.Status, answer.StreamSeq = answerPubAck, new(seq)
+		w.publishAcksMu.Lock()
 		w.publishAcks = append(w.publishAcks, end.Sub(start))
+		w.publishAcksMu.Unlock()
 	}
 	answer.answered(start, end)
 	w.recordAnswer(answer)

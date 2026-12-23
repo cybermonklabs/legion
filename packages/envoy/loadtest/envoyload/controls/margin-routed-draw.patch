@@ -1,0 +1,19 @@
+Control margin-routed-draw of the margin ladder's added sources: the ladder draws from the step
+plan's routed subjects, each once, keeping those that reach partition 0 alone, as the full-store
+burst does, not from each routed draw's audience of partition 0 in schedule order, so its sources
+lean to direct mail and few recipients.
+It must fail TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts:
+  go -C packages/envoy test -count=1 -run '^TestTheMarginLaddersAddedSourcesKeepTheProfilesFamilyMixAndRecipientCounts$' ./loadtest/envoyload/
+
+diff --git a/packages/envoy/loadtest/envoyload/workload_native.go b/packages/envoy/loadtest/envoyload/workload_native.go
+--- a/packages/envoy/loadtest/envoyload/workload_native.go
++++ b/packages/envoy/loadtest/envoyload/workload_native.go
+@@ -1029,7 +1029,7 @@ type nativePlan struct {
+ }
+ 
+ // marginSubjects are the subjects the margin ladder draws its added sources from, in turn.
+-func (p *nativePlan) marginSubjects() []string { return p.raised }
++func (p *nativePlan) marginSubjects() []string { return p.routed }
+ 
+ // planNative lays out schedule's step: the context universe is each session's contexts, context k
+ // of the person scope of nativeContextProjects(k), then one context of each absent session. Each

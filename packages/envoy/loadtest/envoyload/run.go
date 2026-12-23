@@ -399,8 +399,8 @@ type EffectiveNative struct {
 // Each event's At is its time from the phase's start, as the run file writes it. Length is the
 // phase's ramp and duration, or each step's ramp and step duration. DecisionTrace is whether a
 // native phase runs with fanoutproto's decision trace on. Margin is the ladder of a phase whose
-// event is raise_partition, nil for any other: such a phase runs a step for each rung up to its
-// ceiling, each at its scale, and its Length is its ramp, every rung and the drain bound.
+// event is raise_partition, nil for any other: such a phase is one step, whose Duration is every
+// rung up to its ceiling and which its ladder's stop ends sooner, and its Length adds the drain bound.
 type EffectivePhase struct {
 	Name            string
 	Profiles        []ResolvedProfile
@@ -1234,13 +1234,13 @@ func (c *runCheck) phases(rf *RunFile, idx programIndex) []EffectivePhase {
 		switch {
 		case ladder >= 0:
 			if len(p.Steps) > 0 || p.StepDuration != "" || p.Duration != "" {
-				c.add("%s: steps, step_duration and duration are refused beside raise_partition: its rungs set the phase's steps and length", where)
+				c.add("%s: steps, step_duration and duration are refused beside raise_partition: its rungs set the phase's length", where)
 			}
 			// A refused ladder leaves the phase no length; the event's own check names why.
 			if spec, err := marginParams(p.Events[ladder].Params); err == nil {
 				ep.Margin = &spec
-				ep.Length = ramp + time.Duration(spec.Ceiling+1)*spec.Rung + spec.DrainBound
-				scales = slices.Repeat(scales, spec.Ceiling+1)
+				ep.Duration = time.Duration(spec.Ceiling+1) * spec.Rung
+				ep.Length = ramp + ep.Duration + spec.DrainBound
 			}
 		case len(p.Steps) > 0:
 			if p.Scale != "" {

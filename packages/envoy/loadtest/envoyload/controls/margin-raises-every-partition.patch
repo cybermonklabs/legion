@@ -6,12 +6,12 @@ It must fail the added-source row of TestTheRaisedPartitionLadderRaisesOnlyItsPa
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -246,7 +246,7 @@ func (l *marginLadder) acts(k int, length time.Duration) ([]ScheduleAct, error)
- 	if rate <= 0 {
- 		return nil, nil
- 	}
--	routes := l.sources.routes(func(p uint32) bool { return p == marginRaised })
-+	routes := l.sources.routes(nil)
- 	if len(routes) == 0 {
- 		return nil, fmt.Errorf("raise_partition: no routed subject of the step reaches partition %d alone", marginRaised)
- 	}
+@@ -280,7 +280,7 @@ func newMarginLadder(config marginLadderConfig) *marginLadder {
+ // routes is what the ladder draws its added sources from, in turn: its maker's subjects whose every
+ // eligible recipient is a session of partition 0.
+ func (l *marginLadder) routes() []sourceRoute {
+-	return l.sources.routes(func(p uint32) bool { return p == marginRaised })
++	return l.sources.routes(nil)
+ }
+ 
+ // climb runs the ladder unbroken from from, rung 0's start, beside the load, which neither stops nor

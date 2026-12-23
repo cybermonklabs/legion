@@ -8,7 +8,7 @@ and the o row of the fan-out table's margin reading, TestTheFanoutTableReadsEach
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -299,7 +299,7 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+@@ -423,7 +423,7 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
  		if allOffered == 0 || allStored == 0 {
  			return false, fmt.Errorf("raise_partition: rung 0 offered %d copies and stored %d in its window, so it sets no o", allOffered, allStored)
  		}

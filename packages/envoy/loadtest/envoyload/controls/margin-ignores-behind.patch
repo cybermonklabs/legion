@@ -6,7 +6,7 @@ It must fail the delayed-owner row of TestTheRaisedPartitionLadderRaisesOnlyItsP
 diff --git a/packages/envoy/loadtest/envoyload/native_margin.go b/packages/envoy/loadtest/envoyload/native_margin.go
 --- a/packages/envoy/loadtest/envoyload/native_margin.go
 +++ b/packages/envoy/loadtest/envoyload/native_margin.go
-@@ -316,8 +316,6 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
+@@ -440,8 +440,6 @@ func (l *marginLadder) end(ctx context.Context, k int, from, to time.Time) (bool
  	l.record.Rungs = append(l.record.Rungs, rung)
  	var stop string
  	switch {

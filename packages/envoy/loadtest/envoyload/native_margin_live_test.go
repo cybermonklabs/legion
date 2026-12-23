@@ -28,32 +28,43 @@ import (
 )
 
 // The raise_partition ladder on a three-server cluster running fanoutproto, on each arm at 2
-// partitions, with rungs of 6 seconds measured over their last 5 and a Batch of 32. A base topic
-// stands for the ten-times load: ten sources a second, each one copy to partition 0's first session
-// and three to partition 1's sessions, so the offered per-partition rate o is two copies a source
-// and partition 0's own rate one. A second topic reaches partition 0's two sessions alone. With no
-// delay and a ceiling of 3 rungs, the ladder adds sources only on the second topic, each of whose
-// eligible recipients is a session of partition 0, no other partition stores a copy of one, the
-// recorded o is rung 0's copies over both partitions by the count and that rate times rung 0's mean
-// stored copy size, each later rung offers partition 0 within 5% of o × 1.25^k, and the ladder ends
-// with ceiling. With fanoutproto's proxies adding 2 seconds from rung 2 on, partition 0 stores
-// under 90% of its offered copies there, the ladder ends after rung 2 with behind, and a drain its
-// bound ends owes the backlog, none lost. With the ladder's publishes capped below its added rate,
-// rung 1 reads driver-limited, stored against what it offered, and the ladder ends with
-// driver_limited, not behind.
+// partitions, climbed unbroken with rungs of 7 seconds measured over their last 5 and a Batch of 32.
+// A base topic stands for the ten-times load: ten sources a second, each one copy to partition 0's
+// first session and three to partition 1's sessions, so the offered per-partition rate o is two
+// copies a source and partition 0's own rate one. A second topic reaches partition 0's two
+// sessions alone. With no delay and a ceiling of 3 rungs, the ladder adds sources only on the
+// second topic, each of whose eligible recipients is a session of partition 0, no other partition
+// stores a copy of one, the recorded o is rung 0's copies over both partitions by the count and
+// that rate times rung 0's mean stored copy size, each later rung offers partition 0 within 5% of
+// o × 1.25^k, and the ladder ends with ceiling. With fanoutproto's proxies adding 2 seconds from
+// rung 2 on, partition 0 stores under 90% of its offered copies there, the ladder ends after rung
+// 2 with behind, and a drain its bound ends owes the backlog, none lost, which fails the whole
+// ladder. With the proxies holding back every copy fanoutproto writes from just before rung 1's end
+// until rung 2's window has begun, rung 1 keeps up, copies of sources rung 1 offered are stored in
+// rung 2's window, and that window stores more copies of partition 0 than it offered.
+// With the ladder's publishes capped below its added rate, rung 1 reads driver-limited, stored
+// against what it offered, and the ladder ends with driver_limited, not behind.
 func TestTheRaisedPartitionLadderRaisesOnlyItsPartitionAndStopsWhereItsOwnerFallsBehind(t *testing.T) {
 	for _, layout := range []string{NativeLayoutScan, NativeLayoutRouter} {
 		t.Run(layout, func(t *testing.T) { marginLadderRows(t, NativeSetup{Layout: layout, Partitions: 2}) })
 	}
 }
 
-// The ladder test's rungs and load.
+// The ladder test's rungs and load: each rung's span and measured window, the replicas' Batch,
+// the base load's interval, the delay that leaves partition 0's owner behind, and how long after
+// rung 2's start the proxies release the copies they held back across rung 1's end: past rung 2's
+// 2-second first part, and under the JetStream client's 5-second publish timeout, so that each
+// held copy is stored once released. The backlog row holds copies back rather than delaying the
+// link, since a one-way delay past the owner's pull wait, at most a checkpoint interval of a
+// second, leaves deliveries on pulls the owner gave up, which its durable sends again only after
+// its 30-second AckWait, past the window.
 const (
-	marginTestRung     = 6 * time.Second
-	marginTestWindow   = 5 * time.Second
-	marginTestBatch    = 32
-	marginTestBaseEach = 100 * time.Millisecond
-	marginTestDelay    = 2 * time.Second
+	marginTestRung        = 7 * time.Second
+	marginTestWindow      = 5 * time.Second
+	marginTestBatch       = 32
+	marginTestBaseEach    = 100 * time.Millisecond
+	marginTestDelay       = 2 * time.Second
+	marginTestBacklogHold = 2500 * time.Millisecond
 )
 
 // marginTestCopies is the copies a source of each of the test's two topics gives each partition, as
@@ -190,61 +201,39 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	newLadder := func(ceiling int, publish func(context.Context, string) (uint64, error)) *marginLadder {
 		return newMarginLadder(marginLadderConfig{
 			sources: sourceMaker{publish: publish, reach: reach, subjects: []string{base, zero}},
-			offered: func(from, to time.Time) map[uint32]uint64 {
-				return offeredCopies(storedSince(0), ledger, setup.Partitions, from, to)
+			log: func(_ context.Context, from, to time.Time) ([]StoredMessage, error) {
+				return slices.DeleteFunc(storedSince(0), func(m StoredMessage) bool { return m.StoredAt.Before(from) || !m.StoredAt.Before(to) }), nil
 			},
-			stored: mailboxCopies(operators.Conn(native.MailboxStream), setup.Partitions),
-			conn:   operators.Conn, partitions: setup.Partitions, router: setup.Layout == NativeLayoutRouter,
+			eligible: ledger,
+			copies:   mailboxCopies(operators.Conn(native.MailboxStream), setup.Partitions),
+			conn:     operators.Conn, partitions: setup.Partitions, router: setup.Layout == NativeLayoutRouter,
 			rung: marginTestRung, window: marginTestWindow, ceiling: ceiling, drainBound: 3 * time.Second,
 		})
 	}
-	// climb runs l's rungs as a step of the harness runs each, its added sources as the schedule's
-	// acts in turn, with before called at each rung's start, until the ladder stops.
-	climb := func(t *testing.T, l *marginLadder, before func(k int)) {
+	// climb climbs l unbroken from now, beside the base load, after calling at with the time of
+	// rung 0's start, and fails t on the climb's error.
+	climb := func(t *testing.T, l *marginLadder, at func(start time.Time)) {
 		t.Helper()
-		for k := 0; ; k++ {
-			if k > l.ceiling {
-				t.Fatalf("the ladder ran rung %d past its ceiling %d", k, l.ceiling)
-			}
-			if before != nil {
-				before(k)
-			}
-			start := time.Now()
-			acts, err := l.acts(k, marginTestRung)
-			if err != nil {
-				t.Fatalf("rung %d's acts: %v", k, err)
-			}
-			for _, act := range acts {
-				if err := workloadSleep(ctx, time.Until(start.Add(act.At))); err != nil {
-					t.Fatal(err)
-				}
-				if err := act.Run(ctx); err != nil {
-					t.Fatalf("rung %d's act at %s: %v", k, act.At, err)
-				}
-			}
-			if err := workloadSleep(ctx, time.Until(start.Add(marginTestRung))); err != nil {
-				t.Fatal(err)
-			}
-			ended := time.Now()
-			more, err := l.end(ctx, k, ended.Add(-marginTestWindow), ended)
-			if err != nil {
-				t.Fatalf("rung %d's end: %v", k, err)
-			}
-			if !more {
-				return
-			}
+		start := time.Now()
+		if at != nil {
+			at(start)
+		}
+		if err := l.climb(ctx, start, workloadSleep); err != nil {
+			t.Fatalf("the climb: %v", err)
 		}
 	}
+	// rungStart is when rung k of a climb from start begins.
+	rungStart := func(start time.Time, k int) time.Time { return start.Add(time.Duration(k) * marginTestRung) }
 	// copiesIn is every copy ENVOY_MAILBOXES stored from from to to: its source's sequence, the
 	// partition of its session, and its stored bytes.
-	type storedCopy struct {
+	type mailboxCopy struct {
 		source    uint64
 		partition uint32
 		bytes     uint64
 	}
-	copiesIn := func(t *testing.T, from, to time.Time) []storedCopy {
+	copiesIn := func(t *testing.T, from, to time.Time) []mailboxCopy {
 		t.Helper()
-		var copies []storedCopy
+		var copies []mailboxCopy
 		read := StoredKindStore{Stream: native.MailboxStream}
 		err := readStoredStore(ctx, operators.Conn(native.MailboxStream), &read, time.Time{}, func(subject string, header nats.Header, at time.Time) error {
 			if header.Get(native.HeaderMarker) != "" || at.Before(from) || !at.Before(to) || !strings.HasPrefix(subject, native.SessionMailboxPrefix) {
@@ -259,7 +248,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 				return err
 			}
 			sid, _, _ := strings.Cut(strings.TrimPrefix(subject, native.SessionMailboxPrefix), ".")
-			copies = append(copies, storedCopy{source, native.FanoutPartition(sid, setup.Partitions), size})
+			copies = append(copies, mailboxCopy{source, native.FanoutPartition(sid, setup.Partitions), size})
 			return nil
 		})
 		if err != nil {
@@ -357,7 +346,7 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	})
 	t.Run("with no delay and a ceiling of 3 rungs the ladder ends at its ceiling", func(t *testing.T) {
 		if stop := open.record.Stop; stop == nil || *stop != marginStopCeiling || len(open.record.Rungs) != 3 {
-			t.Errorf("the ladder stopped %v after %d rungs, want %s after 3: %s", open.record.Stop, len(open.record.Rungs), marginStopCeiling, workloadRaw(open.record.Rungs))
+			t.Errorf("the ladder climbed %s, want %s after 3 rungs", rungReadings(open), marginStopCeiling)
 		}
 		for _, r := range open.record.Rungs {
 			if r.Behind || r.DriverLimited {
@@ -368,17 +357,17 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 	t.Run("a delayed owner ends the ladder behind and its drain owes the backlog", func(t *testing.T) {
 		mark := marked()
 		delayed := newLadder(4, publish)
-		climb(t, delayed, func(k int) {
-			if k == 2 {
-				delay(marginTestDelay)
-			}
+		var slow *time.Timer
+		climb(t, delayed, func(start time.Time) {
+			slow = time.AfterFunc(time.Until(rungStart(start, 2)), func() { delay(marginTestDelay) })
 		})
 		defer func() {
+			slow.Stop()
 			delay(0)
 			settled(t)
 		}()
 		if stop := delayed.record.Stop; stop == nil || *stop != marginStopBehind || len(delayed.record.Rungs) != 3 || !delayed.record.Rungs[2].Behind {
-			t.Fatalf("the ladder stopped %v after %d rungs, want %s after rung 2: %s", delayed.record.Stop, len(delayed.record.Rungs), marginStopBehind, workloadRaw(delayed.record.Rungs))
+			t.Fatalf("the ladder climbed %s, want %s after rung 2", rungReadings(delayed), marginStopBehind)
 		}
 		if r := delayed.record.Rungs[2]; r.StoredCopiesPerS >= 0.9*r.OfferedCopiesPerS {
 			t.Errorf("rung 2 stored %g of the %g copies a second it offered partition 0, want under 90%%", r.StoredCopiesPerS, r.OfferedCopiesPerS)
@@ -398,8 +387,67 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		for count().Lost > 0 && time.Now().Before(until) {
 			testwait.Pause(100 * time.Millisecond)
 		}
-		if counts := count(); counts.Owed == nil || *counts.Owed == 0 || counts.Lost != 0 {
+		counts := count()
+		if counts.Owed == nil || *counts.Owed == 0 || counts.Lost != 0 {
 			t.Errorf("the ladder's sources count %+v, want the backlog owed and none lost", counts)
+		}
+		delayed.judge(counts)
+		if c := delayed.record.Correctness; c == nil || !c.Failed || c.Owed == 0 || c.Lost != 0 {
+			t.Errorf("the ladder's correctness is %+v, want it failed on its owed backlog", c)
+		}
+	})
+	t.Run("a backlog left at a rung is stored in the window of the next rung", func(t *testing.T) {
+		carried := newLadder(2, publish)
+		var heldMu sync.Mutex
+		var held []*testnats.Withheld
+		release := func() {
+			heldMu.Lock()
+			defer heldMu.Unlock()
+			for _, w := range held {
+				w.Release()
+			}
+		}
+		var rung2 time.Time
+		var holdAt, releaseAt *time.Timer
+		climb(t, carried, func(start time.Time) {
+			rung2 = rungStart(start, 2)
+			holdAt = time.AfterFunc(time.Until(rung2.Add(-200*time.Millisecond)), func() {
+				heldMu.Lock()
+				defer heldMu.Unlock()
+				for _, proxy := range proxies {
+					held = append(held, proxy.Withhold("", native.HeaderSourceSeq+":"))
+				}
+			})
+			releaseAt = time.AfterFunc(time.Until(rung2.Add(marginTestBacklogHold)), release)
+		})
+		defer func() {
+			holdAt.Stop()
+			releaseAt.Stop()
+			release()
+			settled(t)
+		}()
+		if len(carried.record.Rungs) != 3 || carried.record.Rungs[1].Behind {
+			t.Fatalf("the ladder climbed %s, want rung 1 kept up and rung 2 measured", rungReadings(carried))
+		}
+		r2 := carried.record.Rungs[2]
+		var before uint64
+		for _, m := range storedSince(0) {
+			if m.StoredAt.Before(rung2) {
+				before = max(before, m.StreamSeq)
+			}
+		}
+		carriedOver := 0
+		for _, c := range copiesIn(t, r2.From, r2.To) {
+			if c.partition == 0 && c.source <= before {
+				carriedOver++
+			}
+		}
+		t.Logf("the ladder climbed %s and rung 2's window stored %d copies of partition 0 of sources offered before rung 2 began", rungReadings(carried), carriedOver)
+		if carriedOver == 0 {
+			t.Errorf("rung 2's window stored no copy of partition 0 of a source offered before rung 2 began, at or below sequence %d", before)
+		}
+		if r2.StoredCopiesPerS <= r2.OfferedCopiesPerS {
+			t.Errorf("rung 2 stored %g copies a second of partition 0 and was offered %g, want more stored than offered: rung 1's backlog in its window", r2.StoredCopiesPerS, r2.OfferedCopiesPerS)
 		}
 	})
 	t.Run("a capped driver reads its rung driver-limited and not behind", func(t *testing.T) {
@@ -412,10 +460,25 @@ func marginLadderRows(t *testing.T, setup NativeSetup) {
 		climb(t, capped, nil)
 		settled(t)
 		if stop := capped.record.Stop; stop == nil || *stop != marginStopDriverLimited || len(capped.record.Rungs) != 2 {
-			t.Fatalf("the ladder stopped %v after %d rungs, want %s after rung 1: %s", capped.record.Stop, len(capped.record.Rungs), marginStopDriverLimited, workloadRaw(capped.record.Rungs))
+			t.Fatalf("the ladder climbed %s, want %s after rung 1", rungReadings(capped), marginStopDriverLimited)
 		}
 		if r := capped.record.Rungs[1]; !r.DriverLimited || r.Behind || r.OfferedCopiesPerS >= 0.9*r.IntendedCopiesPerS {
 			t.Errorf("rung 1 offers %g of its intended %g copies a second, driver-limited %t and behind %t; want it under 90%% of intended, driver-limited and not behind", r.OfferedCopiesPerS, r.IntendedCopiesPerS, r.DriverLimited, r.Behind)
 		}
 	})
+}
+
+// rungReadings is a ladder's stop and each rung's rates and verdicts, short enough for one failure
+// line to hold them all.
+func rungReadings(l *marginLadder) string {
+	var b strings.Builder
+	if stop := l.record.Stop; stop != nil {
+		fmt.Fprintf(&b, "to %s:", *stop)
+	} else {
+		b.WriteString("with no stop:")
+	}
+	for _, r := range l.record.Rungs {
+		fmt.Fprintf(&b, " rung %d intended %.1f offered %.1f stored %.1f copies/s of partition 0, %d added, behind %t, driver-limited %t;", r.Rung, r.IntendedCopiesPerS, r.OfferedCopiesPerS, r.StoredCopiesPerS, r.AddedSources, r.Behind, r.DriverLimited)
+	}
+	return b.String()
 }

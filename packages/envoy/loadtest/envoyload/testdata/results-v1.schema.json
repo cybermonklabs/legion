@@ -2646,7 +2646,7 @@
       "type": "object"
     },
     "margin_record": {
-      "$comment": "R2's margin ladder of a run whose phase holds raise_partition (README \"The native run files\"); a record without it stays valid. phase is the margin phase, partition the one raised, partitions the count, step the ratio of one rung's intended rate to the one before, ceiling the last rung's index, rung_s each rung's length, window_s its measured last part and drain_bound_s the drain's bound after the last rung. o is the offered per-partition rate: rung 0's copies the publication log offered every partition in its window, by the count, a second, and that rate times mean_copy_bytes, rung 0's mean stored copy size; null before rung 0 ended. rungs are the rungs climbed, each rung's index its step's in the phase, whose per-step measures are the rung's. stop is behind, driver_limited or ceiling, null while the ladder climbs. last_source is ENVOY_NOTIFICATIONS' last source when the drain after the last rung began, drain the checkpoints as it ended, drain_finished whether partition 0's passed last_source within drain_bound_s, and sources_above_checkpoint how many sources it had not passed then.",
+      "$comment": "R2's margin ladder of a run whose phase holds raise_partition (README \"The native run files\"); a record without it stays valid. phase is the margin phase, partition the one raised, partitions the count, step the ratio of one rung's intended rate to the one before, ceiling the last rung's index, rung_s each rung's span, window_s its measured last part and drain_bound_s the drain's bound after the last rung. o is the offered per-partition rate: rung 0's copies the publication log offered every partition in its window, by the count, a second, and that rate times mean_copy_bytes, rung 0's mean stored copy size; null before rung 0 ended. rungs are the rungs climbed, one after another in the phase's one step, with no stop or settle between them, each with its own window's measures. stop is behind, driver_limited or ceiling, null while the ladder climbs. last_source is ENVOY_NOTIFICATIONS' last source when the drain after the last rung began, drain the checkpoints as it ended, drain_finished whether partition 0's passed last_source within drain_bound_s, and sources_above_checkpoint how many sources it had not passed then.",
       "type": "object",
       "required": ["phase", "partition", "partitions", "step", "ceiling", "rung_s", "window_s", "drain_bound_s", "o_copies_per_s", "o_bytes_per_s", "mean_copy_bytes",
         "rungs", "stop", "last_source", "drain", "drain_finished", "sources_above_checkpoint"],
@@ -2681,7 +2681,24 @@
           ]
         },
         "drain_finished": { "type": "boolean" },
-        "sources_above_checkpoint": { "$ref": "#/$defs/count" }
+        "sources_above_checkpoint": { "$ref": "#/$defs/count" },
+        "correctness": {
+          "$comment": "The whole ladder's correctness, read once after its drain over every source stored from rung 0's start: its lost, owed and twice-delivered deliveries, any of which above zero fails the whole ladder, from which no margin is read; null before it was read. Optional, so a record without it stays valid.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["lost", "owed", "delivered_twice", "failed"],
+              "additionalProperties": false,
+              "properties": {
+                "lost": { "$ref": "#/$defs/count" },
+                "owed": { "$ref": "#/$defs/count" },
+                "delivered_twice": { "$ref": "#/$defs/count" },
+                "failed": { "type": "boolean" }
+              }
+            }
+          ]
+        }
       }
     },
     "margin_rung": {
@@ -2703,8 +2720,26 @@
         "all_stored_copies_per_s": { "type": "number", "minimum": 0 },
         "all_stored_bytes_per_s": { "type": "number", "minimum": 0 },
         "added_sources": { "$ref": "#/$defs/count" },
+        "capped_sources": { "$comment": "How many of the added sources had a recipient count the plan capped at what partition 0 holds; optional, so a rung without it stays valid.", "$ref": "#/$defs/count" },
         "driver_limited": { "type": "boolean" },
-        "behind": { "type": "boolean" }
+        "behind": { "type": "boolean" },
+        "copy_lag": { "$comment": "The copy lag of the copies of the sources stored in the rung's window, read after the ladder's drain; optional.", "$ref": "#/$defs/latency_summary" },
+        "receipt_latency": { "$comment": "The storage-to-receipt time of the deliveries of the sources stored in the rung's window, read after the ladder's drain; optional.", "$ref": "#/$defs/latency_summary" },
+        "replica_windows": { "$comment": "Each fanoutproto replica's container window over the rung's window, by its instance id; optional.", "type": "object", "additionalProperties": { "$ref": "#/$defs/replica_window" } },
+        "nats_windows": { "$comment": "Each NATS server's container window over the rung's window, by its name; optional.", "type": "object", "additionalProperties": { "$ref": "#/$defs/replica_window" } },
+        "jetstream_api_requests": {
+          "$comment": "The JetStream API requests the replicas' proxies read in the rung's window, their total, rate a second and count by API family; optional.",
+          "type": "object",
+          "required": ["from", "to", "requests", "per_s", "by_family"],
+          "additionalProperties": false,
+          "properties": {
+            "from": { "$ref": "#/$defs/time" },
+            "to": { "$ref": "#/$defs/time" },
+            "requests": { "$ref": "#/$defs/count" },
+            "per_s": { "type": "number", "minimum": 0 },
+            "by_family": { "$ref": "#/$defs/counts_by_name" }
+          }
+        }
       }
     },
     "fill_stream_read": {
