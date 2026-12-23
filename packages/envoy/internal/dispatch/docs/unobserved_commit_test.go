@@ -52,7 +52,6 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	server := newTestServer(t, service)
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", roomMarkdown(t, service, artifactID))
-	// No append and no settlement of the seed is left to run beside the room's failure.
 	awaitServiceIdle(t, service, "the seeded room to go idle")
 
 	rendering := service.renderingOf(service.srv.GetDoc(artifactID))
@@ -60,7 +59,6 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 		t.Fatal("alice's room holds no rendering state its load made")
 	}
 	failing := rendering.cursor
-	// The commit position of every class the room instance alice types into queues.
 	var queuedMu sync.Mutex
 	var queued []uint64
 	service.OnClassQueuedForTest(func(room string, cursor *roomCursor, seq uint64, _, _ bool) {
@@ -71,7 +69,6 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 		}
 	})
 	testcleanup.Add(t, func() { service.OnClassQueuedForTest(nil) })
-	// position and outcome are written before delivered closes and read after it.
 	var marked atomic.Bool
 	var position uint64
 	var outcome drainedOutcome
@@ -121,11 +118,6 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 		t.Fatal("the record that replaced the failed room's waits on an update of the failed room")
 	}
 
-	// bob's keystroke types a paragraph at the start of the document, which the room integrates
-	// whatever of the room's document bob holds by then: the test waits for none of it, since the
-	// update ygo's persistence was still handed for alice's keystroke carries no class, so no mark
-	// gates it (roomCursor.refusalDropped), and it can reach the store and the room after any read
-	// of the room's text the test made.
 	bob := connectPeer(t, server.URL, artifactID, "bob")
 	if granted, err := bob.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil || granted != "read-write" {
 		t.Fatalf("bob's browser was granted %q (%v), want read-write", granted, err)
@@ -186,8 +178,6 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 	}
 	before := storedHead(t, database, artifactID)
 
-	// The failed room's eviction waits until the later update's class is queued, so the eviction
-	// hands that class over as it hands a class the drain queued behind the unobserved commit.
 	evicting := make(chan struct{})
 	letEviction := make(chan struct{})
 	var evictOnce, letOnce sync.Once
@@ -207,7 +197,6 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 	unobservedPeer, unobserved := peerEdit(t, live, appendBlocks(t, unobservedText+"\n"))
 	_, later := peerEdit(t, unobservedPeer, appendBlocks(t, laterText+"\n"))
 	failed := service.room(artifactID)
-	// A browser's update names the peer ygo applied it for (creditContentChange).
 	browser := &browserOrigin{}
 	logged := crdt.LoggedUpdate{Update: unobserved, Origin: browser, Unobserved: true}
 	if settles, changed, local := service.classifyDrained(artifactID, instance, logged, 1, true, nil); settles || changed || local {
@@ -234,7 +223,6 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 		t.Fatal("the record that replaced the failed room's carries no class of the later update, so the late call tests nothing")
 	}
 
-	// ygo's late call, after the hand-over: the record it reads carries no failure.
 	adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
 	stored, err := adapter.StoreUpdateStored(ctx, artifactID, later)
 	if err != nil {
@@ -309,7 +297,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 		t.Fatal("the resident room holds no rendering state its load made")
 	}
 
-	// The browser's commit's update observer waits here, before it drains the room's log.
 	held := make(chan struct{})
 	proceed := make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
@@ -322,7 +309,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 			<-proceed
 		}
 	}
-	// draining is set once a read point has been read and its drain is about to run.
 	var draining, marked atomic.Bool
 	rendering.deliver.Lock()
 	classify := rendering.classify
@@ -373,8 +359,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 	}
 }
 
-// awaitServiceIdle waits until service runs no document work (IdleForTest), asking again while a
-// settlement runs or is armed, which IdleForTest answers at once with an error naming it.
 func awaitServiceIdle(t *testing.T, service *Service, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {

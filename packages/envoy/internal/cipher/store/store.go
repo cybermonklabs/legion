@@ -168,12 +168,8 @@ func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 	}
 	config := s.Pool.Config().Copy()
 	config.MaxConns = listenerPoolSize
-	// Both minimums, not just MinConns: a floor the shared pool's DSN set would be a target one
-	// connection cannot reach, which pgxpool re-attempts every health-check period.
 	config.MinConns = 0
 	config.MinIdleConns = 0
-	// Not the caller's context: this pool outlives the dial that opened it, and pgxpool's own
-	// background work would end with that context.
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		return nil, fmt.Errorf("open the listener connection pool: %w", err)
@@ -215,7 +211,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 // #7055 edit changed comments alone, records its first text, which every release of it holds or
 // names, so a release before that edit boots on a database this runner creates from empty.
 var earlierTexts = pgmigrate.EarlierTexts{Versions: map[int]string{
-	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201", // oauth_refresh_tokens_redeemable
+	63: "a499b256c945f6414b8c4beb1d68945f1a515cb369639d45aa1aeed469296201",
 }}
 
 // MigrationsDigest is the SHA-256, in hex, of every embedded migration file's path, length and

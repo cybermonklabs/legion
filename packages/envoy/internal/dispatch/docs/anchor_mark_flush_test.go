@@ -10,47 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A comment anchored to a mark the document already holds (api/anchors.go, resolveAnchor's
-// mark_id branch, and comment_create.go behind it) writes nothing into the document's tree. In
-// one transaction it verifies the mark, joins the document's write, pins the version its anchor
-// names and writes the comment's margin record - VerifyMark, JoinWrite, SnapshotVersion,
-// ProjectMark, in that order.
-//
-// The join is after VerifyMark because that call waits for a mark whose append may still be in
-// flight and re-reads the document on each of the room's updates (marks.go): a write joined
-// before it would have the first of those reads take and freeze the fork under the document's
-// advisory lock (readFork, headUnderDocumentLock), and the wait would re-read one frozen tree
-// while holding the lock the awaited append waits on.
-//
-// The join is before SnapshotVersion because that is the first call that takes the lock, and
-// the join is what has every other process store its room of the document (flushOtherRooms):
-// with the version's capture first, the transaction's first join - the margin record's own -
-// asks for that flush while holding the lock every other process's append waits on, so the
-// flush is skipped and the other process's room is never stored (roomQueries.ask). That order
-// is driven here too (joinAfterTheVersion), so this file fails if production's ever goes back
-// to it.
-//
-// The tests run with a second envoy-dispatch process on the same database (processPair), open
-// issue and closed, and hold the other process's append at a gate, so the flush is answered only
-// once that append is durable.
-
-// joinPoint is where a mark_id anchor's transaction joins the document's live write.
 type joinPoint int
 
 const (
-	// joinBeforeTheVersion is production's order: the join between VerifyMark and
-	// SnapshotVersion (api/anchors.go, resolveAnchor's mark_id branch).
 	joinBeforeTheVersion joinPoint = iota
-	// joinAfterTheVersion is the order without that call, the one the lock order refuses: the
-	// version's capture takes the advisory lock with no write joined, and the transaction's
-	// first join is the margin record's own, made under it.
 	joinAfterTheVersion
 )
 
-// anchorToAMark is what a mark_id anchor runs in the request's one transaction (api/anchors.go,
-// resolveAnchor's mark_id branch; comment_create.go, the margin record after the comment's row):
-// the mark, the document's live write where join says, the version the anchor pins, and the
-// comment's margin record, all under WithCommentMarks.
 func anchorToAMark(service *Service, artifactID, markID string, actor model.Actor, join joinPoint) (Anchored, VersionResult, error) {
 	var anchored Anchored
 	var snapshot VersionResult
@@ -77,15 +43,8 @@ func anchorToAMark(service *Service, artifactID, markID string, actor model.Acto
 	return anchored, snapshot, err
 }
 
-// skippedFlush is what roomQueries.ask logs for a flush asked while the asking transaction holds
-// the document's advisory lock - the mistake in this package's lock order the anchor's join
-// keeps the mark_id branch out of.
 const skippedFlush = "the flush is skipped"
 
-// markedPair is the pair the tests below anchor on: the lost-edit document with a comment mark on
-// its first paragraph, written while no other room held the document, both processes' room sync
-// running, and task B's room resident and holding that mark. Task A holds no room. Both processes
-// write their lines to logger (newSeededProcessPairTo).
 func markedPair(t *testing.T, markID string, logger *slog.Logger) processPair {
 	t.Helper()
 	pair := newSeededProcessPairTo(t, lostEditDocument, logger)

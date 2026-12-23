@@ -25,9 +25,7 @@ func TestAWholeLinkWrittenAsItsOwnTextReplacedByWordsThatAreNoAddressKeepsNoLink
 	)
 	for _, test := range []struct {
 		name, markdown, find, with, want string
-		// accept says the replacement is a suggestion over find that a person accepts, rather than
-		// a document edit's replace.
-		accept bool
+		accept                           bool
 	}{
 		{name: "a replace of a bare URL by an address with no scheme", markdown: bare, find: "https://a.example/docs/1", with: "a.example/docs/2", want: "See a.example/docs/2 for it.\n"},
 		{name: "a replace of a bare URL by words", markdown: bare, find: "https://a.example/docs/1", with: "the docs", want: "See the docs for it.\n"},

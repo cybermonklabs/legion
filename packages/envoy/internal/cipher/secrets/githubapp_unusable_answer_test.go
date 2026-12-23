@@ -233,8 +233,6 @@ func (u unreachableFirst) RoundTrip(request *http.Request) (*http.Response, erro
 	case answerUntrusted:
 		failed = &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}
 	case answerBadRecord, answerAlert:
-		// The stand-in takes this fault itself (next), mints and answers whole; the answer
-		// never reaches the minter.
 		response, err := u.next.RoundTrip(request)
 		if err == nil {
 			_ = response.Body.Close()
@@ -380,7 +378,6 @@ const cutAfter = `,"expires_at"`
 func breakAnswer(bound context.Context, w http.ResponseWriter, fault tokenAnswerFault, members map[string]json.RawMessage) {
 	whole := orderedAnswer(members, "token", "expires_at", "permissions", "repository_selection", "repositories")
 	padding := []byte(`"padding":"` + strings.Repeat("x", pastTheCap) + `"`)
-	// The token member whole and the start of the next one: the answer GitHub began, cut off.
 	pastToken := len(`{"token":`) + len(members["token"]) + len(cutAfter)
 	switch fault {
 	case answerWhole, answerBadRecord, answerAlert:
@@ -410,7 +407,6 @@ func breakAnswer(bound context.Context, w http.ResponseWriter, fault tokenAnswer
 		fmt.Fprintf(buffered, "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", len(whole))
 		_, _ = buffered.Write(whole[:pastToken])
 		_ = buffered.Flush()
-		// Nothing more until the caller hangs up, which ends this read, or the test ends.
 		stop := context.AfterFunc(bound, func() { _ = connection.Close() })
 		defer stop()
 		_, _ = io.Copy(io.Discard, connection)
@@ -546,9 +542,6 @@ func TestATokenWhoseAnswerTheMinterCannotUseIsGivenBack(t *testing.T) {
 	value := githubAppValue(t, "123456", key)
 	lean := readScope("ada")
 	lean.Repositories = []string{"ada/lean"}
-	// wide names 100 repositories of 93 characters each, so its token request's body is far larger
-	// than the transport's write buffer and goes to the connection in writes of its own, the last of
-	// which is the one answerWriteFails reports an error for.
 	wide := readScope("ada")
 	for i := range 100 {
 		wide.Repositories = append(wide.Repositories, fmt.Sprintf("ada/%02d-%s", i, strings.Repeat("r", 90)))
