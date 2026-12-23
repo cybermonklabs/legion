@@ -1,0 +1,334 @@
+"""Compare public case-cap declarations and exception rows with the trusted change base."""
+
+import json
+import posixpath
+import re
+import subprocess
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from bazel_patterns import path_of
+
+EXCEPTIONS = Path("bazel/test-case-exceptions.tsv")
+HEADER = "public_target\trunner\tcase_id\tcap_seconds\tfrom"
+CHECKER = "//bazel/casecap:check"
+GO_WRAPPER = "//bazel/go:wrapper.sh"
+SEED_COMMIT = ""
+SEED_BLOB = ""
+DEFAULT = 60
+
+Key = tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class Row:
+    cap: int
+    source: Key | None = None
+
+
+def compact(value):
+    return (
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def repo_path(file):
+    return (
+        file not in ("", ".", "..")
+        and not file.startswith(("/", "../"))
+        and not any(c in file for c in "\\\0")
+        and posixpath.normpath(file) == file
+    )
+
+
+def main_label(label):
+    return isinstance(label, str) and re.fullmatch(r"//[^:\s]*:[^:\s]+", label)
+
+
+def key(label, runner, parts):
+    if not main_label(label) or runner not in ("go", "bun"):
+        raise ValueError("expected a public main-repository target and go or bun")
+    if not isinstance(parts, list) or any(not isinstance(part, str) for part in parts):
+        raise ValueError("case identity must be a JSON array of strings")
+    if runner == "go" and (
+        len(parts) != 1
+        or not re.fullmatch(r"(?:Test|Fuzz|Example)[^/ \t\r\n\0]*", parts[0])
+        or parts[0] == "TestMain"
+    ):
+        raise ValueError("Go identity must name one top-level case")
+    if runner == "bun" and (len(parts) < 2 or not repo_path(parts[0])):
+        raise ValueError("Bun identity must name a repository-relative file and case")
+    return label, runner, compact(parts)
+
+
+def read_rows(content, source):
+    rows = {}
+    previous = None
+    for number, line in enumerate(content.decode().split("\n"), 1):
+        if not line or (number == 1 and line == HEADER):
+            continue
+        try:
+            label, runner, case, cap, origin = line.split("\t")
+            current = key(label, runner, json.loads(case))
+            if current[-1] != case or not re.fullmatch(r"[1-9][0-9]{0,8}", cap):
+                raise ValueError(
+                    "expected compact canonical case JSON and positive whole seconds"
+                )
+            if previous is not None and current <= previous:
+                raise ValueError("duplicate or unsorted exception")
+            moved = None
+            if origin != "-":
+                parts = json.loads(origin)
+                if (
+                    not isinstance(parts, list)
+                    or len(parts) != 3
+                    or compact(parts) != origin
+                    or parts[1] != runner
+                ):
+                    raise ValueError(
+                        "from must name one canonical exception of the same runner"
+                    )
+                moved = key(*parts)
+            rows[current] = Row(int(cap), moved)
+            previous = current
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"{source}:{number}: {error}") from error
+    return rows
+
+
+def fragment_text(rows):
+    return "".join(f"{case}\t{cap}\n" for case, cap in sorted(rows.items()))
+
+
+def compare(head, before, defaults, problems):
+    for current, row in sorted(head.items()):
+        label, runner, case = current
+        where = f"{label} {runner} {case}"
+        old = before.get(current)
+        if old is None:
+            if row.source is None:
+                problems.append(
+                    f"{where}: new exception needs from a removed base exception"
+                )
+                continue
+            if row.source in head:
+                problems.append(
+                    f"{where}: from {row.source} still has a head exception"
+                )
+                continue
+            old = before.get(row.source)
+            if old is None:
+                problems.append(
+                    f"{where}: from {row.source} has no exception at the change base"
+                )
+                continue
+        elif row.source is not None and row.source != old.source:
+            problems.append(
+                f"{where}: from is only for a newly moved or split exception"
+            )
+        if row.cap > old.cap:
+            problems.append(f"{where}: cap rose from {old.cap} to {row.cap} seconds")
+    for current in sorted(before.keys() - head.keys()):
+        label, runner, case = current
+        # Without a verified head census, absence from the file is not evidence that a
+        # case stopped running. Conservatively assume it can run while its target exists.
+        if label in defaults and defaults[label] > before[current].cap:
+            problems.append(
+                f"{label} {runner} {case}: removing cap {before[current].cap} raises the cap to {defaults[label]} seconds"
+            )
+
+
+def trusted_rows(base, files):
+    candidate = files / EXCEPTIONS
+    if candidate.is_file():
+        return read_rows(
+            candidate.read_bytes(), f"{base}:{EXCEPTIONS}"
+        ), f"change base {base}"
+    if not SEED_COMMIT or not SEED_BLOB or (files / "bazel/casecap/graph.py").is_file():
+        raise ValueError(f"comparison UNKNOWN: change base {base} has no {EXCEPTIONS}")
+    ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", SEED_COMMIT, base],
+        capture_output=True,
+        check=False,
+    )
+    if ancestor.returncode:
+        raise ValueError(
+            f"comparison UNKNOWN: change base {base} is not descended from census commit {SEED_COMMIT}"
+        )
+    try:
+        seed = subprocess.check_output(["git", "cat-file", "blob", SEED_BLOB])
+    except subprocess.CalledProcessError as error:
+        raise ValueError(
+            f"comparison UNKNOWN: cannot read pinned case seed {SEED_BLOB}"
+        ) from error
+    return read_rows(
+        seed, f"audited seed {SEED_BLOB}"
+    ), f"pinned seed {SEED_BLOB} from {SEED_COMMIT}"
+
+
+def route(graph, public):
+    chain = [public]
+    while (kind := graph.rules[chain[-1]].kind) in (
+        "timed_service_test",
+        "service_test",
+    ):
+        links = graph.values(
+            chain[-1], "service" if kind == "timed_service_test" else "test"
+        )
+        if len(links) != 1 or links[0] not in graph.rules or links[0] in chain:
+            raise ValueError(f"{chain[-1]}: no unique execution rule")
+        chain.append(links[0])
+    return chain
+
+
+def env_of(graph, label):
+    attr = graph.rules[label].attrs.get("env", {})
+    env = {}
+    for entry in attr.get("stringDictValue", ()):
+        if entry["key"].startswith("LEGION_CASE_CAP") and entry["key"] in env:
+            raise ValueError(f"{label}: ambiguous {entry['key']} declaration")
+        env[entry["key"]] = entry["value"]
+    return env
+
+
+def runner_of(graph, public, chain):
+    if graph.rules[public].kind == "go_test":
+        return "raw-go"
+    for label in chain:
+        tags = graph.values(label, "tags")
+        args = graph.values(label, "args")
+        if "bun-case-cap" in tags or ("bun-runner" in tags and "--junit" in args):
+            return "bun"
+    for label in chain:
+        if "go-case-cap" in graph.values(label, "tags") or GO_WRAPPER in (
+            *graph.values(label, "srcs"),
+            *graph.values(label, "data"),
+        ):
+            return "go"
+    return None
+
+
+def resolve_label(label, reference):
+    match = re.fullmatch(r"\$\(rlocationpath (//[^:\s]*:[^:\s]+|:[^:\s]+)\)", reference)
+    if not match:
+        raise ValueError(
+            "LEGION_CASE_CAPS must be default or $(rlocationpath <fragment label>)"
+        )
+    return label.split(":", 1)[0] + match[1] if match[1].startswith(":") else match[1]
+
+
+def declarations(graph, ceilings, head, root, problems):
+    remaining = defaultdict(dict)
+    for (label, runner, case), row in head.items():
+        remaining[label, runner][case] = row.cap
+    fragments = {}
+    defaults = {}
+    all_tests = set(graph.tests())
+    for label, ceiling in ceilings.items():
+        try:
+            chain = route(graph, label)
+            runner = runner_of(graph, label, chain)
+            if runner == "raw-go":
+                raise ValueError("raw Go test bypasses the case cap wrapper")
+            if runner is None:
+                continue
+            expected = remaining.pop((label, runner), {})
+            defaults[label] = min(DEFAULT, ceiling)
+            declared = [
+                (rule, env)
+                for rule in chain
+                if "LEGION_CASE_CAP_TARGET" in (env := env_of(graph, rule))
+                or "LEGION_CASE_CAPS" in env
+            ]
+            if (
+                len(declared) != 1
+                or declared[0][1].get("LEGION_CASE_CAP_TARGET") != label
+            ):
+                raise ValueError(
+                    "missing or conflicting LEGION_CASE_CAP_TARGET on execution route"
+                )
+            owner, env = declared[0]
+            reference = env.get("LEGION_CASE_CAPS")
+            if reference is None:
+                raise ValueError("missing LEGION_CASE_CAPS declaration")
+            data = graph.values(owner, "data")
+            if CHECKER not in data:
+                raise ValueError(f"missing {CHECKER} in data")
+            for case, seconds in expected.items():
+                if seconds > ceiling:
+                    problems.append(
+                        f"{label} {runner} {case}: cap {seconds} exceeds target ceiling {ceiling}"
+                    )
+            if reference == "default":
+                if expected:
+                    raise ValueError(
+                        "missing exception fragment (action declares default)"
+                    )
+                continue
+            fragment = resolve_label(owner, reference)
+            if fragment not in data:
+                raise ValueError(f"exception fragment {fragment} not in data")
+            if not expected:
+                raise ValueError(
+                    f"unexpected fragment {fragment} on a default-only action"
+                )
+            if fragment in fragments:
+                raise ValueError(
+                    f"{fragment} also supplies {fragments[fragment][0]}; use one fragment per public action"
+                )
+            fragments[fragment] = (label, frozenset(chain))
+            file = path_of(fragment)
+            if (
+                not file
+                or not repo_path(file)
+                or not file.endswith(".tsv")
+                or (root / file).is_symlink()
+            ):
+                raise ValueError(f"{fragment} is not a repository cap fragment")
+            if (root / file).read_bytes() != fragment_text(expected).encode():
+                raise ValueError(
+                    f"exception fragment differs from {EXCEPTIONS}: {fragment}"
+                )
+        except (OSError, ValueError) as error:
+            problems.append(f"{label}: {error}")
+    for label, runner in sorted(remaining):
+        problems.append(
+            f"{label}: stale {runner} exceptions without a matching public action"
+        )
+    for file, (owner, allowed) in {
+        **fragments,
+        "//bazel:test-case-exceptions.tsv": ("the graph check only", frozenset()),
+    }.items():
+        for reader in sorted(transitive_readers(graph, file) & all_tests - allowed):
+            problems.append(f"{reader}: reaches {file}, reserved for {owner}")
+    return defaults
+
+
+def transitive_readers(graph, file):
+    pending = [file]
+    reached = set()
+    while pending:
+        for reader in graph.dependents.get(pending.pop(), ()):
+            if reader not in reached:
+                reached.add(reader)
+                pending.append(reader)
+    return reached
+
+
+def check(graph, root, ceilings, base, files, problems):
+    try:
+        head = read_rows((root / EXCEPTIONS).read_bytes(), EXCEPTIONS)
+        defaults = declarations(graph, ceilings, head, root, problems)
+        if base:
+            before, source = trusted_rows(base, files)
+            compare(head, before, defaults, problems)
+            print(f"test case ratchet: compared {len(head)} exceptions with {source}")
+        else:
+            print(
+                "test case ratchet: comparison UNKNOWN (no change base). Checked head declarations and exceptions only."
+            )
+    except (OSError, ValueError) as error:
+        problems.append(str(error))
