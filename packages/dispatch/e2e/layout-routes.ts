@@ -531,6 +531,7 @@ const additions: Readonly<
   // The priority page's issues table opens with Labels hidden, so the page as it loads draws no
   // labels list; the reader who ticks Labels under Columns gets one.
   priority: { states: [priorityLabelsShown] },
+  "project-access": { minElements: shortPage(49) },
   "project-document": { minElements: shortPage(49), reuseWide: true },
   "project-documents": { minElements: shortPage(40), reuseWide: true },
   // The Labels cell of the stress issue's row, which the searched table draws.

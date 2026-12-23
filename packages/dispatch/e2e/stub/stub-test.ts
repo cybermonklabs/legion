@@ -1,8 +1,9 @@
 /** The `test` a stubbed row takes, and the two modes it runs in.
  *
  *  A stubbed row runs in a real browser against a recording: the page and its assets come from
- *  the build under test over e2e/stub/static-server.ts, every `/api/v1/**`, `/api/github/**` and
- *  `/auth/whoami` answer comes from a committed HAR, `/ws/live` answers from the contract fixtures
+ *  the build under test over e2e/stub/static-server.ts. `/api/v1/**`, `/api/github/**`, and
+ *  `/auth/whoami` answers come from a committed HAR, as do the Access layout row's v2 reads.
+ *  `/ws/live` answers from the contract fixtures
  *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
  *  sign-in and no database reset in the run at all.
  *
@@ -60,6 +61,9 @@ import { stubRecording } from "./selection";
  *  proxy (`/api/github/rest/...`, `web/src/api/client.ts`'s `githubRest`) is the server's answer
  *  too: an issue's pull requests draw their titles, states and checks from it. */
 const replayedRoutes = /\/(api\/v1\/|api\/github\/|auth\/whoami)/;
+const accessLayoutRoutes = new RegExp(
+  `${replayedRoutes.source}|/api/v2/(?:projects/[^/?]+/access|me)$`
+);
 
 /** Answers `GET /api/v1/dashboard/builds` from the build under test rather than from the
  *  recording.
@@ -155,6 +159,10 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
     ],
     scene: async ({ page, context, baseURL }, use, test) => {
       scened.add(test.testId);
+      const routes =
+        test.project.name === "stub-layout" && test.title.startsWith("project-access breaks ")
+          ? accessLayoutRoutes
+          : replayedRoutes;
       if (!stubRecording()) {
         const har = recordingPath(test, ".har");
         if (!existsSync(har)) {
@@ -182,7 +190,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.routeFromHAR(retargetedHar, {
           notFound: "abort",
           update: false,
-          url: replayedRoutes,
+          url: routes,
         });
         // After the HAR router, deliberately: Playwright runs the last registered handler
         // first (`page.route` unshifts, playwright-core 1.64.1 coreBundle.js:63255), and the
@@ -230,7 +238,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         update: true,
         updateContent: "embed",
         updateMode: "full",
-        url: replayedRoutes,
+        url: routes,
       });
       await use(value);
       // Playwright writes the HAR when the context closes, and a fixture's teardown runs before
