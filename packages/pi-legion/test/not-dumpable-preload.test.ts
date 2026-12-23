@@ -19,29 +19,11 @@ import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait";
 import type { NotDumpableReport, ProcessReading } from "./not-dumpable-report";
 
-// preload/not-dumpable.ts, which `legion worker-shim` names in a microVM pod's agent's BUN_OPTIONS
-// beside its own pid in LEGION_NOT_DUMPABLE_PARENT: the agent, and only the agent, turns not
-// dumpable before its own code runs, and every process that loads the module drops the module's
-// `--preload` word and the variable from process.env and from the C environment. Each row starts a
-// Bun process as the agent, with the test's pid named as the agent's parent, and reads what it and
-// its own Bun child, started with no `env` as Oh My Pi's spawns start one, read of themselves
-// (test/not-dumpable-report.ts); the controls run copies of the module with one line taken out.
-// The module runs only in those processes, through their `--preload`, never in this one: an import
-// would run it here. Its calls are Linux's (prctl, /proc), so every row skips elsewhere.
-// The Oh My Pi row runs the pinned binary: LEGION_TEST_OMP names it, which ci.yaml's test-x86_64
-// leg sets (.github/actions/install-omp). It needs no NATS server, so a run without the binary
-// skips, except on GitHub Actions, where it fails, as this package's other real-binary rows do.
-
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const MODULE = path.join(PACKAGE_ROOT, "preload", "not-dumpable.ts");
 const REPORT = path.join(import.meta.dir, "not-dumpable-report.ts");
 const MARKER = path.join(import.meta.dir, "not-dumpable-marker.ts");
-/** The variable the module reads, by the name `legion worker-shim` sets (the module's
- *  NOT_DUMPABLE_PARENT, shimwire's NotDumpableParentVariable): written here, since importing the
- *  module to read it would run the module in this process. */
 const NOT_DUMPABLE_PARENT = "LEGION_NOT_DUMPABLE_PARENT";
-/** A shell command that prints BUN_OPTIONS and LEGION_NOT_DUMPABLE_PARENT as they were handed to
- *  it, `unset` for one that was not: what the report's children and Oh My Pi's bash call run. */
 const PRINT_NAMES =
   'printf "[%s] [%s]" "$(printenv BUN_OPTIONS || echo unset)" "$(printenv LEGION_NOT_DUMPABLE_PARENT || echo unset)"';
 
@@ -61,9 +43,6 @@ interface Run {
   readonly report?: NotDumpableReport;
 }
 
-/** Runs test/not-dumpable-report.ts as the agent: under `bunOptions`, with this process, its
- *  parent, as the pid the module is told is the agent's parent, in an environment of the row's
- *  own (HOME in the row's directory). */
 async function runAgent(bunOptions: string): Promise<Run> {
   const home = path.join(work, "home");
   mkdirSync(home, { recursive: true });
@@ -91,7 +70,6 @@ async function runAgent(bunOptions: string): Promise<Run> {
   };
 }
 
-/** The report of a run that must have exited 0; a run that did not fails, naming its stderr. */
 function reportOf(run: Run): NotDumpableReport {
   expect({ exit: run.exit, stderr: run.exit === 0 ? "" : run.stderr }).toEqual({
     exit: 0,
@@ -100,8 +78,6 @@ function reportOf(run: Run): NotDumpableReport {
   return run.report as NotDumpableReport;
 }
 
-/** A copy of the module in the row's directory with `from`, which it holds exactly once, put as
- *  `to`: the negative controls' module. */
 function moduleCopy(name: string, from: string, to: string): string {
   const source = readFileSync(MODULE, "utf8");
   expect(source.split(from).length - 1).toBe(1);
@@ -110,10 +86,6 @@ function moduleCopy(name: string, from: string, to: string): string {
   return bunOptionsPath(copy);
 }
 
-/** The owners of a process that is not dumpable: root owns its /proc/<pid>/status, or the overflow
- *  uid where the user namespace maps no root (65534 in a Legion pod), and its /proc/<pid> stays its
- *  own. A process of uid 0 has both owned by root, so there the two are not compared, and the line
- *  logged says so. */
 function expectNotDumpableOwners(
   who: string,
   reading: Pick<ProcessReading, "pid" | "uid" | "statusOwner" | "procOwner">
@@ -126,7 +98,6 @@ function expectNotDumpableOwners(
   if (reading.uid !== 0) expect(reading.statusOwner).not.toBe(reading.procOwner);
 }
 
-/** Both names gone, as a child the process starts prints them. */
 const NEITHER = "[unset] [unset]";
 
 test.skipIf(notLinux)(
@@ -153,9 +124,6 @@ test.skipIf(notLinux)(
   }
 );
 
-// The pod's own BUN_OPTIONS, which the shim's word follows (shimwire.PreloadedAgentEnv), goes on to
-// every command as the pod wrote it: Bun reads a quoted value as one word with its spaces, so the
-// module takes out its own word alone and leaves the rest of the text untouched.
 test.skipIf(notLinux)(
   "the agent keeps the rest of BUN_OPTIONS as the pod wrote it, a quoted value's run of spaces included",
   async () => {
@@ -202,7 +170,6 @@ test.skipIf(notLinux)(
       processEnv: grandchild.processEnv,
       cEnv: grandchild.cEnv,
     }).toEqual({
-      // Its parent is the agent, not the pid the variable it was handed names.
       ppid: pid,
       handed: { BUN_OPTIONS: options, LEGION_NOT_DUMPABLE_PARENT: String(process.pid) },
       dumpable: 1,
@@ -219,9 +186,6 @@ test.skipIf(notLinux)(
   async () => {
     const copy = moduleCopy("without-parent-check.ts", "if (parent === process.ppid) {", "{");
     const { grandchild } = reportOf(await runAgent(`--smol --preload=${copy}`));
-    // Its dumpable 0 is the copy's doing, so it is also the proof that it ran the copy: as a
-    // process that is not dumpable it may not open its own /proc/self/environ to show it was
-    // handed the copy's word.
     expect(grandchild.dumpable).toBe(0);
     expectNotDumpableOwners("the agent's Bun child, without the parent check", grandchild);
   }
@@ -230,7 +194,6 @@ test.skipIf(notLinux)(
 test.skipIf(notLinux)(
   "a Bun process that is not dumpable reads its own status, fd and maps, and starts and waits for a child",
   async () => {
-    // The two-word form, which the module drops as it drops `--preload=<path>`.
     const report = reportOf(await runAgent(`--preload ${bunOptionsPath(MODULE)}`));
     console.log(
       `not dumpable: /proc/self/status ${report.own.statusLines} lines, /proc/self/fd ${report.own.fds} entries, /proc/self/maps ${report.own.mapsLines} lines`
@@ -247,7 +210,6 @@ test.skipIf(notLinux)(
   }
 );
 
-/** One line of the marker preload (test/not-dumpable-marker.ts). */
 interface Marker {
   readonly pid: number;
   readonly execPath: string;
@@ -256,8 +218,6 @@ interface Marker {
   readonly procOwner: number;
 }
 
-/** The record the process `pid` wrote, parsing `text`'s lines only up to it; undefined where it
- *  wrote none. */
 function markerOf(text: string, pid: number): Marker | undefined {
   for (const line of text.split("\n")) {
     if (line === "") continue;
@@ -273,8 +233,6 @@ test.skipIf(notLinux || (omp === undefined && !onActions))(
     if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
     const { root, home, workspace, sessions } = await ompRoot(omp, "not-dumpable-omp-", cleanup);
     const prompt = "NOT-DUMPABLE-ROW: print BUN_OPTIONS and LEGION_NOT_DUMPABLE_PARENT.";
-    // The stand-in model: the turn the prompt starts calls the bash tool once, the turn its result
-    // starts ends; any other request gets one word.
     const { requests, base } = serveStandin(cleanup, (url, body) => {
       if (url.pathname === "/anthropic/v1/messages") {
         const request: Request = { path: url.pathname, body };
@@ -293,9 +251,6 @@ test.skipIf(notLinux || (omp === undefined && !onActions))(
     });
     await writeStandinProfile(home, base);
 
-    // The marker preload runs after the module and before Oh My Pi's code, and writes its line
-    // before Oh My Pi prints anything: the marker file read once, at omp's first RPC frame, holds
-    // omp's record, which says what omp was once the module had run.
     const marker = path.join(root, "marker.jsonl");
     let atFirstFrame: string | undefined;
     const rpc = spawnRpc(
@@ -307,8 +262,6 @@ test.skipIf(notLinux || (omp === undefined && !onActions))(
         sessions,
         env: {
           BUN_OPTIONS: `--preload=${bunOptionsPath(MODULE)} --preload=${bunOptionsPath(MARKER)}`,
-          // The test starts omp itself, so the test is the agent's parent here, as the shim is in
-          // a pod.
           [NOT_DUMPABLE_PARENT]: String(process.pid),
           NOT_DUMPABLE_MARKER_FILE: marker,
         },
@@ -317,9 +270,6 @@ test.skipIf(notLinux || (omp === undefined && !onActions))(
           try {
             atFirstFrame = readFileSync(marker, "utf8");
           } catch (error) {
-            // No file yet is a marker that came after omp's first output. Any other failure is the
-            // read's own: thrown here, it ends the harness's read of omp's stream, whose `closed`
-            // then fails the row with it.
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
             atFirstFrame = "";
           }
@@ -335,7 +285,6 @@ test.skipIf(notLinux || (omp === undefined && !onActions))(
       ),
       rpc.closed,
     ]);
-    // omp is still running: its status file's owner against its directory's, read from here.
     const owners = {
       pid: rpc.pid,
       uid: process.getuid?.() ?? -1,
@@ -351,7 +300,6 @@ test.skipIf(notLinux || (omp === undefined && !onActions))(
 
     expectNotDumpableOwners("omp", owners);
     expect(first).toMatchObject({ dumpable: 0 });
-    // The marker's own word stays: the module drops its word alone.
     expect(result).toMatchObject({ is_error: false });
     expect(result?.text).toContain(`[--preload=${MARKER}] [unset]`);
     expect(result?.text).not.toContain(MODULE);

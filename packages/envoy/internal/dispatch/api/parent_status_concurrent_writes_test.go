@@ -8,11 +8,8 @@ import (
 	"testing"
 )
 
-// raceIterations is how many fresh trees each case races its two writes over.
 const raceIterations = 40
 
-// ruleOneBreaches is each closed issue of ruleProject (listed) with an open issue below it, at any
-// depth and through any project, as "A over X".
 func ruleOneBreaches(t *testing.T, rig ruleRig) []string {
 	t.Helper()
 	rows, err := rig.database.Pool.Query(context.Background(), `
@@ -47,7 +44,6 @@ func ruleOneBreaches(t *testing.T, rig ruleRig) []string {
 	return out
 }
 
-// raceWrites runs each of fns at once, released together by one barrier, and waits for all.
 func raceWrites(fns ...func()) {
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -63,7 +59,6 @@ func raceWrites(fns ...func()) {
 	wg.Wait()
 }
 
-// raceSend sends write as alice and records an answer that is neither a success nor a 409.
 func raceSend(t *testing.T, rig ruleRig, write ruleWrite, codes *raceCodes) {
 	response := dispatchRequest(t, rig.handler, write.method, write.path, write.body, "alice")
 	key := fmt.Sprintf("%s %s -> %d", write.method, write.path, response.Code)
@@ -73,7 +68,6 @@ func raceSend(t *testing.T, rig ruleRig, write ruleWrite, codes *raceCodes) {
 	codes.add(key)
 }
 
-// raceCodes counts the answers of a case's raced writes.
 type raceCodes struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -174,11 +168,6 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 		})
 	}
 
-	// The start-up repair racing a live write. The breach it repairs is put in straight with SQL,
-	// as the state before a project is listed. Rule 1 must hold after both, and the repair must
-	// answer no error. The close and the move of X take the breach away whatever the repair does;
-	// the status write of X keeps it open, so only the repair can mend the breach there, and a
-	// repair that skipped P leaves rule 1 broken.
 	for _, write := range []string{"close X", "move X out", "move X to in_progress"} {
 		t.Run("c1 the repair against "+write, func(t *testing.T) {
 			t.Parallel()

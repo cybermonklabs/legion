@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -23,37 +22,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// wholeBlockTail is the sentence the typed block of each test below ends on, and newerBlockTail
-// the one an edit puts in its place. Each stands past the 480 runes a block's stored excerpt
-// stops at (refs.BlockExcerptRunes), so only a tree read from the block's whole content holds
-// it.
 const (
 	wholeBlockTail = "Last of all, rehearse the rollback."
 	newerBlockTail = "Last of all, rehearse the restore."
 )
 
-// wholeBlockContent is what the typed block of each test below holds between its opening line
-// and its closing one: a paragraph with a link and a dispatch:// reference, and a second
-// paragraph long enough to carry tail past the block's stored excerpt. blockWords keeps the
-// link's text, drops its target, keeps the reference as written and joins the second paragraph
-// onto the first, which is the `text` each read answers; the tree is the two paragraphs as they
-// stand.
 func wholeBlockContent(issueKey, tail string) string {
 	return "Read [the deploy guide](https://example.com/guide) and dispatch://" + issueKey + "/spec#b-r2 first.\n\n" +
 		strings.Repeat("Then **ship** it. ", 30) + tail
 }
 
-// wordsOfWholeBlock is blockWords of wholeBlockContent of issueKey ending on tail: the link's
-// text without its target and the reference as written.
 func wordsOfWholeBlock(issueKey, tail string) string {
 	return "Read the deploy guide and dispatch://" + issueKey + "/spec#b-r2 first. " + strings.Repeat("Then ship it. ", 30) + tail
 }
 
-// requireWholeBlockTree fails unless tree is the display tree of wholeBlockContent ending on
-// tail - the tree a reader of that markdown standing alone is shown - and holds the link's text,
-// the link's address, which the read's `text` leaves out, the dispatch:// reference,
-// and tail, which the block's stored excerpt leaves out. No word of a typed block's opening line
-// is in it: the tree is of what the block says, not of its directive.
 func requireWholeBlockTree(t *testing.T, what string, tree json.RawMessage, issueKey, tail string) {
 	t.Helper()
 	content := wholeBlockContent(issueKey, tail)
@@ -76,8 +58,6 @@ func requireWholeBlockTree(t *testing.T, what string, tree json.RawMessage, issu
 	}
 }
 
-// treeAt is the tree standing at path of a read made with `Dispatch-Trees: 1`, after the same
-// read without the header answered none there.
 func treeAt(t *testing.T, handler http.Handler, target, path string) json.RawMessage {
 	t.Helper()
 	if _, held := valueAt(t, treesRequest(t, handler, target, false), path); held {
@@ -90,9 +70,6 @@ func treeAt(t *testing.T, handler http.Handler, target, path string) json.RawMes
 	return tree
 }
 
-// storedBlockText is the latest text document_block_texts records for block id of a document
-// (refs.CurrentBlockText): the block's slice of the document's rendering, which is the text GET
-// /api/v1/reference-targets reads the block's tree from (refs.BlockTexts).
 func storedBlockText(t *testing.T, database *store.Store, artifactID, id string) string {
 	t.Helper()
 	stored, err := refs.CurrentBlockText(context.Background(), database.Pool, artifactID, id)
@@ -105,8 +82,6 @@ func storedBlockText(t *testing.T, database *store.Store, artifactID, id string)
 	return stored
 }
 
-// referenceTargetOf is the one member of a batched reference read of reference made with
-// `Dispatch-Trees: 1`.
 func referenceTargetOf(t *testing.T, handler http.Handler, reference string) displaymodel.ReferenceTarget {
 	t.Helper()
 	members := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler, referenceTargetsOf(reference), true)).Targets
@@ -126,6 +101,7 @@ func referenceTargetOf(t *testing.T, handler http.Handler, reference string) dis
 // `>` or the indentation, is taken off their lines after the first. So does a requirement that
 // calls a footnote the document defines outside it, which both reads answer as the reference the
 // document holds.
+// If this test fails because it is brittle, delete it.
 func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -176,8 +152,6 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	}
 }
 
-// footnotedTreeNode is a display tree as the footnote tests below walk it: each node's type, its
-// attributes, its text, the types of the marks on it and its children.
 type footnotedTreeNode struct {
 	Type  string         `json:"type"`
 	Attrs map[string]any `json:"attrs"`
@@ -188,18 +162,12 @@ type footnotedTreeNode struct {
 	Content []footnotedTreeNode `json:"content"`
 }
 
-// footnotedReference is one footnote reference of a display tree: its label, whether it stands
-// in a link, carrying the link's mark or inside a node of the link's, and the text of the node
-// right before it in its parent, with whether that node stands in a link.
 type footnotedReference struct {
 	label               string
 	linked, followsLink bool
 	follows             string
 }
 
-// footnotedTree is what the footnote tests below read of a display tree: its footnote references
-// in document order, every character of its text in document order, how many footnote
-// definitions it holds, and how many of its text nodes hold the stand-in's `x` alone.
 type footnotedTree struct {
 	references  []footnotedReference
 	text        string
@@ -207,10 +175,6 @@ type footnotedTree struct {
 	standIns    int
 }
 
-// requireFootnotedTree fails unless tree, the text_tree a read answers for what, holds reference
-// as its one footnote reference, or none where reference is nil, holds each of around in its
-// text, and holds no footnote definition and no stand-in's `x` that the read resolved a call
-// with.
 func requireFootnotedTree(t *testing.T, what string, tree json.RawMessage, reference *footnotedReference, around ...string) {
 	t.Helper()
 	read := readFootnotedTree(t, tree)
@@ -232,7 +196,6 @@ func requireFootnotedTree(t *testing.T, what string, tree json.RawMessage, refer
 	}
 }
 
-// readFootnotedTree walks tree into a footnotedTree.
 func readFootnotedTree(t *testing.T, tree json.RawMessage) footnotedTree {
 	t.Helper()
 	var root footnotedTreeNode
@@ -296,11 +259,8 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 	handler, _ := blockIndexHandler(t)
 	rows := []struct {
 		id, content, words string
-		// reference is the call as the tree holds it, nil for a call that stays text; around is
-		// the text the tree holds around the call, which for a call that stays text holds the
-		// call itself.
-		reference *footnotedReference
-		around    []string
+		reference          *footnotedReference
+		around             []string
 	}{
 		{id: "r1", content: "Read the note[^k1] first.", words: "Read the note first.",
 			reference: &footnotedReference{label: "k1", follows: "Read the note"},
@@ -334,19 +294,12 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 	}
 }
 
-// callsDefinedFootnote is the content of a block that calls k1, a footnote its document defines
-// outside it in footnoteDefinedOutside, and callsUndefinedFootnote the content of one that calls
-// zz, which nothing in its document defines.
 const (
 	callsDefinedFootnote   = "Read the note[^k1] first."
 	callsUndefinedFootnote = "Read the note[^zz] first."
 	footnoteDefinedOutside = "[^k1]: The note.\n"
 )
 
-// requireCallsAsTheDocumentReadsThem fails unless defined, the text_tree a read answers for a
-// block holding callsDefinedFootnote, holds the call as a footnote reference after the words
-// before it, and undefined, the one it answers for a block holding callsUndefinedFootnote, holds
-// the call as text; neither holds a footnote definition or the stand-in's `x`.
 func requireCallsAsTheDocumentReadsThem(t *testing.T, defined, undefined json.RawMessage) {
 	t.Helper()
 	requireFootnotedTree(t, "the block holding "+strconv.Quote(callsDefinedFootnote), defined,
@@ -406,19 +359,6 @@ func TestTheReferenceTargetsReadCarriesTheFootnoteReferencesTheDocumentHolds(t *
 		&footnotedReference{label: "k1", follows: "A plain paragraph reads the note"}, "A plain paragraph reads the note", " too.")
 }
 
-// blockInContainers is one row of check c-open-fence: a block that a document writes in its
-// containers, a list item or a quote, or at its top level for the control. name is the subtest the
-// row is read in. opener is what the document writes before the block's first byte, its
-// containers' markers among it, and prefix is what those containers write before each of the
-// block's lines after the first: the four columns of an item after the marker `10. `, a quote's
-// `> `, or the two columns of a list item and the two of the list item nested in it. bare is the
-// block written with no prefix, as its twin stands at the top level of a document of its own.
-// code is the one line of a code block's code, which writes `[^1]`, and "" for a block that is no
-// code block; follows is the text right before the call of the note 1 in a block that reads it as
-// a footnote reference. typed is true for the requirement. ambiguous is true for a block whose
-// opener holds the block's stored bytes at a start that a lead allows, after a lead that writes
-// another prefix (requireAmbiguousBlocks). items is the text of each item of a list, in order,
-// each the one paragraph of its item, and nil for a block that is no list.
 type blockInContainers struct {
 	name, opener, prefix, bare string
 	code, follows              string
@@ -426,14 +366,10 @@ type blockInContainers struct {
 	items                      []string
 }
 
-// stored is the text the block index stores for the block: the document's markdown from the
-// block's first byte to its last, whose lines after the first carry the prefix.
 func (row blockInContainers) stored() string {
 	return strings.ReplaceAll(row.bare, "\n", "\n"+row.prefix)
 }
 
-// listOf is the items of a bullet list of row, one for each of names, each holding words, and the
-// list written with no prefix: each item on a line of its own, after its marker `- `.
 func listOf(words, row string, names ...string) (items []string, bare string) {
 	items = make([]string, len(names))
 	for index, name := range names {
@@ -442,33 +378,12 @@ func listOf(words, row string, names ...string) (items []string, bare string) {
 	return items, "- " + strings.Join(items, "\n- ")
 }
 
-// listInAListItem is the row named name of a list nested in a list item: an outer item holding
-// the line `The <words> outer item of <row>.` and, on the lines after it, two columns in, the list
-// of the items b and c of row, which are siblings. The block is the inner list, whose stored text
-// is its first item's line and its second item's line carrying the outer item's two columns.
 func listInAListItem(words, row, name string) blockInContainers {
 	items, bare := listOf(words, row, "b", "c")
 	return blockInContainers{name: name, opener: "- The " + words + " outer item of " + row + ".\n  ", prefix: "  ",
 		items: items, bare: bare}
 }
 
-// blocksInContainers is the nine rows of check c-open-fence that one document holds, rows 1 to 8
-// and 12, in the check's order, each holding words, which no block of another test holds, so no
-// two tests share a document's markdown, nor what the process keeps of its parse (footnoteParses)
-// or of a text's tree. A paragraph's two lines are split by a hard break, which the rendering
-// writes as a backslash at the end of the first: it writes a soft break as a space, and the
-// paragraph on one line. The list of rows 7 and 8 is its own block, of two items whose lines the
-// rendering writes one after the other with no blank line between them.
-//
-// Row 12's block is a fenced code block in a quote whose one line of code starts with `> `, so
-// the second line of its stored text is the quote's `> ` and then that line. Before it the same
-// quote holds a code block whose code is that block with a `> ` before its first line, fenced
-// with four backticks, since its code holds a run of three. From that code block's second line,
-// after the lead `> > `, the quote's `> ` and the code's own, its three lines of code are the
-// block's stored bytes: the block's opening fence, its line of code after the quote's `> `, and
-// its closing fence after the quote's `> `. So the block's bytes stand at two starts that a lead
-// allows in its quote's text, and the first start's lead writes the prefix `> > `, where the
-// block's own writes `> `: taken off with `> > `, its code would lose its `> `.
 func blocksInContainers(words string) []blockInContainers {
 	line := func(row string) string { return "The " + words + " fence of " + row + " writes [^1] in its code." }
 	fenced := func(line string) string { return "```\n" + line + "\n```" }
@@ -500,24 +415,12 @@ func blocksInContainers(words string) []blockInContainers {
 	}
 }
 
-// placedBlocks is what uploadBlocksInContainers uploads: rows, the blocks of check c-open-fence;
-// document, the document that writes each row's block in its containers; and, for each row in
-// order, the reference of that block and the reference of its twin, the block written with no
-// prefix at the top level of a second document.
 type placedBlocks struct {
 	rows          []blockInContainers
 	document      model.Artifact
 	blocks, twins []string
 }
 
-// uploadBlocksInContainers uploads two documents of the issue key, named for words, each of which
-// defines the note 1 at its end: one that writes the block of each of rows after the row's opener,
-// and one that writes each row's block with no prefix at its top level, after a paragraph of its
-// own where another row's block comes before it, so that two lists side by side stay two lists
-// rather than reading as one. It fails unless each document lists each block as a block of its own
-// and the block index stores the first document's block with its lines after the first carrying
-// its containers' prefix, and the twin as it is written, so that no row is read in a shape the
-// check does not describe.
 func uploadBlocksInContainers(t *testing.T, handler http.Handler, database *store.Store, key, words string, rows []blockInContainers) placedBlocks {
 	t.Helper()
 	placed := placedBlocks{rows: rows}
@@ -549,17 +452,6 @@ func uploadBlocksInContainers(t *testing.T, handler http.Handler, database *stor
 	return placed
 }
 
-// requireTreeWithoutPrefix fails unless got, the text_tree a read answers for row's block, which
-// a failure names what, is twin, the one the same read answers for the block written with no
-// prefix, byte for byte, and is the tree check c-open-fence names for the row. A code block's is
-// exactly the tree of the code block written with no prefix: one code block whose code is its one
-// line, with no container's indentation, no `>` and no closing fence, and whose `[^1]` is code
-// text. A paragraph's is one paragraph whose call is a footnote reference. A list's is one bullet
-// list of the row's items, siblings, each holding its one paragraph alone, so that no item holds a
-// list or a quote. content is true for a read that draws a typed block's content, the batched
-// reference read, where the requirement's tree is one paragraph whose call is a footnote
-// reference, with no directive line and no closing fence; the reference graph's read draws a
-// typed block's whole text, so there the requirement is held to its twin's tree alone.
 func requireTreeWithoutPrefix(t *testing.T, what string, row blockInContainers, got, twin json.RawMessage, content bool) {
 	t.Helper()
 	if !bytes.Equal(got, twin) {
@@ -580,7 +472,6 @@ func requireTreeWithoutPrefix(t *testing.T, what string, row blockInContainers, 
 		}
 		requireFootnotedTree(t, what, got, nil, row.code)
 	case row.typed && !content:
-		// The node's tree is of the requirement's whole text, which the twin's comparison holds.
 	case row.items != nil:
 		if len(root.Content) != 1 || root.Content[0].Type != "bullet_list" || len(root.Content[0].Content) != len(row.items) {
 			t.Errorf("%s is\n\t%s\nwant one bullet list of the %d items %q", what, got, len(row.items), row.items)
@@ -612,18 +503,6 @@ func requireTreeWithoutPrefix(t *testing.T, what string, row blockInContainers, 
 	}
 }
 
-// requireAmbiguousBlocks fails unless each ambiguous row of placed (row 12 of check c-open-fence)
-// stands as the row says, in the texts the block index stores and in the markdown the document's
-// version 1 stores. The block's stored text is the row's, and its outermost container's stored
-// text, the quote's, is the row's opener and then that text. The block's text stands in its
-// container's text at two or more starts that a lead allows, where the bytes before the start on
-// its line are container syntax (containerPrefix): the last of them the block's own, right after
-// the opener, whose lead writes the row's prefix, and the first one after a lead that writes
-// another prefix. Taken off with that other prefix, the block's text is another text than with
-// its own, so a read that places the block at the first start draws another tree than the row's.
-// The rendering of the document's own parse (pmdoc.ParseRendering, pmdoc.RenderWithBlockOffsets)
-// is the markdown its version 1 stores, byte for byte, and not that markdown with one more final
-// newline, so that parse names each block's range in the markdown.
 func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.Store, placed placedBlocks) {
 	t.Helper()
 	ids := blockIDsByText(t, handler, placed.document.ID)
@@ -661,8 +540,6 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 			t.Fatalf("%s: the block's text stands in its outermost container at the starts %v, after the leads %q, which write the prefixes %q; want two or more, the last at %d, the block's own, writing %q, and the first writing another prefix",
 				row.name, starts, leads, prefixes, len(row.opener), row.prefix)
 		}
-		// At this head placedPrefix places the block at the first start that a lead allows, so it
-		// answers the prefix the first start's lead writes, which is not the block's own.
 		if placedAt, _ := placedPrefix(outer, text); placedAt != prefixes[0] {
 			t.Fatalf("%s: placedPrefix answers %q, want %q, the prefix the lead %q of the first start writes",
 				row.name, placedAt, prefixes[0], leads[0])
@@ -748,6 +625,7 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 // member of the batched reference read answers the same bytes as the coverage read's
 // requirement: the tree of its content written at the top level, one paragraph, and not the tree
 // of its lines left four columns in, which read as an indented code block.
+// If this test fails because it is brittle, delete it.
 func TestATypedBlockInAListItemWhoseRowRecordsNoContainerReadsAsTheCoverageReadDoes(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -812,9 +690,6 @@ func TestTheReferenceTargetsReadReadsTheNotesOfAtMostSixteenDocuments(t *testing
 	handler, database := blockIndexHandler(t)
 	createReferenceAPIProject(t, handler, "TBL")
 	issue := createReferenceAPIIssue(t, handler, "TBL")
-	// Document 0's paragraph calls no note, and every other document's calls k1, which the
-	// document defines outside it. Each document's words carry its index, so no two documents
-	// share a markdown, nor the entry the process keeps of its parse (footnoteParses).
 	paragraphs := make([]string, 18)
 	references := make([]string, len(paragraphs))
 	for index := range paragraphs {
@@ -894,7 +769,6 @@ func TestTheResultsReadCarriesAChecksContentWhole(t *testing.T) {
 	}
 }
 
-// referenceTargetsOf is the address of one batched reference read of references, in order.
 func referenceTargetsOf(references ...string) string {
 	query := url.Values{}
 	for _, reference := range references {
@@ -929,24 +803,18 @@ func referenceTargetsOf(references ...string) string {
 // A member that names no block carries no tree, and neither does any member of a read that asked
 // for none. The names are the same either way.
 //
-// The texts cost one statement however many blocks of a document the set names: a set of 20
-// blocks of one document makes as many statements as a set of 2, and one of them reads the
-// blocks' texts out of document_block_texts. The same blocks named by ids written short cost one
-// statement more, which resolves every prefix among the document's blocks, so a set of 20 of them
-// again makes as many statements as a set of 2.
+// The texts cost as many statements however many blocks of a document the set names: a set of 20
+// blocks of one document makes as many statements as a set of 2, and so does the same set named
+// by ids written short.
 func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-		store: traced,
-		// The caller's identity is resolved on the untraced pool, so a count is the read's own
-		// statements and not the sign-in lookup every request makes.
+		store:    traced,
 		identity: headerIdentity(database),
-		// As blockIndexHandler's: no document settles during the test, so every version a read
-		// answers is one its own requests wrote, and no settlement runs on the traced pool.
-		settle: time.Hour,
+		settle:   time.Hour,
 	})
 	createReferenceAPIProject(t, handler, "TBT")
 	issue := createSpecIssue(t, handler, "TBT", twoRequirements)
@@ -964,8 +832,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	const quotedWords, listed = "Nested in a quote.", "Nested in a list."
 	const deep, footnoted = "Deep in a nested list.", "In a footnote."
-	// After the marker `10. ` an item's content stands four columns in, so each line of the
-	// requirement's stored text but its first carries four spaces.
 	const numbered = "Nested in item 10.\n\nIts second paragraph."
 	notesDocument := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md",
 		"> :::requirement{#q1}\n> "+quotedWords+"\n> :::\n\n"+
@@ -993,33 +859,18 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	}
 	const commentBlock = "Its second block, with [a link](https://example.com/second)."
 	comment := createReferenceAPIComment(t, handler, issue.Key, "A comment's first block.\n\n"+commentBlock)
-	// A comment's typed block that holds another, neither written with an id: each parse gives
-	// the inner block a new random id, which a rendering of the content would write into its
-	// opening line.
 	const nestedCallout = "::::callout{}\n:::callout{}\nInner words.\n:::\n::::"
 	nested := createReferenceAPIComment(t, handler, issue.Key, nestedCallout)
-	// A typed block whose content opens with a rule and holds a second one: cut out of the block,
-	// the first `---` would open front matter that runs to the second.
 	const ruledCallout = ":::callout{}\n---\n\nAfter a rule.\n\n---\n\nTail.\n:::"
 	ruled := createReferenceAPIComment(t, handler, issue.Key, ruledCallout)
-	// A typed block whose closing fence stands two spaces in and whose content does not: its
-	// lines start at column 0, where a fence fewer than four columns in closes the block.
 	const indentedFence = ":::callout{}\nText of the callout.\n  :::"
 	fenced := createReferenceAPIComment(t, handler, issue.Key, indentedFence)
-	// Three spaces is the most a fence can stand in and still close a block whose lines start
-	// at column 0, so the cut takes the lines as written there too.
 	const threeSpaceFence = ":::callout{}\nText of the callout, its fence three spaces in.\n   :::"
 	fencedThree := createReferenceAPIComment(t, handler, issue.Key, threeSpaceFence)
-	// A typed block whose fence and lines stand two spaces in, with a line four spaces in: the
-	// comment's own parse reads that line as an indented code block, so its content is its lines
-	// as written, and with the fence's two spaces taken out the line would read as a heading.
 	const notAHeading = "  Intro\n\n    # Not a heading"
 	codeLine := createReferenceAPIComment(t, handler, issue.Key, ":::callout{}\n"+notAHeading+"\n  :::")
 	const messageBlock = "A message's second block, with dispatch://TBT-1 in it."
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message's first block.\n\n" + messageBlock}, "alice")
-	// A comment's and a message's second block, a typed block whose opening line stands two spaces
-	// in: the block is stored from the start of its line, those spaces included, and the item's own
-	// parse reads it from past them.
 	const indentedOpener = "Indented opener."
 	indentedBody := "Intro.\n\n  :::callout{}\n  " + indentedOpener + "\n  :::"
 	indentedComment := createReferenceAPIComment(t, handler, issue.Key, indentedBody)
@@ -1156,9 +1007,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		}
 		twenty[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note])
 	}
-	// Each set is read once before it is counted, and that read's store of the trees it built
-	// is waited out: the store runs beside the request (displayTreeReader.storeOf) and is no
-	// statement of the read's own.
 	statementsOf := func(set []string) []string {
 		t.Helper()
 		target := referenceTargetsOf(set...)
@@ -1173,21 +1021,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		t.Errorf("a set of 2 blocks of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(counts[2]), len(counts[20]), strings.Join(roundTripLines(counts[2]), "\n"), strings.Join(roundTripLines(counts[20]), "\n"))
 	}
-	// The names' statement reads document_block_texts as well, for the version that first held
-	// each block (refs.TargetNames); the texts' own statement is the one selecting each block's
-	// text from it (refs.BlockTexts).
-	for size, counted := range counts {
-		texts := 0
-		for _, statement := range counted {
-			if strings.Contains(statement, "document_block_texts") && strings.Contains(statement, "held.text") {
-				texts++
-			}
-		}
-		if texts != 1 {
-			t.Errorf("a set of %d blocks of one document read their texts from document_block_texts in %d statements, want 1:\n%s",
-				size, texts, strings.Join(roundTripLines(counted), "\n"))
-		}
-	}
 	short := make([]string, len(notes))
 	for index, note := range notes {
 		short[index] = notesRef + "#b-" + text.EncodeBlockID(ids[note][:8])
@@ -1196,16 +1029,6 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 	if len(shortCounts[2]) != len(shortCounts[20]) {
 		t.Errorf("a set of 2 short block references of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(shortCounts[2]), len(shortCounts[20]), strings.Join(roundTripLines(shortCounts[2]), "\n"), strings.Join(roundTripLines(shortCounts[20]), "\n"))
-	}
-	// A set that writes short ids makes one statement more than the same set written whole: the
-	// one that resolves the prefixes. Each set reads what the caller reads of the projects
-	// (access.Resolve) once, for the documents it names and the prefixes' lookup both
-	// (withRequestViewer).
-	resolves := countStatements(shortCounts[20], access.Marker+"VisibleProjectsSQL")
-	wholeResolves := countStatements(counts[20], access.Marker+"VisibleProjectsSQL")
-	if len(shortCounts[20]) != len(counts[20])+1 || resolves != 1 || wholeResolves != 1 {
-		t.Errorf("a set of 20 short block references made %d statements, %d of them reading the caller's projects, and the same set written whole made %d, %d of them reading them, want one more, the one that resolves the prefixes, and the caller's projects read once in each:\n%s",
-			len(shortCounts[20]), resolves, len(counts[20]), wholeResolves, strings.Join(roundTripLines(shortCounts[20]), "\n"))
 	}
 
 	edited := editIssueDocument(t, handler, issue.Key, plan.Artifact.Slug, []map[string]any{

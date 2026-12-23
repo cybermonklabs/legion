@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 )
 
-// supportEntryKind names the role of an entry in the committed support list.
 type supportEntryKind string
 
 const (
@@ -37,16 +36,14 @@ const (
 	entryNoProgramYet supportEntryKind = "no program yet"
 )
 
-// supportListEntry is one committed classification or exception, paired with a one-sentence reason.
 type supportListEntry struct {
 	kind   supportEntryKind
 	entry  string
-	target string // non-empty only for entryKeptImport
-	until  string // only for entryNoProgramYet: the change whose program will link the package
+	target string
+	until  string
 	reason string
 }
 
-// label formats the entry for logs and failure lines.
 func (e supportListEntry) label() string {
 	if e.kind == entryKeptImport {
 		return fmt.Sprintf("%s -> %s", e.entry, e.target)
@@ -54,10 +51,6 @@ func (e supportListEntry) label() string {
 	return e.entry
 }
 
-// envoySupportList holds the committed exceptions and classifications for the Envoy module:
-// packages that are test support despite their names, test/CI/seed mains allowed to link test
-// support, temporary kept imports, and server packages whose program has not landed yet, each
-// accepted by rule 3 only until a program links it. Every entry carries a one-sentence reason.
 var envoySupportList = []supportListEntry{
 	{
 		kind:   entryTestSupport,
@@ -254,8 +247,6 @@ var envoySupportList = []supportListEntry{
 	},
 }
 
-// envoyRequiredTestSupport lists the packages that rule 6 requires to be classified as test
-// support.
 var envoyRequiredTestSupport = []string{
 	"internal/dispatch/benchtime",
 	"internal/dispatch/answerswindow",
@@ -274,7 +265,6 @@ var envoyRequiredTestSupport = []string{
 	"internal/dispatch/model/answercases",
 }
 
-// testSupportConfig configures analyzeTestSupport for either the real Envoy module or a fixture.
 type testSupportConfig struct {
 	repoRoot           string
 	moduleDir          string
@@ -289,14 +279,12 @@ type testSupportConfig struct {
 	listEnv            []string
 }
 
-// goListError is the subset of go list's PackageError JSON this check reads.
 type goListError struct {
 	ImportStack []string `json:"ImportStack"`
 	Pos         string   `json:"Pos"`
 	Err         string   `json:"Err"`
 }
 
-// goListPackage is the subset of go list's Package JSON this check reads.
 type goListPackage struct {
 	ImportPath string        `json:"ImportPath"`
 	Name       string        `json:"Name"`
@@ -308,18 +296,16 @@ type goListPackage struct {
 	DepsErrors []goListError `json:"DepsErrors"`
 }
 
-// isMain reports whether go list described a buildable main package.
 func (p goListPackage) isMain() bool {
 	return p.Name == "main" && (len(p.GoFiles) > 0 || len(p.CgoFiles) > 0)
 }
 
-// parsedGoFile holds the imports and build metadata extracted from one .go file during the walk.
 type parsedGoFile struct {
 	absDir               string
-	displayPath          string // relative to moduleDir if inModule, else relative to repoRoot
+	displayPath          string
 	inModule             bool
 	inTestdata           bool
-	pkgRel               string // module-relative package dir if inModule && !inTestdata
+	pkgRel               string
 	pkgName              string
 	isTestFile           bool
 	isTesthooks          bool
@@ -327,34 +313,31 @@ type parsedGoFile struct {
 	imports              []string
 }
 
-// modulePkgInfo summarizes the non-test Go files found in one package directory of the module.
 type modulePkgInfo struct {
 	absDir         string
 	allNonTestMain bool
 	nonTestCount   int
 }
 
-// testSupportAnalysis holds the combined results of go list and the walk over the repository.
 type testSupportAnalysis struct {
 	cfg               testSupportConfig
 	listByImport      map[string]goListPackage
-	mains             map[string]goListPackage // relPath -> goListPackage (from go list)
-	builtByAnyMain    map[string]bool          // relPath -> true
+	mains             map[string]goListPackage
+	builtByAnyMain    map[string]bool
 	listErrors        []string
 	files             []parsedGoFile
 	modulePackages    map[string]*modulePkgInfo
 	nestedModPrefixes []string
 	listedTestSupport map[string]bool
 	namedMains        map[string]bool
-	noProgramYet      map[string]string // relPath -> the until of its entryNoProgramYet entry
-	keptByFileTarget  map[string]bool   // "file\x00target" -> true
+	noProgramYet      map[string]string
+	keptByFileTarget  map[string]bool
 	keptPkgsByTarget  map[string]map[string]bool
-	importersByRelPkg map[string]bool // target relPath -> imported by any file outside its own dir
+	importersByRelPkg map[string]bool
 	moduleFileByRel   map[string]parsedGoFile
 	moduleFilesByPkg  map[string][]parsedGoFile
 }
 
-// supportClass names the rule that classifies a package as test support.
 type supportClass string
 
 const (
@@ -365,13 +348,10 @@ const (
 	classList    supportClass = "list"
 )
 
-// within reports whether rel is prefix or lies below it in slash-separated path form.
 func within(rel, prefix string) bool {
 	return prefix != "" && (rel == prefix || strings.HasPrefix(rel, prefix+"/"))
 }
 
-// isModuleImport returns the module-relative package path for imp when imp belongs to the module
-// and not a nested module.
 func (a *testSupportAnalysis) isModuleImport(imp string) (string, bool) {
 	if imp == a.cfg.modulePath {
 		return ".", true
@@ -388,7 +368,6 @@ func (a *testSupportAnalysis) isModuleImport(imp string) (string, bool) {
 	return rel, true
 }
 
-// anyPathElemEndsInTest reports whether any slash-separated segment of rel ends in "test".
 func anyPathElemEndsInTest(rel string) bool {
 	if rel == "." || rel == "" {
 		return false
@@ -401,8 +380,6 @@ func anyPathElemEndsInTest(rel string) bool {
 	return false
 }
 
-// naturalSupportClass returns why rel is test support without consulting the committed list, or
-// classNone if only the list could classify it.
 func (a *testSupportAnalysis) naturalSupportClass(rel string) supportClass {
 	if rel == "" || rel == "." {
 		return classNone
@@ -427,7 +404,6 @@ func (a *testSupportAnalysis) naturalSupportClass(rel string) supportClass {
 	return classNone
 }
 
-// supportClass returns why rel is test support, checking natural rules before the committed list.
 func (a *testSupportAnalysis) supportClass(rel string) supportClass {
 	if c := a.naturalSupportClass(rel); c != classNone {
 		return c
@@ -438,12 +414,10 @@ func (a *testSupportAnalysis) supportClass(rel string) supportClass {
 	return classNone
 }
 
-// isTestSupport reports whether rel is classified as a test-support package.
 func (a *testSupportAnalysis) isTestSupport(rel string) bool {
 	return a.supportClass(rel) != classNone
 }
 
-// isMain reports whether rel is a main package according to go list or the walk.
 func (a *testSupportAnalysis) isMain(rel string) bool {
 	if _, ok := a.mains[rel]; ok {
 		return true
@@ -454,12 +428,10 @@ func (a *testSupportAnalysis) isMain(rel string) bool {
 	return false
 }
 
-// underServerTree reports whether rel lies under the configured server package tree.
 func (a *testSupportAnalysis) underServerTree(rel string) bool {
 	return within(rel, a.cfg.serverTreePrefix)
 }
 
-// unbuiltServerPackages returns the sorted non-test, non-main server packages that no main builds.
 func (a *testSupportAnalysis) unbuiltServerPackages() []string {
 	var pkgs []string
 	for rel, info := range a.modulePackages {
@@ -472,8 +444,6 @@ func (a *testSupportAnalysis) unbuiltServerPackages() []string {
 	return pkgs
 }
 
-// runGoList runs go list -e -json ./... for linux with no build tags in cfg.moduleDir and returns
-// the packages and any list errors.
 func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 	args := []string{
 		"list",
@@ -482,9 +452,6 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 		"./...",
 	}
 	cmd := exec.Command("go", args...)
-	// Under Bazel the module's directory is its runfiles copy, whose files are links, and go:embed
-	// refuses a link, so go list runs in the checkout's copy (testcheckout.Path); a fixture
-	// module's directory is absolute and stays as it is.
 	dir, err := testcheckout.Path(cfg.moduleDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("find the checkout's copy of %s: %w", cfg.moduleDir, err)
@@ -543,7 +510,6 @@ func runGoList(cfg testSupportConfig) ([]goListPackage, []string, error) {
 	return pkgs, errs, nil
 }
 
-// formatListError formats one go list package or dependency error for failure output.
 func formatListError(pkgPath string, e goListError) string {
 	if e.Pos != "" {
 		return fmt.Sprintf("%s (%s): %s", pkgPath, e.Pos, e.Err)
@@ -551,7 +517,6 @@ func formatListError(pkgPath string, e goListError) string {
 	return fmt.Sprintf("%s: %s", pkgPath, e.Err)
 }
 
-// linuxNoTagBuildContext returns the linux, cgo-free, tag-free build context used to match files.
 func linuxNoTagBuildContext() build.Context {
 	ctx := build.Default
 	ctx.GOOS = "linux"
@@ -563,8 +528,6 @@ func linuxNoTagBuildContext() build.Context {
 	return ctx
 }
 
-// parseFileBuildConstraint extracts the effective build constraint expression from the file's
-// leading comments (before the package clause), preferring //go:build over legacy // +build lines.
 func parseFileBuildConstraint(file *ast.File) (constraint.Expr, error) {
 	var goBuild constraint.Expr
 	var plusBuild constraint.Expr
@@ -599,8 +562,6 @@ func parseFileBuildConstraint(file *ast.File) (constraint.Expr, error) {
 	return plusBuild, nil
 }
 
-// requiresTesthooks reports whether expr is unsatisfiable with testhooks=false across every
-// true/false assignment of its other tags.
 func requiresTesthooks(expr constraint.Expr) bool {
 	if expr == nil {
 		return false
@@ -615,10 +576,8 @@ func requiresTesthooks(expr constraint.Expr) bool {
 			others = append(others, tag)
 		}
 	}
-	// Evaluate every assignment of the other tags with testhooks=false.
 	n := len(others)
 	if n > 20 {
-		// Unlikely in real Go build lines; fail closed (not a testhooks file).
 		return false
 	}
 	total := 1 << n
@@ -635,7 +594,6 @@ func requiresTesthooks(expr constraint.Expr) bool {
 	return true
 }
 
-// collectConstraintTags returns the sorted unique build tags referenced by expr.
 func collectConstraintTags(expr constraint.Expr) []string {
 	seen := make(map[string]bool)
 	var walk func(constraint.Expr)
@@ -657,7 +615,6 @@ func collectConstraintTags(expr constraint.Expr) []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// analyzeTestSupport runs go list and walks the repository to index packages, mains, and imports.
 func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 	absRepoRoot, err := filepath.Abs(cfg.repoRoot)
 	if err != nil {
@@ -708,7 +665,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 	}
 
-	// The walk: walk inside moduleDir first to discover nested modules and module packages.
 	fset := token.NewFileSet()
 	buildCtx := linuxNoTagBuildContext()
 	var nestedModDirs []string
@@ -820,7 +776,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		})
 	}
 
-	// Walk inside the Envoy/fixture module.
 	err = filepath.WalkDir(absModuleDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -859,7 +814,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		return nil, fmt.Errorf("walk module %s: %w", absModuleDir, err)
 	}
 
-	// Walk outside the Envoy/fixture module (repo root skipping moduleDir, plus each nested module).
 	walkOutside := func(root string, skipDir string) error {
 		return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -896,7 +850,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 	}
 
-	// Index go list packages now that nestedModPrefixes are known.
 	for _, pkg := range listPkgs {
 		a.listByImport[pkg.ImportPath] = pkg
 		rel, ok := a.isModuleImport(pkg.ImportPath)
@@ -913,8 +866,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 		}
 	}
 
-	// Index external-to-directory importers for rule 4 (every file in the repo counts, including
-	// test files, tagged files, testdata files, and outside-module files).
 	for _, pf := range a.files {
 		for _, imp := range pf.imports {
 			targetRel, ok := a.isModuleImport(imp)
@@ -931,8 +882,6 @@ func analyzeTestSupport(cfg testSupportConfig) (*testSupportAnalysis, error) {
 	return a, nil
 }
 
-// rule1Importers checks rule 1: non-test files outside test support and named mains may not
-// import test support.
 func (a *testSupportAnalysis) rule1Importers() []string {
 	var breaks []string
 	for _, pf := range a.files {
@@ -961,8 +910,6 @@ func (a *testSupportAnalysis) rule1Importers() []string {
 	return slices.Compact(breaks)
 }
 
-// rule2Programs checks rule 2: unnamed mains may not link test-support packages (or, for the
-// strict main, any path segment ending in "test").
 func (a *testSupportAnalysis) rule2Programs() []string {
 	var breaks []string
 	for _, mainRel := range slices.Sorted(maps.Keys(a.mains)) {
@@ -970,7 +917,6 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 			continue
 		}
 		mainPkg := a.mains[mainRel]
-		// Collect packages in this main's build (the main itself + its Deps).
 		buildPkgs := make([]goListPackage, 0, 1+len(mainPkg.Deps))
 		buildPkgs = append(buildPkgs, mainPkg)
 		for _, dep := range mainPkg.Deps {
@@ -995,10 +941,6 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 				continue
 			}
 
-			// A kept import excuses a main's link of depRel only when every package of the main's
-			// build whose go list Imports lists dep is a kept import's package, and in each such
-			// package every file of the linux, tag-free build that imports dep is a kept import's
-			// file.
 			var otherImporters []string
 			var keptImportersSeen []string
 			for _, bp := range buildPkgs {
@@ -1022,7 +964,6 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 					breaks = append(breaks, fmt.Sprintf("%s links %s through %s", mainRel, depRel, other))
 				}
 			}
-			// Also verify the kept package(s) have no second linux untagged non-test file importing dep.
 			var extraFiles []string
 			foundKeptFile := false
 			for _, kpRel := range keptImportersSeen {
@@ -1052,9 +993,6 @@ func (a *testSupportAnalysis) rule2Programs() []string {
 	return slices.Compact(breaks)
 }
 
-// rule3ServerPackages checks rule 3: non-test server packages must be in at least one main's
-// build unless classified as test support, or listed as having no program yet (rule 5 asks for
-// that entry's removal once a program links the package).
 func (a *testSupportAnalysis) rule3ServerPackages() []string {
 	var breaks []string
 	for _, rel := range a.unbuiltServerPackages() {
@@ -1065,7 +1003,6 @@ func (a *testSupportAnalysis) rule3ServerPackages() []string {
 	return breaks
 }
 
-// programsLinking returns the sorted mains whose build holds rel.
 func (a *testSupportAnalysis) programsLinking(rel string) []string {
 	imp := a.cfg.modulePath + "/" + rel
 	var programs []string
@@ -1078,8 +1015,6 @@ func (a *testSupportAnalysis) programsLinking(rel string) []string {
 	return programs
 }
 
-// rule4UnimportedTestSupport checks rule 4: every test-support package under the server tree must
-// be imported by at least one file outside its directory.
 func (a *testSupportAnalysis) rule4UnimportedTestSupport() []string {
 	var breaks []string
 	for rel := range a.modulePackages {
@@ -1097,9 +1032,6 @@ func (a *testSupportAnalysis) rule4UnimportedTestSupport() []string {
 	return breaks
 }
 
-// rule5List checks rule 5: every entry in the committed support list must be valid, non-redundant,
-// and have a reason; an entryNoProgramYet entry also names its until, and breaks as soon as a
-// program links its package, so the change that adds the program removes the entry.
 func (a *testSupportAnalysis) rule5List() []string {
 	var breaks []string
 	for _, e := range a.cfg.list {
@@ -1175,8 +1107,6 @@ func (a *testSupportAnalysis) rule5List() []string {
 	return breaks
 }
 
-// rule6NamedClassifications checks rule 6: the named test-support packages, the connections main,
-// and legion/metrics in cmd/dispatch's own build.
 func (a *testSupportAnalysis) rule6NamedClassifications() []string {
 	var breaks []string
 	for _, pkg := range envoyRequiredTestSupport {
@@ -1211,8 +1141,6 @@ func (a *testSupportAnalysis) rule6NamedClassifications() []string {
 	return breaks
 }
 
-// rule7Explaintest checks rule 7: non-test files outside test-support packages may not import
-// internal/explaintest.
 func (a *testSupportAnalysis) rule7Explaintest() []string {
 	if a.cfg.explaintestPkg == "" {
 		return nil
@@ -1234,8 +1162,6 @@ func (a *testSupportAnalysis) rule7Explaintest() []string {
 	return slices.Compact(breaks)
 }
 
-// TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram checks the test-support, program,
-// and server-package boundaries across the Envoy module and repository.
 func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 	t.Parallel()
 
@@ -1315,9 +1241,6 @@ func TestTestSupportStaysInTestsAndEachServerPackageIsInAProgram(t *testing.T) {
 	})
 }
 
-// writeFixtureTree writes files relative to a temporary repository root, with module
-// "example.com/fixture" under "fixture/". If files has no "fixture/go.mod", writeFixtureTree adds a
-// default one to the caller's map.
 func writeFixtureTree(t *testing.T, files map[string]string) (repoRoot, moduleDir string) {
 	t.Helper()
 	repoRoot = t.TempDir()
@@ -1340,7 +1263,6 @@ func writeFixtureTree(t *testing.T, files map[string]string) (repoRoot, moduleDi
 	return repoRoot, moduleDir
 }
 
-// fixtureConfig returns a testSupportConfig targeting the temporary fixture module.
 func fixtureConfig(repoRoot, moduleDir string, list []supportListEntry) testSupportConfig {
 	return testSupportConfig{
 		repoRoot:           repoRoot,
@@ -1359,8 +1281,6 @@ func fixtureConfig(repoRoot, moduleDir string, list []supportListEntry) testSupp
 	}
 }
 
-// analyzeFixture writes a fixture repository, analyzes it, and fails t on any setup or go list
-// error.
 func analyzeFixture(t *testing.T, files map[string]string, list []supportListEntry) *testSupportAnalysis {
 	t.Helper()
 	repoRoot, moduleDir := writeFixtureTree(t, files)
@@ -1374,7 +1294,6 @@ func analyzeFixture(t *testing.T, files map[string]string, list []supportListEnt
 	return a
 }
 
-// assertExactBreaks fails t unless got matches want element for element.
 func assertExactBreaks(t *testing.T, rule string, got, want []string) {
 	t.Helper()
 	if !slices.Equal(got, want) {
@@ -1382,14 +1301,11 @@ func assertExactBreaks(t *testing.T, rule string, got, want []string) {
 	}
 }
 
-// TestTheTestSupportRulesFindEachBreak exercises each test-support rule against temporary fixture
-// modules.
 func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 	t.Parallel()
 
 	const footestFile = "package footest\n\nconst Marker = 1\n"
 
-	// Row 1: A non-test file of an ordinary package imports a/footest.
 	t.Run("row01_ordinary_imports_footest", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1398,7 +1314,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"ord/ord.go imports a/footest"})
 	})
 
-	// Row 2: Same import under //go:build testhooks.
 	t.Run("row02_testhooks_tag_allowed", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1407,7 +1322,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
 	})
 
-	// Row 3: Same import under //go:build linux && testhooks.
 	t.Run("row03_linux_and_testhooks_allowed", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1416,7 +1330,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
 	})
 
-	// Row 4: Same import under //go:build testhooks || linux.
 	t.Run("row04_testhooks_or_linux_breaks", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1425,7 +1338,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"ord/hooks.go imports a/footest"})
 	})
 
-	// Row 5: Same import under //go:build !testhooks.
 	t.Run("row05_not_testhooks_breaks", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1434,7 +1346,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"ord/hooks.go imports a/footest"})
 	})
 
-	// Row 6: Same import under //go:build darwin, beside untagged files of the package.
 	t.Run("row06_darwin_tag_beside_untagged_breaks", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1444,7 +1355,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"ord/ord_darwin.go imports a/footest"})
 	})
 
-	// Row 7: Same import in internal _test.go and external _test.go.
 	t.Run("row07_internal_and_external_test_files_allowed", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1455,7 +1365,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
 	})
 
-	// Row 8: A test-support package imports another.
 	t.Run("row08_test_support_imports_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1464,7 +1373,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
 	})
 
-	// Row 9: A named main imports a test-support package.
 	t.Run("row09_named_main_imports_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1477,7 +1385,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), nil)
 	})
 
-	// Row 10: An unnamed main links a test-support package through an ordinary package.
 	t.Run("row10_unnamed_main_links_test_support_through_ordinary", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1488,7 +1395,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2", a.rule2Programs(), []string{"cmd/app links a/footest"})
 	})
 
-	// Row 11: A package under the directory of x/sometest is test support (place).
 	t.Run("row11_under_sometest_is_test_support_by_place", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go":     footestFile,
@@ -1498,7 +1404,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
 	})
 
-	// Row 12: A package under internal/testkit/ is test support.
 	t.Run("row12_under_testkit_is_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go":    footestFile,
@@ -1508,7 +1413,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), nil)
 	})
 
-	// Row 13: A package the list names is test support.
 	t.Run("row13_listed_package_is_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1520,7 +1424,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), nil)
 	})
 
-	// Row 14: Main named drivetest with package drivetest/client it imports.
 	t.Run("row14_drivetest_main_named_vs_unnamed", func(t *testing.T) {
 		files := map[string]string{
 			"fixture/drivetest/main.go":          "package main\n\nimport _ \"example.com/fixture/drivetest/client\"\n\nfunc main() {}\n",
@@ -1536,7 +1439,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2 (unnamed)", unnamed.rule2Programs(), []string{"drivetest links drivetest/client"})
 	})
 
-	// Row 15: Ordinary package under internal/dispatch/ in no main's build.
 	t.Run("row15_unbuilt_server_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/orphan/orphan.go": "package orphan\n",
@@ -1544,7 +1446,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), []string{"internal/dispatch/orphan"})
 	})
 
-	// Row 16: Directory under internal/dispatch/ with only _test.go files.
 	t.Run("row16_test_only_dir_under_dispatch", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/onlytests/only_test.go": "package onlytests\n",
@@ -1552,7 +1453,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), nil)
 	})
 
-	// Row 17: Ordinary package under internal/dispatch/ in a main's build.
 	t.Run("row17_built_server_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/live/live.go": "package live\n",
@@ -1561,7 +1461,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), nil)
 	})
 
-	// Row 18: Test-support package under internal/dispatch/ that no file outside its directory imports.
 	t.Run("row18_unimported_dispatch_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/unusedtest/u.go":      "package unusedtest\n",
@@ -1570,7 +1469,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule4", a.rule4UnimportedTestSupport(), []string{"internal/dispatch/unusedtest"})
 	})
 
-	// Row 19: Same package imported only by another package's _test.go file, or only by a tagged file.
 	t.Run("row19_imported_only_by_test_or_tagged_file", func(t *testing.T) {
 		byTest := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/usedtest/u.go": "package usedtest\n",
@@ -1585,7 +1483,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule4 (by tagged file)", byTagged.rule4UnimportedTestSupport(), nil)
 	})
 
-	// Row 20: List entry for a package that does not exist.
 	t.Run("row20_list_entry_nonexistent_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/ord/ord.go": "package ord\n",
@@ -1595,7 +1492,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), []string{"internal/dispatch/ghost (test support): package does not exist"})
 	})
 
-	// Row 21: List entry for a package already test support by name.
 	t.Run("row21_list_entry_already_test_support_by_name", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1605,7 +1501,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), []string{"a/footest (test support): already test support by name"})
 	})
 
-	// Row 22: Named main that links no test-support package.
 	t.Run("row22_named_main_links_no_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/cmd/plain/main.go": "package main\n\nfunc main() {}\n",
@@ -1615,7 +1510,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), []string{"cmd/plain (named main): links no test-support package"})
 	})
 
-	// Row 23: Kept import whose file does not import the target.
 	t.Run("row23_kept_import_file_does_not_import_target", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1626,7 +1520,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), []string{"ord/hooks.go -> a/footest (kept import): file does not import a/footest"})
 	})
 
-	// Row 24: Named main entry for a package that is not a main.
 	t.Run("row24_named_main_entry_not_a_main", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/lib/lib.go": "package lib\n",
@@ -1636,7 +1529,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), []string{"lib (named main): not a main"})
 	})
 
-	// Row 25: Entry with an empty reason.
 	t.Run("row25_entry_empty_reason", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/rig/rig.go": "package rig\n",
@@ -1646,7 +1538,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), []string{"rig (test support): empty reason"})
 	})
 
-	// Row 26: Package under internal/dispatch/ whose every file is under //go:build darwin.
 	t.Run("row26_darwin_only_dispatch_package_breaks_rules_1_and_3", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go":                  footestFile,
@@ -1656,7 +1547,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule3", a.rule3ServerPackages(), []string{"internal/dispatch/maconly"})
 	})
 
-	// Row 27: Rows 1, 10, 15 and 18 in one module; every break reported once.
 	t.Run("row27_combined_rows_1_10_15_18", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go":               footestFile,
@@ -1675,7 +1565,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule4", a.rule4UnimportedTestSupport(), []string{"internal/dispatch/unusedtest"})
 	})
 
-	// Row 28: Package imports a package the module does not hold -> go list DepsErrors.
 	t.Run("row28_missing_import_fails_reading1_deps_errors", func(t *testing.T) {
 		repoRoot, moduleDir := writeFixtureTree(t, map[string]string{
 			"fixture/a/a.go": "package a\n\nimport _ \"example.com/fixture/missing\"\n",
@@ -1703,7 +1592,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "go list", []string{got}, []string{want})
 	})
 
-	// Row 29: Verify exact go list -e -json shapes on the fixture module.
 	t.Run("row29_go_list_json_shapes", func(t *testing.T) {
 		repoRoot, moduleDir := writeFixtureTree(t, map[string]string{
 			"fixture/a/footest/footest.go":   footestFile,
@@ -1718,7 +1606,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 			t.Fatalf("analyzeTestSupport: %v", err)
 		}
 
-		// Test-only directory is listed with empty GoFiles.
 		onlyTests, ok := a.listByImport["example.com/fixture/onlytests"]
 		if !ok {
 			t.Errorf("go list did not list test-only directory example.com/fixture/onlytests")
@@ -1726,12 +1613,10 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 			t.Errorf("onlytests GoFiles = %v, want empty", onlyTests.GoFiles)
 		}
 
-		// Row 26's darwin-only directory is omitted by go list -e ./... on linux.
 		if _, ok := a.listByImport["example.com/fixture/maconly"]; ok {
 			t.Errorf("go list unexpectedly listed darwin-only directory example.com/fixture/maconly")
 		}
 
-		// Row 10's main has Deps without the main itself.
 		app, ok := a.listByImport["example.com/fixture/cmd/app"]
 		if !ok {
 			t.Errorf("go list did not list example.com/fixture/cmd/app")
@@ -1744,7 +1629,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 			}
 		}
 
-		// Row 28's importer has empty Error and one DepsErrors entry with ImportStack, Pos and Err.
 		broken, ok := a.listByImport["example.com/fixture/broken"]
 		if !ok {
 			t.Errorf("go list did not list example.com/fixture/broken")
@@ -1762,7 +1646,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		}
 	})
 
-	// Row 30: Unnamed main links dispatch/docs whose untagged hooks.go imports y/footest (kept).
 	t.Run("row30_kept_import_excuses_single_link", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/y/footest/footest.go":   footestFile,
@@ -1776,7 +1659,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), nil)
 	})
 
-	// Row 31: Row 30's module plus a second package (or the main itself) importing y/footest.
 	t.Run("row31_kept_import_does_not_excuse_second_importer", func(t *testing.T) {
 		kept := []supportListEntry{
 			{kind: entryKeptImport, entry: "dispatch/docs/hooks.go", target: "y/footest", reason: "Kept until test-hook split."},
@@ -1799,7 +1681,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2 (main itself)", mainItself.rule2Programs(), []string{"cmd/app links y/footest through cmd/app"})
 	})
 
-	// Row 32: Row 30's module with hooks.go put under //go:build testhooks, entry still standing.
 	t.Run("row32_kept_import_stale_after_testhooks_tag", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/y/footest/footest.go":   footestFile,
@@ -1816,7 +1697,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		})
 	})
 
-	// Row 33: Row 30's module with a second untagged file of dispatch/docs importing y/footest.
 	t.Run("row33_kept_import_second_file_in_same_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/y/footest/footest.go":   footestFile,
@@ -1830,7 +1710,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2", a.rule2Programs(), []string{"cmd/app links y/footest through dispatch/docs/extra.go"})
 	})
 
-	// Row 34: Non-test file of a named main imports internal/explaintest.
 	t.Run("row34_named_main_imports_explaintest", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/explaintest/explain.go": "package explaintest\n",
@@ -1843,7 +1722,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule7", a.rule7Explaintest(), []string{"cmd/seed/main.go"})
 	})
 
-	// Row 35: Test file of an ordinary package and non-test file of a test-support package import explaintest.
 	t.Run("row35_explaintest_in_test_and_test_support_allowed", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/explaintest/explain.go": "package explaintest\n",
@@ -1856,7 +1734,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule7", a.rule7Explaintest(), nil)
 	})
 
-	// Row 36: Directory whose two files name two packages -> go list Error.
 	t.Run("row36_mixed_package_names_fails_reading1_error", func(t *testing.T) {
 		repoRoot, moduleDir := writeFixtureTree(t, map[string]string{
 			"fixture/mixed/a.go": "package mixed\n",
@@ -1886,7 +1763,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		})
 	})
 
-	// Row 37: rigtest/client whose parent rigtest/ holds no Go file, linked by cmd/dispatch.
 	t.Run("row37_path_element_test_refused_in_dispatch_main", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/rigtest/client/client.go": "package client\n",
@@ -1895,7 +1771,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2", a.rule2Programs(), []string{"cmd/dispatch links rigtest/client"})
 	})
 
-	// Row 38: Same rigtest/client imported from ordinary package and linked by another unnamed main cmd/other.
 	t.Run("row38_path_element_test_allowed_outside_dispatch_main", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/rigtest/client/client.go": "package client\n",
@@ -1906,7 +1781,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2", a.rule2Programs(), nil)
 	})
 
-	// Row 39: Second module consumer beside fixture requiring fixture; non-test breaks, _test.go passes.
 	t.Run("row39_consumer_module_nontest_breaks_test_passes", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1917,7 +1791,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"consumer/c/c.go imports example.com/fixture/a/footest"})
 	})
 
-	// Row 40: Module b with no fixture require, joined by go.work; non-test file breaks.
 	t.Run("row40_gowork_module_without_gomod_require_breaks", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"go.work":                      "go 1.24\n\nuse (\n\t./fixture\n\t./b\n)\n",
@@ -1928,7 +1801,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"b/b.go imports example.com/fixture/a/footest"})
 	})
 
-	// Row 41: Package consumer/xtest outside fixture module is never test support.
 	t.Run("row41_outside_module_xtest_is_not_test_support", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1938,7 +1810,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"consumer/xtest/x.go imports example.com/fixture/a/footest"})
 	})
 
-	// Row 42: Dispatch test-support package imported only by consumer's tagged test file.
 	t.Run("row42_outside_module_tagged_test_importer_counts_for_rule4", func(t *testing.T) {
 		withImporter := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/onlyoutsidetest/o.go": "package onlyoutsidetest\n",
@@ -1956,7 +1827,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		})
 	})
 
-	// Row 43: rigtest has darwin-only parent_darwin.go; rigtest/client builds on linux, linked by cmd/other.
 	t.Run("row43_darwin_only_parent_makes_child_test_support_by_place", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/rigtest/parent_darwin.go": "//go:build darwin\n\npackage rigtest\n",
@@ -1966,7 +1836,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2", a.rule2Programs(), []string{"cmd/other links rigtest/client"})
 	})
 
-	// Row 44: Consumer module with testhooks file beside untagged file importing footest.
 	t.Run("row44_consumer_testhooks_allowed_beside_untagged_break", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1977,7 +1846,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{"consumer/c/c.go imports example.com/fixture/a/footest"})
 	})
 
-	// Row 45: .github/scripts/tool.go at root outside every module imports footest.
 	t.Run("row45_dot_dir_outside_module_is_read", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go": footestFile,
@@ -1986,7 +1854,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule1", a.rule1Importers(), []string{".github/scripts/tool.go imports example.com/fixture/a/footest"})
 	})
 
-	// Row 46: Files under testdata inside and outside fixture module count as test code, not mains.
 	t.Run("row46_testdata_files_are_test_code", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/a/footest/footest.go":       footestFile,
@@ -1998,7 +1865,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule2", a.rule2Programs(), nil)
 	})
 
-	// Row 47: Dispatch test-support package imported only by a file under testdata.
 	t.Run("row47_testdata_importer_counts_for_rule4", func(t *testing.T) {
 		withImport := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/standintest/s.go": "package standintest\n",
@@ -2019,8 +1885,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		{kind: entryNoProgramYet, entry: "internal/dispatch/runner", until: "cmd/runner links it", reason: "Its program comes in a later change."},
 	}
 
-	// Row 48: A no-program-yet entry accepts its own unlinked server package in rule 3, and only
-	// that one: another unlinked package without an entry still breaks rule 3.
 	t.Run("row48_no_program_yet_accepts_only_its_unlinked_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/runner/runner.go": "package runner\n",
@@ -2031,7 +1895,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		assertExactBreaks(t, "rule5", a.rule5List(), nil)
 	})
 
-	// Row 49: The entry expires: once a program links its package, rule 5 asks for its removal.
 	t.Run("row49_no_program_yet_entry_breaks_once_a_program_links_it", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/runner/runner.go": "package runner\n",
@@ -2043,7 +1906,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		})
 	})
 
-	// Row 50: The entry on a package that programs already link breaks at once, naming each.
 	t.Run("row50_no_program_yet_entry_on_a_linked_package", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/lib/lib.go": "package lib\n",
@@ -2057,7 +1919,6 @@ func TestTheTestSupportRulesFindEachBreak(t *testing.T) {
 		})
 	})
 
-	// Row 51: An entry rule 3 has no use for, or one that names no until, breaks rule 5.
 	t.Run("row51_no_program_yet_entry_rule_3_has_no_use_for", func(t *testing.T) {
 		a := analyzeFixture(t, map[string]string{
 			"fixture/internal/dispatch/runner/runner.go": "package runner\n",

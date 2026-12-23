@@ -1,6 +1,12 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
+# keep
+ISOLATED = {
+    "store_down_files_test": "TestEveryDownFileRestoresTheSchemaBeforeItsUp",
+    "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
+}
+
 go_library(
     name = "store",
     srcs = glob(
@@ -51,10 +57,11 @@ go_test(
     name = "store_test",
     timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
-    # store_source_guards_test runs the source guard (SOURCE_GUARDS), so store_test skips it.
+    # store_source_guards_test runs the source guard (SOURCE_GUARDS) and the ISOLATED parts run
+    # their tests, so store_test skips both.
     args = [
         "-test.skip",
-        anchored(SOURCE_GUARDS),
+        anchored(SOURCE_GUARDS + ISOLATED.values()),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "migrations/20261203183106_issue_role_holders_by_session.up.sql",  # keep
@@ -77,9 +84,8 @@ go_test(
     env = {"DISPATCH_MIGRATION_BASE_STATE": "$(rlocationpath @dispatch_migrations_base//:base)"},
     race = "on",  # keep
     services = ["postgres"],
-    shards = 6,  # keep
-    # The apply-order and down-file tests dump each schema with the postgresql tool's pg_dump, of
-    # the test server's major version.
+    shards = 30,  # keep
+    tags = ["cpu:3"],  # keep
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/commitid",
@@ -181,12 +187,29 @@ go_test_part(
 )
 
 # keep
+[
+    go_test_part(
+        name = name,
+        timeout = "moderate",
+        of = "store_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["cpu:3"],
+        tools = ["postgresql"],
+    )
+    for name, test in ISOLATED.items()
+]
+
+# keep
 filegroup(
     name = "files_migrations_any",
     srcs = glob(["migrations/*"]),
     visibility = [
         "//packages/dispatch:__pkg__",
-        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-migrate:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",

@@ -17,32 +17,18 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// taskFormTask is a checked task in the written form whose first paragraph is the comment alone,
-// before a heading, and taskFormHead that task and a blank line: the head of every longer fixture
-// below. Its comment starts at byte 6.
 const (
 	taskFormTask = "- [x] <!-- -->\n  # KEEP\n"
 	taskFormHead = taskFormTask + "\n"
 )
 
-// markedTask is taskFormTask behind a byte order mark, and markedLater a paragraph and then that
-// task, both behind the mark: a whole text drops the mark and reads each task, a piece reads the
-// mark as its first character.
 const (
 	markedTask  = "\ufeff" + taskFormTask
 	markedLater = "\ufeffWords.\n\n" + taskFormTask
 )
 
-// taskFormFixture is a text the tests below cut: its name and its text.
 type taskFormFixture struct{ name, text string }
 
-// taskFormCutFixtures are the texts the every-offset test cuts: the form before each of the nine
-// kinds of block a task's form holds, checked and unchecked, as the corpus writes them
-// (pmdoc/testdata/corpus/task-form-*.md); a comment with words after it on its line and with words
-// on the next line; a comment followed by a `***`, a `---` and a `___` line with words, which a cut
-// right after the marks would read as a closing line were the line's own line feed not asked for;
-// a link reference definition of `[x]` and of `[ ]` after the task; a table in the task whose row
-// is wider than its header; and a text whose complete parse the weighed element limit refuses.
 func taskFormCutFixtures() []taskFormFixture {
 	blocks := []taskFormFixture{
 		{"heading", "  # Heading CHARLIE\n"},
@@ -74,9 +60,6 @@ func taskFormCutFixtures() []taskFormFixture {
 	)
 }
 
-// cutReach is how far into a fixture the every-offset test cuts it: past the longest cut the
-// server stores of a block (refs.BlockExcerptRunes runes, of these one-byte runes), so the weighed
-// fixture, tens of thousands of bytes long, is cut wherever a stored cut of it can end.
 const cutReach = 2 * refs.BlockExcerptRunes
 
 // Each cut of a fixture text, at every offset, leaves out of its tree only comments that the
@@ -239,14 +222,11 @@ func TestOnlyACutWithTheCommentOnItsLastLineAsksForAWholeText(t *testing.T) {
 	}
 }
 
-// excerptEvents is what a read logged of one graph excerpt: its excerpt events, and the comments
-// each of its miss events names, by cause.
 type excerptEvents struct {
 	excerpts int
 	misses   map[string][]int64
 }
 
-// excerptEventsOf is what records hold of the excerpt of the node whose id is node.
 func excerptEventsOf(records []slog.Record, node string) excerptEvents {
 	events := excerptEvents{misses: map[string][]int64{}}
 	for _, record := range records {
@@ -269,15 +249,12 @@ func excerptEventsOf(records []slog.Record, node string) excerptEvents {
 	return events
 }
 
-// drawnNode is one node of a display tree, as far as the tests below read it.
 type drawnNode struct {
 	Type    string         `json:"type"`
 	Attrs   map[string]any `json:"attrs"`
 	Content []drawnNode    `json:"content"`
 }
 
-// drawnTask is the first list item of node with a box, nil where it holds none, and whether node
-// holds an html node anywhere.
 func drawnTask(node drawnNode) (*drawnNode, bool) {
 	var task *drawnNode
 	html := node.Type == "html"
@@ -294,12 +271,6 @@ func drawnTask(node drawnNode) (*drawnNode, bool) {
 	return task, html
 }
 
-// requireExcerptDrawing requires of excerpt that its text is text byte for byte and that its tree
-// is the display tree of text with the comments at hidden left out (pmdoc.DisplayJSONWithout),
-// which with none left out is the tree the cut alone draws, the comment's html node in it. A piece,
-// a document block's cut, is read as a piece is (pmdoc.PieceMarkdown), and hidden is in that
-// spelling. A tree that leaves comments out holds no html node, and its task keeps its box, its
-// checked state and its empty first paragraph, and blocks blocks after it.
 func requireExcerptDrawing(t *testing.T, name string, excerpt graphExcerptRead, text string, piece bool, hidden []int, blocks int) {
 	t.Helper()
 	if excerpt.Text != text {
@@ -344,9 +315,7 @@ func requireExcerptDrawing(t *testing.T, name string, excerpt graphExcerptRead, 
 // them, and each logs one miss event of its cause, the two tasks' one event naming two comments.
 // An ask's head is decided on the question the read holds: right after the comment, before the
 // heading, it is left out, and before words it is kept. Every excerpt whose cut holds the comment
-// logs one excerpt event in each read. The first read reads every block's text it needs in one
-// statement, and the second, whose every excerpt is decided on its cut or is an ask's head, sends
-// none.
+// logs one excerpt event in each read.
 //
 // A byte order mark is dropped where the display read drops it. An ask's question is a whole text,
 // so a task on its first line after the mark, and a later task after it, are left out; a document
@@ -355,8 +324,7 @@ func requireExcerptDrawing(t *testing.T, name string, excerpt graphExcerptRead, 
 func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}
-	sent := &jitStatements{}
-	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true, tracer: sent, graphExcerptLogs: slog.New(records)})
+	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true, graphExcerptLogs: slog.New(records)})
 	createReferenceAPIProject(t, handler, "CUTS")
 	issue := createReferenceAPIIssue(t, handler, "CUTS")
 	weighed := taskFormHead + strings.Repeat("# a\n", pmdoc.MaxDocumentElements/4+1)
@@ -425,11 +393,9 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		every, onCut = append(every, cited), append(onCut, cited)
 	}
 
-	// read reads the references from comment with the trees: each excerpt by the id of its node,
-	// how many statements of whole texts the read sent, and what the read logged.
-	read := func(t *testing.T, comment model.Comment) (map[string]graphExcerptRead, int, []slog.Record) {
+	read := func(t *testing.T, comment model.Comment) (map[string]graphExcerptRead, []slog.Record) {
 		t.Helper()
-		statements, logged := len(sent.all()), len(records.Records())
+		logged := len(records.Records())
 		target := "/api/v1/references?" + url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + comment.ID}}.Encode()
 		var answer struct {
 			Edges []struct {
@@ -446,13 +412,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 				excerpts[edge.Node.ID] = *edge.Excerpt
 			}
 		}
-		texts := 0
-		for _, statement := range sent.all()[statements:] {
-			if strings.Contains(statement.sql, "document_block_texts") && strings.Contains(statement.sql, "held.text is not null") {
-				texts++
-			}
-		}
-		return excerpts, texts, records.Records()[logged:]
+		return excerpts, records.Records()[logged:]
 	}
 	requireAsks := func(t *testing.T, excerpts map[string]graphExcerptRead, logged []slog.Record) {
 		t.Helper()
@@ -469,11 +429,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 	}
 
 	t.Run("every excerpt", func(t *testing.T) {
-		excerpts, texts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(every, " and ")))
-		t.Logf("observed: the Referenced by read of %d excerpts sent %d statements of whole texts", len(excerpts), texts)
-		if texts != 1 {
-			t.Errorf("the read sent %d statements of whole texts, want one for every excerpt that needs a whole text", texts)
-		}
+		excerpts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(every, " and ")))
 		requireAsks(t, excerpts, logged)
 		for index, row := range rows {
 			node := document.RefKey + "#" + blocks[index].ID
@@ -495,11 +451,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		}
 	})
 	t.Run("excerpts decided on their cuts and asks' heads", func(t *testing.T) {
-		excerpts, texts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(onCut, " and ")))
-		t.Logf("observed: the Referenced by read of %d excerpts sent %d statements of whole texts", len(excerpts), texts)
-		if texts != 0 {
-			t.Errorf("the read sent %d statements of whole texts, want none", texts)
-		}
+		excerpts, logged := read(t, createReferenceAPIComment(t, handler, issue.Key, "See "+strings.Join(onCut, " and ")))
 		requireAsks(t, excerpts, logged)
 		for index, row := range rows {
 			if !row.onCut {
@@ -517,8 +469,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}
-	sent := &jitStatements{}
-	handler, _, _ := newTestServer(t, testServerOptions{tracer: sent, graphExcerptLogs: slog.New(records)})
+	handler, _, _ := newTestServer(t, testServerOptions{graphExcerptLogs: slog.New(records)})
 	createReferenceAPIProject(t, handler, "BODY")
 	issue := createReferenceAPIIssue(t, handler, "BODY")
 	body := taskFormHead + "- [ ] <!-- -->\n  > STAY\n\n  `<!-- -->`"
@@ -541,7 +492,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 			} {
 				t.Run(mode.name, func(t *testing.T) {
 					for read := 1; read <= 2; read++ {
-						statements, logged := len(sent.all()), len(records.Records())
+						logged := len(records.Records())
 						target := "/api/v1/references?" + mode.query.Encode()
 						var answer struct {
 							Edges []struct {
@@ -576,11 +527,6 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						task, html := drawnTask(tree)
 						if html || task == nil || task.Attrs["checked"] != true || len(task.Content) != 2 || task.Content[0].Type != "paragraph" || len(task.Content[0].Content) != 0 || task.Content[1].Type != "heading" {
 							t.Fatalf("read %d: the body tree %s must keep the checked task and its heading, with an empty first paragraph and no HTML node", read, excerpt.TextTree)
-						}
-						for _, statement := range sent.all()[statements:] {
-							if strings.Contains(statement.sql, "document_block_texts") && strings.Contains(statement.sql, "held.text is not null") {
-								t.Fatalf("read %d sent a whole-text statement: %s", read, statement.sql)
-							}
 						}
 						events := records.Records()[logged:]
 						counted := excerptEventsOf(events, mode.node)

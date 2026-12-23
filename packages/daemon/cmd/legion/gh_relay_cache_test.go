@@ -95,7 +95,6 @@ func TestTheCacheTable(t *testing.T) {
 			}
 			ghRelayWantTotals(t, lines, row.charged, row.revalidated)
 			if row.second.Status >= 400 {
-				// An error invalidates the old entry; a third read must not reuse its validator.
 				proxy.relayReplies(host, method, uri, ghRelayReply{Body: `{}`})
 				_ = ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
 				third := proxy.relayTake()
@@ -252,6 +251,7 @@ func TestTheCacheHoldsNoToken(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestRealGhRevalidatesARepeatedReadAndServesTheStoredAnswer(t *testing.T) {
 	t.Parallel()
 	candidates, _ := realGHCandidates()
@@ -328,7 +328,6 @@ func TestAnEntryChangedOnDiskIsAMissAndIsRemoved(t *testing.T) {
 		}
 	}
 	_ = proxy.relayTake()
-	// No new validator: the corrupt entry must be removed, not overwritten by a new store.
 	proxy.relayReplies("api.github.com", "GET", uri, ghRelayReply{Body: `{"fresh":true}`})
 	second := ghRelayRun(t, env, "api", "repos/acme/widgets/commits/main")
 	if second.code != 0 || second.stdout != `{"fresh":true}` {

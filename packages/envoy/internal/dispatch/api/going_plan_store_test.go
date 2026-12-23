@@ -252,8 +252,6 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 				private = createTestIssue(t, mux, "VAULT", privateTitle)
 				seedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
 				e4IssueTitle(t, mux, private, "alice", privateTitle)
-				// The issue detail handler reads known keys without checking project access.
-				// Check this fixture against the same person/project authority as candidate reads.
 				for _, login := range []string{"alice", "bob"} {
 					caller, human, err := served.optionalActor(newDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
 					if err != nil || !human {
@@ -306,7 +304,6 @@ func e4NoPlanWrites(t *testing.T, db *store.Store) {
 		if err := db.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&exists); err != nil {
 			t.Fatal(err)
 		}
-		// Before the migration there can be no rows. After it, check both tables directly.
 		if exists {
 			var count int
 			if err := db.Pool.QueryRow(ctx, `select count(*) from `+table).Scan(&count); err != nil || count != 0 {
@@ -368,7 +365,6 @@ func TestE4PlanAuthorityHidesAnExistingPrivateBlocker(t *testing.T) {
 		t.Fatalf("private blocker must still be linked: %t, %v", stillLinked, err)
 	}
 
-	// Replay the original step after the visibility change, before replacing the latest plan.
 	var replay agentwire.PlanAnswer
 	saved := read()
 	if err := json.Unmarshal(saved.Body, &replay); err != nil || replay.Plan != 1 || len(replay.Rows) != 1 {
@@ -496,8 +492,6 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 		{Tool: "dispatch_claim", Arguments: args},
 	}}
 
-	// Write the real worker packet, wait for its committed event out of band, then
-	// close without reading the reply. Closing earlier cancels the server's call.
 	packet, err := json.Marshal(req)
 	if err != nil {
 		t.Fatal(err)
@@ -925,9 +919,6 @@ func TestE4PlanAuthorityRejectsGenericPlanFrames(t *testing.T) {
 	}
 }
 
-// e4HeldRecheck holds the plan call's nth recheck of its person's membership inside its leased
-// transaction (server.beforeGoingMembershipRecheck) until released, before the recheck reads
-// anything: the live PostgreSQL rows still decide the person's membership.
 type e4HeldRecheck struct {
 	remaining atomic.Int32
 	entered   chan string
@@ -1029,16 +1020,12 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				`update going_runs set lease_ends_at=clock_timestamp()+interval '5 minutes' where id=$1`, id)
 			var expiry time.Time
 			if tc.end == "expire the cookie" {
-				// Only shorten the saved cookie-derived deadline, before the transaction
-				// locks the grant. The real grant guard reads this deadline on wall time.
 				err := db.Pool.QueryRow(ctx, `update going_run_grants set expires_at=$2
 					where run_id=$1 and kind='sign_in' returning expires_at`, id, time.Now().Add(15*time.Second)).Scan(&expiry)
 				if err != nil {
 					t.Fatal(err)
 				}
 			}
-			// The call confirms the membership before its transaction; the transaction rechecks it
-			// as it begins to build, and once more after appending the plan event.
 			held.remaining.Store(tc.held)
 			var appendHolder pgx.Tx
 			if tc.held == 0 {
@@ -1230,8 +1217,6 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 					t.Fatalf("socket did not return the private issue's saved original title: %d %s, %v", reply.Status, reply.Body, err)
 				}
 			}
-			// Serialize whole records with JSON, not JSONB, to preserve the exact
-			// saved change and observation text in the row columns.
 			snapshot := func() string {
 				t.Helper()
 				var saved string
@@ -1257,8 +1242,6 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				t.Fatalf("saved replay fixture does not contain the private observation: %s", before)
 			}
 
-			// Pause the transaction's second membership recheck, after the append on the fresh
-			// path. No other request can consume this hold before its entry is observed.
 			held.remaining.Store(2)
 			result := e4CallPlanAsynchronously(ctx, client, req)
 			select {
@@ -1289,7 +1272,6 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 					t.Fatalf("remove only the run author's named project access: %s, %v", tag, err)
 				}
 			}
-			// The issue detail route on this base does not enforce project access.
 			requireAccess(memberCookie, member, !tc.revoke)
 			requireAccess(ownerCookie, owner, true)
 			e4IssueTitle(t, asOwner, issue, "", title)

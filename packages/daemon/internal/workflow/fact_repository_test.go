@@ -78,24 +78,14 @@ func TestAPullRequestInAnotherSpellingOfTheIssuesRepositoryIsItsOwn(t *testing.T
 	}
 }
 
-// renamedLegion is the repository equivalence the tests of a configured rename read: sjawhar/legion
-// as the records of a tree opened before the transfer keep it, and cybermonklabs/legion as GitHub
-// names it after.
 var renamedLegion = ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
 
-// renamedEngine is the workflow tests' engine (testEngine) under the repository equivalence
-// renames: the one field of Config a configured rename changes, set on the engine's own copy,
-// which New stores, so these tests read the one config every other workflow test reads.
 func renamedEngine(renames ghrepo.Renames) *Engine {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	engine.cfg.RepositoryRenames = renames
 	return engine
 }
 
-// seedRenamedTree seeds LEGION-209, a child of the open tree recorded on sjawhar/legion and in
-// reviewing with its reviewer's and its implementer's rows, as a tree opened before its
-// repository's transfer stands. prRepo, when it names one, is the repository its pull request #42
-// is recorded on — the one GitHub named when it was opened.
 func seedRenamedTree(t *testing.T, pool *pgxpool.Pool, prRepo string) {
 	t.Helper()
 	openTree(t, pool)
@@ -112,11 +102,8 @@ func seedRenamedTree(t *testing.T, pool *pgxpool.Pool, prRepo string) {
 		HeadSHA: headOne, HeadUpdatedAt: renamedUpdated.Add(-time.Hour), Failing: []string{}, Generation: 1})
 }
 
-// renamedUpdated is the clock every lifecycle fact of the rename tests carries.
 var renamedUpdated = time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
 
-// renamedReviewer is the claim LEGION-209's reviewer runs under (seedAt), which the daemon's record
-// of its review names (record.SubmittedReview).
 const renamedReviewer claim.Token = "legion-legion-legion-209-reviewer"
 
 // A tree recorded under the repository a transfer moved takes the GitHub facts naming the one it
@@ -132,13 +119,10 @@ const renamedReviewer claim.Token = "legion-legion-legion-209-reviewer"
 func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// prRepo is the repository the pull request is recorded on before the fact, empty for the
-		// opened fact, which records it itself.
+		name   string
 		prRepo func(repo string) string
 		fact   func(repo string) intake.Fact
-		// want asserts the record change the fact makes, repo being the repository it named.
-		want func(t *testing.T, repo string, after recordSnapshot)
+		want   func(t *testing.T, repo string, after recordSnapshot)
 	}{
 		{
 			name:   "a pull request opened",
@@ -148,9 +132,6 @@ func TestAGitHubFactNamingARenamedRepositoryAppliesToTheTreeRecordedUnderItsOldN
 			},
 			want: func(t *testing.T, repo string, after recordSnapshot) {
 				t.Helper()
-				// The row is of the issue's own repository, so the record keeps it in the issue's
-				// spelling, sjawhar/legion, whichever name of the pair the open named: the record's
-				// reads of the issue's pull requests count a row of its repository by that name.
 				if pr := after.PR; pr == nil || pr.Repo != "sjawhar/legion" || pr.Number != 42 || pr.Branch != "legion/LEGION-209" || pr.State != record.PullRequestOpen {
 					t.Fatalf("LEGION-209's pull request = %+v, want #42 open on sjawhar/legion, the issue's spelling, from its branch, opened under %s", pr, repo)
 				}
@@ -248,8 +229,6 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 	for _, tc := range []struct {
 		name string
 		fact func(repo string) intake.Fact
-		// want asserts the record change the fact makes to the pull request recorded on
-		// sjawhar/legion, whichever name the fact carried.
 		want func(t *testing.T, after recordSnapshot)
 	}{
 		{
@@ -350,8 +329,6 @@ func TestAPullRequestOpenAtTheTransferTakesTheFactsNamingTheRepositoryItMovedTo(
 	}
 }
 
-// snapshotPhaseRow is role's row among rows, which a snapshot already read; handoff_test.go's
-// phaseRowOf reads the record itself.
 func snapshotPhaseRow(t *testing.T, rows []record.PhaseRow, role claim.Role) record.PhaseRow {
 	t.Helper()
 	for _, row := range rows {

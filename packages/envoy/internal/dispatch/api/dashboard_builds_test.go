@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// getDashboardBuildsAs is GET /api/v1/dashboard/builds as a person ("cookie") or the shared agent
-// token ("bearer"), answering the status, the decoded body and the raw live array.
 func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string) (int, dashboardBuilds, string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/dashboard/builds", nil)
@@ -41,12 +39,6 @@ func getDashboardBuildsAs(t *testing.T, handler http.Handler, credential string)
 	return response.Code, body, string(raw.Live)
 }
 
-// registerProcess writes a registry row for a process of this build's binary serving the dashboard
-// build build, whose last heartbeat was ageSeconds ago by the database's clock. It carries this
-// build's schema numbers and owner lock protocol, as processes.Register writes them: a row without
-// the schema numbers reads as a build that predates the fleet columns, which the document service
-// reads as another build (docs' anotherBuildServes), and one without the owner lock protocol as a
-// build before it (store.OwnerLockProtocol).
 func registerProcess(t *testing.T, database *store.Store, build string, ageSeconds float64) string {
 	t.Helper()
 	var instance string
@@ -59,7 +51,6 @@ func registerProcess(t *testing.T, database *store.Store, build string, ageSecon
 	return instance
 }
 
-// publishBuild writes the dashboard_builds row a process writes at boot for build, naming entry.
 func publishBuild(t *testing.T, database *store.Store, build, entry string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, $2, $3)`, build, entry, store.OwnerLockProtocol); err != nil {
@@ -93,7 +84,6 @@ func TestDashboardBuildsNamesTheEntryChunksOfTheLiveProcesses(t *testing.T) {
 		}
 	}
 
-	// B's process stops beating: once its heartbeat is older than the live window, only A is live.
 	if _, err := database.Pool.Exec(context.Background(), `
 		update server_processes set heartbeat_at = now() - make_interval(secs => $2) where instance = $1::uuid`,
 		b, processes.LiveWindow.Seconds()+1); err != nil {

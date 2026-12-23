@@ -23,10 +23,9 @@ import (
 // retry reach the agent and are answered 200, and the pod update is answered 404 NO_POD by this
 // daemon, which runs no pod update rounds.
 func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t *testing.T) {
+	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	grant := h.controllerSession()
-	// The implementer the controller suspended, which its resume would lift, and the tester its
-	// stop retired, which its retry would start.
 	implementer := controllerSuspendedImplementer(t, h.harness)
 	tester, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleTester)
 	h.ready(tester, "ses_tester", 1)
@@ -78,7 +77,6 @@ func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t 
 		t.Fatalf("the implementer is %s by %q after the refused resume, want suspended by the controller", got.State, got.SuspendedBy)
 	}
 
-	// A suspension and a stop start nothing, and still run: the controller's suspend and stop.
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/suspend", "LEGION-209", claim.RoleReviewer),
 		http.StatusOK, AgentActionResponse{State: "suspended", SuspendedBy: "controller"})
 	wantAgentActionAnswer(t, askAgentAction(t, h.harness, "/legion/v1/agents/stop", "LEGION-209", claim.RolePlanner),

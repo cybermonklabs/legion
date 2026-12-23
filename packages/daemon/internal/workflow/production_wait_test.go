@@ -18,14 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The tests of the production check in verifying (D6): it opens at the first fresh read after the
-// entry, its looks run while the issue waits, the pod stays, its verdicts feed the close, the look
-// after not_run, and the daily notice. A counted descendant can target a normal look, including
-// one reissued at boot, without replacing the recorded merge or check. A read at or before the
-// newest verifying entry cannot retarget it. Each drives the waitRig of close_wait_test.go with
-// the tester as the project's production check.
-
-// newBoundWaitRig is newWaitRig with a production check bound of bound.
 func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	t.Helper()
 	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
@@ -35,15 +27,12 @@ func newBoundWaitRig(t *testing.T, bound time.Duration) *waitRig {
 	return rig
 }
 
-// mergedRoot is a rig whose root merged and waits in verifying, its first read of the checks not
-// yet applied.
 func mergedRoot(t *testing.T, rig *waitRig) {
 	t.Helper()
 	rig.seedRoot(phase.Merging, "retro")
 	rig.mergeRoot()
 }
 
-// lookStarts is issue's start rows of a production check's look, oldest first.
 func (r *waitRig) lookStarts(issue string) []record.SuperviseRequest {
 	r.t.Helper()
 	var looks []record.SuperviseRequest
@@ -55,7 +44,6 @@ func (r *waitRig) lookStarts(issue string) []record.SuperviseRequest {
 	return looks
 }
 
-// check is issue's production check, failing the test where it has none.
 func (r *waitRig) check(issue string) record.ProductionCheck {
 	r.t.Helper()
 	check := productionCheck(r.t, r.pool, issue)
@@ -65,9 +53,6 @@ func (r *waitRig) check(issue string) record.ProductionCheck {
 	return *check
 }
 
-// report is the tester's report of look on issue's check, as handoff_complete applies it with the
-// checkOpenedAt the look's own task named: the test reads that moment from the look's start row
-// and holds it to the check's, so the report names the check its task named.
 func (r *waitRig) report(issue string, look int, verdict, summary string, wake *time.Time) intake.Result {
 	r.t.Helper()
 	starts := r.lookStarts(issue)
@@ -82,8 +67,6 @@ func (r *waitRig) report(issue string, look int, verdict, summary string, wake *
 	return r.fact(intake.CheckReport{Issue: issue, Look: look, OpenedAt: named.CheckOpenedAt, Verdict: verdict, Summary: summary, WakeAt: wake})
 }
 
-// lastLook comes to the check's bound and starts its last look. A look still open first ends at
-// its own bound, nobody having reported it, so the check's bound starts the last look.
 func (r *waitRig) lastLook(issue string) {
 	r.t.Helper()
 	if check := r.check(issue); check.LookOpen {
@@ -179,7 +162,6 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 			if got := rig.check(waitRoot); !got.OpenedAt.Equal(check.OpenedAt) || got.Looks != 1 || len(rig.lookStarts(waitRoot)) != 1 {
 				t.Fatalf("a later read reopened the check or look: %+v", got)
 			}
-			// A normal boot reissues this same open look, with a new look id but no new check.
 			check.LookID, check.LookIDLook, check.LookIDOpenedAt = "", 0, time.Time{}
 			putProductionCheck(t, rig.pool, check)
 			looks, _ := repairOpenChecks(t, rig.pool, rig.engine)
@@ -234,7 +216,6 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 				}
 				since := *issue.CloseWaitSince
 				stored := rig.stored(waitRoot)
-				// A newer verifying entry makes the same merge's proof stale, not invalid.
 				stored.Entered = readAt.Add(tc.entryDelay)
 				if err := putStoredWait(&issue, stored); err != nil {
 					t.Fatal(err)
@@ -411,10 +392,6 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		{"the production check", claim.RoleTester, func(t *testing.T, rig *waitRig) {
 			rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 		}, "Its production check of generation 3 at merge commit " + waitRootMerge},
-		// A reason of a live tree waits only until the next change starts, which is the hour after
-		// the merge at the latest (changeDue), so the term that stands day after day is a reason in
-		// a tree that does not run: the daily notice names the reason itself here, and the sentence
-		// about the tree in the case below.
 		{"a reason", "", func(t *testing.T, rig *waitRig) {
 			rig.seedDefect(waitRoot, "the retro found the cache key unchecked")
 			lingerTree(t, rig)
@@ -463,8 +440,6 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 			t.Fatalf("the second day's notices = %+v, want one naming the open child and not the outstanding check", told)
 		}
 	})
-	// While an agreed check has no pass no production term is named, and a production fail still
-	// is: as the reason its fail recorded (productionFail), in a tree that does not run.
 	t.Run("a production fail while a check has no pass", func(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
@@ -537,8 +512,6 @@ func TestAnOpenProductionCheckWithAnAgreedCheckStillWaitingSendsNoDailyNotice(t 
 	}
 }
 
-// lingerTree stands the rig's root in a tree that does not run: its linger runs a month out, so
-// the daemon starts nothing of it and a reason of it waits while the root lingers (D10).
 func lingerTree(t *testing.T, rig *waitRig) {
 	t.Helper()
 	until := rig.now.Add(30 * 24 * time.Hour)
@@ -665,9 +638,6 @@ func TestAProductionCheckDoesNotOpenAtAnUnreadReadOrAFail(t *testing.T) {
 		rig := newWaitRig(t, claim.RoleTester)
 		mergedRoot(t, rig)
 		rig.read(waitRoot, answerOf(waitRoot, nil, check("c-after", waitRootMerge, dispatch.PassStandsNo, dispatch.PassStandsReasonFail)))
-		// The read counted at generation 3: c-after's fail starts the next change, which carries it.
-		// The change's start is the entry of its own generation (CL-20), so the wait stored then is
-		// unread until the change's own read.
 		if rows := rig.defectRows(waitRoot); len(rows) != 1 || rows[0].kind != record.DefectKindCheck || rows[0].check != "c-after" ||
 			rows[0].carriedBy != changeGeneration {
 			t.Fatalf("the reasons after the fail = %+v, want c-after's fail carried by change %d", rows, changeGeneration)

@@ -6,10 +6,6 @@ import (
 	"time"
 )
 
-// This file holds the shared wait's forms for a testing/synctest bubble: Idle, the proof of an
-// absence there (the package doc's "Proving an absence") for code that a timer of its own may let
-// act late, and Bubble, which runs a bubble whose t a wait of this package takes.
-
 // Idle proves an absence in a synctest bubble past a timer of the code's own: d is the caller's
 // span, which outlasts that timer, and why names the timer and says why d outlasts it; an empty
 // why fails the test, as Span's and Quiet's does. This package holds no span of its own. Idle runs
@@ -64,8 +60,6 @@ func Bubble(t *testing.T, f func(t testing.TB)) {
 	})
 }
 
-// bubbled is the t Bubble hands its function: the bubble's own t, with the Deadline Bubble named
-// on the bubble's clock.
 type bubbled struct {
 	*testing.T
 	deadline time.Time

@@ -48,24 +48,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// indexScanTypes is every plan node that reads a relation through an index, and so every node
-// that can carry an "Index Cond".
 var indexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Index Scan"}
 
-// planNode is what the checks below read of one "Plan" node of `EXPLAIN (FORMAT JSON)`: its
-// type, the relation and index it names, the index condition it carries - nil when it carries
-// none, which is not the same as an empty one - the condition it tests every row it reads by
-// (Filter) and the one a bitmap heap scan rechecks a row by, a join's type, the condition a hash
-// or a merge join matches its two sides by (Hash Cond, Merge Cond) and the one a join tests each
-// pair it joins by (Join Filter), the name of the subplan it begins and its place under its own
-// parent, what an analyzed plan measured of it (its loops and the rows each answered, the rows an
-// index-only scan fetched from the heap, and the rows its Filter, a join's Join Filter and a
-// bitmap heap scan's index recheck removed each time it ran, all 0 in a plan explained without
-// ANALYZE), the shared buffers it and the nodes under it hit and read (0 in a plan explained
-// without BUFFERS), the CTE it scans, the function a function scan reads, the alias the statement
-// gives what it reads, the set operation a SetOp node makes, the order an index scan reads its
-// index in, the output list a plan explained with VERBOSE prints of it (nil without VERBOSE), and
-// its children.
 type planNode struct {
 	NodeType                  string     `json:"Node Type"`
 	RelationName              string     `json:"Relation Name"`
@@ -95,15 +79,10 @@ type planNode struct {
 	Output                    []string   `json:"Output"`
 	Plans                     []planNode `json:"Plans"`
 
-	// subplan is the subplan this node runs under, which the walk carries down from the node
-	// that began it (nodesUnder), and so is no field of the plan's own JSON.
 	subplan string
-	// parent is the position in the walk of the node this one is directly under, -1 for the
-	// root, which the walk records as it descends (nodesUnder).
-	parent int
+	parent  int
 }
 
-// asNode is n as the exported checks answer it, its index condition empty where it carries none.
 func (n planNode) asNode() Node {
 	found := Node{
 		Type: n.NodeType, Relation: n.RelationName, Index: n.IndexName,
@@ -141,10 +120,6 @@ func OnePlan(t testing.TB, raw []byte) json.RawMessage {
 	return plans[0].Plan
 }
 
-// planNodes flattens planJSON - one "Plan" node of `EXPLAIN (FORMAT JSON)`'s top-level array -
-// into every node of the tree under it, each node before its children and each carrying the
-// subplan it runs under and the position of its parent. Every check this package exports is a
-// filter over this one walk, so the tree is descended in one place rather than once per check.
 func planNodes(t testing.TB, planJSON json.RawMessage) []planNode {
 	t.Helper()
 	var root planNode
@@ -154,11 +129,6 @@ func planNodes(t testing.TB, planJSON json.RawMessage) []planNode {
 	return nodesUnder(root, "", -1, nil)
 }
 
-// nodesUnder is that walk of one node and the tree below it, appended to nodes, the walk so far,
-// whose node at position parent the node is directly under (-1 for the root): a node whose
-// parent relationship is SubPlan begins a subplan, and every node under it belongs to that one,
-// since a plan under a subplan runs as often as the subplan does. planNodes decodes the tree once,
-// whole: a node decoded apart decodes every byte of its subtree again at each level above it.
 func nodesUnder(node planNode, subplan string, parent int, nodes []planNode) []planNode {
 	if node.ParentRelationship == "SubPlan" {
 		subplan = node.SubplanName
@@ -250,8 +220,7 @@ func ScansWithoutIndexCond(t testing.TB, planJSON json.RawMessage) []string {
 // Index Scan" read as a scan of the relation its bitmap heap scan reads (scanRelation). A Bitmap
 // Index Scan names its index and no relation, so a check that matched each node's own relation
 // against relation would pass over every one of them, an unkeyed one too: a partial index whose
-// predicate is the read's own condition is read whole in just such a scan, with no "Index Cond"
-// (testdata/bitmap_or_scan_reads.json).
+// predicate is the read's own condition is read whole in just such a scan, with no "Index Cond".
 func ScansWithoutIndexCondOf(t testing.TB, planJSON json.RawMessage, relation string) []string {
 	t.Helper()
 	nodes := planNodes(t, planJSON)
@@ -264,16 +233,10 @@ func ScansWithoutIndexCondOf(t testing.TB, planJSON json.RawMessage, relation st
 	return unkeyed
 }
 
-// unkeyedScan reports whether node reads what it scans with no index condition keying the read:
-// it is a "Seq Scan", or an index scan carrying no "Index Cond".
 func unkeyedScan(node planNode) bool {
 	return node.NodeType == "Seq Scan" || (slices.Contains(indexScanTypes, node.NodeType) && node.IndexCond == nil)
 }
 
-// scanRelation is the relation the node at position at of nodes, planNodes' walk, reads: the one
-// it names, or, for a "Bitmap Index Scan", which names only its index, the one named by the
-// "Bitmap Heap Scan" its bitmap feeds (bitmapHeapScanOf). It is empty for a node that reads no
-// relation.
 func scanRelation(nodes []planNode, at int) string {
 	if nodes[at].NodeType != "Bitmap Index Scan" {
 		return nodes[at].RelationName
@@ -285,12 +248,6 @@ func scanRelation(nodes []planNode, at int) string {
 	return nodes[heap].RelationName
 }
 
-// bitmapHeapScanOf is the position in nodes, planNodes' walk, of the "Bitmap Heap Scan" whose
-// bitmap the "Bitmap Index Scan" at position at feeds, directly or through the "BitmapAnd" and
-// "BitmapOr" nodes that combine it with other bitmaps, and -1 where it feeds none. A scan's bitmap
-// is its one child of parent relationship Outer, and a BitmapAnd or BitmapOr holds the bitmaps it
-// combines as its children of parent relationship Member, so the index scan climbs Member children
-// to an Outer child of a Bitmap Heap Scan (BitmapHeapScans).
 func bitmapHeapScanOf(nodes []planNode, at int) int {
 	for at >= 0 && nodes[at].ParentRelationship == "Member" {
 		at = nodes[at].parent
@@ -489,21 +446,6 @@ func Subtree(nodes []Node, root int) []int {
 	return subtree
 }
 
-// requireListReadOnce holds plan, one "Plan" node of `EXPLAIN (FORMAT JSON)`'s top-level array,
-// to reading the list its statement is given once, and fails t naming subject, the statement and
-// the plan under test, and printing the plan's Outline where it does not. A list is an array the
-// statement takes as a parameter and reads as rows: a "Function Scan" of unnest (one of
-// `unnest($1)` names the function, and one of `unnest($1, $2)`, of several arrays, names none).
-// The plan reads it once where
-//   - no scan of it, nor any read of a table, runs under a SubPlan, which runs once for each row
-//     that tests it, as `not in (select … from <the list>)` does;
-//   - no scan of it is on the inner side of a nested loop, which runs that side again for each
-//     row of its outer one;
-//   - the statement filters by it as a SetOp Except over it, which reads each side once, or as a
-//     hash or merge anti-join over it.
-//
-// A statement that tests each row against the array itself, as `<> all($1)` or `not (… =
-// any($1))` do, reads no list at all, and so filters by it as neither.
 func requireListReadOnce(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	nodes := planNodes(t, plan)
@@ -540,8 +482,6 @@ func requireListReadOnce(t testing.TB, plan json.RawMessage, subject string) {
 	}
 }
 
-// childOn is the child of nodes[top] that nodes[i] is under, i itself where it is that child, or
-// -1 where it is not under top.
 func childOn(nodes []planNode, i, top int) int {
 	for ; i >= 0; i = nodes[i].parent {
 		if nodes[i].parent == top {
@@ -605,9 +545,6 @@ func LogPlan(t testing.TB, label string, plan json.RawMessage) {
 		label, hit, read, hit+read, Outline(t, plan), strings.Join(scans, "\n"))
 }
 
-// outlineName names node as Outline and requireListReadOnce cite it: its type, its kind of join
-// or set operation, the relation, function or CTE it reads and the name the statement gives that,
-// and the subplan it runs under.
 func outlineName(node planNode) string {
 	name := node.NodeType
 	if node.JoinType != "" {
@@ -665,9 +602,6 @@ func BitmapHeapScans(t testing.TB, planJSON json.RawMessage, relation string) []
 	t.Helper()
 	nodes := planNodes(t, planJSON)
 	var scans []BitmapHeapScan
-	// scanAt is the place in scans of the Bitmap Heap Scan at each position of the walk that
-	// holds one of relation. The walk meets a node before its children, so a scan is in it before
-	// any node of its bitmap is read.
 	scanAt := map[int]int{}
 	for position, node := range nodes {
 		if node.NodeType == "Bitmap Heap Scan" && node.RelationName == relation {
@@ -690,8 +624,6 @@ func BitmapHeapScans(t testing.TB, planJSON json.RawMessage, relation string) []
 	return scans
 }
 
-// describeScan names one scan node as a failure message cites it. A Bitmap Index Scan reports no
-// relation and a Seq Scan no index, so each part is left out when the plan does not carry it.
 func describeScan(nodeType, relation, index string) string {
 	description := nodeType
 	if relation != "" {
@@ -739,13 +671,8 @@ func (k *IndexKeys) FirstKey(t testing.TB, index string) string {
 	return definition
 }
 
-// indexKeyNoise matches what a first key column's definition writes that names no column: a
-// string literal, and the type a cast names.
 var indexKeyNoise = regexp.MustCompile(`'[^']*'|::"?[a-z_][a-z0-9_]*"?`)
 
-// indexKeyWord matches one lower-case identifier of a key definition or of a plan's Index Cond.
-// A keyword Postgres deparses is upper case and so matches nothing, and a word of a longer
-// identifier is not one of these: `parent` does not match inside `parent_key`.
 var indexKeyWord = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
 
 // CondNamesFirstKey reports whether cond, a scan's Index Cond, reads firstKey, its index's first
@@ -877,9 +804,6 @@ func AnalyzedPlanUnder(t testing.TB, ctx context.Context, db Beginner, statement
 	return OnePlan(t, analyzedPlan(t, ctx, db, statement, settings, arguments))
 }
 
-// analyzedPlan is the answer of `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)` for statement with the
-// values arguments, after the statements of settings, in a transaction of db that it rolls back,
-// so nothing a setting changes or the statement writes outlasts it.
 func analyzedPlan(t testing.TB, ctx context.Context, db Beginner, statement string, settings []string, arguments []any) []byte {
 	t.Helper()
 	tx, err := db.Begin(ctx)
@@ -899,10 +823,6 @@ func analyzedPlan(t testing.TB, ctx context.Context, db Beginner, statement stri
 	return raw
 }
 
-// controlFailures is the testing.TB a control's plan is run through a check by
-// (RequireControlFails). It keeps each failure that the check reports through Errorf rather than
-// failing the test, so the test can hold the check to failing the control. Every other call goes
-// to the test, a fatal failure of the test's own making among them.
 type controlFailures struct {
 	testing.TB
 	failures []string
@@ -912,7 +832,6 @@ func (f *controlFailures) Errorf(format string, args ...any) {
 	f.failures = append(f.failures, fmt.Sprintf(format, args...))
 }
 
-// firstLines is the first line of each failure, which names the read without the plan it prints.
 func (f *controlFailures) firstLines() []string {
 	lines := make([]string, 0, len(f.failures))
 	for _, failure := range f.failures {
@@ -940,10 +859,6 @@ func RequireControlFails(t testing.TB, subject, control, cannotTell string, plan
 	t.Logf("%s fails the check, as the control must:\n  %s", subject, strings.Join(lines, "\n  "))
 }
 
-// explainGenericPlan is the body GenericPlan and AnalyzedGenericPlan share: it prepares statement
-// under name, explains its EXECUTE with options under settings and plan_cache_mode
-// force_generic_plan, commits the transaction it does that in where commit is set and rolls it
-// back where it is not, deallocates the statement, and answers the plan.
 func explainGenericPlan(
 	t testing.TB,
 	ctx context.Context,

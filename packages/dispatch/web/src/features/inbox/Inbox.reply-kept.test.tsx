@@ -1,14 +1,3 @@
-/**
- * A thread whose row leaves the Inbox while the reader writes a reply in its box: Dispatch takes a
- * thread out of the Inbox when the reader dismisses it in another tab or on another device, or
- * answers or declines its ask there. The reading column, or the reading view below its width,
- * keeps the thread while its box holds words the reader has not sent or holds the focus
- * (`paneRow` in `pane-selection.ts`), so the box, the words and the focus stay, the reader's next
- * letters land in the box rather than on the Inbox's single-key bindings, and the page says the
- * thread left the view, in that view's words. A thread with nothing typed and no focus in its box
- * leaves the column with its row, as every other row does, and a kept thread lets the column move
- * on once the reply is sent or the reader picks another row.
- */
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
@@ -49,8 +38,6 @@ import { buildInboxPath } from "./inbox-route";
 import { layDismissedRows } from "./inbox-window-fixture";
 import { threadSendKey } from "./ThreadBody";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, so the file
-// loads the engine before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -62,13 +49,6 @@ const NEXT = "ask-b";
 const LEFT_LINE = "This item left your Inbox.";
 const LEFT_DONE = "This item left Done.";
 
-/**
- * Dispatch lists the comment thread `comment-1` (`reply:comment-1`), read, above the ask `ask-b`,
- * with the thread's comments, the ask's thread and the issue reads the column draws. `leave` has
- * every read from then on leave the thread out, as Dispatch reads it once the reader dismissed it
- * elsewhere, and reads the Inbox again; `back` lists it again. A Send in the thread's box waits
- * for `land`, which answers it with the reply and reads the Inbox again.
- */
 function threadAboveAsk() {
   const next = inboxIssue(NEXT, "CORE-2", "Which format?");
   const root: Comment = {
@@ -148,8 +128,6 @@ function threadAboveAsk() {
       });
       await settle(client);
     },
-    /** Dispatch refuses the Send that is out. With `leaving`, the read that leaves the thread out
-     *  lands in the same commit as the refusal. */
     refuse: async (client: QueryClient, leaving = false) => {
       if (leaving) threadRows = [];
       await act(async () => {
@@ -159,12 +137,9 @@ function threadAboveAsk() {
       });
       await settle(client);
     },
-    /** Waits for both rows and opens the thread's row with a click: its column beside the list,
-     *  or its reading view below the column's width. Answers the thread's Reply box. */
     open: async (user: UserEvent): Promise<HTMLElement> => {
       await waitFor(() => expect(rowIds()).toEqual([THREAD, NEXT]));
       await user.click(shortRow(THREAD));
-      // The reading column beside the list, else the reading view in its place.
       const shown = screen.queryByTestId("inbox-pane") ?? screen.getByTestId("inbox-reading-view");
       return within(shown).findByRole("textbox", { name: "Reply" });
     },
@@ -198,7 +173,6 @@ test("beside the list, a thread that leaves the Inbox while the reader types a r
     expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
     expect(within(pane).queryByRole("button", { name: /^Dismiss/ })).toBeNull();
 
-    // `o` opens the selected row's page and `e` its title: in the box they are the reader's words.
     await user.keyboard(" to five");
     expect(box).toHaveValue("Raise it to five");
     expect(box).toHaveFocus();
@@ -239,8 +213,6 @@ test("beside the list, a thread that leaves the Inbox while its empty reply box 
   }
 });
 
-// The words keep it with the focus elsewhere too, as an unsent answer keeps a question; the
-// Inbox's `j` from there is the reader moving on, to the row that took the thread's place.
 test("beside the list, a thread that leaves the Inbox while its box holds words and the focus is out of it keeps the column and the words, and j then selects the row that took its place", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -271,8 +243,6 @@ test("beside the list, a thread that leaves the Inbox while its box holds words 
   }
 });
 
-// An ask's thread draws the ask's card, whose reply box keeps its words by the ask
-// (`reply-drafts.ts`), with the focus out of it here so the words alone keep the thread.
 test("beside the list, an answered ask's thread that leaves the Inbox while its reply box holds words keeps the column, the box and the words", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -337,8 +307,6 @@ test("beside the list, an answered ask's thread that leaves the Inbox while its 
   }
 });
 
-// Opened by the address, so neither the reader's pointer nor their focus is on the thread's row,
-// which the list holds under the reader's hand (`Inbox.tsx`'s held rows).
 test("beside the list, a thread that leaves the Inbox with nothing typed in its box and the focus out of it leaves the column with its row, and the next row is selected", async () => {
   const width = widenToReadingPane();
   const reads = threadAboveAsk();
@@ -467,8 +435,6 @@ test.each([
   }
 );
 
-// The reader's own Dismiss from the column's head takes the thread out as they asked, words in
-// its box or not, and the words wait at the thread under its send name (`unsent-drafts.ts`).
 test("beside the list, the reader's own Dismiss from the column's head takes a thread whose box holds words out of the column, the next row is selected, and the words wait at the thread", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -504,8 +470,6 @@ test("beside the list, the reader's own Dismiss from the column's head takes a t
   }
 });
 
-// In the reading view the bar's hand-off waits for the open row to leave (`readingHandOff`), so
-// the commit that drops it is where the reader's own Dismiss must let it go (`leftByReader`).
 test("below the column's width, the bar's Dismiss of the open thread whose box holds words hands the reading view on to the next row", async () => {
   const user = userEvent.setup();
   const restoreWidth = setInboxViewport({ width: 1024 });
@@ -540,8 +504,6 @@ test("below the column's width, the bar's Dismiss of the open thread whose box h
   }
 });
 
-// The reader's search hides a thread whose box holds words: the column keeps it for the words, but
-// it is still in the Inbox, so its Dismiss stays and the page says nothing left (`subjectLeft`).
 test("beside the list, a thread the reader's search hides while its box holds words stays in the column with its Dismiss, and the page says nothing left", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -569,9 +531,6 @@ test("beside the list, a thread the reader's search hides while its box holds wo
   }
 });
 
-// A reply Dispatch refused stays in its box as a held send (`held-sends.ts`), not as an unsent
-// draft, and the focus is off the box on the Send the reader pressed: the held send alone keeps
-// the thread.
 test("beside the list, a thread whose reply Dispatch refused keeps its column, the refused words and the refusal when it leaves the Inbox with the focus out of its box", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -605,8 +564,6 @@ test("beside the list, a thread whose reply Dispatch refused keeps its column, t
   }
 });
 
-// An open ask's thread draws the ask's card with its answer box (`AskThreadBody`): an answer
-// typed there and not sent keeps the thread as a reply does (`answerDraft`).
 test("beside the list, an open ask's thread whose answer box holds words keeps the column, the box and the words when it leaves the Inbox with the focus out of the box", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -663,11 +620,6 @@ test("beside the list, an open ask's thread whose answer box holds words keeps t
   }
 });
 
-/**
- * Done (`?show=done`) holding the dismissed comment threads `comment-1` and `comment-9`. `back`
- * puts `comment-1` back into the Inbox, as a reply of someone else's does on Dispatch: from then on
- * the Dismissed read leaves it out and the Inbox read lists it.
- */
 function doneThreads() {
   const thread = (id: string, dismissed: boolean): MyReplyRow =>
     replyRow(id, {
@@ -737,8 +689,6 @@ function doneThreads() {
   };
 }
 
-// In Done the row the reader is on leaves Done, not the Inbox: Dispatch moved it back into the
-// Inbox. The page's line names the view it left.
 test.each([1440, 1024])(
   "in Done at %i px, a dismissed thread whose box holds words keeps its box when a reply of someone else's takes it back into the Inbox, and the page says it left Done",
   async (px) => {
@@ -773,8 +723,6 @@ test.each([1440, 1024])(
   }
 );
 
-// Below the column's width a row that leaves on its own closes its reading view and the page says
-// so (`onOpenRowLeft`): in Done, that it left Done.
 test("in Done at 1024 px, a dismissed thread opened with nothing typed closes its reading view when it goes back into the Inbox, and the page says it left Done", async () => {
   const restoreWidth = setInboxViewport({ width: 1024 });
   const reads = doneThreads();
@@ -799,10 +747,6 @@ test("in Done at 1024 px, a dismissed thread opened with nothing typed closes it
   }
 });
 
-// The drawer draws every thread as a card with its box, and holds the card the reader's focus is
-// in after its thread left the Inbox (`Inbox.tsx`'s held rows): the card draws Open alone, no
-// Mark read and no Dismiss, and the page says the thread left, as the column and the reading
-// view do.
 test("in the drawer, a thread card the reader is typing in stays after its thread left the Inbox, draws no Mark read and no Dismiss, and the page says it left", async () => {
   const user = userEvent.setup();
   const reads = threadAboveAsk();
@@ -835,9 +779,6 @@ test("in the drawer, a thread card the reader is typing in stays after its threa
   }
 });
 
-// A question's card in the drawer offers Snooze, which defers its row in the Inbox. Held under
-// the reader's hand after the question left the Inbox while still open - someone took it, or it
-// was snoozed elsewhere - the card draws no Snooze, and the page says it left.
 test("in the drawer, an open question's card the reader is answering stays after it left the Inbox, draws no Snooze, and the page says it left", async () => {
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -874,9 +815,6 @@ test("in the drawer, an open question's card the reader is answering stays after
   }
 });
 
-// The reader's own Answer takes a question out of the Inbox, and Dispatch may drop it from a read
-// before the answer's response: the card is held for that write, which is theirs, so the page
-// says nothing left and the card keeps its controls.
 test("in the drawer, a question card whose own Answer is out when a read drops it draws its Snooze, and the page says nothing left", async () => {
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -921,11 +859,6 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
   }
 });
 
-/**
- * Dispatch lists the open questions `ask-a` and `ask-b`, and the column or the reading view shows
- * `ask-a` from the address. `leave` has the Inbox read leave `ask-a` out while its own read still
- * says it is open, as once someone else takes it or the reader snoozes it in another tab.
- */
 function openQuestions() {
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const second = inboxIssue(NEXT, "CORE-2", "Which format?");
@@ -950,9 +883,6 @@ function openQuestions() {
   };
 }
 
-// A question kept for the answer typed into it that left the Inbox while still open draws its
-// answer form, not a closed state, so nothing in its card says it left: the page says so, and its
-// head draws no Snooze, which would defer a row the Inbox no longer lists.
 test.each([1440, 1024])(
   "at %i px, an open question kept for the answer typed into it after it left the Inbox draws no Snooze, and the page says it left",
   async (px) => {
@@ -984,9 +914,6 @@ test.each([1440, 1024])(
   }
 );
 
-// The reader's own Answer takes the question out of the Inbox, and a read may drop it before the
-// answer's response: the column holds it for that write, which is theirs, so the page says
-// nothing left and the head keeps its Snooze.
 test("beside the list, a question whose own Answer is out when a read drops it keeps its Snooze, and the page says nothing left", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1023,12 +950,6 @@ test("beside the list, a question whose own Answer is out when a read drops it k
   }
 });
 
-/**
- * Dispatch lists the reader's own answered question `ask-done` as a thread row
- * (`reply:ask-done`) above the open question `ask-b`, and the column opens the thread row from the
- * address. `leave` has the replies read leave the thread out, as once the reader dismissed it in
- * another tab.
- */
 function ownAnsweredAskThread() {
   const open = inboxIssue(NEXT, "CORE-2", "Which format?");
   const settled = issueAsk({
@@ -1075,8 +996,6 @@ function ownAnsweredAskThread() {
       await waitFor(() => expect(client.isFetching()).toBe(0));
       await afterFrameAndTasks();
     },
-    /** Opens Change answer in the column and types after the recorded words, then takes the
-     *  focus out of the box. Answers the column and the box. */
     change: async (user: UserEvent) => {
       const pane = await screen.findByTestId("inbox-pane");
       await user.click(await within(pane).findByRole("button", { name: "Change answer" }));
@@ -1088,7 +1007,6 @@ function ownAnsweredAskThread() {
       expect(document.activeElement).toBe(document.body);
       return { box, pane };
     },
-    /** Types the reply in the card's box and presses Reply. Answers the column. */
     sendReply: async (user: UserEvent) => {
       const pane = await screen.findByTestId("inbox-pane");
       const box = await within(pane).findByRole("textbox", { name: "Reply" });
@@ -1098,8 +1016,6 @@ function ownAnsweredAskThread() {
       await waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
       return pane;
     },
-    /** Dispatch refuses the Reply that is out. With `leaving`, the read that leaves the thread
-     *  out lands in the same commit as the refusal. */
     refuse: async (client: QueryClient, leaving = false) => {
       if (leaving) threadRows = [];
       await act(async () => {
@@ -1116,9 +1032,6 @@ function ownAnsweredAskThread() {
   };
 }
 
-// The words of a change of a recorded answer are the change form's own, no draft
-// (`changeAnswerWords` in `useAskAnswerForm.ts`): the form says only that a change is under way
-// (`answer-changes.ts`), and that keeps the thread with the focus out of the box.
 test("beside the list, an answered question's thread whose recorded answer the reader is changing keeps the column and the changed words when it leaves the Inbox with the focus out of the box", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1164,8 +1077,6 @@ test("beside the list, a focused change with no edits stays when its thread leav
   }
 });
 
-// A cancelled change leaves nothing under way: the column lets the thread go, as for a row with
-// nothing written in it.
 test("beside the list, an answered question's thread kept for a change of its recorded answer lets the column move on once the reader cancels the change", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1187,8 +1098,6 @@ test("beside the list, an answered question's thread kept for a change of its re
   }
 });
 
-// The reader's own Dismiss takes the thread out as they asked, a change open in it or not: the
-// change's words are the form's own and go with it, as they do with any row the reader dismisses.
 test("beside the list, the reader's own Dismiss from the column's head takes an answered question's thread out while a change of its recorded answer is open, and the next row is selected", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1217,8 +1126,6 @@ test("beside the list, the reader's own Dismiss from the column's head takes an 
   }
 });
 
-/** Types the reply and presses Send in the thread's column, then waits for the Send to go out.
- *  Answers the column. */
 async function sendReply(
   user: UserEvent,
   reads: ReturnType<typeof threadAboveAsk>
@@ -1232,9 +1139,6 @@ async function sendReply(
   return pane;
 }
 
-/** The column still shows the thread after Dispatch refused its Send: the refusal, the words back
- *  in the box, and the page's line; the reader's next letter, once they click the box, lands in it
- *  rather than on the Inbox's `o`, which opens the selected row's page. */
 async function refusalKept(user: UserEvent, pane: HTMLElement): Promise<void> {
   expect(rowIds()).toEqual([NEXT]);
   expect(screen.getByTestId("inbox-pane")).toBe(pane);
@@ -1249,10 +1153,6 @@ async function refusalKept(user: UserEvent, pane: HTMLElement): Promise<void> {
   expect(address()).toBe(at);
 }
 
-// The Send is out when the thread leaves the Inbox: the Send keeps the column, and the page says
-// the thread left and draws no Dismiss for it. Dispatch then refuses the Send, which puts the
-// words back in the box while the press that made the Send is still live: the column keeps them
-// with the refusal, as it keeps any words no send holds.
 test("beside the list, a thread that leaves the Inbox while its Send is out says it left, and keeps the box, the words and the refusal once Dispatch refuses the Send", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1291,8 +1191,6 @@ test("beside the list, a thread whose Send Dispatch refuses in the commit of the
   }
 });
 
-/** The column still shows the answered ask's thread after Dispatch refused its Reply: the
- *  refusal, the words back in the card's box, and the page's line. */
 function askRefusalKept(pane: HTMLElement): void {
   expect(rowIds()).toEqual([NEXT]);
   expect(screen.getByTestId("inbox-pane")).toBe(pane);
@@ -1301,8 +1199,6 @@ function askRefusalKept(pane: HTMLElement): void {
   expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
 }
 
-// An ask's Reply sends from the ask's card, so its words are the ask's draft and its refusal is
-// the Inbox's own record (`askSendRefused`), not a held send of the thread's box.
 test("beside the list, an answered ask's thread that leaves the Inbox while its Reply is out keeps the box, the words and the refusal once Dispatch refuses the Reply", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
@@ -1340,8 +1236,6 @@ test("beside the list, an answered ask's thread whose Reply Dispatch refuses in 
   }
 });
 
-// A change is made on the ask's own row in the Inbox too, where its words are the change form's
-// and no draft: the row must keep that form, or a refused Save takes the words off the page.
 test("beside the list, an answered question's own row whose Change answer Save Dispatch refuses after the row left keeps the column, the form and the refusal", async () => {
   const user = userEvent.setup();
   const width = widenToReadingPane();
