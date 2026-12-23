@@ -8383,10 +8383,15 @@ whose fixture writes such a path goes into that test's list, or, for a test insi
 into `ScriptTests` in `gcp/export_test.go`.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from the tools they put in place first: helm and the
-exporter fetched with the repository's `.github/scripts/fetch-ci-tool.sh` (the releases
-`.github/ci-tools.yaml` pins), nats-server built from `packages/envoy`'s module and the config
-reloader from `tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the helm, nats-server, config reloader and exporter
+that `gcp_natslive_test` declares (`bazel/tools/defs.bzl`'s `clustered_hub` tool, whose variables
+name each program), so under Bazel they fetch and build nothing and run in the sandbox.
+The pod listener tests dial `127.0.0.2`, which a wildcard bind serves and a bind to `127.0.0.1`
+does not. They need no non-loopback interface. Run by hand with `go test`, the `gcp` tests put
+the same releases in place first: helm and the exporter fetched with the repository's
+`.github/scripts/fetch-ci-tool.sh` (the releases `.github/ci-tools.yaml` pins), nats-server built
+from `packages/envoy`'s module and the config reloader from
+`tools/pinned/nats-server-config-reloader`, which takes minutes on a cold cache.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

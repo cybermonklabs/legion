@@ -402,37 +402,42 @@ go_srcs(
 # keep
 harness_test(
     name = "callout_check_stack_test",
-    timeout = "long",
+    size = "medium",
     src = "callout-check.sh",
-    checkout = True,
+    args = [
+        "--binaries",
+        "$(rootpath :callout_check_binaries)",
+    ],
     data = [
-        ":callout_check_go_srcs",
+        ":callout_check_binaries",
         ":files",
-        "//:go_work",
+        "//bazel/postgres",
+        "//bazel/postgres:bin_postgres",
         "//scripts/e2e/lib:all_files",
     ],
-    deadline = 360,
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "resources:memory:2000",
-    ],
+    deadline = 300,
+    env = {
+        "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+        "TMPDIR": "/tmp",
+    },
+    services = ["postgres"],
+    tags = ["resources:memory:2000"],
 )
 
 # keep
-go_srcs(
-    name = "callout_check_go_srcs",
-    deps = [
-        "//packages/envoy/cmd/cipher",
-        "//packages/envoy/cmd/cipher-helper",
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/natsprobe",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
+static_binaries(
+    name = "callout_check_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipher": "agent-secrets",
+        "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
 )
 
 _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
