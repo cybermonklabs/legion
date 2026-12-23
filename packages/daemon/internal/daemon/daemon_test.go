@@ -2423,8 +2423,14 @@ func TestABootWithNoLiveRecordSaysItServesNoRepository(t *testing.T) {
 		cfg := workflowConfig(t, workflowNATS(t))
 		var logged syncBuffer
 		o := fakeRuntime(fake.NewRuntime(), &built{})
-		o.workflowTokens = &workflowTokenRecorder{}
+		tokens := &workflowTokenRecorder{}
+		o.workflowTokens = tokens
+		o.githubAPI = repositoriesGitHub(t)
+		o.owedRest = testOwedPassRest
 		startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logged, nil)))
+		if got := tokens.Roles(); len(got) != 0 {
+			t.Fatalf("App token roles = %v, want none: the key proof under the App's JWT mints no token for an owner, and no record names a repository", got)
+		}
 		lines := loggedLines(t, logged.String(), servesNoRepositoryLine)
 		if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["project"] != cfg.Project {
 			t.Fatalf("lines saying %q = %v, want one at INFO naming project %s\nlog:\n%s", servesNoRepositoryLine, lines, cfg.Project, logged.String())

@@ -1468,7 +1468,7 @@ func TestARecoveryWokenPastItsDueTimeKeepsItsBackoff(t *testing.T) {
 	t.Cleanup(release)
 	wake(w.recoverWake)
 	testwait.Eventually(t, "the woken recovery's listing held", func() bool { return client.heldListingCount() == 1 })
-	refresher.Set(armed[0])
+	refresher.Set(armed[0].Add(time.Millisecond))
 	if runs := recoveryRuns(t, logs); len(runs) != 0 {
 		t.Fatalf("the recovery ran of its own (%v) before the woken run ended, so that run would not end past its due time", runs)
 	}
@@ -2105,6 +2105,9 @@ func TestALetGoHeldPastItsBoundTellsItsReleaseWaits(t *testing.T) {
 		t.Fatalf("%s's architect was not told of %s while the hold stood (held %t, unread %q), want it told once the hold outlasted %s",
 			heldTree, let, h.admission.Held(), h.w.unreadReasons(), bound)
 	}
+	if took := refresher.Now().Sub(since); took > 10*time.Second {
+		t.Fatalf("the let-go was told %s into the hold, want it within 10 s", took)
+	}
 	if !h.admission.Held() {
 		t.Fatal("the hold released before the let-go was told, want it told while the hold stands")
 	}
@@ -2420,6 +2423,7 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 	if since.IsZero() {
 		t.Fatal("no run of the recovery found its listing held with release waits to tell, want the hold's clock started")
 	}
+	cycles := 0
 	for refresher.Now().Before(since.Add(bound)) {
 		testwait.Eventually(t, "the recovery's hold released by the poller before the next run", func() bool { return !h.admission.Held() })
 		if n := h.notices(t) - before; n != 0 {
@@ -2430,6 +2434,10 @@ func TestARecoveryWhoseHoldFlapsIsToldOnceAtTheBound(t *testing.T) {
 		if h.client.listingCount() == listings {
 			t.Fatalf("the refresher's run %s into the flapping hold listed nothing, want the recovery's listing read again", refresher.Now().Sub(since))
 		}
+		cycles++
+	}
+	if cycles < 3 {
+		t.Fatalf("the recovery's hold was taken and released %d times before its %s bound, want at least three", cycles, bound)
 	}
 	if n := h.notices(t) - before; n != 1 {
 		t.Fatalf("notices once the flapping hold reached its %s bound = %d, want one", bound, n)
@@ -2466,10 +2474,14 @@ func failPastTheBound(t *testing.T, fault, clear func(h *heldRecovery)) {
 	if n := h.notices(t) - before; n != 0 {
 		t.Fatalf("notices while the fault lasts = %d, want none", n)
 	}
+	cleared := refresher.Now()
 	clear(h)
 	refresher.tick(t)
 	if h.notices(t) == before {
 		t.Fatal("no notice once the fault cleared")
+	}
+	if took := refresher.Now().Sub(cleared); took > 4*time.Second {
+		t.Fatalf("the notice came %s after the fault cleared, want it within 4 s", took)
 	}
 	refresher.run(t, 500*time.Millisecond)
 	if n := h.notices(t) - before; n != 1 {

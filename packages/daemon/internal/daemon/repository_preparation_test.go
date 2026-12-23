@@ -320,7 +320,9 @@ func TestARepositoryLeftUnreadIsLetGoOnceNoTodoIssueIsLeftOnIt(t *testing.T) {
 	// A person takes the issue back before GitHub answers, so nothing on the repository is left
 	// for a preparation to read GitHub for.
 	deliver(t, w, client, issue(key, strangerRepo, "backlog", true, "", 2))
-	refresher.tick(t)
+	if waited := refresher.tick(t); waited > 10*time.Second {
+		t.Fatalf("the refresher's next run came %s after the issue left todo, want it within 10 s", waited)
+	}
 	if waiting := w.unreadReasons(); len(waiting) != 0 {
 		t.Fatalf("the daemon still waits on %q after the refresher's next run with no todo issue left on %s, want the repository let go", waiting, strangerRepo)
 	}
@@ -382,7 +384,9 @@ func TestLettingARepositoryGoTellsTheArchitectOfTheChildrenNothingWillRecord(t *
 	// The root leaves todo before GitHub answers, so no preparation will read GitHub for the
 	// repository again and the daemon lets it go.
 	deliver(t, w, client, issue(root, strangerRepo, "backlog", true, "", 2))
-	refresher.tick(t)
+	if waited := refresher.tick(t); waited > 10*time.Second {
+		t.Fatalf("the refresher's next run came %s after the root left todo, want it within 10 s", waited)
+	}
 	if len(treeNotices(t, w, tree)) == before {
 		t.Fatalf("%s's architect was told nothing after the refresher's next run once %s's root left todo (unread: %q), want the children nothing will record named",
 			tree, strangerRepo, w.unreadReasons())

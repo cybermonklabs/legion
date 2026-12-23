@@ -200,6 +200,17 @@ func enqueueBoundRows(t *testing.T, pool *store.Pool, records projectRecords, ro
 	return ids
 }
 
+func sweepLanes(t *testing.T, runner *outbox, clock *heldClock) {
+	t.Helper()
+	every := runner.sweepInterval()
+	testwait.Eventually(t, "the outbox's sweep armed", func() bool {
+		live, _ := clock.armed(every)
+		return live == 1
+	})
+	clock.advance(every)
+	clock.fire(every)
+}
+
 func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 	t.Parallel()
 	t.Run("one permit", func(t *testing.T) {
@@ -213,7 +224,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		runner.hold, runner.laneCount = g.serialHold, g.laneCount
 		g.runner = runner
 		runLanes(t, runner, clock, g.releaseSerial)
-		records := wakingRecords(runner)
+		records := projectRecords{Store: record.NewStore(), project: "LEGION", log: quietLogger()}
 
 		const queued = 20
 		issues := make([]string, queued)
@@ -224,6 +235,7 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			g.mu.Unlock()
 			enqueueBoundRows(t, pool, records, mustOutboxRow(t, issues[i], record.MessagePost{Body: issues[i]}, clock.Now()))
 		}
+		sweepLanes(t, runner, clock)
 		if got := testwait.Receive(t, "the first lane to reach its row", g.started); got != issues[0] {
 			t.Fatalf("first lane = %s, want %s", got, issues[0])
 		}
@@ -244,13 +256,25 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 			return true
 		})
 
-		enqueueBoundRows(t, pool, records, mustOutboxRow(t, retry, record.MessagePost{Body: retry}, clock.Now()))
-		backoff := retryDelay(record.OutboxKindDispatchMessage, 0)
+		refused := mustOutboxRow(t, retry, record.MessagePost{Body: retry}, clock.Now())
+		refused.Attempts = 6
+		enqueueBoundRows(t, pool, records, refused)
+		sweepLanes(t, runner, clock)
+		backoff := retryDelay(record.OutboxKindDispatchMessage, 6)
 		testwait.Eventually(t, "the refused message armed its retry and gave back its permit", func() bool {
 			live, _ := clock.armed(backoff)
 			return live == 1 && g.laneCurrent.Load() == 0
 		})
+		var attempts int
+		var retryAt time.Time
+		if err := pool.QueryRow(context.Background(), "select attempts, next_at from outbox where issue = $1 and kind = $2", retry, string(record.OutboxKindDispatchMessage)).Scan(&attempts, &retryAt); err != nil {
+			t.Fatalf("read the refused row: %v", err)
+		}
+		if attempts != 7 || !retryAt.After(clock.Now()) {
+			t.Fatalf("the refused row has attempts %d and next_at %s at %s, want attempts 7 and next_at in the future", attempts, retryAt, clock.Now())
+		}
 		enqueueBoundRows(t, pool, records, mustOutboxRow(t, other, record.MessagePost{Body: other}, clock.Now()))
+		sweepLanes(t, runner, clock)
 		testwait.Eventually(t, "another issue's message posted while the refused one waits", func() bool { return client.postsTo(other) == 1 })
 		if got := client.postsTo(retry); got != 0 {
 			t.Fatalf("the refused message posted %d times before its retry came due, want none", got)
@@ -296,7 +320,8 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 				keys = append(keys, issue+"/"+string(record.LaneOf(second.Kind)))
 			}
 		}
-		ids := enqueueBoundRows(t, pool, wakingRecords(runner), rows...)
+		ids := enqueueBoundRows(t, pool, projectRecords{Store: record.NewStore(), project: "LEGION", log: quietLogger()}, rows...)
+		sweepLanes(t, runner, clock)
 		expected := make(map[string][]int64, len(keys))
 		for i, key := range keys {
 			expected[key] = []int64{ids[2*i+1], ids[2*i]}
@@ -312,6 +337,9 @@ func TestTheDaemonRunsItsOutboxLanesWithinTheirBoundAndInOrder(t *testing.T) {
 		}
 		g.openBulk()
 		testwait.Eventually(t, "every row ran", func() bool { return outboxRows(t, pool) == 0 })
+		if got := g.laneMaximum.Load(); got != bound {
+			t.Errorf("lanes holding a permit at once over the whole run = %d, want at most and at least the %d bound", got, bound)
+		}
 
 		g.mu.Lock()
 		defer g.mu.Unlock()
