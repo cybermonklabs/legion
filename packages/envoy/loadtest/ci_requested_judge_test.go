@@ -33,7 +33,8 @@ func TestCIRequestedJudgeRejectsStaleAndForeignAnswers(t *testing.T) {
 		"owner": crOwner, "repo": crRepo, "number": "42", "sha": crHeadSHA(42), "generation": "7", "verify_request": "20",
 	}}}
 	notes := []crNotification{{T: at.Add(161 * time.Second), DedupeKey: "github.checks." + crOwner + "/" + crRepo + ".pr.42." + crHeadSHA(42) + ".g7"}}
-	episodes, problems := crBuildEpisodes(kv, stream, logs, notes, at.Add(20*time.Minute))
+	calls := []crGitHubRequest{{T: at.Add(150 * time.Second), Done: at.Add(155 * time.Second), Route: crRouteCheckRuns, Status: 200, SHA: crHeadSHA(42), Number: 42}}
+	episodes, problems := crBuildEpisodes(kv, stream, logs, notes, calls, at.Add(20*time.Minute))
 	if len(problems) != 0 {
 		t.Fatal(problems)
 	}
@@ -356,11 +357,13 @@ func (e *crEvidence) request(n int, at time.Time) uint64 {
 	return request
 }
 
-// answer is Dispatch's answer at at to head n's verify request of revision request, and the
+// answer is Dispatch's answer at at to head n's verify request of revision request -- its whole
+// read of the head from GitHub, from a second before at, then the stamp at at -- and the
 // listener's settlement with its notification a second later.
 func (e *crEvidence) answer(n int, request uint64, at time.Time) {
 	head, sha := crFixtureKey(n), crHeadSHA(n)
 	const episode = 1
+	e.headRead(n, at.Add(-time.Second))
 	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at, Op: "put", Kind: crKeyRecord, Key: head,
 		Rec: &crRecordSummary{VerifiedRev: request, VerifiedStream: crFixtureStream, ClaimGeneration: episode, Checks: 1, Suites: 1, AllSuccessful: true}})
 	e.listenerLog(at.Add(time.Second), "checks settlement published", "owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", sha, "generation", episode, "verify_request", request)
@@ -374,17 +377,28 @@ func (e *crEvidence) read(n int, at time.Time, process string) {
 	head, sha := crFixtureKey(n), crHeadSHA(n)
 	request := e.next()
 	e.kv = append(e.kv, crKVEntry{Rev: request, T: at, Op: "put", Kind: crKeyRead, Key: "read." + head})
+	e.headRead(n, at.Add(time.Second))
+	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(3 * time.Second), Op: "put", Kind: crKeyRecord, Key: head, Rec: &crRecordSummary{Checks: 1, Suites: 1, AllSuccessful: true}})
+	e.dispatchLog(process, at.Add(4*time.Second), "ci verify read a held head from GitHub", "repository", crOwner+"/"+crRepo, "pr", n, "sha", sha, "request", request)
+	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(5 * time.Second), Op: "del", Kind: crKeyRead, Key: "read." + head})
+}
+
+// headRead is Dispatch's whole read of head n from GitHub, its check runs, check suites and
+// statuses, sent from at and answered a second after it: one run, one suite and no status.
+func (e *crEvidence) headRead(n int, at time.Time) {
 	for i, route := range []string{crRouteCheckRuns, crRouteCheckSuites, crRouteStatus} {
 		objects := 1
 		if route == crRouteStatus {
 			objects = 0
 		}
-		e.calls = append(e.calls, crGitHubRequest{T: at.Add(time.Second + time.Duration(i)*time.Millisecond), Done: at.Add(2 * time.Second), Method: "GET",
-			Route: route, Status: 200, SHA: sha, Number: n, Page: 1, PerPage: 100, Objects: objects, Total: objects})
+		e.calls = append(e.calls, crGitHubRequest{T: at.Add(time.Duration(i) * time.Millisecond), Done: at.Add(time.Second), Method: "GET",
+			Route: route, Status: 200, SHA: crHeadSHA(n), Number: n, Page: 1, PerPage: 100, Objects: objects, Total: objects})
 	}
-	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(3 * time.Second), Op: "put", Kind: crKeyRecord, Key: head, Rec: &crRecordSummary{Checks: 1, Suites: 1, AllSuccessful: true}})
-	e.dispatchLog(process, at.Add(4*time.Second), "ci verify read a held head from GitHub", "repository", crOwner+"/"+crRepo, "pr", n, "sha", sha, "request", request)
-	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(5 * time.Second), Op: "del", Kind: crKeyRead, Key: "read." + head})
+}
+
+// dropRead takes every GitHub request for head n out of the run, so its answer has no read.
+func (e *crEvidence) dropRead(n int) {
+	e.calls = slices.DeleteFunc(e.calls, func(call crGitHubRequest) bool { return call.SHA == crHeadSHA(n) })
 }
 
 // listenerLog adds one of the listener's JSON log lines.
@@ -746,7 +760,7 @@ func TestCIRequestedVerifyRequestWaitsUntilItsAnswerOrItsEpisodesEnd(t *testing.
 			if row.gaveUp != 0 {
 				logs = append(logs, crLogLine{T: at.Add(row.gaveUp), Message: "checks verify gave up; the head is not announced until Dispatch answers a later episode", Fields: named("request", "10")})
 			}
-			episodes, problems := crBuildEpisodes(kv, crFixtureStream, logs, notes, at.Add(row.end))
+			episodes, problems := crBuildEpisodes(kv, crFixtureStream, logs, notes, nil, at.Add(row.end))
 			if len(problems) != 0 {
 				t.Fatal(problems)
 			}
@@ -760,6 +774,7 @@ func TestCIRequestedVerifyRequestWaitsUntilItsAnswerOrItsEpisodesEnd(t *testing.
 func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t *testing.T) {
 	t.Parallel()
 	const n = 1_000_007
+	const unreadHead = 1_000_009
 	giveUp := func(e *crEvidence, request uint64, at time.Time) {
 		e.listenerLog(at, "checks verify gave up; the head is not announced until Dispatch answers a later episode",
 			"owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", crHeadSHA(n), "request", request)
@@ -780,29 +795,41 @@ func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t
 		past    crPastBound
 		atEnd   int
 		giveUps int
+		unread  int
 	}{
-		{"every verify request answered within 10 minutes of its write", func(*crEvidence) {}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0},
+		{"every verify request answered within 10 minutes of its write", func(*crEvidence) {}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0, 0},
 		{"one verify request answered 11 minutes after its write", late(11 * time.Minute), "BASELINE_REPRODUCED",
-			crPastBound{Total: 1, Answered: 1, LongestMs: durationMs(11 * time.Minute)}, 0, 0},
-		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0},
+			crPastBound{Total: 1, Answered: 1, LongestMs: durationMs(11 * time.Minute)}, 0, 0, 0},
+		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0, 0},
 		{"one verify request unanswered at the run's end 11 minutes after its write", open(11 * time.Minute), "BASELINE_REPRODUCED",
-			crPastBound{Total: 1, OpenAtEnd: 1, LongestMs: durationMs(11 * time.Minute)}, 1, 0},
-		{"one verify request unanswered at the run's end 9 minutes after its write", open(9 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 1, 0},
+			crPastBound{Total: 1, OpenAtEnd: 1, LongestMs: durationMs(11 * time.Minute)}, 1, 0, 0},
+		{"one verify request unanswered at the run's end 9 minutes after its write", open(9 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 1, 0, 0},
 		{"one verify request the head's next episode superseded unanswered 11 minutes after its write", func(e *crEvidence) {
 			at := e.run.ObservationEnd.Add(-16 * time.Minute)
 			e.request(n, at)
 			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(11 * time.Minute), Op: "put", Kind: crKeyVerify, Key: "verify." + crFixtureKey(n), Generation: 2})
-		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, Superseded: 1, LongestMs: durationMs(11 * time.Minute)}, 1, 0},
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, Superseded: 1, LongestMs: durationMs(11 * time.Minute)}, 1, 0, 0},
 		{"one verify request the listener gave up unanswered 10 minutes after its write", func(e *crEvidence) {
 			at := e.run.T0.Add(30 * time.Minute)
 			giveUp(e, e.request(n, at), at.Add(10*time.Minute))
-		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, GaveUp: 1, LongestMs: durationMs(10 * time.Minute)}, 0, 1},
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, GaveUp: 1, LongestMs: durationMs(10 * time.Minute)}, 0, 1, 0},
 		{"give-ups of settled heads with every verify request answered or ended within 10 minutes", func(e *crEvidence) {
 			at := e.run.T0.Add(30 * time.Minute)
 			request := e.request(n, at)
 			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(4 * time.Minute), Op: "del", Kind: crKeyVerify, Key: "verify." + crFixtureKey(n)})
 			giveUp(e, request, at.Add(4*time.Minute+time.Second))
-		}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 1},
+		}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 1, 0},
+		{"one verify request answered within 10 minutes of its write with no read of its head", func(e *crEvidence) {
+			at := e.run.T0.Add(30 * time.Minute)
+			e.answer(n, e.request(n, at), at.Add(2*time.Second))
+			e.dropRead(n)
+		}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0, 1},
+		{"one verify request answered 11 minutes after its write beside another answered with no read of its head", func(e *crEvidence) {
+			late(11 * time.Minute)(e)
+			at := e.run.T0.Add(40 * time.Minute)
+			e.answer(unreadHead, e.request(unreadHead, at), at.Add(2*time.Second))
+			e.dropRead(unreadHead)
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, Answered: 1, LongestMs: durationMs(11 * time.Minute)}, 0, 0, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -816,6 +843,9 @@ func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t
 			// Each give-up is of a head GitHub had settled, and still reproduces nothing alone.
 			if j.ListenerGiveUps != row.giveUps || j.SettledHeadGiveUps != row.giveUps {
 				t.Errorf("give-ups %d, of settled heads %d, want %d", j.ListenerGiveUps, j.SettledHeadGiveUps, row.giveUps)
+			}
+			if j.VerifyAnswersUnread != row.unread {
+				t.Errorf("verify answers stamped with no read of their head %d, want %d", j.VerifyAnswersUnread, row.unread)
 			}
 			if (j.Reproduction != nil) != (row.past.Total > 0) || j.Reproduction != nil && j.Reproduction.Episode.Head != crFixtureKey(n) {
 				t.Errorf("reproduction %+v, want the first request past the bound, of head %d", j.Reproduction, n)
@@ -833,6 +863,25 @@ func TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBoun
 			e.answer(n, e.request(n, at), at.Add(after))
 		}
 	}
+	// unread is head n's verify request, written 20 minutes after the kill and stamped 2 seconds
+	// later, with Dispatch's read of the head changed by change.
+	unread := func(change func(e *crEvidence, written, stamped time.Time)) func(*crEvidence) {
+		return func(e *crEvidence) {
+			written := e.run.Kill.SignalAt.Add(20 * time.Minute)
+			stamped := written.Add(2 * time.Second)
+			e.answer(n, e.request(n, written), stamped)
+			change(e, written, stamped)
+		}
+	}
+	// readFrom moves every request of Dispatch's read of head n to be sent at sent and answered at
+	// answered.
+	readFrom := func(e *crEvidence, sent, answered time.Time) {
+		for i := range e.calls {
+			if e.calls[i].SHA == crHeadSHA(n) {
+				e.calls[i].T, e.calls[i].Done = sent, answered
+			}
+		}
+	}
 	for _, row := range []struct {
 		name             string
 		change           func(*crEvidence)
@@ -846,6 +895,18 @@ func TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBoun
 		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "FIXED_PASS", crPastBound{}, durationMs(10 * time.Minute), durationMs(5 * time.Second), 0, 0},
 		{"one verify request answered 11 minutes after its write", late(11 * time.Minute), "FIXED_FAIL",
 			crPastBound{Total: 1, Answered: 1, LongestMs: durationMs(11 * time.Minute)}, durationMs(11 * time.Minute), durationMs(5 * time.Second), 0, 0},
+		{"a verify request answered on a read of its head sent at its write and answered at its stamp", unread(func(e *crEvidence, written, stamped time.Time) {
+			readFrom(e, written, stamped)
+		}), "FIXED_PASS", crPastBound{}, durationMs(2 * time.Second), durationMs(5 * time.Second), 0, 0},
+		{"a verify request answered with no read of its head", unread(func(e *crEvidence, _, _ time.Time) {
+			e.dropRead(n)
+		}), "FIXED_FAIL", crPastBound{}, durationMs(2 * time.Second), durationMs(5 * time.Second), 0, 0},
+		{"a verify request answered on a read of its head sent before its write", unread(func(e *crEvidence, written, _ time.Time) {
+			readFrom(e, written.Add(-time.Millisecond), written.Add(time.Second))
+		}), "FIXED_FAIL", crPastBound{}, durationMs(2 * time.Second), durationMs(5 * time.Second), 0, 0},
+		{"a verify request answered before GitHub answered the read of its head", unread(func(e *crEvidence, _, stamped time.Time) {
+			readFrom(e, stamped.Add(-time.Second), stamped.Add(time.Millisecond))
+		}), "FIXED_FAIL", crPastBound{}, durationMs(2 * time.Second), durationMs(5 * time.Second), 0, 0},
 		// The first read is a failure for want of a delete; that the head's next request found it
 		// pending is posted beside it.
 		{"a read request never deleted, which the head's next read request found pending", func(e *crEvidence) {

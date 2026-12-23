@@ -8,9 +8,11 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -209,6 +211,83 @@ func TestAVerifyPassDoesNotReadAHeadWhoseRequestIsGone(t *testing.T) {
 	}
 	if marked, _ := answers.of(keptHead); !slices.Equal(marked, []uint64{requests[kept.number].Revision}) {
 		t.Fatalf("the verify pass stamped #%d, whose request stayed, at %v, want its request's %d", kept.number, marked, requests[kept.number].Revision)
+	}
+}
+
+// The listener writes a head's verify request again while the verify pass's answer to it waits
+// for the loop's next start, after the pass took the request up and before the head's first
+// request to GitHub: the loop's next start is one VerifyPace off, as it is when another answer's
+// request has just taken the start before it. The pass reads the head once and answers the newer
+// request: the record's VerifiedRev is its revision, and the request is deleted. An answer that
+// looked the request up only as the pass took it up answers the revision it looked up, below the
+// newer request, which stays and costs the head another read.
+func TestAVerifyAnswerCoversARequestWrittenWhileItWaitsForItsStart(t *testing.T) {
+	t.Parallel()
+	h := newVerifyHarness(t, verdictAppID)
+	h.listHead()
+	run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.post("check_run", webhookBody("check_run", run), "d1")
+	asked := h.waitForRequest(0)
+	kv := h.ciBucket()
+	watched, err := h.reconciler.Open()
+	if err != nil {
+		t.Fatalf("bind a writer: %v", err)
+	}
+	answers := h.betweenListingAndAnswers(func(Writer) {})
+	paced := clocktest.New(time.Now())
+	h.reconciler.passClock = paced
+	h.reconciler.VerifyPace = VerifyRequestPace
+	h.reconciler.verifyStartAt = paced.Now().Add(VerifyRequestPace)
+	before := h.github.count()
+
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		h.reconciler.Verify(h.ctx)
+	}()
+	t.Cleanup(func() { testwait.Receive(t, "the end of the verify pass", passed) })
+	paced.AwaitArmed(t, "the head's first request waiting for the verify loop's next start", 1)
+	rewritten := h.mustPutVerifyRequest(kv, asked.Head, asked.Episode)
+	h.watchHolds(watched, fmt.Sprintf("the watch's copy of the request written again at revision %d", rewritten), func(requests []contracts.CIVerifyRequest) bool {
+		return listed{Requests: requests}.holds(asked.Head, rewritten)
+	})
+	// The head's requests go one after another, so a wait armed on the loop's clock is the one
+	// request in flight.
+	for {
+		ended := testwait.Until(t, "a wait for the verify loop's next start, or the end of the verify pass", func() (bool, bool) {
+			select {
+			case <-passed:
+				return true, true
+			default:
+			}
+			return false, len(paced.Armed()) > 0
+		})
+		if ended {
+			break
+		}
+		paced.Advance(VerifyRequestPace)
+	}
+
+	if reads := h.github.sincePath(before, checkRunsPath); len(reads) != 1 {
+		t.Fatalf("the verify pass read the head's check runs %d times, want once", len(reads))
+	}
+	marked, done := answers.of(asked.Head)
+	if !slices.Equal(marked, []uint64{rewritten}) {
+		t.Fatalf("the verify pass stamped the head at revisions %v, want the request written again at %d during the wait (it listed %d)", marked, rewritten, asked.Revision)
+	}
+	if !slices.Equal(done, []uint64{rewritten}) {
+		t.Fatalf("the verify pass deleted the head's request at revisions %v, want the request written again at %d during the wait (it listed %d)", done, rewritten, asked.Revision)
+	}
+	if state, _, _ := h.record(); state.VerifiedRev != rewritten {
+		t.Fatalf("the record's VerifiedRev is %d, want the request written again at %d during the wait (the pass listed %d)", state.VerifiedRev, rewritten, asked.Revision)
+	}
+	if entry, err := kv.Get(verifyRequestKey(asked.Head)); !errors.Is(err, nats.ErrKeyNotFound) {
+		var revision uint64
+		if entry != nil {
+			revision = entry.Revision()
+		}
+		t.Fatalf("the bucket still holds the head's request after its answer, at revision %d (error %v)", revision, err)
 	}
 }
 

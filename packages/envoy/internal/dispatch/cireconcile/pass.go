@@ -1004,7 +1004,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return at
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
-	answer, err := r.readWhole(ctx, pull, c)
+	answer, err := r.readWhole(ctx, pull, c, nil)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head)

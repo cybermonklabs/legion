@@ -387,6 +387,8 @@ A stress failure alone does not establish production's cause.
 The judge accepts a stamp only for the current requested revision, matching stream identity and claim generation.
 A stale V0 answer arriving after a rewrite is not an accepted answer.
 Every successful verify episode must answer within ten minutes of its first request and have both a settlement publication log and a real notification.
+Its accepted stamp must also follow a listing of the head's check runs that GitHub answered, sent no earlier than the request the stamp answers and answered no later than the stamp; an answer without one is a verify failure, which fails a fixed run.
+The judge counts such answers in every run and reports them (`verify_answers_without_github_read`); in a baseline they decide nothing: they neither reproduce the defect nor keep a run that a late or missing answer reproduces from reporting `BASELINE_REPRODUCED`.
 A fixed pass also requires that no verify request waited past that bound, by the baseline's rule above.
 A read must delete within ten minutes of its creation, have the Dispatch successful-read log, complete GitHub listing evidence, and matching successful record observations stored before the delete.
 A give-up is never a head pass.

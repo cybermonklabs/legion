@@ -101,7 +101,7 @@
 // exception to reading serially: a listener holds a settlement on each, so a verify pass answers
 // up to verifyAnswerConcurrency of them at once, each head's own read still one request after
 // another, and the loop starts its REST requests for heads VerifyRequestPace apart across all of
-// them (Verify, paceVerify).
+// them, each as the GitHub client sends it (Verify, verifyStarts).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows

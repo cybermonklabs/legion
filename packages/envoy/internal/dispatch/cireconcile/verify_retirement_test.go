@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestObsoleteRunningSuiteSuccessorsKeepTheFullStopCadence(t *testing.T) {
@@ -469,14 +471,34 @@ func TestARecreatedRecordKeepsItsNewClaimAndRequestDuringRetirement(t *testing.T
 				}
 			}
 			if boundary == "after the request read" {
-				// The pass reads the request it answers last in its lookup, just before the answer's
-				// GitHub read, so the record is made again after that read.
+				// The answer reads the request it answers last in its own lookup, the second after
+				// the pass's take-up, just before the answer's GitHub read, so the record is made
+				// again after that read. That lookup runs on the answer's goroutine, and recreate
+				// fails the test through t.Fatalf, which only the test's goroutine may call, so the
+				// answer waits there while the test makes the record again.
 				writer := h.interposeProofWriter()
+				looked, recreated, passed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				var letGo sync.Once
+				release := func() { letGo.Do(func() { close(recreated) }) }
+				lookups := 0
 				writer.afterLookup = func() {
+					if lookups++; lookups < 2 {
+						return
+					}
 					writer.afterLookup = nil
-					recreate()
+					close(looked)
+					<-recreated
 				}
-				h.verifyPass()
+				go func() {
+					defer close(passed)
+					h.reconciler.Verify(h.ctx)
+				}()
+				t.Cleanup(func() { testwait.Receive(t, "the end of the verify pass", passed) })
+				t.Cleanup(release)
+				testwait.Receive(t, "the answer's own lookup of the request it answers", looked)
+				recreate()
+				release()
+				testwait.Receive(t, "the end of the verify pass", passed)
 			} else {
 				h.duringProofRead(namedPullPath, h.verifyPass, recreate)
 			}

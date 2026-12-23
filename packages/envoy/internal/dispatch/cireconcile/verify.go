@@ -171,32 +171,34 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // group is listed before the pass takes up the next request of that group, and taken up first
 // where its head is open.
 //
-// A verify request: just before the head's GitHub read, the pass looks the head's request up
-// again, as the watch it was listed from holds it then (cistore.Writer.VerifyRequest), and answers
-// that request, V0. A request the listener wrote again since the listing is V0 at its newer
-// revision and episode; a request gone since the listing, answered by the other process or
-// withdrawn, costs no read and no answer; and while the watch does not follow its bucket, V0 is the
-// request as listed. The answer reads the head from GitHub whole -- every page of its check runs
-// and its check suites, and of its commit statuses where the token holds Commit statuses
-// (readWhole) -- writes what it read by the record's own rules (record),
-// and then writes V0's revision as the record's VerifiedRev (cistore.Writer.MarkVerified). V0 is
-// read before the GitHub read and is never read again after it, whatever the request's key holds
-// by then, so an answer reaches only requests written before the read began. A read that fails, a
-// listing that does not end within maxPages, and a write that does not land leave VerifiedRev as
-// it was: only a complete answer counts, an empty one included. A status listing GitHub refuses
-// costs the answer the head's statuses alone. A head with another App's check suite that has not
-// completed and has runs in it is written but not answered; a GitHub Actions suite that has not
-// completed holds the answer only while one of its runs on the head has not, for actionsSuiteQuiet
-// after its newest change (the latest of its updated_at and its runs' completed_at) or while one
-// of those times is missing, and while a read finds a run in it that the read before did not
-// (judgeSuites). A held answer writes the request's revision as the record's hold
-// (cistore.Writer.MarkHeld), which the waiting listener reads to log no ERROR of a head GitHub
-// still runs. Only where a suite holds the answer, a fresh read of its own pull request may
-// prove the episode obsolete and stop it without answering (retireObsolete). An answered request,
-// or one whose retirement stopped or found the episode ended, is deleted only where the key still
-// holds it at V0's revision (cistore.Writer.DoneVerifying), so a newer request written meanwhile
-// stays for the next pass. A successful answer marks no issue: the listener's settlement of the
-// head does.
+// A verify request: the pass looks the head's request up again as it takes the request up, as the
+// watch it was listed from holds it then (cistore.Writer.VerifyRequest), and the answer looks it up
+// once more just before the head's first request to GitHub is sent, once that request has waited
+// for the loop's start, and answers the request it finds then, V0. A request the listener wrote
+// again since the listing is V0 at its newer revision and episode, one written while the answer
+// waited for its start among them; a request gone by the first lookup, answered by the other
+// process or withdrawn, costs no read and no answer, and one gone only by the second is answered as
+// the first found it; and while the watch does not follow its bucket, V0 is the request as listed.
+// The answer reads the head from GitHub whole -- every page of its check runs and its check suites,
+// and of its commit statuses where the token holds Commit statuses (readWhole) -- writes what it
+// read by the record's own rules (record), and then writes V0's revision as the record's
+// VerifiedRev (cistore.Writer.MarkVerified). V0 is read before the GitHub read and is never read
+// again after it, whatever the request's key holds by then, so an answer reaches only requests
+// written before the read began. A read that fails, a listing that does not end within maxPages,
+// and a write that does not land leave VerifiedRev as it was: only a complete answer counts, an
+// empty one included. A status listing GitHub refuses costs the answer the head's statuses alone.
+// A head with another App's check suite that has not completed and has runs in it is written but
+// not answered; a GitHub Actions suite that has not completed holds the answer only while one of
+// its runs on the head has not, for actionsSuiteQuiet after its newest change (the latest of its
+// updated_at and its runs' completed_at) or while one of those times is missing, and while a read
+// finds a run in it that the read before did not (judgeSuites). A held answer writes the request's
+// revision as the record's hold (cistore.Writer.MarkHeld), which the waiting listener reads to log
+// no ERROR of a head GitHub still runs. Only where a suite holds the answer, a fresh read of its
+// own pull request may prove the episode obsolete and stop it without answering
+// (retireObsolete). An answered request, or one whose retirement stopped or found the episode
+// ended, is deleted only where the key still holds it at V0's revision
+// (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the next pass. A
+// successful answer marks no issue: the listener's settlement of the head does.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
@@ -370,12 +372,13 @@ type verifyTaken struct {
 // listing's wait and no more.
 //
 // Each request it takes up it looks up again first (newestRequest), and answers the head's newest
-// request, or nothing where the head's request is gone. A listing can hand back a request of a
-// head whose answer is still running; the pass takes it up only once that answer has ended, so
-// one head's answers never overlap and run in the order the pass took them up, and the lookup
-// skips a request that earlier answer deleted. The pass takes no request up once its context has
-// ended, a limit on the App's budget is in force, or an answer has reported that the pass stops;
-// the answers already running finish before it returns.
+// request, or nothing where the head's request is gone; the answer looks it up once more just
+// before its read (verify). A listing can hand back a request of a head whose answer is still
+// running; the pass takes it up only once that answer has ended, so one head's answers never
+// overlap and run in the order the pass took them up, and the lookup skips a request that earlier
+// answer deleted. The pass takes no request up once its context has ended, a limit on the App's
+// budget is in force, or an answer has reported that the pass stops; the answers already running
+// finish before it returns.
 func (r *Reconciler) answerVerify(ctx context.Context, writer Writer, requests []contracts.CIVerifyRequest, goOn func() bool) bool {
 	taken := make(map[verifyTaken]struct{}, len(requests))
 	for _, request := range requests {
@@ -464,12 +467,13 @@ func (r *Reconciler) answerVerify(ctx context.Context, writer Writer, requests [
 	return !stopped.Load()
 }
 
-// newestRequest looks the head of request up again just before its answer
+// newestRequest looks the head of request up again as the pass takes it up
 // (cistore.Writer.VerifyRequest, as the process's watch of the requests holds it now, with no
-// wait): the head's newest request, which the answer answers in place of the one listed, and false
-// where the watch holds no request of the head -- answered by the other process, or withdrawn by
-// the listener -- which needs no read and no answer. While the watch does not follow its bucket it
-// says nothing newer than the listing, and request is answered as listed.
+// wait): the head's newest request, which the answer answers in place of the one listed unless the
+// listener writes a newer one before the answer's read (verify), and false where the watch holds
+// no request of the head -- answered by the other process, or withdrawn by the listener -- which
+// needs no read and no answer. While the watch does not follow its bucket it says nothing newer
+// than the listing, and request is answered as listed.
 func (r *Reconciler) newestRequest(writer Writer, request contracts.CIVerifyRequest) (contracts.CIVerifyRequest, bool) {
 	newest, held, err := writer.VerifyRequest(request.Head)
 	switch {
@@ -617,8 +621,10 @@ type requestedRead struct {
 // read (record); then, for a verify request, answered writes the answer, both behind the gate
 // Verify describes. before is the head's classification the caller read before the GitHub read,
 // nil where that read failed. created is when the request was stored, zero for a verify request,
-// which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
-func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
+// which carries no time. first, where not nil, runs once, just before the head's first request is
+// sent, after its wait for the verify loop's start (readWhole). A Reconciler with no Pool, a
+// test's, writes with no lock.
+func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, first func(), answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -633,9 +639,9 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	pull := pullHead{token: token, scope: scope, owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA, statuses: statuses}
 	// The count is the caller's own: the pass's pace and its line are no part of it, and an
 	// unpaced count leaves no pass's gap between requests (pace); each of its requests waits for
-	// the verify loop's next start instead, which every answer running at once shares
-	// (paceVerify).
-	answer, err := r.readWhole(ctx, pull, c)
+	// the verify loop's next start instead, which every answer running at once shares, as the
+	// client sends it (verifyStarts).
+	answer, err := r.readWhole(ctx, pull, c, first)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			return requestedRead{stopped: true, goOn: at.scope != githubapp.AppScope}
@@ -781,7 +787,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 		// adding runs.
 		held, failed = false, verifyFailure{suiteRuns: failed.suiteRuns}
 	}
-	fields := []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
+	fields := verifyFields(request)
 	if held && failed.gaveUp {
 		// An episode given up whose mark did not land is marked before its request goes.
 		if failed.unmarked {
@@ -838,13 +844,28 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			append(fields, "failures", failed.failures, "retry_in", retry.String(), "error", err)...)
 	}
 	var c counts
+	// V0 is the request the watch holds once the head's first request to GitHub has waited for its
+	// start, just before that request is sent: an answer can wait behind the starts of every answer
+	// running beside it, and a request the listener writes again meanwhile is answered by this read
+	// rather than another. One gone by then is answered as taken up, and a new episode's is asked
+	// afresh, as above.
+	takeNewest := func() {
+		newest, held, err := writer.VerifyRequest(head)
+		if err != nil || !held {
+			return
+		}
+		if newest.Episode != request.Episode {
+			failed = verifyFailure{suiteRuns: failed.suiteRuns}
+		}
+		request, fields = newest, verifyFields(newest)
+	}
 	// The answer is written under the same lock as what GitHub answered (readRequested), once no
 	// check suite of the head holds it (judgeSuites). now was read before the GitHub read, so a read
 	// judged past a suite's quiet time began after it ended. The run ids are kept before the answer
 	// is written, so a write that fails keeps them for the next read too.
 	var judged suiteJudgement
 	var unanswered error
-	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(answer headAnswer) {
+	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, takeNewest, func(answer headAnswer) {
 		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now)
 		failed.suiteRuns = judged.runs
 		if judged.held != "" {
@@ -904,6 +925,12 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 			append(fields, "suite", suite.id, "newest_change", suite.newest.UTC().Format(time.RFC3339))...)
 	}
 	return true, true
+}
+
+// verifyFields names request on the verify loop's log lines of its answer.
+func verifyFields(request contracts.CIVerifyRequest) []any {
+	head := request.Head
+	return []any{"repository", head.Owner + "/" + head.Repo, "pr", head.Number, "sha", head.SHA, "request", request.Revision}
 }
 
 // verifyFormer ends, with no answer, the episode of a verify request of a former head of an open
@@ -992,7 +1019,6 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 		return evidence, nil, err
 	}
 	r.pace(ctx, c)
-	r.paceVerify(ctx, c)
 	if err := ctx.Err(); err != nil {
 		return evidence, nil, err
 	}
@@ -1004,7 +1030,11 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 	}
 	path := githubapp.RepoPath(pull.owner, pull.repo) + "/pulls/" + pull.number
 	c.restRequests++
-	body, status, header, err := r.GitHub.Read(ctx, pull.token, path)
+	body, status, header, err := r.GitHub.Read(r.verifyStarts(ctx, c, nil), pull.token, path)
+	// A request whose context ended in its wait for the verify loop's start was never sent.
+	if err != nil && ctx.Err() != nil {
+		return evidence, nil, err
+	}
 	evidence.readAt, evidence.status = r.clock(), status
 	if at := r.stopAt(err, pull.scope); at != nil {
 		return evidence, at, nil
@@ -1167,7 +1197,7 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 		return true
 	}
 	var c counts
-	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil)
+	read := r.readRequested(ctx, writer, head, request.Created, &standing, &c, nil, nil)
 	r.readRequestCalls.Add(int64(c.restRequests))
 	if read.stopped {
 		return read.goOn

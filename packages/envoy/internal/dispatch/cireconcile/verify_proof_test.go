@@ -24,8 +24,9 @@ import (
 
 // proofWriter interposes at completed real reads and writes. Every operation still goes through
 // the real CI writer; the callbacks arrange another writer or a cancellation at that boundary.
-// afterLookup runs once a verify pass has looked up the request it answers (VerifyRequest), the
-// last read of the request before the answer's GitHub read.
+// afterLookup runs after each lookup of a request a verify pass makes (VerifyRequest): one as the
+// pass takes the request up, and one as its answer's first GitHub request is sent, the last read of
+// the request before the answer's GitHub read.
 type proofWriter struct {
 	Writer
 	afterRuns     func()

@@ -36,6 +36,18 @@ type restOptions struct {
 
 type restCallKey struct{}
 
+type requestStartKey struct{}
+
+// WithRequestStart has each REST request the client sends on ctx call start, with ctx, as the
+// client hands the request to the network: after its read of the shared rate limits (heldLimit), a
+// database statement whose time varies, and before the call's own bound (callTimeout) begins; and
+// again, within that bound, before each next request of a redirect the client follows, which
+// GitHub budgets as it budgets the first. A request the shared limit holds calls none. An error
+// start answers ends the request unsent, with that error.
+func WithRequestStart(ctx context.Context, start func(context.Context) error) context.Context {
+	return context.WithValue(ctx, requestStartKey{}, start)
+}
+
 type restCall struct {
 	restOptions
 	caller  context.Context
@@ -96,9 +108,10 @@ func (c *Client) buildREST() error {
 	// request the client hands to the network; the request observer and the native receipts, which
 	// each record an answer when its headers arrive, before any body read; the limit classifier and
 	// the body bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.QuotaBodySnapshot); then, in shared, the attempt record, the shared hold and the App's mark
-	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
-	// access line's count, the observer, the receipts and the counter, and read their own answers.
+	// (restAnswer.QuotaBodySnapshot); then, in shared, the attempt record, the caller's start
+	// (WithRequestStart), the shared hold and the App's mark (githubrate.WithApp). Requests without
+	// a REST call (GraphQL and artifact storage) share the access line's count, the observer, the
+	// receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
 		network = c.rate.ReceiptTransport(network)
@@ -118,15 +131,23 @@ func (c *Client) buildREST() error {
 		if call == nil {
 			return counted.RoundTrip(req)
 		}
-		if call.bounded == nil {
-			if !call.pastHold {
-				if held := c.heldLimit(call.caller, call.scope); held != nil {
-					if req.Body != nil {
-						_ = req.Body.Close()
-					}
-					return nil, held
+		if call.bounded == nil && !call.pastHold {
+			if held := c.heldLimit(call.caller, call.scope); held != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
 				}
+				return nil, held
 			}
+		}
+		if start, _ := call.caller.Value(requestStartKey{}).(func(context.Context) error); start != nil {
+			if err := start(call.caller); err != nil {
+				if req.Body != nil {
+					_ = req.Body.Close()
+				}
+				return nil, err
+			}
+		}
+		if call.bounded == nil {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}

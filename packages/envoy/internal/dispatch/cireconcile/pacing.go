@@ -3,6 +3,8 @@ package cireconcile
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // RequestPace is the pause a pass leaves between the requests it sends GitHub: two a second, the
@@ -18,8 +20,10 @@ import (
 const RequestPace = 500 * time.Millisecond
 
 // VerifyRequestPace is the least time between the starts of two of the verify loop's REST requests
-// for heads, across every answer it runs at once (Reconciler.VerifyPace, paceVerify): a head's check
-// runs, check suites and statuses, and the read of a held head's pull request by its number. The
+// for heads, across every answer it runs at once (Reconciler.VerifyPace, verifyStarts): a head's
+// check runs, check suites and statuses, and the read of a held head's pull request by its number.
+// A request starts as the GitHub client hands it to the network, after the client's own read of
+// the shared rate limits, and the next request of a redirect the client follows starts again. The
 // installation lookup and the token mint before them take no start; the client caches both. Five a
 // second is 300 a minute, which at three requests a head is 100 heads a minute. The answers
 // running at once (verifyAnswerConcurrency) bound how many requests are in flight, not how many
@@ -47,19 +51,19 @@ func (r *Reconciler) pace(ctx context.Context, c *counts) {
 	_ = r.deadlineClock().Sleep(ctx, r.Pace)
 }
 
-// paceVerify waits, within ctx, for the verify loop's next start before one of its requests to
-// GitHub (Reconciler.VerifyPace): each request takes the start VerifyPace after the one the
-// request before it took, or now where that has passed, under verifyPaceMu, and waits until that
-// moment on the clock pace sleeps on. So the starts of the requests of every answer the loop runs
-// at once, its answers to read requests among them, are VerifyPace apart, whichever answer takes
-// each, and a request leaves its wait at its start or a moment after it. The wait is for the
-// moment itself (WithDeadline), not for a span read before it is armed, so a request whose wait
-// is armed late still starts at its own moment and never at the next one's. A count the pass
-// paces (counts.paced) waits by pace instead, and a zero VerifyPace waits for nothing. A start
-// whose request's context ended in the wait is not given back.
-func (r *Reconciler) paceVerify(ctx context.Context, c *counts) {
-	if c.paced || r.VerifyPace <= 0 {
-		return
+// paceVerify waits, within ctx, for the verify loop's next start (Reconciler.VerifyPace), and
+// answers ctx's error where ctx ended in the wait: each request takes the start VerifyPace after
+// the one the request before it took, or now where that has passed, under verifyPaceMu, and waits
+// until that moment on the clock pace sleeps on. So the starts of the requests of every answer the
+// loop runs at once, its answers to read requests among them, are VerifyPace apart, whichever
+// answer takes each, and a request leaves its wait at its start or a moment after it. The wait is
+// for the moment itself (WithDeadline), not for a span read before it is armed, so a request whose
+// wait is armed late still starts at its own moment and never at the next one's. A zero
+// VerifyPace waits for nothing. A start whose request's context ended in the wait is not given
+// back.
+func (r *Reconciler) paceVerify(ctx context.Context) error {
+	if r.VerifyPace <= 0 {
+		return nil
 	}
 	clock := r.deadlineClock()
 	r.verifyPaceMu.Lock()
@@ -71,9 +75,34 @@ func (r *Reconciler) paceVerify(ctx context.Context, c *counts) {
 	r.verifyStartAt = start.Add(r.VerifyPace)
 	r.verifyPaceMu.Unlock()
 	if !start.After(now) {
-		return
+		return nil
 	}
 	wait, cancel := clock.WithDeadline(ctx, start)
 	<-wait.Done()
 	cancel()
+	return ctx.Err()
+}
+
+// verifyStarts is ctx with each REST request sent on it under a count the pass does not pace
+// (counts.paced) waiting for the verify loop's next start (paceVerify) as the GitHub client hands
+// it to the network, so the starts the loop spaces are the moments its requests reach GitHub,
+// however long the client's own read of the shared rate limits before each takes, and the next
+// request of a redirect the client follows takes a start too (githubapp.WithRequestStart). A
+// request whose context ends in its wait is not sent. first, where not nil, runs once, after the
+// first request's wait and before that request is sent. A count the pass paces waits by pace
+// instead.
+func (r *Reconciler) verifyStarts(ctx context.Context, c *counts, first func()) context.Context {
+	if c.paced {
+		return ctx
+	}
+	return githubapp.WithRequestStart(ctx, func(ctx context.Context) error {
+		if err := r.paceVerify(ctx); err != nil {
+			return err
+		}
+		if first != nil {
+			first()
+			first = nil
+		}
+		return nil
+	})
 }

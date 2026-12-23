@@ -241,13 +241,15 @@ func (a headAnswer) pending() bool {
 // said. A failure of the check listings is the read's; a status listing GitHub refuses costs the
 // head its statuses alone, named at WARN (statusesUnread), since a commit status takes no part in
 // whether a head is ready to settle. A rate limit or the caller's end is answered as the failure
-// it is, for the caller to read (stopAt, ctx.Err).
-func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts) (headAnswer, error) {
+// it is, for the caller to read (stopAt, ctx.Err). Under a count the pass does not pace, each
+// request waits for the verify loop's start as the client sends it, and first, where not nil, runs
+// once, just before the first request is sent (verifyStarts).
+func (r *Reconciler) readWhole(ctx context.Context, head pullHead, c *counts, first func()) (headAnswer, error) {
+	ctx = r.verifyStarts(ctx, c, first)
 	var answer headAnswer
 	var err error
 	before := func() {
 		r.pace(ctx, c)
-		r.paceVerify(ctx, c)
 		c.restRequests++
 	}
 	answer.runs, err = r.GitHub.CommitCheckRuns(ctx, head.token, head.owner, head.repo, head.sha, maxPages, before)

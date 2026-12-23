@@ -493,7 +493,7 @@ func (o *crStreamObserver) handleRepublished(msg *nats.Msg) {
 
 // crRepublished reads what the server's RePublish adds to a stored message's own headers: its
 // stream sequence, the KV revision (Nats-Sequence), its stored time in RFC 3339 with nanoseconds
-// (Nats-Time-Stamp) and the subject it was stored under (Nats-Subject), as nats-server v2.15.1
+// (Nats-Time-Stamp) and the subject it was stored under (Nats-Subject), as nats-server v2.15.4
 // writes them (stream.go, processJetStreamMsgWithBatch). The server appends them after the
 // message's own headers, so each is read from its last value: a message stored under a key can
 // carry another stream's Nats-Sequence of its own (bus.KeyValue.NewestFromLeader).

@@ -20,7 +20,9 @@ import (
 // Judgment uses stored revisions, not the order files happened to flush. A verify stamp answers
 // only the CURRENT requested revision in the same stream and claim generation. An old V0 written
 // after a replacement is evidence of a stale answer, never an accepted answer. A successful
-// settlement must also have its listener publication log and actual notification.
+// settlement must also have its listener publication log and actual notification, and its
+// accepted stamp a GitHub read of the head between the request it answers and the stamp
+// (crHeadRead).
 type crRevision struct {
 	Rev uint64    `json:"rev"`
 	T   time.Time `json:"t"`
@@ -34,6 +36,7 @@ type crStamp struct {
 	CurrentRequest  uint64    `json:"current_request"`
 	ClaimGeneration uint64    `json:"claim_generation"`
 	Accepted        bool      `json:"answers_current_request"`
+	HeadRead        bool      `json:"head_read_since_request"`
 }
 
 type crVerifyEpisode struct {
@@ -480,6 +483,7 @@ type crJudgment struct {
 	LongestVerifyAnswerMs  float64            `json:"longest_verify_answer_ms"`
 	VerifyPastBound        crPastBound        `json:"verify_requests_past_answer_bound"`
 	VerifyUnansweredAtEnd  int                `json:"verify_requests_unanswered_at_end"`
+	VerifyAnswersUnread    int                `json:"verify_answers_without_github_read"`
 	LongestReadAnswerMs    float64            `json:"longest_read_answer_ms"`
 	ReadsNotBeforeNext     int                `json:"read_requests_not_answered_before_next_request"`
 	ListenerGiveUps        int                `json:"listener_give_ups"`
@@ -548,7 +552,19 @@ func crReproductionOf(ep *crVerifyEpisode, history []crHeadEvent, kv []crKVEntry
 	return r
 }
 
-func crBuildEpisodes(kv []crKVEntry, identity int64, logs []crLogLine, notes []crNotification, end time.Time) ([]*crVerifyEpisode, []string) {
+// crHeadRead reports whether calls, the GitHub requests of one head, hold a listing of its check
+// runs that GitHub answered with 200 or 304, sent no earlier than from and answered no later than
+// to: the first request of a verify answer's whole read of the head, between the request it
+// answers and its stamp. Dispatch looks the request up before that read begins and stamps only
+// once it is whole, so a stamp with no such listing answered the request without reading GitHub
+// after it.
+func crHeadRead(calls []crGitHubRequest, from, to time.Time) bool {
+	return slices.ContainsFunc(calls, func(call crGitHubRequest) bool {
+		return call.Route == crRouteCheckRuns && (call.Status == 200 || call.Status == 304) && !call.T.Before(from) && !call.Done.After(to)
+	})
+}
+
+func crBuildEpisodes(kv []crKVEntry, identity int64, logs []crLogLine, notes []crNotification, calls []crGitHubRequest, end time.Time) ([]*crVerifyEpisode, []string) {
 	byHead := map[string][]*crVerifyEpisode{}
 	current := map[string]*crVerifyEpisode{}
 	var episodes []*crVerifyEpisode
@@ -589,6 +605,12 @@ func crBuildEpisodes(kv []crKVEntry, identity int64, logs []crLogLine, notes []c
 			notificationTimes[n.DedupeKey] = n.T
 		}
 	}
+	headCalls := map[string][]crGitHubRequest{}
+	for _, call := range calls {
+		if call.SHA != "" {
+			headCalls[call.SHA] = append(headCalls[call.SHA], call)
+		}
+	}
 	for _, ep := range episodes {
 		limit := end
 		superseded := false
@@ -612,6 +634,8 @@ func crBuildEpisodes(kv []crKVEntry, identity int64, logs []crLogLine, notes []c
 				}
 			}
 		}
+		calls := headCalls[crHeadSHAFromKey(ep.Head)]
+		answerRead := false
 		var previousVerified uint64
 		var previousStream int64
 		for _, e := range records[ep.Head] {
@@ -622,16 +646,18 @@ func crBuildEpisodes(kv []crKVEntry, identity int64, logs []crLogLine, notes []c
 				continue
 			}
 			var requested uint64
+			var requestedAt time.Time
 			for _, put := range ep.Requests {
 				if put.Rev < e.Rev {
-					requested = put.Rev
+					requested, requestedAt = put.Rev, put.T
 				}
 			}
 			stamp := crStamp{RecordRev: e.Rev, T: e.T, VerifiedRev: st.VerifiedRev, Stream: st.VerifiedStream, CurrentRequest: requested, ClaimGeneration: st.ClaimGeneration}
 			stamp.Accepted = crStampAnswers(requested, st.VerifiedRev, identity, st.VerifiedStream, ep.Episode, st.ClaimGeneration)
+			stamp.HeadRead = crHeadRead(calls, requestedAt, e.T)
 			ep.Stamps = append(ep.Stamps, stamp)
 			if stamp.Accepted && (settlementRequest == 0 || st.VerifiedRev >= settlementRequest) && ep.AcceptedAt.IsZero() {
-				ep.AcceptedAt = e.T
+				ep.AcceptedAt, answerRead = e.T, stamp.HeadRead
 			}
 		}
 		switch {
@@ -645,6 +671,8 @@ func crBuildEpisodes(kv []crKVEntry, identity int64, logs []crLogLine, notes []c
 			}
 			if !crWithinBound(ep.Created, ep.AcceptedAt) {
 				ep.Outcome = "late_answer"
+			} else if !answerRead {
+				ep.Outcome = "answer_without_github_read"
 			}
 			// The settlement log's verify_request must still be the current request.
 			latest := ep.Requests[len(ep.Requests)-1].Rev
@@ -913,7 +941,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	var problems []string
 	j.Chronology, problems = crColdStart(&run, prepared, deliveries, arrivals, j.DispatchLogs)
 	invalid = append(invalid, problems...)
-	j.Verify, j.Reasons = crBuildEpisodes(kv, run.KVIdentity, j.ListenerLogs, notes, run.ObservationEnd)
+	j.Verify, j.Reasons = crBuildEpisodes(kv, run.KVIdentity, j.ListenerLogs, notes, calls, run.ObservationEnd)
 	invalid = append(invalid, j.Reasons...)
 	j.Reasons = nil
 	j.Reads = crBuildReads(kv, run.KVIdentity, j.DispatchLogs, history, calls, run.ObservationEnd)
@@ -1031,6 +1059,9 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 			w.VerifyFailed++
 			j.VerifyFailures++
 		}
+		if ep.Outcome == "answer_without_github_read" {
+			j.VerifyAnswersUnread++
+		}
 		for _, stamp := range ep.Stamps {
 			if !stamp.Accepted {
 				j.StaleStamps++
@@ -1139,7 +1170,9 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	if run.Mode == "baseline" {
 		// The negative control: the base reproduces the defect when one verify request waited past
 		// the answer bound. A give-up decides nothing here, since a listener that keeps its request
-		// until Dispatch answers or deletes it gives no head up for a slow answer.
+		// until Dispatch answers or deletes it gives no head up for a slow answer; nor does an
+		// answer with no GitHub read of its head, a fixed run's failure, which is only counted
+		// here (VerifyAnswersUnread): the defect the base reproduces is the answer's wait.
 		j.OK = j.VerifyPastBound.Total > 0
 		j.Verdict = "BASELINE_NOT_REPRODUCED"
 		if j.OK {
@@ -1153,7 +1186,7 @@ func crJudgeRun(dir string) (*crJudgment, error) {
 	j.Verdict = "FIXED_PASS"
 	if !j.OK {
 		j.Verdict = "FIXED_FAIL"
-		j.Reasons = append(j.Reasons, fmt.Sprintf("verify failures=%d; verify requests past the %s answer bound=%d; read failures=%d; listener give-ups=%d (no give-up counts as a head pass)", j.VerifyFailures, crAnswerBound, j.VerifyPastBound.Total, j.ReadFailures, j.ListenerGiveUps))
+		j.Reasons = append(j.Reasons, fmt.Sprintf("verify failures=%d (answers with no GitHub read of the head=%d); verify requests past the %s answer bound=%d; read failures=%d; listener give-ups=%d (no give-up counts as a head pass)", j.VerifyFailures, j.VerifyAnswersUnread, crAnswerBound, j.VerifyPastBound.Total, j.ReadFailures, j.ListenerGiveUps))
 	}
 	return j, nil
 }
@@ -1345,8 +1378,8 @@ func crSaveJudgment(dir string, j *crJudgment) error {
 	}
 	fmt.Fprintf(&text, "give-ups=%d; already-settled-head give-ups=%d; stale-stamp observations=%d; injected GitHub 502 answers=%d\n", j.ListenerGiveUps, j.SettledHeadGiveUps, j.StaleStamps, j.InjectedFaults)
 	p := j.VerifyPastBound
-	fmt.Fprintf(&text, "longest verify answer=%.3f ms; verify requests past the %s answer bound=%d (answered late=%d; unanswered when superseded=%d, when given up=%d, open at the run's end=%d; longest wait %.3f ms); verify requests unanswered at the run's end, any age=%d\n",
-		j.LongestVerifyAnswerMs, crAnswerBound, p.Total, p.Answered, p.Superseded, p.GaveUp, p.OpenAtEnd, p.LongestMs, j.VerifyUnansweredAtEnd)
+	fmt.Fprintf(&text, "longest verify answer=%.3f ms; verify requests past the %s answer bound=%d (answered late=%d; unanswered when superseded=%d, when given up=%d, open at the run's end=%d; longest wait %.3f ms); verify requests unanswered at the run's end, any age=%d; verify answers with no GitHub read of the head since the request=%d\n",
+		j.LongestVerifyAnswerMs, crAnswerBound, p.Total, p.Answered, p.Superseded, p.GaveUp, p.OpenAtEnd, p.LongestMs, j.VerifyUnansweredAtEnd, j.VerifyAnswersUnread)
 	fmt.Fprintf(&text, "longest read answer=%.3f ms; read requests not answered before the head's next read request=%d\n", j.LongestReadAnswerMs, j.ReadsNotBeforeNext)
 	fmt.Fprintf(&text, "reconcile heads_held observed min=%d max=%d over %d pass lines (process-local retry waits, not listener waiting records)\n", j.ReconcileHeldMin, j.ReconcileHeldMax, j.ReconcilePasses)
 	for _, pass := range j.ReconcileLines {
