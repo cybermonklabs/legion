@@ -84,6 +84,20 @@ func testDSN(t *testing.T) string {
 
 var testClones sync.Map
 
+func isTestClone(t *testing.T, dsn string) bool {
+	clone, ok := testClones.Load(t)
+	return ok && clone == dsn
+}
+
+func migrateTestStore(t *testing.T, ctx context.Context, dsn string, st *store.Store) {
+	t.Helper()
+	if !isTestClone(t, dsn) {
+		if _, err := st.Migrate(ctx); err != nil {
+			t.Fatalf("migrate the test store: %v", err)
+		}
+	}
+}
+
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, streamSocket)
@@ -343,9 +357,7 @@ func boots(t *testing.T, cfg config.Config) (int, time.Time) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	count, firstBootAt, err := st.Boots(ctx, cfg.Project)
 	if err != nil {
 		t.Fatalf("read the boots: %v", err)
@@ -953,9 +965,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	held := runningRoot(issue, phase.Held)
 	held.Hold = &record.Hold{From: phase.Implementing}
@@ -1140,9 +1150,7 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
@@ -1846,14 +1854,17 @@ func seedLiveTreeOn(t *testing.T, cfg config.Config, repo string) string {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	_, err = st.Migrate(context.Background())
-	st.Close()
-	if err != nil {
-		t.Fatalf("migrate the store: %v", err)
+	if !isTestClone(t, cfg.PostgresDSN) {
+		ctx := context.Background()
+		st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+		if err != nil {
+			t.Fatalf("open the store: %v", err)
+		}
+		_, err = st.Migrate(ctx)
+		st.Close()
+		if err != nil {
+			t.Fatalf("migrate the store: %v", err)
+		}
 	}
 	seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: root, Repo: repo, DefaultBranch: "main", GitHubRepo: repo,
 		Project: cfg.Project, Tree: root, Title: "a tree on " + repo, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
