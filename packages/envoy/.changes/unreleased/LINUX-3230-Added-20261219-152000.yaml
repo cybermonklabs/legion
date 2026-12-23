@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v1/server-processes` and `GET /api/v2/server-processes` answer each live process's
+  registered `schema_version` (the block schema version it installed) and `schema_creatable` (the
+  highest since among the elements it may create) beside its `id` and `commit`, so a check after a
+  deploy can read from the API alone whether every process that serves reads a given schema version.
+time: 2026-12-19T15:20:00Z
+custom:
+    Issue: LINUX-3230

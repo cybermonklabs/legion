@@ -1,0 +1,22 @@
+kind: Added
+body: |-
+  A requirement, plan task, check or reading holds any block a decision holds, a list among them,
+  wherever a document is written or read. Block schema version 23 gives each of the four types the
+  entry `"content_versions": {"block+": {"since": 23, "creatable_since": 23}}` beside its own
+  `content`, `paragraph+`, which stays: a block that holds only paragraphs keeps its stored bytes,
+  and a document of such blocks keeps the version it needs a build to read. A `creatable_since`
+  that is null keeps a shape uncreatable at every schema version, and an entry without
+  `creatable_since` is refused rather than read as creatable. Every server write of a document
+  (markdown, the edits route's transforms, a move and an anchored insert among them, a tree
+  written over a document) takes such content. Migrations
+  `20261222210000_graph_supertags_content_versions` and `20261222210100_content_versions_creatable`
+  write the entries to the store's type nodes and move every block type to 23. A build of version
+  22 skips the entries in the migrated store and reads a document that holds such content as
+  outside its schema, and while one serves beside a build of 23, the page admission holds every
+  document page of either build read-only. `GET /api/v1/schema/blocks` and
+  `GET /api/v2/block-schema` serve the entries. The display tree version rises to 11, so the
+  background fill reads each stored text again, and the block index cuts a comment or message body
+  that holds such a block at blank lines, as a build of version 22 does.
+time: 2026-12-19T16:00:26Z
+custom:
+  Issue: LINUX-3230

@@ -35,7 +35,7 @@ the node's `pin` carries the block's text at `N` and says whether the block is `
 A typed block's `block[]` attribute holds canonical block references joined by one space, and its `targets` limit the types of the blocks it points at:
 an agent's or API write introducing a pointer to an existing block of another type is refused, a browser's write never is, and every block-aware read lists a pointer's edge only while its target has an allowed type, so retyping the target hides or shows it.
 Block schema 21 reads and keeps a plan task's `needs` that names a task of another issue, such as `dispatch://ACME-2/artifact/plan-md#b-build`.
-Structured document writes cannot introduce such a need before schema 22.
+Structured document writes cannot introduce such a need before schema 24.
 When a writer can introduce one, its target must be a visible `plan_task` block of an issue in the same parent tree.
 An unreadable target is refused as missing.
 Within one issue, `needs` still points only at the document holding it.
