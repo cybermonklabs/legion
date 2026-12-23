@@ -92,7 +92,6 @@ func Colliding(allow, deny, subjects []string) []string {
 	}
 	return found
 }
-
 func subjectWithin(subject, filter string) bool {
 	subjects, filters := strings.Split(subject, "."), strings.Split(filter, ".")
 	for i, token := range filters {

@@ -37,6 +37,9 @@ import {
 import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_MAILBOXES_STREAM = "ENVOY_MAILBOXES";
+/** The control stream: the leading copies of fan-out's pass records, and catch-up's witnesses and
+ *  confirmation records beside them. */
+export const ENVOY_CONTROL_STREAM = "ENVOY_CONTROL";
 
 export const NATS_STREAM_HEADER = "Nats-Stream";
 export const NATS_SUBJECT_HEADER = "Nats-Subject";
@@ -1218,6 +1221,10 @@ export type ServiceFrameInput =
       readonly lastSequence: bigint;
       readonly retentionGap?: boolean;
       readonly withheld?: boolean;
+      /** Whether this frame stands as a retention gap item in the place of `stored`, a copy of a
+       *  predecessor's mailbox in an inherited read that is not for the successor, before which
+       *  the predecessor check told a retention gap. */
+      readonly retentionGapItem?: boolean;
     }
   | {
       readonly kind: "role";
@@ -1243,6 +1250,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       request = `${input.holder}.${formatSequence(input.holderGeneration)}.${formatSequence(input.holderEpoch)}`;
     }
     const withheld = input.kind === "catchup" && input.withheld === true;
+    const gapItem = input.kind === "catchup" && input.retentionGapItem === true;
     const sequence = formatSequence(input.stored.sequence);
     const headers: [string, string][] = [
       [NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM],
@@ -1254,7 +1262,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       [FRAME_HEADER, input.kind],
       [FRAME_REQUEST_HEADER, request],
     ];
-    if (withheld) {
+    if (withheld || gapItem) {
       if (mailboxKindOf(input.stored.subject) !== "session") {
         refuse("invalid_header", NATS_SUBJECT_HEADER);
       }
@@ -1265,6 +1273,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
         if (value !== undefined) headers.push([name, value]);
       }
     }
+    if (gapItem) headers.push([MARKER_HEADER, "gap"], [GAP_KIND_HEADER, "retention"]);
     if (input.kind === "catchup" && input.retentionGap === true) {
       headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
     }

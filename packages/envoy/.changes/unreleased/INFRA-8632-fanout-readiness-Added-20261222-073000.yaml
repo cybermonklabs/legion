@@ -10,8 +10,8 @@ body: |-
   `internal/fanout/readiness` (`fanoutready`) reads fan-out's readiness entry, the key `readiness`
   of `envoy_fanout`, at its stream's leader: `fanoutready.Read` answers owned only for an entry
   stored at most 10 minutes plus `contracts.ClockSkewBound` before the read whose body names fan-out,
-  carries `partitions` and lists every partition's slot once, each listed slot, the router's
-  included, in phase `active`.
+  carries `partitions`, at most 256, and lists every partition's slot once, each listed slot, the
+  router's included, in phase `active`.
 time: 2026-12-22T07:30:00Z
 custom:
     Issue: INFRA-8632

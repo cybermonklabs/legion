@@ -27,6 +27,7 @@ func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 		Partitions:           1,
 		Reason:               "cutover not done",
 		RoleClaimRepair:      &listenerwire.RoleClaimRepair{CompletedAt: &completedAt, AgeSeconds: &age, BoundSeconds: 120, PutBack: 4, TookOut: 5},
+		Service:              "envoy-fanout",
 		SessionCache:         &listenerwire.SessionCache{SessionGoneHorizon: "1h0m0s", SessionMaxAge: "2h0m0s"},
 		Status:               listenerwire.HealthDegraded,
 	}
@@ -51,6 +52,7 @@ func TestTheHealthAnswerKeepsItsWireFields(t *testing.T) {
 		"partitions":             `1`,
 		"reason":                 `"cutover not done"`,
 		"role_claim_repair":      `{"completed_at":"2026-11-19T00:00:00Z","age_seconds":0.5,"bound_seconds":120,"put_back":4,"took_out":5}`,
+		"service":                `"envoy-fanout"`,
 		"session_cache_ready":    `false`,
 		"session_cache_size":     `0`,
 		"session_gone_horizon":   `"1h0m0s"`,

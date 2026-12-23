@@ -46,6 +46,7 @@ import {
 } from "../src/envoy-native-digest";
 import {
   CATCHUP_GAP_KINDS,
+  ENVOY_CONTROL_STREAM,
   ENVOY_MAILBOXES_STREAM,
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
@@ -196,6 +197,10 @@ ${constBlock(
 // MailboxStream is the stream that holds every native mailbox copy and republishes the session
 // mailboxes.
 const MailboxStream = ${JSON.stringify(ENVOY_MAILBOXES_STREAM)}
+
+// ControlStream is the control stream: the leading copies of fan-out's pass records, and
+// catch-up's witnesses and confirmation records beside them.
+const ControlStream = ${JSON.stringify(ENVOY_CONTROL_STREAM)}
 
 ${constBlock(
   "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go).",

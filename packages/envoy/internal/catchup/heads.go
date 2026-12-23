@@ -262,6 +262,66 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 	}
 }
 
+// checkBackPointer reports whether next, the record a scan of a head subject read after prev, may
+// follow prev: next holds no head value, as a creation record or a marker does; or the two came
+// through different source epochs, whose revisions a restore of the bucket reuses; or next names
+// prev's revision as the one its write expected. A head written without expected_revision reads as
+// 0, which no record's revision is, since the creation record comes first, so it never follows.
+func checkBackPointer(prev, next headRecord) bool {
+	return next.value == nil || prev.epoch != next.epoch || next.value.ExpectedRevision == prev.revision
+}
+
+// readPassedOver reads subject again once, from just after prev up to next, a record whose
+// back-pointer does not name prev (checkBackPointer): a leader's read can pass over a record. It
+// answers each record the first read passed over, in order, where the read again returns them and
+// then next, and each of them and next names the record before it, counting head/healed. A read
+// again that reaches next with its back-pointer still unmet counts head/persisting and fails with
+// errReadMissPersisting, also for next's absent back-pointer; one that does not reach next is made
+// once more, and then fails, counting nothing.
+func (s *Service) readPassedOver(ctx context.Context, conn *bus.Client, subject, apiPrefix string, prev, next headRecord) ([]headRecord, error) {
+	var err error
+	for range 2 {
+		var passed []headRecord
+		var reached bool
+		if passed, reached, err = s.recordsBetween(ctx, conn, subject, apiPrefix, prev, next); err != nil || !reached {
+			continue
+		}
+		chain := slices.Concat([]headRecord{prev}, passed, []headRecord{next})
+		healed := len(passed) != 0
+		for i := 1; healed && i < len(chain); i++ {
+			healed = checkBackPointer(chain[i-1], chain[i])
+		}
+		if healed {
+			s.countReadMiss(ReadMissHead, ReadMissHealed)
+			return passed, nil
+		}
+		s.countReadMiss(ReadMissHead, ReadMissPersisting)
+		return nil, fmt.Errorf("the head record %d of %s names the revision %d its write expected, which its read again from %d did not find: %w",
+			next.seq, subject, next.value.ExpectedRevision, prev.seq+1, errReadMissPersisting)
+	}
+	if err == nil {
+		err = fmt.Errorf("it found no record %d", next.seq)
+	}
+	return nil, fmt.Errorf("read %s again from %d, up to the head record %d whose back-pointer does not name the revision %d: %w", subject, prev.seq+1, next.seq, prev.revision, err)
+}
+
+// recordsBetween reads subject forward from just after prev at the leader of ENVOY_NOTIFICATIONS,
+// and answers each record it reads before next, and whether it then read next's sequence.
+func (s *Service) recordsBetween(ctx context.Context, conn *bus.Client, subject, apiPrefix string, prev, next headRecord) ([]headRecord, bool, error) {
+	var passed []headRecord
+	for from := prev.seq + 1; ; {
+		r, found, err := s.nextRecord(ctx, conn, subject, from, apiPrefix)
+		if err != nil || !found || r.seq > next.seq {
+			return nil, false, err
+		}
+		if r.seq == next.seq {
+			return passed, true, nil
+		}
+		passed = append(passed, r)
+		from = r.seq + 1
+	}
+}
+
 // firstRecordOf is the first record on subject at or after from that names the change change: its
 // own record, or a record that repeats it once the stream no longer holds that (ownRecordOf).
 func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {

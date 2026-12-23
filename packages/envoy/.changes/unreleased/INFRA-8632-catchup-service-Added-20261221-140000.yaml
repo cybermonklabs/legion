@@ -5,9 +5,9 @@ body: |-
   answers a session context's catch-up verbs, a Legion daemon's trusted read, Dispatch's removal of
   a follow and the operator's replay, with `/healthz`, `/readyz` and `/metrics` on its health port.
   It bounds a context change's landing wait by `ENVOY_CATCHUP_LANDING_WAIT`, and refuses an
-  `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to `native.SessionContextsMaxIDs`, the shared
-  mailbox-header limit, naming the setting, in its environment reader and in hand-built settings
-  alike. It refuses to start unless the provisioned
+  `ENVOY_CATCHUP_CONTEXT_CAP` outside 2 to 64, the cap at which the slot record's largest case is
+  asserted, naming the setting, in its environment reader and in hand-built settings alike. It
+  refuses to start unless the provisioned
   `catchup-retirements` durable is pulled with explicit acknowledgement, filters only
   `notifications.envoy.retire.*`, and has MaxAckPending 1, AckWait 30 seconds and unlimited
   MaxDeliver (-1); its startup checks never create or change the durable. The program binds no
@@ -34,8 +34,11 @@ body: |-
   its health counts all three connections, and its stop waits for the pinned connection's watcher.
 
   Context changes use revision-guarded head keys of `envoy_context_records` that the bucket's
-  source copies into ENVOY_NOTIFICATIONS; a registration's append checks both the bucket stream's
-  last sequence and the context's own revision. Context changes answer bare native forms, and
+  source copies into ENVOY_NOTIFICATIONS. A registration's commit writes the session's slot record,
+  which lists the contexts that hold a slot, and the head in one atomic batch, each conditional on
+  its own revision: admission counts the slot record's entries, reads each entry's head only at the
+  cap, frees there the entry of a retired registration, and counts each `too_many_contexts` in
+  `envoy_catchup_context_cap_refusals_total`. Context changes answer bare native forms, and
   register, follow and unfollow also take multipart staging. Catch-up decides each change from the
   context's classification, read on the attempt's pinned connection after the change's own id is
   looked up. A registration of a context that classifies `unknown` or `retired` gets the native

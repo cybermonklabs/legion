@@ -72,8 +72,8 @@ func (c *testClock) now() time.Time {
 func (c *testClock) set(at time.Time) { c.at.Store(&at) }
 
 // readCase is a stored-read case: a rig whose ENVOY_NOTIFICATIONS admits sources of at most
-// readSourceLimit bytes, one replica on a clock the test may set, and ENVOY_NOTIFICATIONS'
-// identity.
+// readSourceLimit bytes, one replica on a clock the test may set, covering its rate slots so that
+// stored reads reach it, and ENVOY_NOTIFICATIONS' identity.
 type readCase struct {
 	t        *testing.T
 	r        *rig
@@ -84,13 +84,30 @@ type readCase struct {
 
 func newReadCase(t *testing.T, hooks catchup.Hooks) *readCase {
 	t.Helper()
+	return newReadCaseWith(t, replicaConfig{hooks: hooks})
+}
+
+// newReadCaseWith is newReadCase with a replica of config, on the case's clock.
+func newReadCaseWith(t *testing.T, config replicaConfig) *readCase {
+	t.Helper()
+	return newReadCaseOn(t, config, false)
+}
+
+// newReadCaseOn is newReadCaseWith on an ENVOY_NOTIFICATIONS that denies deletes where denyDeletes
+// is set, as the stream does after its held update, and allows them otherwise. Neither allows
+// message TTLs.
+func newReadCaseOn(t *testing.T, config replicaConfig, denyDeletes bool) *readCase {
+	t.Helper()
 	r := newRig(t, rigConfig{store: func(store *topology.Store) {
 		if store.Stream != nil && store.Stream.Name == bus.Stream {
 			store.Stream.MaxMsgSize = readSourceLimit
+			store.Stream.DenyDelete = denyDeletes
 		}
 	}})
 	rc := &readCase{t: t, r: r, clock: &testClock{}}
-	rc.a = r.start("a", 0, replicaConfig{hooks: hooks, now: rc.clock.now})
+	config.now = rc.clock.now
+	rc.a = r.start("a", 0, config)
+	r.cover(rc.a)
 	rc.identity = r.streamInfo(bus.Stream).Config.Metadata[bus.StreamIDMetadataKey]
 	return rc
 }
@@ -548,8 +565,8 @@ func TestAnAuthorizedGitHubWorkflowCompletionIsReadWithin60Seconds(t *testing.T)
 	rc.r.writer.AuthorityRecord(owner, repo, listenerwire.CatchupRepositoryAuthorityRecord{Repositories: []listenerwire.CatchupAuthorityRepository{
 		{Owner: owner, Repo: repo, Projects: []string{catchuptest.CopyProject}},
 	}})
-	pass := rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
-	rc.clock.set(rc.storedAt(pass).Add(60 * time.Second))
+	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+	rc.clock.set(lastCopyAt(rc.r).Add(60 * time.Second))
 	authorized := rc.reader(catchuptest.CopyProject)
 	unauthorized := rc.reader(otherProject)
 	for _, d := range deliveries {
@@ -586,7 +603,8 @@ func TestAProjectLastRead61SecondsBeforeIsRefused(t *testing.T) {
 	rc := newReadCase(t, catchup.Hooks{})
 	stored := rc.r.writer.Notification(githubSubject, widgetsEvent(t))
 	rc.r.writer.AuthorityRecord(githubOwner, githubRepo, authority(catchuptest.CopyProject))
-	pass := rc.storedAt(rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject)))
+	rc.r.writer.PassRecord(succeeded(catchuptest.CopyProject))
+	pass := lastCopyAt(rc.r)
 	c := rc.reader(catchuptest.CopyProject)
 	rc.clock.set(pass.Add(61 * time.Second))
 	refusedWith(t, "a read 61 seconds after the pass", c.storedRead(readAfter(githubSubject, rc.identity, 0, 10)), listenerwire.CatchupRefusalSubjectNotVisible)
@@ -791,10 +809,10 @@ func TestAStoredGitHubReadKeepsOnlyTheEventsOfTheRepositoriesItsKeyLists(t *test
 	}
 }
 
-// indexCase is a read case whose replica tells each pass record it applies, for the reads of a
-// repository's set in force through the authority index that the applied pass record names: the
-// subject of acme/site_io's pushes, which holds one event of that repository, and the authority
-// subject of its key.
+// indexCase is a read case whose replica tells each copy it applies, for the reads of a
+// repository's set in force through the authority index that the applied copy names: the subject
+// of acme/site_io's pushes, which holds one event of that repository, and the authority subject of
+// its key.
 type indexCase struct {
 	*readCase
 	passes  *passesApplied
@@ -805,8 +823,22 @@ type indexCase struct {
 
 func newIndexCase(t *testing.T) *indexCase {
 	t.Helper()
+	return newIndexCaseOn(t, false)
+}
+
+// newIndexCaseOn is newIndexCase on an ENVOY_NOTIFICATIONS that denies deletes where denyDeletes is
+// set (newReadCaseOn).
+func newIndexCaseOn(t *testing.T, denyDeletes bool) *indexCase {
+	t.Helper()
+	return newIndexCaseWith(t, catchup.Hooks{}, denyDeletes)
+}
+
+// newIndexCaseWith is newIndexCaseOn with a replica of hooks, whose PassApplied the case takes.
+func newIndexCaseWith(t *testing.T, hooks catchup.Hooks, denyDeletes bool) *indexCase {
+	t.Helper()
 	passes := &passesApplied{}
-	rc := newReadCase(t, catchup.Hooks{PassApplied: func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }})
+	hooks.PassApplied = func(identity string, seq uint64) { passes.log.add(appliedPass{"a", identity, seq}) }
+	rc := newReadCaseOn(t, replicaConfig{hooks: hooks}, denyDeletes)
 	key, err := native.RepositoryAuthoritySubject("acme", "site_io")
 	if err != nil {
 		t.Fatalf("the authority subject of acme/site_io: %v", err)
@@ -843,13 +875,12 @@ func (ic *indexCase) index(keys ...listenerwire.CatchupAuthorityIndexKey) uint64
 	return ic.r.writer.AuthorityIndex(listenerwire.CatchupAuthorityIndex{Keys: append([]listenerwire.CatchupAuthorityIndexKey{}, keys...)})
 }
 
-// pass stores a pass record that names the authority index at index and the lines, waits until
-// the replica has applied it, and returns its sequence.
-func (ic *indexCase) pass(index uint64, lines ...listenerwire.CatchupPassProject) uint64 {
+// pass stores a pass that names the authority index at index and the lines, as fan-out stores it,
+// its leading copy first, and waits until the replica has applied the copy.
+func (ic *indexCase) pass(index uint64, lines ...listenerwire.CatchupPassProject) {
 	ic.t.Helper()
-	seq := ic.r.writer.PassRecord(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, Projects: lines})
-	ic.passes.await(ic.t, "a", ic.identity, seq)
-	return seq
+	ic.r.writer.PassRecord(listenerwire.CatchupPassRecord{AuthorityIndexSeq: index, Projects: lines})
+	ic.passes.await(ic.t, "a", ic.r.writer.ControlIdentity(), ic.r.writer.LastCopy())
 }
 
 // read is c's stored read of the case's subject from its start.
@@ -901,6 +932,12 @@ func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
 	ic.pass(index,
 		passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 		passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	return ic.readerN(), older, current, index
+}
+
+// readerN is case (n)'s N: a public-scope context whose token lists public project A.
+func (ic *indexCase) readerN() *client {
+	ic.t.Helper()
 	ctx, err := native.ContextID(rigSession, native.ProjectScopePublic, false, []string{closingListed})
 	if err != nil {
 		ic.t.Fatalf("the context id of N: %v", err)
@@ -908,7 +945,7 @@ func (ic *indexCase) caseN() (n *client, older, current, index uint64) {
 	record := ic.registration(ctx, closingListed)
 	record.Scope = native.ProjectScopePublic
 	ic.r.writer.ContextRecord(record)
-	return ic.r.client(1, ctx), older, current, index
+	return ic.r.client(1, ctx)
 }
 
 // answerNewestSetWith answers each last-by-subject read of the case's authority subject on the
@@ -942,11 +979,13 @@ func TestAStoredGitHubReadTakesTheIndexedRecordOverTheKeysNewestRecord(t *testin
 	refusedWith(t, "N's stored read of acme/site_io's subject", ic.read(n), listenerwire.CatchupRefusalSubjectNotVisible)
 }
 
-// A stored read of a GitHub subject reads the authority index at the sequence the applied pass
-// record names and the key's authority record at the sequence the index gives, one read by
-// sequence each, and makes no read of the key's authority subject.
+// On an ENVOY_NOTIFICATIONS that denies deletes and message TTLs, as after its held update, where
+// the claim of an authority record that names its predecessor holds with no scan, a stored read of
+// a GitHub subject reads the authority index at the sequence the applied pass record names and the
+// key's authority record at the sequence the index gives, one read by sequence each, and makes no
+// read of the key's authority subject.
 func TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence(t *testing.T) {
-	ic := newIndexCase(t)
+	ic := newIndexCaseOn(t, true)
 	n, older, current, index := ic.caseN()
 	reads := ic.answerNewestSetWith(older)
 	ic.read(n)
@@ -965,6 +1004,40 @@ func TestAStoredGitHubReadReadsTheIndexAndTheRecordBySequence(t *testing.T) {
 	if atIndex != 1 || atRecord != 1 || onKey != 0 {
 		t.Errorf("N's stored read made %d reads at the index's sequence %d, %d at the record's sequence %d and %d of the authority subject %s; want 1, 1 and none",
 			atIndex, index, atRecord, current, onKey, ic.key)
+	}
+}
+
+// On an ENVOY_NOTIFICATIONS that allows deletes, the claim of the authority record that the index
+// gives is settled by a complete scan of the key's authority subject, never by a last-by-subject
+// read: a record that names the set at Q, public project A's, while P's private set lies between
+// them is a race write, so N's stored read takes P's set and is refused subject_not_visible, though
+// the race write lists A.
+func TestAStoredGitHubReadSettlesTheIndexedRecordsClaimByAScan(t *testing.T) {
+	ic := newIndexCase(t)
+	named := ic.set(closingListed)
+	ic.set(closingP)
+	raced := ic.r.writer.AuthorityRecord("acme", "site_io", listenerwire.CatchupRepositoryAuthorityRecord{
+		PredecessorSeq: named,
+		Repositories:   []listenerwire.CatchupAuthorityRepository{{Owner: "acme", Repo: "site_io", Projects: []string{closingListed}}},
+	})
+	ic.pass(ic.index(listing(t, "acme", "site_io", raced)),
+		passLine(closingListed, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
+		passLine(closingP, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate))
+	n := ic.readerN()
+	reads := ic.answerNewestSetWith(named)
+	refusedWith(t, "N's stored read through the race write that the index gives", ic.read(n), listenerwire.CatchupRefusalSubjectNotVisible)
+	var scanned, newest int
+	for _, read := range reads.all() {
+		switch {
+		case read.Stream != bus.Stream || read.Subject != ic.key:
+		case read.Seq == 0:
+			newest++
+		default:
+			scanned++
+		}
+	}
+	if scanned == 0 || newest != 0 {
+		t.Errorf("N's stored read made %d scan reads and %d last-by-subject reads of the authority subject %s; want a scan and no last-by-subject read", scanned, newest, ic.key)
 	}
 }
 
@@ -1033,6 +1106,200 @@ func TestAKeyTheIndexDoesNotListHasNoSet(t *testing.T) {
 	if answers[0] != answers[1] {
 		t.Errorf("the read of a key the index does not list answered %s and that of a key with no record %s, which differ", answers[0], answers[1])
 	}
+}
+
+// fenceCase is a stored-read case for the read's fence: context c, whose person scope lists
+// catchuptest.CopyProject (P) and which the test writer registered, a record of P's on one of P's
+// issue subjects, a replica whose pinned head reads stale answers once armed (staleHead), and each
+// classification of c the replica makes. writing, where not nil, is the replica's BucketWriting
+// hook too.
+type fenceCase struct {
+	*readCase
+	stale      *staleHead
+	classified *recorder[classifiedHead]
+	c          *contextClient
+	caller     *client
+	subject    string
+	record     uint64
+}
+
+// classifiedHead is one classification of a context: the revision of the head it classified and
+// the row that decided it (catchup.Classify).
+type classifiedHead struct {
+	revision uint64
+	row      int
+}
+
+// The rows of catchup.Classify the fence cases reach.
+const (
+	rowLost       = 2
+	rowRetired    = 7
+	rowRegistered = 8
+)
+
+func newFenceCase(t *testing.T, writing func(ctx context.Context, subject string)) *fenceCase {
+	t.Helper()
+	stale := &staleHead{}
+	classified := &recorder[classifiedHead]{}
+	contextID := catchuptest.ContextID(t, rigSession, catchuptest.CopyProject)
+	rc := newReadCase(t, catchup.Hooks{
+		BucketWriting: func(ctx context.Context, subject string) {
+			stale.writing(ctx, subject)
+			if writing != nil {
+				writing(ctx, subject)
+			}
+		},
+		EvidenceStatus: stale.status,
+		Classified: func(_ context.Context, sid, cid string, revision uint64, class catchup.Class) {
+			if sid == rigSession && cid == contextID {
+				classified.add(classifiedHead{revision: revision, row: class.Row})
+			}
+		},
+	})
+	c := rc.r.contextOf(1, rigSession, 0)
+	if c.ctx != contextID {
+		t.Fatalf("the context of the rig session that lists %s is %s, want %s", catchuptest.CopyProject, c.ctx, contextID)
+	}
+	rc.r.writer.ContextRecord(rc.registration(c.ctx, catchuptest.CopyProject))
+	subject := contracts.DispatchIssueSubject(catchuptest.CopyProject, catchuptest.CopyProject+"-1", "comment.created")
+	fc := &fenceCase{readCase: rc, stale: stale, classified: classified, c: c, caller: rc.r.client(1, c.ctx), subject: subject}
+	fc.record = rc.r.writer.Notification(subject, []byte(`{"issue":1}`))
+	if got := seqsOf(pageOf(t, "a read of P's subject under the registration", fc.read())); !slices.Equal(got, []uint64{fc.record}) {
+		t.Fatalf("a read of %s under the registration read %v, want P's record %d", subject, got, fc.record)
+	}
+	return fc
+}
+
+// read is the context's stored read of P's subject from its start.
+func (fc *fenceCase) read() listenerwire.CatchupStoredReadAnswer {
+	fc.t.Helper()
+	return fc.caller.storedRead(readAfter(fc.subject, fc.identity, 0, 10))
+}
+
+// readUnder answers the stored read of P's subject made while the replica's pinned connection
+// answers each read of the context's head key with older, the registration's head, and each read of
+// the newest record of its head subject, which the read's landing proof makes, with older's own
+// record (staleRecord), until the read sends its first fence; every read from that fence on goes to
+// the store.
+func (fc *fenceCase) readUnder(older bus.SubjectMessage) listenerwire.CatchupStoredReadAnswer {
+	fc.t.Helper()
+	answerPinnedReads(fc.t, fc.a, fc.stale.read)
+	fc.stale.arm(fc.t, fc.c, 1, staleMessage(older), staleRecord(fc.t, fc.r, fc.c, staleMessage(older)))
+	return fc.read()
+}
+
+// classifiedSince is each classification of the context from the from-th on.
+func (fc *fenceCase) classifiedSince(from int) []classifiedHead {
+	return fc.classified.all()[from:]
+}
+
+// firstClassified fails the test unless the first classification of the context from the from-th
+// on is want.
+func (fc *fenceCase) firstClassified(what string, from int, want classifiedHead) {
+	fc.t.Helper()
+	if got := fc.classifiedSince(from); len(got) == 0 || got[0] != want {
+		fc.t.Fatalf("%s first classified the heads %+v (revision and row), want %+v first", what, got, want)
+	}
+}
+
+// allClassified fails the test unless the classifications of the context from the from-th on are
+// want, in order.
+func (fc *fenceCase) allClassified(what string, from int, want ...classifiedHead) {
+	fc.t.Helper()
+	if got := fc.classifiedSince(from); !slices.Equal(got, want) {
+		fc.t.Errorf("%s classified the heads %+v (revision and row), want %+v", what, got, want)
+	}
+}
+
+// retire commits the retirement of the context, and answers the sequence its record landed at.
+func (fc *fenceCase) retire() uint64 {
+	fc.t.Helper()
+	retirement := fc.registration(fc.c.ctx, catchuptest.CopyProject)
+	retirement.Kind, retirement.Change = listenerwire.CatchupContextRetirement, newChangeID()
+	return fc.r.writer.ContextRecord(retirement)
+}
+
+// refusedRetired fails t unless answer is the retired refusal at seq and holds no page.
+func refusedRetired(t *testing.T, what string, answer listenerwire.CatchupStoredReadAnswer, seq uint64) {
+	t.Helper()
+	if answer.Result != nil || answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalRetired || answer.Refusal.RetirementSeq == nil || *answer.Refusal.RetirementSeq != seq {
+		t.Fatalf("%s was answered %s, want retired at %d and no record", what, encoded(answer), seq)
+	}
+}
+
+// A stored read under an older head proves it with its fence: the context's registered head,
+// whose scope admits P, is replaced by a head that carries lost, and the seams answer the stored
+// read's classification with the registered head (readUnder). The read classifies that head as a
+// registration in force and reads P's record under it; its fence over that head is refused and
+// counted refused under stored_read; it reads the head again, classifies the head that carries lost
+// and answers unknown once that head's own fence under unknown is acknowledged, with no record of P.
+func TestAStoredReadUnderAnOlderHeadIsRefusedThroughItsFence(t *testing.T) {
+	fc := newFenceCase(t, nil)
+	older := headMessage(t, fc.r, fc.c)
+	h := fc.r.writer.Head(fc.c.sid, fc.c.ctx)
+	lost := *h.Value
+	lost.Lost = listenerwire.CatchupLostKept
+	lostAt := fc.r.writer.WriteHead(fc.c.sid, fc.c.ctx, lost, h.Revision)
+	fc.r.writer.Landed(fc.c.sid, fc.c.ctx, lostAt)
+	stored, unknown := fenceCounts(t, fc.a.service, "stored_read"), fenceCounts(t, fc.a.service, "unknown")
+	from := len(fc.classified.all())
+
+	answer := fc.readUnder(older)
+	fc.firstClassified("the stored read under the older registered head", from, classifiedHead{older.Sequence, rowRegistered})
+	refusedWith(t, "the stored read under the older registered head", answer, listenerwire.CatchupRefusalUnknown)
+	fc.stale.fencedThenReadAgain(t)
+	requireFenceCounts(t, fc.a.service, "stored_read", stored, map[string]int64{"refused": 1})
+	requireFenceCounts(t, fc.a.service, "unknown", unknown, map[string]int64{"acknowledged": 1})
+	fc.allClassified("the stored read under the older registered head", from, classifiedHead{older.Sequence, rowRegistered}, classifiedHead{lostAt, rowLost})
+}
+
+// The same with a retirement at the current head in place of lost: the read classifies the older
+// registered head as a registration in force and reads P's record under it, its fence is refused,
+// and it reads the head again, classifies the retirement and answers retired at the retirement's
+// record, with no record of P.
+func TestAStoredReadOfAContextRetiredBehindAnOlderHeadAnswersRetired(t *testing.T) {
+	fc := newFenceCase(t, nil)
+	older := headMessage(t, fc.r, fc.c)
+	retiredAt := fc.retire()
+	retirement := fc.r.writer.Head(fc.c.sid, fc.c.ctx).Revision
+	stored := fenceCounts(t, fc.a.service, "stored_read")
+	from := len(fc.classified.all())
+
+	answer := fc.readUnder(older)
+	fc.firstClassified("the stored read under the registered head before the retirement", from, classifiedHead{older.Sequence, rowRegistered})
+	refusedRetired(t, "the stored read under the registered head before the retirement", answer, retiredAt)
+	fc.stale.fencedThenReadAgain(t)
+	requireFenceCounts(t, fc.a.service, "stored_read", stored, map[string]int64{"refused": 1})
+	fc.allClassified("the stored read under the registered head before the retirement", from, classifiedHead{older.Sequence, rowRegistered}, classifiedHead{retirement, rowRetired})
+}
+
+// A retirement committed after the stored read has read its page under the registration in force
+// and before its fence is sent refuses the fence, and the read reads the head again, classifies the
+// retirement and answers retired at the retirement's record, with no record of P.
+func TestARetirementBetweenThePageAndTheFenceAnswersRetired(t *testing.T) {
+	var armed atomic.Bool
+	var retiredAt atomic.Uint64
+	var fc *fenceCase
+	var fence string
+	fc = newFenceCase(t, func(_ context.Context, subject string) {
+		if armed.Load() && subject == fence && armed.CompareAndSwap(true, false) {
+			retiredAt.Store(fc.retire())
+		}
+	})
+	fence = fenceSubject(t, fc.c.sid)
+	registered := fc.r.writer.Head(fc.c.sid, fc.c.ctx).Revision
+	stored := fenceCounts(t, fc.a.service, "stored_read")
+	from := len(fc.classified.all())
+	armed.Store(true)
+
+	answer := fc.read()
+	fc.firstClassified("the stored read whose context retired before its fence", from, classifiedHead{registered, rowRegistered})
+	if armed.Load() || retiredAt.Load() == 0 {
+		t.Fatal("the stored read sent no fence over the head it read its page under")
+	}
+	refusedRetired(t, "the stored read whose context retired before its fence", answer, retiredAt.Load())
+	requireFenceCounts(t, fc.a.service, "stored_read", stored, map[string]int64{"refused": 1})
+	fc.allClassified("the stored read whose context retired before its fence", from, classifiedHead{registered, rowRegistered}, classifiedHead{fc.r.writer.Head(fc.c.sid, fc.c.ctx).Revision, rowRetired})
 }
 
 // For every caller kind of the closed list, a stored read is refused restricted_lane on the CI lane
@@ -1193,6 +1460,206 @@ func TestALargeItemPageStaysWithinTheByteBudgetAndContinuesInOrder(t *testing.T)
 	}
 	if !slices.Equal(read, stored) {
 		t.Errorf("the reads returned %v, want every item once in stored order %v", read, stored)
+	}
+}
+
+// pagePassed is one pass of a page that a replica reported (catchup.Hooks.PagePassed): the subject,
+// the first sequence the page reads, the pass's number from 1, and whether it fell short of the
+// first pass's last item.
+type pagePassed struct {
+	subject  string
+	firstSeq uint64
+	pass     int
+	short    bool
+}
+
+// recordPagePasses is a PagePassed hook that adds each pass to passes.
+func recordPagePasses(passes *recorder[pagePassed]) func(context.Context, string, uint64, int, bool) {
+	return func(_ context.Context, subject string, firstSeq uint64, pass int, short bool) {
+		passes.add(pagePassed{subject: subject, firstSeq: firstSeq, pass: pass, short: short})
+	}
+}
+
+// passesOf is each pass passes holds of a page of subject, in order.
+func passesOf(passes *recorder[pagePassed], subject string) []pagePassed {
+	var of []pagePassed
+	for _, passed := range passes.all() {
+		if passed.subject == subject {
+			of = append(of, passed)
+		}
+	}
+	return of
+}
+
+// passOver makes the replica's reads of subject in ENVOY_NOTIFICATIONS on its storage connection
+// pass over the item at seq, as a server whose cached lookup of that item fails passes over it,
+// on each read that the leader answers with it and that over reports true for, given which such
+// read it is, counting from 1: that read answers the subject's next item after seq, or no message
+// where none is stored. It returns how many reads it passed over the item on, and the function
+// that puts the leader's answers back.
+func (rc *readCase) passOver(subject string, seq uint64, over func(n int) bool) (*atomic.Int64, func()) {
+	operator := &bus.Client{Conn: rc.r.operator}
+	var reads, passed atomic.Int64
+	restore := catchup.AnswerStoreReadsForTest(rc.a.service, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		msg, err := leader()
+		if err != nil || read.Stream != bus.Stream || read.Subject != subject || msg.Sequence != seq || !over(int(reads.Add(1))) {
+			return msg, err
+		}
+		passed.Add(1)
+		return operator.NextBySubject(testnats.Context(rc.t), bus.Stream, subject, seq+1)
+	})
+	return &passed, restore
+}
+
+// The double read of a page of a producer subject: the page's first pass passes over one stored
+// item, once, and its second pass, from the same cursor through the first pass's last item,
+// returns it. The answer holds every item of the range in sequence order, its cursor passes none,
+// the page took two passes, neither short, and envoy_catchup_read_misses_total{reader="page",
+// outcome="healed"} is 1. A read of a subject that holds nothing takes one pass, and its cursor
+// stays at its start.
+func TestAPageWhoseFirstReadPassedOverAnItemIsHealedByItsSecondRead(t *testing.T) {
+	passes := &recorder[pagePassed]{}
+	rc := newReadCase(t, catchup.Hooks{PagePassed: recordPagePasses(passes)})
+	c := rc.reader(catchuptest.CopyProject)
+	var stored []uint64
+	for i := range 5 {
+		rc.r.writer.Notification(betaTopic, fmt.Appendf(nil, `{"other":%d}`, i))
+		stored = append(stored, rc.r.writer.Notification(alphaTopic, fmt.Appendf(nil, `{"n":%d}`, i)))
+	}
+	passed, restore := rc.passOver(alphaTopic, stored[2], func(n int) bool { return n == 1 })
+	page := pageOf(t, "the read whose first pass passed over an item", c.storedRead(readAfter(alphaTopic, rc.identity, stored[0]-1, 10)))
+	restore()
+	if passed.Load() != 1 {
+		t.Fatalf("the read's passes passed over %d on %d reads, want its first pass's alone", stored[2], passed.Load())
+	}
+	if got := seqsOf(page); !slices.Equal(got, stored) || page.NextSeq != stored[len(stored)-1] {
+		t.Errorf("the read whose first pass passed over %d read %v with the cursor %d, want every item %v in order and the cursor of the last", stored[2], got, page.NextSeq, stored)
+	}
+	if got, want := passesOf(passes, alphaTopic), []pagePassed{{alphaTopic, stored[0], 1, false}, {alphaTopic, stored[0], 2, false}}; !slices.Equal(got, want) {
+		t.Errorf("the read whose first pass passed over %d took the passes %+v, want %+v", stored[2], got, want)
+	}
+	if healed := readMisses(t, rc.a.service, catchup.ReadMissPage, catchup.ReadMissHealed); healed != 1 {
+		t.Errorf("the healed page counts %d in %s{reader=%q,outcome=%q}, want 1", healed, catchup.ReadMissesSeries, catchup.ReadMissPage, catchup.ReadMissHealed)
+	}
+
+	empty := pageOf(t, "a read of a subject holding nothing", c.storedRead(readAfter(gammaTopic, rc.identity, stored[0], 10)))
+	if len(empty.Messages) != 0 || empty.NextSeq != stored[0] {
+		t.Errorf("a read of %s after %d, which holds nothing, read %v with the cursor %d, want nothing and the cursor %d", gammaTopic, stored[0], seqsOf(empty), empty.NextSeq, stored[0])
+	}
+	if got, want := passesOf(passes, gammaTopic), []pagePassed{{gammaTopic, stored[0] + 1, 1, false}}; !slices.Equal(got, want) {
+		t.Errorf("a read of %s, which holds nothing, took the passes %+v, want %+v", gammaTopic, got, want)
+	}
+}
+
+// requireFullPage reads stored, every record of subject, whose first held fill a page, as a full
+// page: the page's first pass passes over the interior record stored[held/2], once, and fills its
+// page with held later records. The answer is the first held records of the merged order, the
+// passed-over one included, its cursor the last of them, and the next page returns the rest.
+func (rc *readCase) requireFullPage(c *client, subject string, stored []uint64, held int) {
+	rc.t.Helper()
+	interior := stored[held/2]
+	passed, restore := rc.passOver(subject, interior, func(n int) bool { return n == 1 })
+	page := pageOf(rc.t, "the full page", c.storedRead(readAfter(subject, rc.identity, stored[0]-1, native.StoredReadPageMaxItems)))
+	restore()
+	if passed.Load() != 1 {
+		rc.t.Fatalf("the read's passes passed over %d on %d reads, want its first pass's alone", interior, passed.Load())
+	}
+	if got := seqsOf(page); !slices.Equal(got, stored[:held]) || page.NextSeq != stored[held-1] {
+		rc.t.Errorf("the full page whose first pass passed over %d read %v with the cursor %d, want the first %d of the merged order %v and the cursor of the last, %d", interior, got, page.NextSeq, held, stored[:held], stored[held-1])
+	}
+	next := pageOf(rc.t, "the page after the full page", c.storedRead(readAfter(subject, rc.identity, page.NextSeq, native.StoredReadPageMaxItems)))
+	if got := seqsOf(next); !slices.Equal(got, stored[held:]) {
+		rc.t.Errorf("the page after the cursor %d read %v, want the records the full page left, %v", page.NextSeq, got, stored[held:])
+	}
+}
+
+// A producer subject holds 101 small records and the read asks for at most 100: the page's first
+// pass passes over the 51st and fills its page with the 100 others. The answer is the first 100
+// records in sequence order, the 51st included, its cursor the 100th, and the next page returns the
+// 101st.
+func TestAFullPageTakesTheFirst100OfTheMergedOrder(t *testing.T) {
+	rc := newReadCase(t, catchup.Hooks{})
+	c := rc.reader(catchuptest.CopyProject)
+	var stored []uint64
+	for i := range native.StoredReadPageMaxItems + 1 {
+		stored = append(stored, rc.r.writer.Notification(betaTopic, fmt.Appendf(nil, `{"n":%d}`, i)))
+	}
+	rc.requireFullPage(c, betaTopic, stored, native.StoredReadPageMaxItems)
+}
+
+// The same at the encoded-byte bound: a producer subject holds four records at the stream's source
+// limit, and the replica's page byte bound (catchup.PageBytesSetting) holds three of them: three
+// items of the largest encoded size fit it, and four of their size do not. The page's first pass
+// passes over the second and fills its page with the three others. The answer is the first three
+// in sequence order, the second included, its cursor the third, and the next page returns the
+// fourth.
+func TestAFullPageAtTheEncodedByteBoundTakesTheLargestPrefix(t *testing.T) {
+	const held = 3
+	item, err := native.StoredReadItemMaxBytes(readSourceLimit)
+	if err != nil {
+		t.Fatalf("the largest item: %v", err)
+	}
+	pageBytes := native.StoredReadPageMetadataMaxBytes + held*item + held - 1
+	rc := newReadCaseWith(t, replicaConfig{env: []string{fmt.Sprintf("%s=%d", catchup.PageBytesSetting, pageBytes)}})
+	c := rc.reader(catchuptest.CopyProject)
+	largest := bytes.Repeat([]byte{0xa5}, readSourceLimit)
+	var stored []uint64
+	for range held + 1 {
+		stored = append(stored, rc.r.writer.Notification(alphaTopic, largest))
+	}
+	rc.requireFullPage(c, alphaTopic, stored, held)
+}
+
+// A second pass that does not return the first pass's last item proves nothing, and the page is
+// read once more. With the last item passed over on the second pass alone, the third pass returns
+// it: the answer holds every item, the second pass alone reports itself short, and
+// envoy_catchup_read_misses_total{reader="page",outcome="healed"} rises by 1. With it passed over
+// on the second and the third, the read answers unavailable with its retry and no page, both
+// report themselves short, and {reader="page",outcome="persisting"} rises by 1.
+func TestASecondReadThatDoesNotReachTheLastItemIsMadeOnceMore(t *testing.T) {
+	passes := &recorder[pagePassed]{}
+	rc := newReadCase(t, catchup.Hooks{PagePassed: recordPagePasses(passes)})
+	c := rc.reader(catchuptest.CopyProject)
+	var stored []uint64
+	for i := range 3 {
+		stored = append(stored, rc.r.writer.Notification(alphaTopic, fmt.Appendf(nil, `{"n":%d}`, i)))
+	}
+	first, last := stored[0], stored[len(stored)-1]
+	misses := func() (healed, persisting int64) {
+		return readMisses(t, rc.a.service, catchup.ReadMissPage, catchup.ReadMissHealed), readMisses(t, rc.a.service, catchup.ReadMissPage, catchup.ReadMissPersisting)
+	}
+	read := func(over func(n int) bool) (listenerwire.CatchupStoredReadAnswer, []pagePassed) {
+		from := len(passesOf(passes, alphaTopic))
+		_, restore := rc.passOver(alphaTopic, last, over)
+		defer restore()
+		answer := c.storedRead(readAfter(alphaTopic, rc.identity, first-1, 10))
+		return answer, passesOf(passes, alphaTopic)[from:]
+	}
+
+	healed, persisting := misses()
+	answer, got := read(func(n int) bool { return n == 2 })
+	page := pageOf(t, "the read whose second pass fell short", answer)
+	if seqs := seqsOf(page); !slices.Equal(seqs, stored) || page.NextSeq != last {
+		t.Errorf("the read whose second pass fell short read %v with the cursor %d, want every item %v and the cursor %d", seqs, page.NextSeq, stored, last)
+	}
+	if want := []pagePassed{{alphaTopic, first, 1, false}, {alphaTopic, first, 2, true}, {alphaTopic, first, 3, false}}; !slices.Equal(got, want) {
+		t.Errorf("the read whose second pass fell short took the passes %+v, want %+v", got, want)
+	}
+	if nowHealed, nowPersisting := misses(); nowHealed != healed+1 || nowPersisting != persisting {
+		t.Errorf("the read whose third pass healed its second counted healed %d and persisting %d, from %d and %d, want healed 1 more", nowHealed, nowPersisting, healed, persisting)
+	}
+
+	healed, persisting = misses()
+	answer, got = read(func(n int) bool { return n == 2 || n == 3 })
+	if answer.Result != nil {
+		t.Errorf("the read whose second and third passes fell short was answered the page %v, want none", seqsOf(*answer.Result))
+	}
+	readRefused(t, "the read whose second and third passes fell short", answer.Refusal, unavailableRead())
+	if want := []pagePassed{{alphaTopic, first, 1, false}, {alphaTopic, first, 2, true}, {alphaTopic, first, 3, true}}; !slices.Equal(got, want) {
+		t.Errorf("the read whose second and third passes fell short took the passes %+v, want %+v", got, want)
+	}
+	if nowHealed, nowPersisting := misses(); nowPersisting != persisting+1 || nowHealed != healed {
+		t.Errorf("the read whose second and third passes fell short counted healed %d and persisting %d, from %d and %d, want persisting 1 more", nowHealed, nowPersisting, healed, persisting)
 	}
 }
 
@@ -1504,6 +1971,7 @@ func TestAStoredReadResolvesTheRegistrationAndWritesItsWitness(t *testing.T) {
 	state := testWrittenResolution(t, r, "24d")
 	c := state.c
 	a := r.start("a", 0, replicaConfig{})
+	r.cover(a)
 	reader := r.client(1, c.ctx)
 	first := r.writer.Notification(alphaTopic, []byte(`{"stored":1}`))
 	if got := seqsOf(pageOf(t, "the first stored read after the restore", reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), first-1, 10)))); !slices.Equal(got, []uint64{first}) {
@@ -1518,7 +1986,7 @@ func TestAStoredReadResolvesTheRegistrationAndWritesItsWitness(t *testing.T) {
 	if err := a.service.Stop(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	r.start("b", 2, replicaConfig{})
+	r.cover(r.start("b", 2, replicaConfig{}))
 	later := r.writer.Notification(alphaTopic, []byte(`{"stored":2}`))
 	if got := seqsOf(pageOf(t, "the fresh replica's stored read", reader.storedRead(readAfter(alphaTopic, r.writer.NotificationsIdentity(), later-1, 10)))); !slices.Equal(got, []uint64{later}) {
 		t.Errorf("the fresh replica's stored read paged %v, want %d", got, later)

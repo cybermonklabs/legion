@@ -143,8 +143,10 @@ export async function writeHead(
  * Writes a restore's loss mark `mark` into `user`'s head in force, as a restore of the bucket
  * marks a head it does not prove unchanged (`lost`) and the service's own live tests write one
  * (`markedLost`): like every rewrite of a head it names each null revision as the revision it
- * read, so it keeps each identity and is no change's own record. It returns what the key holds
- * then: a challenge over it binds that revision and the SHA-256 of those bytes.
+ * read, so it keeps each identity and is no change's own record, and names that revision as its
+ * `expected_revision`, as every head writer does (catchuptest's `Writer.WriteHead`), or the
+ * service's read of the head subject finds the record following none. It returns what the key
+ * holds then: a challenge over it binds that revision and the SHA-256 of those bytes.
  */
 export async function loseHead(
   connection: NatsConnection,
@@ -169,6 +171,7 @@ export async function loseHead(
     },
     change: { ...change, identity: named(change.identity) },
     lost: mark,
+    expected_revision: revision,
   };
   const bytes = new TextEncoder().encode(encodeCatchup("CatchupContextHead", marked));
   return { revision: await writeHead(connection, user, bytes, revision), bytes, head: marked };
@@ -177,8 +180,8 @@ export async function loseHead(
 /**
  * Writes a partition owner's retirement of `user`'s context into its registered head, as an
  * owner retires a context whose session is absent: the head retired, its newest change a
- * retirement of the bucket's generation, and the retirement member naming the revision it
- * retires. It returns the revision it stored.
+ * retirement of the bucket's generation, the retirement member naming the revision it retires,
+ * and that revision its `expected_revision`. It returns the revision it stored.
  */
 export async function retireHead(
   connection: NatsConnection,
@@ -196,6 +199,7 @@ export async function retireHead(
       topics: [],
     },
     retirement: { term: 1, revision },
+    expected_revision: revision,
   };
   return writeHead(connection, user, encodeCatchup("CatchupContextHead", retired), revision);
 }

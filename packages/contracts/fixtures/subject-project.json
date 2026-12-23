@@ -16,6 +16,8 @@
     "notifications.team.>",
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
+    "notifications.envoy.notice.>",
+    "notifications.envoy.brokerwake.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.github_rate.>",
     "notifications.envoy.takeover.>",
@@ -29,8 +31,8 @@
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
     "notifications.envoy.agentinput.cut",
-    "notifications.envoy.catchup.visibility",
-    "notifications.envoy.catchup.witness",
+    "notifications.envoy.control.catchup.visibility",
+    "notifications.envoy.control.catchup.witness",
     "notifications.envoy.retire.>",
     "$KV.envoy_transfers.>"
   ],
@@ -200,6 +202,55 @@
       "repo": "acme/site_io",
       "ok": true
     },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.site_io.7",
+      "project": "",
+      "repo": "acme/site_io",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.pr.acme.widgets.7",
+      "project": "",
+      "repo": "acme/widgets",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.07",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses+a.acme.widgets.7",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.*.widgets.7",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github._._.merge_state.ses_a.acme.widgets.7.x",
+      "project": "",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.github._._.push", "project": "", "repo": "", "ok": true },
     { "subject": "notifications.slack.T1.C1.message", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.ghostwispr.rec1.ended", "project": "_", "repo": "", "ok": true },
     {
@@ -348,10 +399,31 @@
       "ok": true
     },
     { "subject": "notifications.envoy.agentinput.cut", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.catchup.visibility", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.control.catchup.visibility",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.envoy.context.sync", "project": "_", "repo": "", "ok": true },
     { "subject": "notifications.envoy.retire.17", "project": "_", "repo": "", "ok": true },
-    { "subject": "notifications.envoy.catchup.witness", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.control.catchup.witness",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.brokerwake.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.brokerwake.PRIV", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.notice.PRIV.ses_a",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.notice._.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.notice.priv.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.notice.PRIV", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_transfers.ses_a", "project": "_", "repo": "", "ok": true },
     { "subject": "$KV.envoy_presence.ses_a._", "project": "", "repo": "", "ok": false },
     {

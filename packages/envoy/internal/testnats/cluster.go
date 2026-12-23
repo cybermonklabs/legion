@@ -439,7 +439,6 @@ func (c *Cluster) AwaitAccountInterest(t testing.TB, account, subject string) {
 		})
 	}
 }
-
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
 	listening := time.Now()

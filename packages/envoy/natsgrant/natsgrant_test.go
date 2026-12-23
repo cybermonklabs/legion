@@ -925,7 +925,11 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 // authorization subject among them, in either list and with or without a queue group, whatever
 // whitespace stands before the queue group: nats-server splits an entry with strings.Fields
 // (server/client.go, splitSubjectQueue), so a tab or a no-break space separates it as a space
-// does. And it finds none in any grant this package returns.
+// does. It passes one entry alone, the publish of $SYS.REQ.USER.INFO, exactly as written: that
+// subject with a queue group, after a tab, under a wildcard or as a subscribe is named, and so is
+// every other system entry of a grant that holds the exception. And it finds none in any grant
+// this package returns, none of which holds the exception either: the exception passes whichever
+// grant holds it, and no grant here is the catchup-answer user's.
 // If this test fails because it is brittle, delete it.
 func TestNamesSystemSubject(t *testing.T) {
 	const userInfo = "$SYS.REQ.USER.INFO"

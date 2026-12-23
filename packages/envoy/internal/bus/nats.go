@@ -104,12 +104,15 @@ type connectOpts struct {
 	credentialAdmitted          func()
 	startClock                  startClock
 	startCheck                  func(*Client) error
+	sendCheck                   sendCheck
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
 	requestWait                 time.Duration
+	requestTimeout              time.Duration
+	requestEnded                func(ctx context.Context, took time.Duration, timedOut bool)
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 }
 
@@ -615,6 +618,16 @@ func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
+// WithRequestTimeout bounds each request the client sends through requestBound or request by d,
+// on the wall clock, as well as by its caller's ctx, whatever deadline that ctx names, and tells
+// ended, where it is not nil, of each such request's end with the ctx its caller gave: how long the
+// request took, and whether d ended it, its error then context.DeadlineExceeded. It is for a test
+// that must know how long a run of requests takes at its worst, each request bounded by d, and
+// that fails on a request that reached d. No deployment sets it.
+func WithRequestTimeout(d time.Duration, ended func(ctx context.Context, took time.Duration, timedOut bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.requestTimeout, o.requestEnded = d, ended })
+}
+
 // WithStartCheck has the constructor's start in the foreground (Connect's or ConnectOwningStream's)
 // run check on the client each of its tries made, once that client has connected (and an owning
 // client has ensured the stream), before the constructor returns it. An error from check closes the
@@ -629,6 +642,30 @@ func WithRequestWait(d time.Duration) ConnectOption {
 // on the stream, as the ensure is an owning client's.
 func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
+}
+
+// WithSendCheck has the client hand check each stored write to stream it is about to send, a key
+// write, a conditional write (subject_messages.go) and each message of an atomic batch, with the
+// write's subject and its headers as it sends them, its expectations and a batch's headers among
+// them. A write check answers an error for is not sent: the call returns that error, and a batch
+// any of whose messages check refuses sends none of them. The catch-up service holds the writes of
+// its context records' bucket to their header bounds this way.
+func WithSendCheck(stream string, check func(subject string, header map[string][]string) error) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.sendCheck = sendCheck{stream: stream, check: check} })
+}
+
+// sendCheck is WithSendCheck's check of the stored writes to stream, none where check is nil.
+type sendCheck struct {
+	stream string
+	check  func(subject string, header map[string][]string) error
+}
+
+// allows is check's answer for msg, a write to stream, nil where the client checks no write of it.
+func (c sendCheck) allows(stream string, msg *nats.Msg) error {
+	if c.check == nil || stream != c.stream {
+		return nil
+	}
+	return c.check(msg.Subject, msg.Header)
 }
 
 type subscriptionTransport uint8
@@ -709,6 +746,8 @@ type Client struct {
 	afterPublishTransport       func(topic string, jetStream bool)
 	streamReads                 atomic.Pointer[StreamReadAnswer]
 	readerReads                 atomic.Pointer[ReaderReadAnswer]
+	conditionalSends            atomic.Pointer[sendRecorder]
+	sendCheck                   sendCheck
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	mu                          sync.Mutex
@@ -790,6 +829,8 @@ type Client struct {
 	clock                   clock.Clock
 	dialClock               clock.Clock
 	requestWait             time.Duration
+	requestTimeout          time.Duration
+	requestEnded            func(ctx context.Context, took time.Duration, timedOut bool)
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	finishedTakeovers       finishedTakeovers
 
@@ -1013,10 +1054,13 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
+		requestTimeout:              opts.requestTimeout,
+		requestEnded:                opts.requestEnded,
 		connectedVersion:            opts.connectedVersion,
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
+		sendCheck:                   opts.sendCheck,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}

@@ -50,7 +50,8 @@ import { registrationMarkerSource } from "./frame-builders";
  *
  * Under Bazel the program is the runfile `LEGION_TEST_CATCHUP_RIG` names; elsewhere
  * `LEGION_CATCHUP_RIG_BIN` names it, built in a tree that holds the service with
- * `go build -o <path> ./internal/catchup/catchuptest/cmd/catchuprig` in packages/envoy.
+ * `go build -tags natslive -o <path> ./internal/catchup/catchuptest/cmd/catchuprig` in
+ * packages/envoy.
  */
 
 /** The program's drain limit: the stop waits it and STOP_MARGIN_MS for the program's exit. */
@@ -96,15 +97,18 @@ export interface CatchupPlan {
   readonly fanout: unknown;
   readonly dispatch_healthz: unknown;
   readonly queue_subjects: string;
+  readonly identity: string;
   readonly context_cap: number;
   readonly settings: {
     readonly urls: string;
+    readonly identity: string;
     readonly token_file: string;
     readonly context_cap: string;
     readonly dispatch_health_url: string;
     readonly drain_limit: string;
   };
   readonly endpoints: readonly string[];
+  readonly stored_reads: readonly string[];
 }
 
 /** The plan, and the token the service's two users present as their password. */
@@ -203,8 +207,9 @@ export interface CatchupService {
   layout(): Promise<CatchupLayout>;
   /**
    * Starts the program on `cluster`, whose stores the plan's layout made, and returns once it is
-   * ready (`/readyz`), every member routes each of its endpoints, and every member routes the
-   * observer's interest in the session requests, their answers and the work queue.
+   * ready (`/readyz`), every member routes each of its endpoints and its stored reads, and every
+   * member routes the observer's interest in the session requests, their answers and the work
+   * queue.
    */
   start(cluster: NativeCluster, deadline: number): Promise<void>;
   /** Waits for the markers the rig is storing, closes the observer, sends the program SIGTERM and
@@ -399,17 +404,22 @@ export function catchupService(
   }
 
   /**
-   * Waits until every member of `cluster` routes the store account's interest in each of the
-   * plan's session endpoints, as `catchuptest.StartService` waits for each endpoint's interest on
-   * every member: a request of the cluster's first session context, with a body no endpoint reads,
-   * sent through each member, is answered. The service drops a request whose reply is outside its
+   * Waits until every member of `cluster` routes the store account's interest in each session
+   * subject of `patterns`, the plan's endpoints or its stored reads, as `catchuptest.StartService`
+   * waits for each endpoint's interest on every member and `catchuptest.Cover` for each stored
+   * read's: a request of the cluster's first session context, with a body no endpoint reads, sent
+   * through each member, is answered. The service drops a request whose reply is outside its
    * caller's family, so only a session's own request, whose reply crossed the import, gets an
    * answer; and the daemon's, the operator's and Dispatch's endpoints answer callers no rig has.
    */
-  async function endpointsRouted(cluster: NativeCluster, plan: CatchupPlan, deadline: number) {
+  async function sessionSubjectsRouted(
+    cluster: NativeCluster,
+    patterns: readonly string[],
+    deadline: number
+  ) {
     const [user] = cluster.sessions;
     if (user === undefined) throw new Error("a cluster that runs catch-up declares no session");
-    const endpoints = plan.endpoints.filter((endpoint) => endpoint.endsWith(".session.*.*"));
+    const endpoints = patterns.filter((endpoint) => endpoint.endsWith(".session.*.*"));
     for (const url of cluster.urls) {
       const connection = await cluster.connectSession(user.sid, user.ctx, {
         servers: [url],
@@ -524,6 +534,7 @@ export function catchupService(
       const program = Bun.spawn([binary, "-listen", `${loopbackHost()}:0`], {
         env: {
           [settings.urls]: cluster.urls.join(","),
+          [settings.identity]: plan.identity,
           [settings.token_file]: tokenFile,
           [settings.context_cap]: String(plan.context_cap),
           [settings.dispatch_health_url]: new URL("/healthz", dispatch.url).href,
@@ -548,7 +559,11 @@ export function catchupService(
         if (response.ok) return true;
         throw new Error(`/readyz answered ${response.status}: ${await response.text()}`);
       });
-      await endpointsRouted(cluster, plan, deadline);
+      await sessionSubjectsRouted(cluster, plan.endpoints, deadline);
+      // The observer's subscription takes a stored read sent before the service subscribes the
+      // stored reads, once the program has stepped it to a covered rate slot, so the server answers
+      // it no no-responders and it is never answered: they are waited for before it opens.
+      await sessionSubjectsRouted(cluster, plan.stored_reads, deadline);
       await observe(cluster, plan, deadline);
     },
 

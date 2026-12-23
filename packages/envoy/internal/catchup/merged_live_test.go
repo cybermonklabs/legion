@@ -630,17 +630,18 @@ func passLine(project string, outcome listenerwire.CatchupPassOutcome, visibilit
 
 // A public-scope context N listing project A sees, in a sibling mailbox of its session, the direct
 // copies of A and of the public projects whose visibility is fresh, and the project-less copy. A
-// project's visibility is the one the newest pass record's line for it names, fresh when that
-// record was stored at most the window before the newest message of ENVOY_NOTIFICATIONS, both the
-// stream's own stored times; the replica's window is set to what the test-written records hold,
-// since only waiting moves a stored time. In the first run the newest pass, stored exactly the
-// window before the newest message, names C read and public, D read and private, and E read with no
-// visibility, as when the writer's Dispatch read of E's visibility fails, and names neither G nor
-// H: N's view holds the A, C and project-less copies, and none of the D, E, G and H copies. In a
-// second run the newest pass names F read and public and is stored more than the window before the
-// newest message: the F copy is not in the view. In a third run C's pass record is the newest
-// message of ENVOY_NOTIFICATIONS, and the read runs 61 seconds of the service's clock after it,
-// past the window and the 60 seconds alike: the C copy stays in the view.
+// project's visibility is the one the newest pass's line for it names, fresh when that pass's
+// leading copy was stored at most the window before the newest message of ENVOY_NOTIFICATIONS, each
+// stream's own stored time; the replica's window is set to what the test-written records hold,
+// since only waiting moves a stored time. In the first run the newest pass, its copy stored exactly
+// the window, a second or more, before the newest message, names C read and public, D read and
+// private, and E read with no visibility, as when the writer's Dispatch read of E's visibility
+// fails, and names neither G nor H: N's view holds the A, C and project-less copies, and none of
+// the D, E, G and H copies. In a second run the newest pass names F read and public and its copy is
+// stored more than the window before the newest message: the F copy is not in the view. In a third
+// run C's pass record is the newest message of ENVOY_NOTIFICATIONS, and the read runs 61 seconds of
+// the service's clock after it, past the window and the 60 seconds alike: the C copy stays in the
+// view.
 func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	v := newVisibilityCase(t)
 	listed := v.direct(visibilityListed)
@@ -652,13 +653,15 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	cipherFailed := v.direct(visibilityCipherFailed)
 	projectless := v.direct(contracts.NoProject)
 
-	newestPass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+	v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
 		passLine(visibilityFresh, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 		passLine(visibilityPrivate, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPrivate),
 		passLine(visibilityUnread, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityUnknown),
 	}})
+	newestCopy := lastCopyAt(v.r)
+	testwait.Span(t, time.Second, "a copy's stored time is ENVOY_CONTROL's own clock, which only waiting moves: the window must hold the time between a later pass's copy and its pass record")
 	newest := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":1}`)))
-	window := newest.Sub(v.storedAt(newestPass))
+	window := newest.Sub(newestCopy)
 	if window <= 0 {
 		t.Fatalf("the newest message was stored %s after the newest pass, want a later time, which the window is", window)
 	}
@@ -673,11 +676,12 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 			got, want, private, unread, failed, cipherFailed)
 	}
 
-	stalePass := v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+	v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
 		passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
 	}})
-	testwait.Span(t, window+time.Second, "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: F's pass must be stored more than the window before the newest message")
-	if staleBy := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":2}`))).Sub(v.storedAt(stalePass)); staleBy <= window {
+	staleCopy := lastCopyAt(v.r)
+	testwait.Span(t, window+time.Second, "a copy's stored time is ENVOY_CONTROL's own clock, which only waiting moves: F's copy must be stored more than the window before the newest message")
+	if staleBy := v.storedAt(v.r.writer.Notification("notifications.team.visibility", []byte(`{"newest":2}`))).Sub(staleCopy); staleBy <= window {
 		t.Fatalf("F's pass was stored %s before the newest message, want more than the window %s", staleBy, window)
 	}
 	v.r.idle(v.n)
@@ -695,9 +699,9 @@ func TestOriginVisibilityIsFreshAgainstTheNewestStoredMessage(t *testing.T) {
 	}
 }
 
-// At the default freshness, with no test window, the newest pass record decides a project's
-// visibility only while it was stored at most 60 seconds before the newest message of
-// ENVOY_NOTIFICATIONS, both the stream's own stored times. The newest pass names F read and public:
+// At the default freshness, with no test window, the newest pass decides a project's visibility only
+// while its leading copy was stored at most 60 seconds before the newest message of
+// ENVOY_NOTIFICATIONS, each stream's own stored time. The newest pass names F read and public:
 // with the newest message stored more than 60 seconds after it, and at most 61, F's copy is not in
 // N's view, and with the newest stored at most 60 seconds after it, the copy is in the view. Only
 // waiting moves a stored time, so the test waits once, beside the package's other tests: from just
@@ -710,10 +714,11 @@ func TestOriginVisibilityAtTheDefaultFreshnessHoldsFor60SecondsAndNot61(t *testi
 	v := newVisibilityCase(t)
 	listed := v.direct(visibilityListed)
 	stale := v.direct(visibilityStale)
-	pass := v.storedAt(v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
+	v.r.writer.PassRecord(listenerwire.CatchupPassRecord{Projects: []listenerwire.CatchupPassProject{
 		passLine(visibilityStale, listenerwire.CatchupPassSucceeded, native.ProjectVisibilityPublic),
-	}}))
-	testwait.Span(t, time.Until(pass.Add(59500*time.Millisecond)), "a pass record's stored time is ENVOY_NOTIFICATIONS' own clock, which only waiting moves: the newest messages come just under and just over 60 seconds after F's pass")
+	}})
+	pass := lastCopyAt(v.r)
+	testwait.Span(t, time.Until(pass.Add(59500*time.Millisecond)), "a copy's stored time is ENVOY_CONTROL's own clock, which only waiting moves: the newest messages come just under and just over 60 seconds after F's copy")
 	var late uint64
 	var freshAge, lateAge time.Duration
 	for late == 0 {

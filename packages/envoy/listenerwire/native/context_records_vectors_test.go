@@ -406,7 +406,7 @@ func TestContextSlotAndFenceKeyVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
 	atLeast(t, "session keys", len(vectors.SessionKeys), 4)
-	atLeast(t, "session key refusals", len(vectors.SessionKeyRefused), 3)
+	atLeast(t, "session key refusals", len(vectors.SessionKeyRefused), 4)
 	headSourceTakes := func(subject string) bool {
 		return slices.ContainsFunc(vectors.HeadSourceFilters, func(filter string) bool { return filterTakes(filter, subject) })
 	}

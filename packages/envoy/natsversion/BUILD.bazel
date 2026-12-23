@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "natsversion",
-    srcs = ["natsversion.go"],
+    srcs = [
+        "hubbuild.go",
+        "natsversion.go",
+    ],
     importpath = "github.com/sjawhar/envoy/natsversion",
     visibility = ["//visibility:public"],
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
@@ -12,6 +15,8 @@ go_test(
     name = "natsversion_test",
     size = "small",
     srcs = [
+        "hubbuild_test.go",
+        "hubrule_untagged_test.go",
         "natsversion_connected_test.go",
         "natsversion_test.go",
     ],

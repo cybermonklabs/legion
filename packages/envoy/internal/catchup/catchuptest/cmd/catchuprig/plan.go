@@ -1,4 +1,4 @@
-//go:build unix
+//go:build natslive && unix
 
 package main
 
@@ -30,8 +30,9 @@ import (
 // context records' stream exists; fan-out's readiness entry, which catchuptest.FanoutOwned stores;
 // Dispatch's /healthz body that reports the native removal step on, which
 // catchuptest.DispatchStepOn serves; the subjects of the work queue, where the service stores each
-// queued request; the context cap and the settings catchuptest.Environ writes; and the subjects of
-// the service's endpoints.
+// queued request; the catch-up identity, the context cap and the settings catchuptest.Environ
+// writes; the subjects of the service's endpoints; and the subjects it serves the stored reads on
+// once it covers a rate slot (coverSlots).
 type plan struct {
 	Users        []user              `json:"users"`
 	Stores       []store             `json:"stores"`
@@ -42,9 +43,11 @@ type plan struct {
 	// DispatchHealthz is a JSON document, carried as it is.
 	DispatchHealthz json.RawMessage `json:"dispatch_healthz"`
 	QueueSubjects   string          `json:"queue_subjects"`
+	Identity        string          `json:"identity"`
 	ContextCap      int             `json:"context_cap"`
 	Settings        settings        `json:"settings"`
 	Endpoints       []string        `json:"endpoints"`
+	StoredReads     []string        `json:"stored_reads"`
 }
 
 // user is a store-account user the service connects as: natscred's CONNECT user of its kind, whose
@@ -71,6 +74,7 @@ type headSource struct {
 // settings are the names of the settings a rig gives the program.
 type settings struct {
 	URLs              string `json:"urls"`
+	Identity          string `json:"identity"`
 	TokenFile         string `json:"token_file"`
 	ContextCap        string `json:"context_cap"`
 	DispatchHealthURL string `json:"dispatch_health_url"`
@@ -93,15 +97,18 @@ func writePlan(w io.Writer) error {
 		Fanout:          catchuptest.FanoutReadiness(),
 		DispatchHealthz: healthz,
 		QueueSubjects:   topology.CatchupRequestsSubjects,
+		Identity:        testnats.CatchupIdentity,
 		ContextCap:      catchuptest.ContextCap,
 		Settings: settings{
 			URLs:              catchup.NATSURLsSetting,
+			Identity:          catchup.IdentitySetting,
 			TokenFile:         catchup.NATSTokenFileSetting,
 			ContextCap:        catchup.ContextCapSetting,
 			DispatchHealthURL: catchup.DispatchHealthURLSetting,
 			DrainLimit:        catchup.DrainLimitSetting,
 		},
-		Endpoints: catchuptest.EndpointSubjects(),
+		Endpoints:   catchuptest.EndpointSubjects(),
+		StoredReads: catchuptest.StoredReadSubjects(),
 	}
 	for _, s := range append(catchuptest.Stores(), testnats.CatchupFanoutStore()) {
 		entry := store{Stream: s.Config(), Consumers: []natsgo.ConsumerConfig{}}

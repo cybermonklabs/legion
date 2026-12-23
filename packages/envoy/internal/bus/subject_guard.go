@@ -116,8 +116,17 @@ type SubjectRead struct {
 // subject, both are read once more: a message that left between the reads, by its age or a
 // filtered purge, leaves the index too, and a write can land after the read, while a block the
 // leader cannot open keeps its subject listed and its message unread. So only a second "no message
-// found" for a subject still listed is unreadable, and the read sends four requests at most.
+// found" for a subject still listed is unreadable, and the read sends four requests at most. A
+// read through a recording client's APIRequester is kept (RecordConditionalSendsForTest).
 func ReadSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
+	if recorder, owner := api.recording(); recorder != nil {
+		return recorder.subjectRead(owner, stream, subject, func() (SubjectRead, error) { return readSubject(ctx, api, stream, subject, writer) })
+	}
+	return readSubject(ctx, api, stream, subject, writer)
+}
+
+// readSubject makes ReadSubject's read, which a recording client keeps.
+func readSubject(ctx context.Context, api JetStreamAPI, stream, subject, writer string) (SubjectRead, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, RequestTimeout)

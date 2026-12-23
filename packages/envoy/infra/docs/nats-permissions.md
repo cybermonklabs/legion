@@ -689,9 +689,16 @@ on every Legion daemon's state lane); the info, unfiltered create, pull and ackn
 `dispatch-ci`, which Dispatch creates itself and never deletes; the info, both create forms, pull
 and acknowledgements of `merge-bot-runner-events`, but no delete of that durable; the key-value
 calls for `envoy_webhook_redelivery`; publication of every session's agent-stream control subject;
-subscription to every session's agent-stream frames; and publication and subscription on
-`dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
-`gcp:NatsHub` user with `dispatchMachineId`
+subscription to every session's agent-stream frames; publication and subscription on
+`dispatch.rooms.>` for document-room messages and their replies under the same prefix; and
+publication of catch-up's removal of a session's follow for its own identity alone,
+`envoy.catchup.v1.unfollow.dispatch.<identity>`, where `<identity>` is the machine id in the
+listener's spelling, a dot written `%2E`, as `listenerwire.CatchupDispatchUnfollowSubject` builds
+it; a machine id that builder refuses gets no such entry. Last it publishes the direct get of
+catch-up's `served` key,
+`$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served`, as
+`listenerwire.CatchupServedDirectGetSubject` builds it: its one entry that reaches
+`envoy_context_records`. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it, and the hub's duplicate-durable check reserves for that user every durable Dispatch
 binds (`core.DispatchReservedDurables()`): the three above, `dispatch-ci` and
 `merge-bot-runner-events`. No session shares the user, so it holds none of `SessionPermissions`: it is a direct

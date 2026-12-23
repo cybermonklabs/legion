@@ -27,12 +27,13 @@ var ErrIncompleteKeyList = errors.New("the bucket's key list did not add up to o
 var ErrKeyListBehind = errors.New("the bucket's key list came from a copy of its stream that is not its leader, or is behind the sequence asked for")
 
 type subjectsPage struct {
-	Error   *jetstream.APIError    `json:"error,omitempty"`
-	Total   int                    `json:"total"`
-	Created time.Time              `json:"created"`
-	Config  *streamPageConfig      `json:"config,omitempty"`
-	State   *jetstream.StreamState `json:"state,omitempty"`
-	Cluster *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	Error     *jetstream.APIError    `json:"error,omitempty"`
+	Total     int                    `json:"total"`
+	Created   time.Time              `json:"created"`
+	Config    *streamPageConfig      `json:"config,omitempty"`
+	State     *jetstream.StreamState `json:"state,omitempty"`
+	Cluster   *jetstream.ClusterInfo `json:"cluster,omitempty"`
+	TimeStamp time.Time              `json:"ts"`
 }
 
 // id is the identity the page's stream carries under StreamIDMetadataKey, "" for none.

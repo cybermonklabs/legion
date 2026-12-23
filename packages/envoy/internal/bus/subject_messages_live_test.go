@@ -724,9 +724,6 @@ func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
 		{"PublishIfLastSubjectSequence", func() (uint64, error) {
 			return client.PublishIfLastSubjectSequence(ctx, stream, msg, "", 0)
 		}},
-		{"PublishIfLastSubjectAndStreamSequence", func() (uint64, error) {
-			return client.PublishIfLastSubjectAndStreamSequence(ctx, stream, msg, 0, 0)
-		}},
 	}
 	for _, write := range writes {
 		if seq, err := write.write(); seq != 0 || !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) {

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Catch-up's confirmation record and witness live in ENVOY_CONTROL:
+  `ENVOY_CATCHUP_VISIBILITY_SUBJECT` is `notifications.envoy.control.catchup.visibility` and
+  `ENVOY_CATCHUP_WITNESS_SUBJECT` is `notifications.envoy.control.catchup.witness`, and the old
+  subjects under `notifications.envoy.catchup.` are gone. `ENVOY_CONTROL_STREAM` names the stream,
+  and `ENVOY_CONTROL_PASS_SUBJECT`, `notifications.envoy.control.fanout.pass`, the subject of the
+  pass records' leading copies there. `CATCHUP_CONFIRMATION_RECORD_FORM` is 3: a record names
+  ENVOY_CONTROL's identity and a copy on that pass subject, and a decoder refuses form 2 as an
+  unknown form.
+time: 2026-12-23T12:00:00Z
+custom:
+    Issue: INFRA-8632

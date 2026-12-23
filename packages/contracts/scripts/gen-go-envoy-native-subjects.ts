@@ -14,6 +14,7 @@ import {
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_PREFIX,
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
@@ -23,12 +24,14 @@ import {
   ENVOY_CONTEXT_RECORDS_BUCKET,
   ENVOY_CONTEXT_SYNC_SUBJECT,
   ENVOY_CONTEXT_SYNC_TOKEN,
+  ENVOY_CONTROL_PASS_SUBJECT,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
   ENVOY_MAILBOX_FENCE_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_NOTICE_PREFIX,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
@@ -41,6 +44,7 @@ import {
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  GITHUB_MERGE_STATE_PREFIX,
   JETSTREAM_DIRECT_GET_PREFIX,
   KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
@@ -58,11 +62,13 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up, role service and reply
+// The prefixes and literal subjects of the native families, the pass subject of ENVOY_CONTROL, the
+// broker's wake lane and the listener's notice to a session, the catch-up, role service and reply
 // prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CATCHUP_WITNESS_SUBJECT,
-// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_CONTROL_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CATCHUP_WITNESS_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
 	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
@@ -70,6 +76,7 @@ const (
 	SessionLivePrefix = ${JSON.stringify(ENVOY_SESSION_LIVE_PREFIX)}
 	AuthorityRecordPrefix = ${JSON.stringify(ENVOY_AUTHORITY_RECORD_PREFIX)}
 	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
+	ControlPassSubject = ${JSON.stringify(ENVOY_CONTROL_PASS_SUBJECT)}
 	AuthorityIndexSubject = ${JSON.stringify(ENVOY_AUTHORITY_INDEX_SUBJECT)}
 	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
 	ContextSyncToken = ${JSON.stringify(ENVOY_CONTEXT_SYNC_TOKEN)}
@@ -85,6 +92,8 @@ const (
 	AgentInputCutSubject = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
 	CatchupVisibilitySubject = ${JSON.stringify(ENVOY_CATCHUP_VISIBILITY_SUBJECT)}
 	CatchupWitnessSubject = ${JSON.stringify(ENVOY_CATCHUP_WITNESS_SUBJECT)}
+	BrokerWakePrefix = ${JSON.stringify(ENVOY_BROKER_WAKE_PREFIX)}
+	NoticePrefix = ${JSON.stringify(ENVOY_NOTICE_PREFIX)}
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
@@ -98,6 +107,12 @@ const (
 	kvStreamPrefix = ${JSON.stringify(KV_STREAM_PREFIX)}
 	jetStreamDirectGetPrefix = ${JSON.stringify(JETSTREAM_DIRECT_GET_PREFIX)}
 )
+
+// GithubMergeStatePrefix begins every merge-state copy, the copy of a pull request's merge state
+// that names one session: GitHub's prefix, owner and name tokens that are each _, so no follow of a
+// repository's events holds it, and its kind, then <sid>.<owner>.<repo>.<n>. Generated from
+// GITHUB_MERGE_STATE_PREFIX.
+const GithubMergeStatePrefix = ${JSON.stringify(GITHUB_MERGE_STATE_PREFIX)}
 
 // NativeSessionIDMaxBytes is the most bytes a session id of the native path holds: the largest
 // session id for which every session subject and every reply subject of a session's request fits

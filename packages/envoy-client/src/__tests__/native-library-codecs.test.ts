@@ -193,6 +193,7 @@ const CODECS: Readonly<Record<string, readonly Codec[]>> = {
   "frames.json#fanout_markers": ["buildFanoutMarkerHeader", "decodeFrame"],
   "frames.json#withheld_gap_builds": ["buildServiceFrame"],
   "frames.json#withheld_gap_decodes": ["decodeFrame"],
+  "frames.json#retention_gap_item_builds": ["buildServiceFrame"],
   "frames.json#mailbox_predecessors": ["formatMailboxPredecessor", "parseMailboxPredecessor"],
   "inherited-read.json#progress_reports": ["encodeProgressReport", "decodeProgressReport"],
   "inherited-read.json#requests": ["encodeInheritedReadRequest", "decodeInheritedReadRequest"],

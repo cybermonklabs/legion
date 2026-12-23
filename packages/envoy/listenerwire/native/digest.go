@@ -140,6 +140,20 @@ func StatedSender(body []byte) string {
 	return sessionID
 }
 
+// StatedEventID is event_id, unchanged, of a body that is a supported envelope as the TypeScript
+// EnvelopeSchema reads it (statedEnvelopeFields), by its exact key, where encoding/json's decode
+// into listenerwire.Envelope would take the last key that equals it in any case; and "" for any
+// other body or an event_id with no UTF-8 encoding, whose raw token is checked as StatedSender
+// checks a sender's.
+func StatedEventID(body []byte) string {
+	raw, present := statedEnvelopeFields(body)["event_id"]
+	var eventID string
+	if !present || CheckJSONText(raw) != nil || json.Unmarshal(raw, &eventID) != nil {
+		return ""
+	}
+	return eventID
+}
+
 // PublicationDigest names one logical publish: SHA-256 over PublicationDigestTag, the stated
 // sender, the publication id's kind byte, the publication id's text and the original destination
 // subject. A retry at a new stream sequence, a context change or a reused source sequence leaves

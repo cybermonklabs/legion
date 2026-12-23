@@ -341,17 +341,18 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 
 // fallbackSync is a collection pass's one fallback sync, on conn, the pass's attempt for it: at most
 // one sync, two puts and one wait. It reads h.sync at the leader; when the key was stored less than
-// fallbackSkipWindow plus S before the service's clock, it puts nothing and waits for that revision,
-// since that sync proves every head written before it. Otherwise it puts a sync conditional on the
-// revision it read, a settling write, sent once more on the same condition when its answer does
-// not come; a refused put means another sync came first, so it reads h.sync again and waits for
-// that one. The wait is syncLanded's, at most landing_wait, and landed is false once that passed.
-func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bool, err error) {
+// window, the collector's skip window (fallbackSkipWindow), plus S before the service's clock, it
+// puts nothing and waits for that revision, since that sync proves every head written before it.
+// Otherwise it puts a sync conditional on the revision it read, a settling write, sent once more on
+// the same condition when its answer does not come; a refused put means another sync came first, so
+// it reads h.sync again and waits for that one. The wait is syncLanded's, at most landing_wait, and
+// landed is false once that passed.
+func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client, window time.Duration) (landed bool, err error) {
 	revision, at, err := s.syncKey(ctx, conn)
 	if err != nil {
 		return false, err
 	}
-	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.clockSkew {
+	if revision == 0 || s.now().Sub(at) >= window+s.clockSkew {
 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
 			return false, err
 		}
@@ -500,7 +501,7 @@ func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair 
 	value := h.kept()
 	value.Registration.ContextRetirementPair = &pair
 	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
+	revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
 	if err != nil {
 		return head{}, err
 	}
@@ -519,7 +520,7 @@ func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pa
 	}
 	value := h.kept()
 	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
-	revision, err := s.writeHead(ctx, conn, h, value, writeSettling, nil)
+	revision, err := s.writeHead(ctx, conn, h, value, writeSettling)
 	if err != nil {
 		return head{}, err
 	}
@@ -527,13 +528,13 @@ func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pa
 	return h, nil
 }
 
-// writeHead writes value to h's key, conditional on h's revision, as class: one of the bus's key
-// updates, or the registration's append that is also conditional on the bucket stream's last
-// sequence, where streamLast is not nil. A write that came first is errHeadMoved; a write whose
-// answer does not come within recordAttemptWait is bus.ErrUnacknowledged, which the caller resolves
-// by reading the key again, finding its change where it landed. An ordinary write the full bucket
+// writeHead writes value to h's key, conditional on h's revision, as class, the value naming that
+// revision as its expected_revision. A write that came first is errHeadMoved; a write whose answer
+// does not come within recordAttemptWait is bus.ErrUnacknowledged, which the caller resolves by
+// reading the key again, finding its change where it landed. An ordinary write the full bucket
 // refuses is refused unavailable (fullBucket).
-func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass, streamLast *uint64) (uint64, error) {
+func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value listenerwire.CatchupContextHead, class writeClass) (uint64, error) {
+	value.ExpectedRevision = h.revision
 	body, err := listenerwire.EncodeCatchup(value)
 	if err != nil {
 		return 0, fmt.Errorf("encode the head of %s.%s: %w", h.sid, h.cid, err)
@@ -545,12 +546,7 @@ func (s *Service) writeHead(ctx context.Context, conn *bus.Client, h head, value
 	s.hooks.bucketWrites(ctx, keyPrefix()+key)
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
 	defer cancel()
-	var revision uint64
-	if streamLast != nil {
-		revision, err = conn.UpdateKeyAtStreamSequence(attempt, native.ContextRecordsBucket, key, body, h.revision, *streamLast)
-	} else {
-		revision, err = conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
-	}
+	revision, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, key, body, h.revision)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		return 0, errHeadMoved
 	}

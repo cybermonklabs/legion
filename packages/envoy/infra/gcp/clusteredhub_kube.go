@@ -37,6 +37,13 @@ const (
 	clusteredHubDependsOnAnnotation    = "config.kubernetes.io/depends-on"
 )
 
+// clusteredHubMargin is what of the hub's render catch-up's margin M rests on: the nats container's
+// liveness probe and the pod's termination grace, which stop a server that stays stalled within
+// the stall term, periodSeconds × failureThreshold + timeoutSeconds + terminationGracePeriodSeconds;
+// the write deadline, which bounds each of the two batches of a closing connection's flush that
+// the flush term counts; and the log levels, since at debug or trace a server logs synchronously in
+// a connection's expiry callback before it closes the connection (nats-server server/client.go,
+// authExpired's sendErrAndDebug and sendErr's trace), a wait M does not count.
 type clusteredHubMargin struct {
 	livenessPeriodSeconds, livenessTimeoutSeconds, livenessFailureThreshold int
 	terminationGracePeriodSeconds                                           int
@@ -44,6 +51,9 @@ type clusteredHubMargin struct {
 	debug, trace                                                            bool
 }
 
+// marginOfM is the terms M is derived from, the nats chart 2.15.1's defaults: a stall term of
+// 30 × 3 + 5 + 60 = 155 seconds, nats-server's default write deadline of 10 seconds, and neither
+// debug nor trace.
 var marginOfM = clusteredHubMargin{
 	livenessPeriodSeconds:         30,
 	livenessTimeoutSeconds:        5,
@@ -52,12 +62,23 @@ var marginOfM = clusteredHubMargin{
 	writeDeadline:                 10 * time.Second,
 }
 
+// clusteredHubMarginSettings is the terms the hub renders, held to marginOfM by checkHubMargin.
+// It is a variable of its own so that a test can render other terms (export_test.go) and see the
+// hub refuse them.
 var clusteredHubMarginSettings = marginOfM
 
+// stallSeconds is m's stall term: the kubelet stops a server that stays stalled after
+// failureThreshold failed probes, each up to periodSeconds apart, the last taking timeoutSeconds,
+// and kills it once terminationGracePeriodSeconds have passed after its SIGTERM.
 func (m clusteredHubMargin) stallSeconds() int {
 	return m.livenessPeriodSeconds*m.livenessFailureThreshold + m.livenessTimeoutSeconds + m.terminationGracePeriodSeconds
 }
 
+// checkHubMargin refuses terms that break marginOfM's, as a core.InputError naming the chart
+// setting: a stall term above marginOfM's 155 seconds, a write deadline other than its 10 seconds,
+// or debug or trace logging. The stall term grows with each of its settings and marginOfM's sum
+// to 155, so a stall term above it has a setting above marginOfM's own, and the refusal names the
+// first such setting.
 func checkHubMargin(m clusteredHubMargin) error {
 	if stall, limit := m.stallSeconds(), marginOfM.stallSeconds(); stall > limit {
 		setting, value := "container.livenessProbe.periodSeconds", m.livenessPeriodSeconds
@@ -90,7 +111,6 @@ func checkHubMargin(m clusteredHubMargin) error {
 	}
 	return nil
 }
-
 func clusteredHubConfigMapRef(namespace, release string) string {
 	return "/namespaces/" + namespace + "/ConfigMap/" + release + "-config"
 }

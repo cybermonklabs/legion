@@ -157,11 +157,13 @@ go_library(
 )
 
 # A test-only program: the TypeScript rig of //packages/envoy-client:bun_test_native_service runs
-# it, and no deploy or image target takes it.
+# it, and no deploy or image target takes it. Its sources, and catchup.SetSlotClock, build only
+# with the natslive tag.
 go_binary(
     name = "catchuprig",
     testonly = True,  # keep
     embed = [":catchuprig_lib"],
+    gotags = ["natslive"],  # keep
     visibility = ["//packages/envoy-client:__pkg__"],  # keep
 )
 

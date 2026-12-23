@@ -450,10 +450,7 @@ interface GapItemRun {
         .map(({ last_seq }) => last_seq);
     }
 
-    // The catch-up service this branch runs answers predecessor_mail only for a copy the
-    // successor may inherit, and its inherited read sends no gap item, so (4) never reaches the
-    // library.
-    test.todo("(4) waits for a #9133 head whose tail check offers a predecessor's due retention gap and whose inherited read sends its gap item: the item at 32 in the place of copy 32, after copy 31 left the mailbox, is told once as a retention gap of the predecessor's mailbox, answered wait and then applied; the read inside the wait sends it again and gets no second report, and the progress passes 32 only after applied", async () => {
+    test("(4) the item at 32 in the place of copy 32, after copy 31 left the mailbox, is told once as a retention gap of the predecessor's mailbox, answered wait and then applied; the read inside the wait sends it again and gets no second report, and the progress passes 32 only after applied", async () => {
       const { sid } = SUCCESSOR;
       const mailbox = sessionMailboxSubject(PRED_SUCCESSOR.sid, PRED_SUCCESSOR.ctx);
       const log = await requestLog(cluster, harness, SUCCESSOR);
@@ -518,7 +515,7 @@ interface GapItemRun {
       }
     });
 
-    test.todo("(4) restarted, waits for a #9133 head whose tail check offers a predecessor's due retention gap and whose inherited read sends its gap item: the library stopped from inside the host's applied to the item at 32 leaves catch-up's stored progress at 30; the session's new run tells the gap again with the same fields, the host answers already-applied and shows nothing new, and the progress then passes 32", async () => {
+    test("(4) restarted: the library stopped from inside the host's applied to the item at 32 leaves catch-up's stored progress at 30; the session's new run tells the gap again with the same fields, the host answers already-applied and shows nothing new, and the progress then passes 32", async () => {
       const { sid } = RESTARTED;
       const mailbox = sessionMailboxSubject(PRED_RESTARTED.sid, PRED_RESTARTED.ctx);
       const directory = hostDirectory();

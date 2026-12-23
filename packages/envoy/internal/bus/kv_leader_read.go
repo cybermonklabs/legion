@@ -97,12 +97,14 @@ const (
 // LeaderEntry is a key's newest message read from the bucket's stream leader (ReadFromLeader),
 // classified: its kind, the sequence it is stored at (Revision, 0 for an absent key, the true
 // stored sequence otherwise and never a copied one), and the value of a writer's put (nil for every
-// other kind), plus Header, the stored message's headers (nil when the message carries none). It is
-// the reading every caller of ReadFromLeader that decides a delete, or the revision a write is
-// fenced on, shares. GetLatestFromLeader, the leader read of internal/session's registration
-// writes, builds none: it answers a LatestEntry, with a put the server wrote as Entry nil beside
-// nats.ErrKeyNotFound at the revision that put is stored at. Both judge a put by isServerWritten,
-// so a new kind of server-written message is classified in one place.
+// other kind), plus Header, the stored message's headers (nil when the message carries none), so a
+// reader tells a put its own conditional write stored, which keeps that write's
+// Nats-Expected-Last-Subject-Sequence, from another. It is the reading every caller of
+// ReadFromLeader that decides a delete, or the revision a write is fenced on, shares.
+// GetLatestFromLeader, the leader read of internal/session's registration writes, builds none: it
+// answers a LatestEntry, with a put the server wrote as Entry nil beside nats.ErrKeyNotFound at the
+// revision that put is stored at. Both judge a put by isServerWritten, so a new kind of
+// server-written message is classified in one place.
 type LeaderEntry struct {
 	Kind     LeaderKind
 	Revision uint64
@@ -330,7 +332,13 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 	if err != nil {
 		return nil, named(err)
 	}
+	// A recording client keeps what the read answered (RecordConditionalSendsForTest).
 	message, err := leaderGet(kv.owner, ctx, kv.owner.ownBucketReadTimeout(), stream, func(opt nats.JSOpt) (*nats.RawStreamMsg, error) {
+		if recorder := kv.owner.recording(); recorder != nil {
+			return recorder.keyRead(kv.owner, kv.streams.Conn(), stream, "$KV."+kv.Bucket()+"."+key, revision, func() (*nats.RawStreamMsg, error) {
+				return get(js, stream, opt)
+			})
+		}
 		return get(js, stream, opt)
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {

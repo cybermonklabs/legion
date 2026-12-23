@@ -1,5 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
 # gazelle:build_tags odatrace
 
 go_library(
@@ -30,6 +31,8 @@ go_library(
         "dispatch_ci_durable.go",
         "filter_subject.go",
         "github_rate_publish.go",
+        "hub_build.go",
+        "hub_gate_maker.go",
         "intake.go",
         "keeper.go",
         "kept_expiry.go",
@@ -122,6 +125,7 @@ go_test(
         "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
+        "batch_live_test.go",
         "bound_jetstream_places_test.go",
         "bound_kv_places_test.go",
         "bound_watcher_stop_test.go",
@@ -143,6 +147,7 @@ go_test(
         "close_settled_test.go",
         "close_socks5_test.go",
         "close_stopped_lock_test.go",
+        "conditional_send_seam_live_test.go",
         "confirm_class_test.go",
         "confirm_reconnect_test.go",
         "conn_lives_check_test.go",
@@ -153,14 +158,17 @@ go_test(
         "conn_status_test.go",
         "connect_background_test.go",
         "connect_deadline_test.go",
+        "connect_options_live_test.go",
         "connect_trailing_wait_test.go",
         "connected_cut_during_hooks_test.go",
         "connected_flag_test.go",
         "connected_test.go",
         "connection_changed_test.go",
         "connection_name_test.go",
+        "consume_live_test.go",
         "consumer_list_capture_test.go",
         "consumer_update_test.go",
+        "core_messages_live_test.go",
         "core_permission_test.go",
         "count_connection_event_test.go",
         "credential_printed_test.go",
@@ -188,6 +196,9 @@ go_test(
         "held_test.go",
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
+        "hub_build_test.go",
+        "hub_build_unread_test.go",
+        "hub_gate_maker_test.go",
         "inbox_prefix_test.go",
         "keeper_clock_test.go",
         "keeper_grant_test.go",
@@ -205,6 +216,8 @@ go_test(
         "kv_delete_within_test.go",
         "kv_denied_test.go",
         "kv_key_test.go",
+        "kv_keys_live_test.go",
+        "kv_leader_header_test.go",
         "kv_leader_read_bench_test.go",
         "kv_leader_read_test.go",
         "kv_legacy_no_stream_test.go",
@@ -233,6 +246,7 @@ go_test(
         "name_test.go",
         "narrowed_filter_cluster_test.go",
         "native_subject_project_test.go",
+        "nats_service_live_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_stored_listed_test.go",
@@ -250,6 +264,9 @@ go_test(
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
+        "queue_server_live_test.go",
+        "reader_live_test.go",
+        "reader_startup_live_test.go",
         "reconnect_err_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
@@ -271,6 +288,7 @@ go_test(
         "request_state_table_test.go",
         "request_state_watch_test.go",
         "request_test.go",
+        "request_timeout_test.go",
         "request_while_down_test.go",
         "resend_order_test.go",
         "restart_test.go",
@@ -317,6 +335,7 @@ go_test(
         "stale_handle_send_test.go",
         "start_steps_test.go",
         "stop_during_dial_test.go",
+        "store_message_live_test.go",
         "stored_denial_test.go",
         "stored_forward_test.go",
         "stored_test.go",
@@ -332,11 +351,14 @@ go_test(
         "stream_replicas_test.go",
         "stream_start_test.go",
         "stream_state_test.go",
+        "stream_status_live_test.go",
         "stream_status_test.go",
+        "stream_status_time_live_test.go",
         "stream_subjects_test.go",
         "stream_unanswered_test.go",
         "stream_update_overlap_test.go",
         "subject_guard_test.go",
+        "subject_messages_live_test.go",
         "subject_not_deployed_test.go",
         "superseded_report_test.go",
         "takeover_claim_resend_test.go",
@@ -346,6 +368,7 @@ go_test(
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",
+        "without_reconnect_live_test.go",
         "write_deadline_test.go",
     ],
     data = glob([
@@ -394,12 +417,21 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "bus_natslive_test",
+    of = "bus_test",
+    deadline = 600,
+    tag = "natslive",
 )
 
 # keep

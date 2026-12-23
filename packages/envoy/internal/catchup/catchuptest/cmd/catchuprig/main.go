@@ -1,10 +1,14 @@
-//go:build unix
+//go:build natslive && unix
 
 // Command catchuprig is a test-only program: envoy-catchup's service (internal/catchup), made with
 // catchup.New from the program's settings table (catchup.ReadSettings) and started with Start, as
 // cmd/catchup makes and starts it, but with catchuptest's two data readers bound where cmd/catchup
 // binds none that admits a session: catchuptest.Histories as the sessions' verified transition
-// history and catchuptest.Chains as their predecessor chains. The TypeScript rig of
+// history and catchuptest.Chains as their predecessor chains; with catchuptest's hub gate
+// (catchuptest.HubGate), whose rule checks no service, where cmd/catchup takes the hub's own rule;
+// and with its rate slots on a slot clock of its own (catchup.SetSlotClock), which it steps once
+// the service serves until the replica covers a rate slot (coverSlots), as catchuptest.Cover does.
+// It builds only with the natslive tag, which SetSlotClock needs. The TypeScript rig of
 // packages/envoy-client runs it against a NATS cluster that rig starts.
 //
 // With -plan it prints what such a rig needs to lay that cluster out (writePlan) and exits.
@@ -32,9 +36,14 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
+	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/serviceboot"
@@ -84,7 +93,11 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		return 2
 	}
 	histories, chains := catchuptest.NewHistories(), catchuptest.NewChains()
-	service, err := catchup.New(catchup.Config{Settings: values, Logger: logger, ProfileHistory: histories, Chain: chains})
+	config := catchup.Config{Settings: values, Logger: logger, ProfileHistory: histories, Chain: chains, HubGate: hubGate()}
+	slots := catchuptest.NewRunClock()
+	clock := slots.Clock(1)
+	catchup.SetSlotClock(&config, clock)
+	service, err := catchup.New(config)
 	if err != nil {
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
@@ -113,6 +126,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 	defer cancel()
 	started := make(chan error, 1)
 	go func() { started <- service.Start(ctx) }()
+	covered := make(chan error, 1)
 	failed := false
 	for {
 		select {
@@ -120,12 +134,20 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 			if err == nil {
 				// Start answers once, and a nil channel is never ready.
 				started = nil
+				go func() { covered <- coverSlots(service, slots) }()
 				continue
 			}
 			if ctx.Err() == nil {
 				logger.Error("catch-up start refused", "error", err)
 				failed = true
 			}
+		case err := <-covered:
+			if err == nil {
+				covered = nil
+				continue
+			}
+			logger.Error("catch-up covered no rate slot", "error", err)
+			failed = true
 		case <-ctx.Done():
 		case err := <-served:
 			logger.Error("catchuprig server failed", "error", err)
@@ -134,6 +156,9 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		break
 	}
 	cancel()
+	// The replica's slot loop parks on the clock no more once it stops, so a step still settling
+	// waits for it no longer.
+	clock.Leave()
 	// serviceboot.Run drains once its parent has ended, so it takes the ended ctx.
 	if err := serviceboot.Run(ctx, values.DrainLimit, func(ctx context.Context) error {
 		return errors.Join(service.Stop(ctx), server.Shutdown(ctx))
@@ -177,6 +202,58 @@ func controlHandler(histories *catchuptest.Histories, chains *catchuptest.Chains
 		chains.FailPage(body.SID, body.Offset, errors.New(body.Error))
 	}))
 	return mux
+}
+
+// hubGate is the hub gate maker catchuptest gives a service a test runs (catchuptest.HubGate),
+// made on a *testing.B as stepOnHealthz makes its body.
+func hubGate() bus.HubGateMaker {
+	var maker bus.HubGateMaker
+	testing.Benchmark(func(b *testing.B) { maker = catchuptest.HubGate(b) })
+	return maker
+}
+
+// coverSlots steps run, the slot clock of service (catchup.SetSlotClock), a second at a time until
+// the replica covers a rate slot, as its envoy_catchup_slots_held reads, and then leaves it
+// standing, as catchuptest.Cover does: the replica writes its share of the slots at once, and on a
+// clock that stands still it keeps covering them. RunClock.Step waits on a testing.TB, which a
+// *testing.B gives it as stepOnHealthz's body is made; testing.Benchmark can call the body again,
+// and a call after the first does nothing.
+func coverSlots(service *catchup.Service, run *catchuptest.RunClock) error {
+	const bound = 3 * time.Minute
+	var err error
+	done := false
+	testing.Benchmark(func(b *testing.B) {
+		if done {
+			return
+		}
+		done = true
+		until := run.Now() + bound
+		for {
+			held, readErr := slotsHeld(service)
+			if readErr != nil || held > 0 {
+				err = readErr
+				return
+			}
+			if run.Now() >= until {
+				err = fmt.Errorf("after %s on its slot clock the replica covers no rate slot", bound)
+				return
+			}
+			run.Step(b, time.Second)
+		}
+	})
+	return err
+}
+
+// slotsHeld is the envoy_catchup_slots_held that service's /metrics serves.
+func slotsHeld(service *catchup.Service) (int64, error) {
+	recorder := httptest.NewRecorder()
+	service.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	for line := range strings.Lines(recorder.Body.String()) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), catchup.SlotsHeldSeries+" "); ok {
+			return strconv.ParseInt(value, 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("the replica's /metrics serves no %s", catchup.SlotsHeldSeries)
 }
 
 // decoded is a handler that decodes its request's body, every field known, and calls apply with

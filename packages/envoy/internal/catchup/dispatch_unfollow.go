@@ -267,9 +267,10 @@ func (s *Service) foundUnfollow(ctx context.Context, c dispatchContext) (uint64,
 
 // dispatchCommit commits the unfollow of each named form that c's head follows under c's derived
 // change id, through the session's own unfollow (changeTopics), and answers its record's sequence.
-// A context that answers retired or unknown has no follow in force and does not count.
+// A context that answers retired or unknown has no follow in force and does not count; each read
+// fence an unknown answer of that unfollow waits for counts under readFenceDispatchRemoval.
 func (s *Service) dispatchCommit(ctx context.Context, c dispatchContext, named map[string]string) (uint64, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.operationWait())
+	ctx, cancel := context.WithTimeout(withUnknownCause(ctx, readFenceDispatchRemoval), s.operationWait())
 	defer cancel()
 	var texts []string
 	for _, digest := range followedForms(c.h, named) {

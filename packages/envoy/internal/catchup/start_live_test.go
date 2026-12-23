@@ -30,7 +30,8 @@ import (
 // The service creates no store. Started on a cluster that holds none, it stays starting and names
 // a store that does not exist, the queue's durable and catchup-retirements among them, until each
 // of them does; meanwhile /healthz answers 200 and /readyz 503, each with the one health body. Once
-// the last store exists it serves its endpoints, and both answer 200.
+// the last store exists it serves its endpoints, and both answer 200. A service that reports
+// healthy while a store does not exist yet fails the test, naming the stores it did not wait for.
 func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
@@ -39,10 +40,17 @@ func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 
 	missing := catchuptest.Stores()
 	for len(missing) > 0 {
-		health := testwait.Until(t, "the starting service to name a store that does not exist", func() (listenerwire.Health, bool) {
+		health := testwait.Until(t, "the starting service to name a store that does not exist, or to report healthy", func() (listenerwire.Health, bool) {
 			health := service.Health()
-			return health, health.Status == listenerwire.HealthStarting && namedStore(health.Error, missing) >= 0
+			return health, health.Status == listenerwire.HealthHealthy || health.Status == listenerwire.HealthStarting && namedStore(health.Error, missing) >= 0
 		})
+		if health.Status == listenerwire.HealthHealthy {
+			var names []string
+			for _, store := range missing {
+				names = append(names, store.Name())
+			}
+			t.Fatalf("the service reports healthy while these stores are missing: %s; want it starting until each exists", strings.Join(names, ", "))
+		}
 		requireHealthAnswers(t, service, health, http.StatusOK, http.StatusServiceUnavailable)
 		i := namedStore(health.Error, missing)
 		store := missing[i]
@@ -328,6 +336,7 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	environ := func(sender ...string) []string {
 		return append([]string{
 			catchup.NATSURLsSetting + "=nats://127.0.0.1:4222",
+			catchup.IdentitySetting + "=catchup-test",
 			catchup.NATSTokenFileSetting + "=" + tokenFile,
 			catchup.ContextCapSetting + "=2",
 		}, sender...)
@@ -359,7 +368,7 @@ func TestTheStartRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 		t.Fatalf("a rate of 2,000 a minute with no burst read as %+v (%v), want the burst 2,000", values, err)
 	}
 	values.SenderMessageBurst = 2001
-	_, err = catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories()})
+	_, err = catchup.New(catchup.Config{Settings: values, ProfileHistory: catchuptest.NewHistories(), HubGate: catchuptest.HubGate(t)})
 	requireRefused("Values with a burst of 2,001", err)
 }
 
@@ -394,11 +403,12 @@ func TestStartRefusesAPageBoundBelowOneSourceAtTheDeployedLimit(t *testing.T) {
 func TestANewReplicaServesItsContextRecordsSeriesBeforeItStarts(t *testing.T) {
 	service, err := catchup.New(catchup.Config{
 		Settings: catchup.Values{
-			NATSURLs: []string{"nats://127.0.0.1:4222"}, NATSTokenFile: "token",
+			NATSURLs: []string{"nats://127.0.0.1:4222"}, Identity: "catchup-test", NATSTokenFile: "token",
 			HealthPort: 8080, ContextCap: 2, ReadBound: time.Minute, MaxQueueAge: time.Minute,
 			ResponseThreshold: time.Hour, DrainLimit: time.Second, LandingWait: time.Second,
 		},
 		ProfileHistory: catchuptest.NewHistories(),
+		HubGate:        catchuptest.HubGate(t),
 	})
 	if err != nil {
 		t.Fatalf("make the catch-up service: %v", err)

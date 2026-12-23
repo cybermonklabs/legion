@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // clusteredCatchupName is the catch-up service's name under clusteredArgs, <name>-catchup: its
@@ -35,6 +34,10 @@ var catchupPodLabels = map[string]any{
 // Dispatch's app Service listens on port 8766 in Dispatch's namespace, dispatch.
 const catchupDispatchHealthURL = "http://example-dispatch.dispatch.svc.cluster.local:8766/healthz"
 
+// catchupIdentity is the catch-up identity the deployed grant of catchup-answer names, a
+// placeholder.
+const catchupIdentity = "example-catchup"
+
 // withCatchup gives args the catch-up service at two replicas, presenting its ServiceAccount's
 // token for clusteredNatsAudience, with the context cap, the inputs it requires, unless args
 // already has one, and returns it for the rows that edit it. Catch-up's token is admitted by the
@@ -45,7 +48,7 @@ func withCatchup(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubCatchupArgs {
 			args.Users = append(args.Users, authServiceUser())
 			args.AuthCallout = authCallout()
 		}
-		args.Catchup = &gcp.ClusteredHubCatchupArgs{Image: listenerImage, Replicas: 2, NatsAudience: clusteredNatsAudience, ContextCap: 8}
+		args.Catchup = &gcp.ClusteredHubCatchupArgs{Image: listenerImage, Replicas: 2, NatsAudience: clusteredNatsAudience, Identity: catchupIdentity, ContextCap: 8}
 	}
 	return args.Catchup
 }
@@ -169,8 +172,8 @@ func TestACatchupInputOfOneReplicaIsRefusedByName(t *testing.T) {
 }
 
 // catchupSeedRows are the catch-up service's plain string inputs, each holding a seed: the image,
-// the audience, the optional durations and Dispatch's health address. clusteredSeedRows holds them
-// among the hub's, so TestClusteredNatsHubHasASeedRowForEveryStringInput counts them.
+// the audience, the identity, the optional durations and Dispatch's health address.
+// clusteredSeedRows holds them among the hub's.
 func catchupSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
@@ -178,6 +181,7 @@ func catchupSeedRows() []clusteredSeedRow {
 	return []clusteredSeedRow{
 		{"catchup.image", "catchup.image", "catchup.image", func(a *A, s string) { withCatchup(a).Image = "example.invalid/" + s + digest }},
 		{"catchup.natsAudience", "catchup.natsAudience", "catchup.natsAudience", func(a *A, s string) { withCatchup(a).NatsAudience = s }},
+		{"catchup.identity", "catchup.identity", "catchup.identity", func(a *A, s string) { withCatchup(a).Identity = s }},
 		{"catchup.readBound", "catchup.readBound", "catchup.readBound", func(a *A, s string) { withCatchup(a).ReadBound = str(s) }},
 		{"catchup.maxQueueAge", "catchup.maxQueueAge", "catchup.maxQueueAge", func(a *A, s string) { withCatchup(a).MaxQueueAge = str(s) }},
 		{"catchup.responseThreshold", "catchup.responseThreshold", "catchup.responseThreshold", func(a *A, s string) {
@@ -234,19 +238,20 @@ func TestACatchupSeedInAnyPlainInputIsRefusedByPath(t *testing.T) {
 	t.Logf("%d plain and %d optional string input(s) read", plain, optional)
 }
 
-func TestTheCatchupContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
+// A context cap of 64, the most envoy-catchup takes, renders as the program's setting.
+func TestTheCatchupContextCapIsTwoToSixtyFour(t *testing.T) {
 	t.Parallel()
 	args := clusteredArgs()
-	withCatchup(args).ContextCap = native.SessionContextsMaxIDs
+	withCatchup(args).ContextCap = 64
 	m := runClusteredHub(t, args)
 	container := podContainer(t, deploymentPodTemplate(t, m, clusteredCatchupName), "catchup")
-	require.Equal(t, fmt.Sprint(native.SessionContextsMaxIDs), containerEnv(t, container)["ENVOY_CATCHUP_CONTEXT_CAP"])
+	require.Equal(t, "64", containerEnv(t, container)["ENVOY_CATCHUP_CONTEXT_CAP"])
 }
 
 // Every other catch-up input outside its rule is refused, naming it: an image not pinned by
 // digest, a natsAudience holding whitespace, which the broker's own trimmed audience never equals,
-// a context cap below two, a duration envoy-catchup would refuse, a page bound below one byte, and
-// the sender limit core holds the listener's to.
+// a context cap below two or above 64, a duration envoy-catchup would refuse, a page bound below
+// one byte, and the sender limit core holds the listener's to.
 func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 	t.Parallel()
 	type A = gcp.ClusteredNatsHubArgs
@@ -258,8 +263,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 			[]string{"holds whitespace or a control character"}},
 		{"a context cap of one", func(a *A) { withCatchup(a).ContextCap = 1 }, "catchup.contextCap", []string{"catchup.contextCap 1 must be at least 2"}},
 		{"no context cap", func(a *A) { withCatchup(a).ContextCap = 0 }, "catchup.contextCap", []string{"catchup.contextCap 0 must be at least 2"}},
-		{"a context cap above the shared header bound", func(a *A) { withCatchup(a).ContextCap = native.SessionContextsMaxIDs + 1 }, "catchup.contextCap",
-			[]string{fmt.Sprintf("catchup.contextCap %d must be at most %d", native.SessionContextsMaxIDs+1, native.SessionContextsMaxIDs)}},
+		{"a context cap of 65", func(a *A) { withCatchup(a).ContextCap = 65 }, "catchup.contextCap",
+			[]string{"catchup.contextCap 65 must be at most 64"}},
 		{"a read bound below a second", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
 			[]string{`catchup.readBound "500ms"`, "at least 1s"}},
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},
@@ -339,6 +344,16 @@ func TestTheCatchupRendersTheDispatchHealthAddressOnlyWhenGiven(t *testing.T) {
 	require.NotContains(t, render(nil), "ENVOY_CATCHUP_DISPATCH_HEALTH_URL")
 }
 
+// The catch-up identity reaches the program as ENVOY_CATCHUP_IDENTITY, the identity's reply prefix
+// the answering connection takes its answers under, equal to the input.
+func TestTheCatchupComponentRendersItsIdentity(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	withCatchup(args).Identity = "catchup-of-the-hub"
+	env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, runClusteredHub(t, args), clusteredCatchupName), "catchup"))
+	require.Equal(t, "catchup-of-the-hub", env["ENVOY_CATCHUP_IDENTITY"])
+}
+
 // The Deployment rolls with maxUnavailable 0 and maxSurge 1, so a release whose replicas never
 // turn ready, such as one whose hub check refuses, stalls with every old replica serving; with no
 // strategy Kubernetes would take its default of 25% unavailable.
@@ -353,11 +368,12 @@ func TestTheCatchupRollsWithMaxUnavailableZeroAndMaxSurgeOne(t *testing.T) {
 	}, spec["strategy"])
 }
 
-// Only the settings the component decides and the context cap are rendered without the optional
-// inputs, in the table's order: the hub's client Service as the store account's servers, the token
-// file, the health port, the context cap and the drain limit, which the pod's grace holds. Each
-// optional setting is rendered exactly when given, in the table's order
-// (TestTheCatchupDeploymentRunsAtLeastTwoReplicasAsItsOwnServiceAccount's golden holds them all).
+// Only the settings the component decides, the identity and the context cap are rendered without
+// the optional inputs, in the table's order: the hub's client Service as the store account's
+// servers, the identity, the token file, the health port, the context cap and the drain limit,
+// which the pod's grace holds. Each optional setting is rendered exactly when given, in the table's
+// order (TestTheCatchupDeploymentRunsAtLeastTwoReplicasAsItsOwnServiceAccount's golden holds them
+// all).
 func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 	t.Parallel()
 	names := func(edit func(*gcp.ClusteredHubCatchupArgs)) ([]string, map[string]any) {
@@ -372,11 +388,12 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 	}
 	order, env := names(func(*gcp.ClusteredHubCatchupArgs) {})
 	require.Equal(t, []string{
-		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_NATS_TOKEN_FILE",
+		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_IDENTITY", "ENVOY_CATCHUP_NATS_TOKEN_FILE",
 		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_DRAIN_LIMIT",
 	}, order)
 	require.Equal(t, map[string]any{
 		"ENVOY_CATCHUP_NATS_URLS":       "nats://envoy-nats.envoy.svc.cluster.local:4222",
+		"ENVOY_CATCHUP_IDENTITY":        catchupIdentity,
 		"ENVOY_CATCHUP_NATS_TOKEN_FILE": "/var/run/secrets/envoy/nats-token",
 		"ENVOY_CATCHUP_HEALTH_PORT":     "8080",
 		"ENVOY_CATCHUP_CONTEXT_CAP":     "8",
@@ -385,7 +402,7 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 
 	order, env = names(func(c *gcp.ClusteredHubCatchupArgs) { withEveryCatchupSetting(c) })
 	require.Equal(t, []string{
-		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_NATS_TOKEN_FILE",
+		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_IDENTITY", "ENVOY_CATCHUP_NATS_TOKEN_FILE",
 		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_READ_BOUND",
 		"ENVOY_CATCHUP_MAX_QUEUE_AGE", "ENVOY_CATCHUP_RESPONSE_THRESHOLD", "ENVOY_CATCHUP_PAGE_BYTES", "ENVOY_CATCHUP_DRAIN_LIMIT",
 		"ENVOY_SENDER_MESSAGES_PER_MINUTE", "ENVOY_SENDER_MESSAGE_BURST",

@@ -176,6 +176,10 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	require.NotEmpty(t, s.AuthConf)
 }
 
+// The hub renders the settings catch-up's margin M rests on rather than take the chart's defaults:
+// the nats container's liveness probe on /healthz?js-enabled-only=true every 30 seconds, with a
+// timeout of 5 and a failure threshold of 3, the pods' terminationGracePeriodSeconds of 60,
+// nats-server's write_deadline at 10 seconds, and neither debug nor trace logging.
 func TestTheHubRendersTheSettingsTheMarginRestsOn(t *testing.T) {
 	t.Parallel()
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
@@ -189,7 +193,13 @@ func TestTheHubRendersTheSettingsTheMarginRestsOn(t *testing.T) {
 	require.Equal(t, false, dig(t, values, "config", "merge", "trace"))
 }
 
+// A hub whose render breaks a term of catch-up's margin is refused before anything registers, as
+// a core.InputError naming the setting: a stall term, periodSeconds × failureThreshold +
+// timeoutSeconds + terminationGracePeriodSeconds, above 155 seconds, named by a setting above the
+// value M was derived from, a write deadline other than 10 seconds, and debug or trace logging.
+// The control row's stall term is 155 seconds from other terms, which renders.
 func TestAHubWhoseMarginTermsBreakIsRefused(t *testing.T) {
+	// Not parallel: gcp.RenderClusteredHubMargin changes the margin terms every hub of the package renders.
 	for _, row := range []struct {
 		name    string
 		edit    func(*gcp.ClusteredHubMargin)

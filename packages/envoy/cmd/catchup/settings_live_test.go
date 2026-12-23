@@ -47,9 +47,10 @@ var credentialHealthURL = (&url.URL{Scheme: "http", User: url.UserPassword("oper
 // for a required row its absence.
 var malformed = map[string][]string{
 	catchup.NATSURLsSetting:           {unset, "", " , ", "nats://127.0.0.1:99999", "http://127.0.0.1:4222", "nats://user@127.0.0.1:4222/@path"},
+	catchup.IdentitySetting:           {unset, "", "catchup.rig", "catchup-*", "catchup rig"},
 	catchup.NATSTokenFileSetting:      {unset, "", "/nonexistent/catchup-token", "<an empty file>"},
 	catchup.HealthPortSetting:         {"", "0", "65536", "99999", "-1", "http"},
-	catchup.ContextCapSetting:         {unset, "", "0", "1", "-2", "two", "+3", " 4", strconv.Itoa(native.SessionContextsMaxIDs + 1)},
+	catchup.ContextCapSetting:         {unset, "", "0", "1", "-2", "two", "+3", " 4", "65"},
 	catchup.ReadBoundSetting:          {"", "5", "slow", "999ms", pastEveryWindow},
 	catchup.MaxQueueAgeSetting:        {"", "300", "long", "999ms", pastEveryWindow},
 	catchup.ResponseThresholdSetting:  {"", "1800", "never", "999ms", "21m"},
@@ -202,19 +203,34 @@ func TestAClockSkewSettingMovesNoBound(t *testing.T) {
 	}
 }
 
-func TestTheContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
+// The context cap is a whole number from 2 to 64, the largest cap at which the slot record's
+// largest legal case is asserted: 64 reads and the service takes it, 1 and 65 are refused naming
+// the setting by the settings reader and by New, and 64 is at most native.SessionContextsMaxIDs, the
+// most context ids one Envoy-Session-Contexts value holds, so one cap serves catch-up and fan-out.
+func TestTheContextCapIsTwoToSixtyFour(t *testing.T) {
+	const most = 64
+	if most > native.SessionContextsMaxIDs {
+		t.Errorf("the context cap's bound %d is past native.SessionContextsMaxIDs = %d", most, native.SessionContextsMaxIDs)
+	}
 	environ := validSettings(t)
-	environ[catchup.ContextCapSetting] = strconv.Itoa(native.SessionContextsMaxIDs)
+	environ[catchup.ContextCapSetting] = strconv.Itoa(most)
 	values, err := catchup.ReadSettings(environList(environ))
-	if err != nil || values.ContextCap != native.SessionContextsMaxIDs {
-		t.Fatalf("the maximum context cap read as %d (%v), want %d", values.ContextCap, err, native.SessionContextsMaxIDs)
+	if err != nil || values.ContextCap != most {
+		t.Fatalf("a context cap of %d read as %d (%v), want %d", most, values.ContextCap, err, most)
 	}
 	if _, err := catchup.New(serviceConfig(values, nil)); err != nil {
-		t.Fatalf("the service refused the maximum context cap: %v", err)
+		t.Fatalf("the service refused a context cap of %d: %v", most, err)
 	}
-	values.ContextCap++
-	if _, err := catchup.New(serviceConfig(values, nil)); err == nil || !strings.Contains(err.Error(), catchup.ContextCapSetting) {
-		t.Fatalf("the service's settings above the maximum returned %v, want a refusal naming %s", err, catchup.ContextCapSetting)
+	for _, refused := range []int{1, most + 1} {
+		environ[catchup.ContextCapSetting] = strconv.Itoa(refused)
+		if _, err := catchup.ReadSettings(environList(environ)); err == nil || !strings.Contains(err.Error(), catchup.ContextCapSetting) {
+			t.Errorf("the settings reader took a context cap of %d with %v, want a refusal naming %s", refused, err, catchup.ContextCapSetting)
+		}
+		over := values
+		over.ContextCap = refused
+		if _, err := catchup.New(serviceConfig(over, nil)); err == nil || !strings.Contains(err.Error(), catchup.ContextCapSetting) {
+			t.Errorf("the service took a context cap of %d with %v, want a refusal naming %s", refused, err, catchup.ContextCapSetting)
+		}
 	}
 }
 
@@ -230,6 +246,7 @@ func validSettings(t *testing.T) map[string]string {
 	}
 	return map[string]string{
 		catchup.NATSURLsSetting:      "nats://" + testport.Refused(t),
+		catchup.IdentitySetting:      "catchup-test",
 		catchup.NATSTokenFileSetting: writeFile(t, "token", "a.projected.token"),
 		catchup.HealthPortSetting:    port,
 		catchup.ContextCapSetting:    "2",

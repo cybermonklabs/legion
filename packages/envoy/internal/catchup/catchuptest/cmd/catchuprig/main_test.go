@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,8 @@ import (
 // consumer and the source), holds every stream and consumer catchuptest.CreateStores makes, each
 // as the members hold it, so the head source's consumer settings, which the plan writes out
 // because catchuptest.AttachHeadSource exports them nowhere, cannot drift from it unseen. Its
-// Dispatch body is catchuptest's step-on body.
+// Dispatch body is catchuptest's step-on body, and its settings name each one catchuptest.Environ
+// writes, the identity and the context cap with Environ's values.
 func TestThePlanAppliedAsTheRigAppliesItHoldsWhatCreateStoresMakes(t *testing.T) {
 	var out bytes.Buffer
 	if err := writePlan(&out); err != nil {
@@ -45,6 +47,22 @@ func TestThePlanAppliedAsTheRigAppliesItHoldsWhatCreateStoresMakes(t *testing.T)
 	config := testnats.CatchupClusterConfig{ResponseThreshold: time.Duration(listenerwire.CatchupResponseThresholdDefaultMs) * time.Millisecond}
 	made := testnats.StartCatchupCluster(t, config)
 	catchuptest.CreateStores(t, made)
+	named := map[string]string{
+		p.Settings.URLs:              "",
+		p.Settings.Identity:          p.Identity,
+		p.Settings.TokenFile:         "",
+		p.Settings.ContextCap:        strconv.Itoa(p.ContextCap),
+		p.Settings.DispatchHealthURL: "",
+	}
+	for _, entry := range catchuptest.Environ(t, made) {
+		name, value, _ := strings.Cut(entry, "=")
+		want, ok := named[name]
+		if !ok {
+			t.Errorf("catchuptest.Environ writes %s, which the plan's settings do not name", name)
+		} else if want != "" && value != want {
+			t.Errorf("catchuptest.Environ writes %s=%s, and the plan gives it %s", name, value, want)
+		}
+	}
 	planned := testnats.StartCatchupCluster(t, config)
 	apply(t, planned, p)
 	want, got := held(t, made), held(t, planned)

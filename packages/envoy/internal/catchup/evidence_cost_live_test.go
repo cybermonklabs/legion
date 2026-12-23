@@ -68,9 +68,13 @@ func TestAConfirmedRegistrationClassifiesAFollowWithoutReadingItsRecords(t *test
 // bucket to a new epoch reuses revisions: the head subject holds the earlier epoch's registration and
 // follows, at revisions above the current epoch's registration of the same context, and then that
 // registration's own record. The resolver passes the earlier epoch's records and resolves the own
-// record's pair; once the own record is gone, under a later follow, the fifth row's fourth way
-// compares only current-epoch records, so the earlier epoch's record at the stream's first
-// sequence, above the registration's own revision, decides nothing and the answer is unavailable.
+// record's pair; once the current epoch's creation record and own record are gone, under a later
+// follow, the fifth row's fourth way compares only current-epoch records, so the earlier epoch's
+// record at the stream's first sequence, above the registration's own revision, decides nothing:
+// the source's first current record is another context's creation record, written between them,
+// and the answer is unavailable. The creation record goes with the own record, as records leave the
+// stream oldest first, so the later follow's back-pointer, naming the own record's revision, meets
+// the earlier epoch's record before it, of another source epoch.
 // In the second run a registration is confirmed in one history of ENVOY_NOTIFICATIONS, and a
 // restore from an archive of an earlier history leaves that pair unreached while the registration's
 // own record is retained: the resolver scans and resolves the own record's pair.
@@ -116,7 +120,9 @@ func TestARow3ScanPassesAnEarlierEpochsRecord(t *testing.T) {
 		creation := r.writer.WriteHead(c.sid, c.ctx, listenerwire.CatchupContextCreation{Create: true}, 0)
 		// The bucket keeps one message for each key, so the creation record is sourced only if it
 		// lands before the registration replaces it.
-		landedAbove(t, r, c, creation, floor)
+		creationSeq := landedAbove(t, r, c, creation, floor)
+		other := r.contextOf(1, rigSession, 1)
+		landedAbove(t, r, other, r.writer.WriteHead(other.sid, other.ctx, listenerwire.CatchupContextCreation{Create: true}, 0), floor)
 		current := listenerwire.CatchupHeadIdentity{Origin: r.writer.ContextRecordsIdentity()}
 		registration.Registration.Identity, registration.Change.Identity = current, current
 		own := r.writer.WriteHead(c.sid, c.ctx, registration, creation)
@@ -131,8 +137,10 @@ func TestARow3ScanPassesAnEarlierEpochsRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := stream.DeleteMsg(testnats.Context(t), ownSeq); err != nil {
-			t.Fatal(err)
+		for _, seq := range []uint64{creationSeq, ownSeq} {
+			if err := stream.DeleteMsg(testnats.Context(t), seq); err != nil {
+				t.Fatal(err)
+			}
 		}
 		later := registration
 		later.Registration.Identity.Revision = new(own)

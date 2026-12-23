@@ -1,13 +1,9 @@
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
-import {
-  DIGEST_HEX_LENGTH,
-  GO_SPACE_CLASS,
-  isDigestHex,
-  isWellFormedText,
-} from "./envoy-native-text";
+import { DIGEST_HEX_LENGTH, GO_SPACE_CLASS, isDigestHex } from "./envoy-native-text";
 import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
 import {
+  GITHUB_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legionWakeSubject,
   NATS_MAX_CONTROL_LINE_BYTES,
@@ -24,6 +20,9 @@ export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." a
 export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
 export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+/** The pass subject of ENVOY_CONTROL, where fan-out stores each pass record's leading copy before
+ *  the pass record itself, one subject for every pass. */
+export const ENVOY_CONTROL_PASS_SUBJECT = "notifications.envoy.control.fanout.pass" as const;
 export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
 export const ENVOY_CONTEXT_SYNC_TOKEN = "sync" as const;
@@ -38,10 +37,18 @@ export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
 export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
-export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
-/** Catch-up's witness of a new sending connection (CatchupWitness), one subject for every
- *  replica's witness. */
-export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.catchup.witness" as const;
+export const ENVOY_CATCHUP_VISIBILITY_SUBJECT =
+  "notifications.envoy.control.catchup.visibility" as const;
+/** Catch-up's witness of a new sending connection (CatchupWitness), one subject of ENVOY_CONTROL
+ *  for every replica's witness. */
+export const ENVOY_CATCHUP_WITNESS_SUBJECT = "notifications.envoy.control.catchup.witness" as const;
+/** The secrets broker's wake of one session, `<prefix><sid>`, which only the `broker-wake` kind
+ *  publishes: direct mail of that session. */
+export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** The listener's notice to a session, the dead letter of a role copy the legacy listener keeps,
+ *  sent to the copy's stated sender: `<prefix><project>.<sid>`, the project a key of its own token
+ *  or `NO_PROJECT`. It answers that project, so it is no native family. */
+export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
 export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
@@ -126,10 +133,15 @@ export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = Math.min(
   )
 );
 
-const NOT_IN_TOKEN = new RegExp(`[.*>\\p{Cc}${GO_SPACE_CLASS}]`, "u");
-
+/**
+ * One NATS subject token that names nothing but itself: non-empty, well-formed text holding no `.`,
+ * `*`, `>`, white space as Go's `unicode.IsSpace` reads it, or control character as
+ * `unicode.IsControl` does. A lone surrogate, which has no UTF-8 encoding, is `\p{Cs}` to a `u`
+ * pattern, and a surrogate pair is the one character it encodes.
+ */
+export const SUBJECT_TOKEN_PATTERN = new RegExp(`^[^.*>\\p{Cc}\\p{Cs}${GO_SPACE_CLASS}]+$`, "u");
 export function isSubjectToken(token: string): boolean {
-  return token !== "" && isWellFormedText(token) && !NOT_IN_TOKEN.test(token);
+  return SUBJECT_TOKEN_PATTERN.test(token);
 }
 
 export function isNativeSessionId(sid: string): boolean {
@@ -284,6 +296,19 @@ export function transferKeySubject(sid: string): string {
   return `$KV.${ENVOY_TRANSFERS_BUCKET}.${nativeSessionId(sid)}`;
 }
 
+/** The secrets broker's wake of session `sid`: `notifications.envoy.brokerwake.<sid>`. */
+export function brokerWakeSubject(sid: string): string {
+  return `${ENVOY_BROKER_WAKE_PREFIX}${nativeSessionId(sid)}`;
+}
+
+/** The listener's notice to session `sid` under `project`, a project key or `NO_PROJECT`:
+ *  `notifications.envoy.notice.<project>.<sid>`. */
+export function noticeSubject(project: string, sid: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  return `${ENVOY_NOTICE_PREFIX}${project}.${nativeSessionId(sid)}`;
+}
 export function daemonReadSubject(token: string): string {
   return `${ENVOY_CATCHUP_PREFIX}read.daemon.${legionToken(token)}`;
 }
@@ -292,6 +317,66 @@ export function daemonReplyPrefix(token: string): string {
   return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
 }
 
+/** The merge-state copy of a pull request that names one session: `<prefix><sid>.<owner>.<repo>.<n>`.
+ *  Its owner and name tokens after GitHub's prefix are each `_`, so no follow of a repository's
+ *  events holds it, and its session comes before the repository, so no session is read as a kind. */
+export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
+
+/** A pull request's number as a subject writes it: a whole number from 1, with no leading zero. */
+export const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
+
+/**
+ * The merge-state copy of pull request `pullRequest` of `owner`/`repo` that names session `sid`:
+ * `GITHUB_MERGE_STATE_PREFIX` and `<sid>.<owner>.<repo>.<n>`, the owner and name written as
+ * `githubSubject` writes them. `parseMergeStateSubject`, and its Go twin
+ * `native.ParseMergeStateSubject`, read it back. It grows with its repository's name, which no
+ * session publishes, so SESSION_SUBJECT_MAX_OVERHEAD leaves it out, and it is refused past
+ * SUBJECT_MAX_BYTES.
+ */
+export function mergeStateSubject(
+  owner: string,
+  repo: string,
+  pullRequest: string,
+  sid: string
+): string {
+  const parts = [owner, repo].map((part) => {
+    const token = sanitizeSubjectSegment(part);
+    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+    return token;
+  });
+  if (!PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)) {
+    refuse("not a pull request number", pullRequest);
+  }
+  return bounded(
+    `${GITHUB_MERGE_STATE_PREFIX}${nativeSessionId(sid)}.${parts.join(".")}.${pullRequest}`
+  );
+}
+
+/** A merge-state copy's subject read back: the session it names, and the owner and name tokens and
+ *  the number of its pull request, the owner and name as the subject writes them. */
+export interface MergeStateCopy {
+  readonly owner: string;
+  readonly repo: string;
+  readonly pullRequest: string;
+  readonly sid: string;
+}
+
+/** The merge-state copy `subject` names (`mergeStateSubject`), or undefined for any other subject.
+ *  The GitHub row of `subjectProject` applies the same checks through the constants they read, so
+ *  the barrel carries no function of this module. */
+export function parseMergeStateSubject(subject: string): MergeStateCopy | undefined {
+  if (!subject.startsWith(GITHUB_MERGE_STATE_PREFIX)) return undefined;
+  const [sid = "", owner = "", repo = "", pullRequest = "", ...extra] = subject
+    .slice(GITHUB_MERGE_STATE_PREFIX.length)
+    .split(".");
+  return extra.length === 0 &&
+    isNativeSessionId(sid) &&
+    isSubjectToken(owner) &&
+    isSubjectToken(repo) &&
+    PULL_REQUEST_NUMBER_PATTERN.test(pullRequest)
+    ? { owner, repo, pullRequest, sid }
+    : undefined;
+}
 export function envoyNativeFamilies(): string[] {
   return [
     `${ENVOY_SESSION_MAILBOX_PREFIX}>`,

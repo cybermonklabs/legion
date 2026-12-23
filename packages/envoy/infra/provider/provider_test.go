@@ -239,20 +239,20 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	}
 	// The catch-up service connects with a projected token of its own ServiceAccount for
 	// natsAudience, an audience and no secret, and holds no seed, so no property is a secret; the
-	// image, the replicas, the audience and the context cap are required, and the hub's resolver
-	// holds the replicas to at least two and the cap from two to native.SessionContextsMaxIDs.
-	// Dispatch's health address is an optional string.
+	// image, the replicas, the audience, the identity the deployed grant of catchup-answer names
+	// and the context cap are required, and the hub's resolver holds the replicas to at least two
+	// and the cap from two to 64. Dispatch's health address is an optional string.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{
-		"image", "replicas", "natsAudience", "contextCap", "readBound", "maxQueueAge",
+		"image", "replicas", "natsAudience", "identity", "contextCap", "readBound", "maxQueueAge",
 		"responseThreshold", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst", "landingWait", "dispatchHealthUrl",
 	}, slices.Collect(maps.Keys(catchup.Properties)))
-	require.ElementsMatch(t, []string{"image", "replicas", "natsAudience", "contextCap"}, catchup.Required)
+	require.ElementsMatch(t, []string{"image", "replicas", "natsAudience", "identity", "contextCap"}, catchup.Required)
 	for _, input := range []string{"replicas", "contextCap", "pageBytes", "senderMessagesPerMinute", "senderMessageBurst"} {
 		require.Equal(t, "integer", catchup.Properties[input].Type, "catchup.%s", input)
 	}
-	for _, input := range []string{"natsAudience", "dispatchHealthUrl"} {
+	for _, input := range []string{"natsAudience", "identity", "dispatchHealthUrl"} {
 		require.Equal(t, "string", catchup.Properties[input].Type, "catchup.%s", input)
 	}
 	for name, in := range catchup.Properties {
