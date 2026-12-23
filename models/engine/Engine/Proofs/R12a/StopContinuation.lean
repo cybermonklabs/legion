@@ -169,7 +169,7 @@ theorem terminalStopEdges (rules : Rules) (s : RuleRunner.State) (id : Nat) (key
     have frame : q.fleet.afterBase (.terminal (.answer id)) (fleet t) = t.fleet := by
       have payload : (fleet t).finalReplies id = some .committed := reply
       change q.fleet.afterBase (.terminal (.answer id)) (fleet t) = { q.fleet with fleet := fleet t }
-      simp [TimedFleet.State.afterBase, payload]
+      simp [TimedFleet.State.afterBase, payload] <;> rfl
     exact frame ▸ .base _ _ _ _ ack trivial trivial
   have submitPermit : rules.permitsDrainFleet s (.base (.terminal (.submit id))) q.fleet := by
     unfold RuleRunner.Rules.permitsDrainFleet

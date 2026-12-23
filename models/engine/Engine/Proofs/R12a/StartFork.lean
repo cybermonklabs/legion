@@ -3,6 +3,7 @@ import Engine.Proofs.R12a.StopClock
 import Engine.Proofs.R12a.StopContinuation
 import Engine.Proofs.R12a.SenderReceipt
 import Engine.Proofs.R12a.FiniteInputs
+import Engine.Proofs.R12a.RebootFrame
 import Engine.Proofs.FairContinuation.All
 
 namespace Engine.V7.Contracts.Proofs.R12a.StartFork
@@ -53,12 +54,14 @@ private theorem skippedStart (merge : OpaqueMerge.State) :
 private def rebootEvent : TimedFleet.Event := .base (.engine (.engine .reboot))
 private def rebooted (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := before merge
-  { s with native := s.native.captureFleet s.fleet rebootEvent s.fleet }
+  let next := (retainRecovery s s.fleet.fleet).fleet
+  { s with fleet := next, native := s.native.captureFleet s.fleet rebootEvent next }
 
 private theorem rebootStep (rules : Rules) (merge : OpaqueMerge.State) (parent : rules.parent = .original) :
     RuleRunner.Step rules (before merge) .daemon (.fleet rebootEvent) (rebooted merge) := by
   let s := before merge
-  have drain : rules.permitsDrainFleet s (.base (.engine (.engine .reboot))) s.fleet := by
+  let next := (retainRecovery s s.fleet.fleet).fleet
+  have drain : rules.permitsDrainFleet s (.base (.engine (.engine .reboot))) next := by
     have cfg : s.native.limits = some {} := rfl
     simp only [Rules.permitsDrainFleet, cfg]
     refine ⟨fun _ x known => ⟨x, known, rfl, rfl⟩, ?_, ?_⟩
@@ -72,10 +75,12 @@ private theorem rebootStep (rules : Rules) (merge : OpaqueMerge.State) (parent :
 theorem rebootPreservesGrant (merge : OpaqueMerge.State) (rules : Rules)
     (parent : rules.parent = .original) :
     RuleRunner.Step rules (grantLaunchState merge 4) .daemon
-      (.fleet (.base (.engine (.engine .reboot)))) (grantLaunchState merge 4) := by
+      (.fleet (.base (.engine (.engine .reboot))))
+      (retainRecovery (grantLaunchState merge 4) (grantLaunchState merge 4).fleet.fleet) := by
   let s := before merge
+  let next := (retainRecovery s s.fleet.fleet).fleet
   let d := s.native.drain
-  have sameDrain : d.afterFleet s.fleet rebootEvent s.fleet = d := by
+  have sameDrain : d.afterFleet s.fleet rebootEvent next = d := by
     apply NativeDrain.afterFleetUnchanged
     rintro i ⟨kind, addr⟩
     cases kind <;> exact ⟨rfl, rfl⟩
@@ -83,14 +88,14 @@ theorem rebootPreservesGrant (merge : OpaqueMerge.State) (rules : Rules)
     have blank (id : SessionId) : (world s).daemon.attempts id = none := rfl
     funext id
     simp [NativeTiming.meters, blank]
-  have native : s.native.captureFleet s.fleet rebootEvent s.fleet = s.native := by
+  have native : s.native.captureFleet s.fleet rebootEvent next = s.native := by
     change { s.native with
       spent := NativeTiming.meters s.fleet s.native.spent s.fleet.now
-      drain := d.afterFleet s.fleet rebootEvent s.fleet } = s.native
+      drain := d.afterFleet s.fleet rebootEvent next } = s.native
     rw [sameDrain, metered]
   have result := rebootStep rules merge parent
   change RuleRunner.Step rules s .daemon (.fleet rebootEvent)
-    { s with native := s.native.captureFleet s.fleet rebootEvent s.fleet } at result
+    { s with fleet := next, native := s.native.captureFleet s.fleet rebootEvent next } at result
   rw [native] at result
   exact result
 
