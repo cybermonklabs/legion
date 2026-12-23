@@ -746,12 +746,14 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
 
 	// Served at both versions by one row each: an administrator's, or an access account's alone.
-	"GET /api/v1/members":                   "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v2/members":                   "an administrator (DISPATCH_ADMINS), which the probe's person is not",
-	"GET /api/v1/access/person":             "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/access/person":             "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v1/projects/{key}/membership": "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
-	"GET /api/v2/projects/{key}/membership": "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/members":                      "an administrator (DISPATCH_ADMINS), which the probe's person is not",
+	"GET /api/v2/members":                      "an administrator (DISPATCH_ADMINS), which the probe's person is not",
+	"GET /api/v1/access/person":                "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v2/access/person":                "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/projects/{key}/membership":    "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v2/projects/{key}/membership":    "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
+	"GET /api/v1/projects/{key}/privacy-state": "a listed privacy store, which the probe's person is not",
+	"GET /api/v2/projects/{key}/privacy-state": "a listed privacy store, which the probe's person is not",
 	// Served at /api/v2 alone; it answers a listed reader's service-account token alone.
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
 }

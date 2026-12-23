@@ -9,6 +9,40 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
+
+func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (api.PrivacyStores, error) {
+	var names, entries []string
+	for index, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		name, entry, found := strings.Cut(item, "/")
+		subject, _, _ := strings.Cut(entry, "=")
+		if !found || name == "" || name == "." || name == ".." || strings.ContainsAny(name, " \t\r\n%?#") || strings.TrimSpace(subject) == "" {
+			return nil, fmt.Errorf("%s entry %d must be <store>/<subject> or <store>/<subject>=<issuer name>", privacyStoresSetting, index+1)
+		}
+		names, entries = append(names, name), append(entries, entry)
+	}
+	if len(entries) == 0 || !issuersJudged {
+		return nil, nil
+	}
+	subjects, err := serviceSubjects(privacyStoresSetting, entries, issuers)
+	if err != nil {
+		return nil, err
+	}
+	stores := make(api.PrivacyStores, len(subjects))
+	for index, subject := range subjects {
+		name := names[index]
+		if previous, held := stores[subject]; held && previous != name {
+			return nil, fmt.Errorf("%s entry for store %q assigns a service account to more than one store", privacyStoresSetting, name)
+		}
+		stores[subject] = name
+	}
+	return stores, nil
+}
+
 // serviceSubjects reads entries, the entries of setting, a list of the verified service-account
 // tokens a route admits, each bound to one issuer of issuers, DISPATCH_OIDC_ISSUER's: a subject
 // beside one bare issuer URL or none, and <subject>=<issuer name> beside named issuers, since two

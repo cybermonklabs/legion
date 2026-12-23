@@ -15,6 +15,10 @@ import (
 
 const privacyTestStoreSubject = "system:serviceaccount:stores:archive"
 
+func privacyTestStores() PrivacyStores {
+	return PrivacyStores{{Subject: privacyTestStoreSubject}: "archive"}
+}
+
 func privacyTestToken(t *testing.T, issuer *serviceTokenIssuer, subject string) string {
 	t.Helper()
 	return issuer.Mint(t, issuer.signing, issuer.Claims(subject, serviceTokenAudience))
@@ -54,7 +58,9 @@ func privacyTestRefusal(t *testing.T, response *httptest.ResponseRecorder, statu
 func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}})
+	f := newAccessFixture(t, testServerOptions{
+		oidc: issuer.verifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}}, privacyStores: privacyTestStores(),
+	})
 	f.project(t, "PHASE")
 	f.project(t, "HIDDEN")
 	f.makePrivate(t, "HIDDEN")
@@ -88,17 +94,32 @@ func TestThePrivacyStateAnswersOnlyListedStores(t *testing.T) {
 		wantAccess(t, "access account can read membership", read(prefix+"PHASE/membership", broker), http.StatusOK, apicode.Code{})
 		privacyTestRefusal(t, f.send(t, http.MethodGet, open, nil, accessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		privacyTestRefusal(t, read(open, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+		body := map[string]any{"revision": 8, "held": "held"}
+		for _, token := range []string{broker, unlisted} {
+			wantAccess(t, "an unlisted service cannot acknowledge", agentRequest(t, f.handler, http.MethodPut, open+"/acks/archive", body, token),
+				http.StatusUnauthorized, apicode.Unauthorized)
+		}
+		privacyTestRefusal(t, f.send(t, http.MethodPut, open+"/acks/archive", body, accessFull), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
+		privacyTestRefusal(t, agentRequest(t, f.handler, http.MethodPut, open+"/acks/archive", body, agent), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		for _, path := range []string{hidden, missing} {
 			wantAccess(t, "person cannot see the project", f.send(t, http.MethodGet, path, nil, accessFull), http.StatusNotFound, apicode.ProjectNotFound)
 			wantAccess(t, "agent cannot see the project", read(path, agent), http.StatusNotFound, apicode.ProjectNotFound)
+			wantAccess(t, "person cannot acknowledge for an unseen project", f.send(t, http.MethodPut, path+"/acks/archive", body, accessFull),
+				http.StatusNotFound, apicode.ProjectNotFound)
+			wantAccess(t, "agent cannot acknowledge for an unseen project", agentRequest(t, f.handler, http.MethodPut, path+"/acks/archive", body, agent),
+				http.StatusNotFound, apicode.ProjectNotFound)
 		}
 	}
+	empty := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t)})
+	empty.project(t, "PHASE")
+	wantAccess(t, "a service token with no configured store", agentRequest(t, empty.handler, http.MethodGet,
+		"/api/v2/projects/PHASE/privacy-state", nil, listed), http.StatusUnauthorized, apicode.Unauthorized)
 }
 
 func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t)})
+	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), privacyStores: privacyTestStores()})
 	f.project(t, "OPEN")
 	f.project(t, "OTHER")
 	listed := privacyTestToken(t, issuer, privacyTestStoreSubject)
@@ -113,6 +134,7 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	const stale = "PRIVACY_REVISION_STALE"
 	privacyTestRefusal(t, first, http.StatusConflict, stale)
 	seedPrivacyPreparation(t, f, "OPEN", "preparing", 8)
+	seedPrivacyPreparation(t, f, "OPEN", "preparing", 7)
 	seedPrivacyPreparation(t, f, "OTHER", "preparing", 9)
 	wantRows := func(count int) {
 		t.Helper()
@@ -125,11 +147,13 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 		privacyTestRefusal(t, ack(version, "OPEN", "transcripts", "held", 8), http.StatusForbidden, "PRIVACY_STORE_REQUIRED")
 		privacyTestRefusal(t, ack(version, "OPEN", "archive", "held", 7), http.StatusConflict, stale)
 		privacyTestRefusal(t, ack(version, "OTHER", "archive", "held", 8), http.StatusConflict, stale)
+		privacyTestRefusal(t, ack(version, "ABSENT", "archive", "held", 8), http.StatusConflict, stale)
+		wantAccess(t, "an invalid hold is refused", ack(version, "OPEN", "archive", "unknown", 8), http.StatusBadRequest, apicode.InvalidBody)
 	}
 	wantRows(0)
-	wantAccess(t, "v1 records the store's hold", ack("/api/v1", "OPEN", "archive", "held", 8), http.StatusNoContent, apicode.Code{})
+	wantAccess(t, "v1 records the store's hold", ack("/api/v1", "OPEN", "archive", "held", 8), http.StatusOK, apicode.Code{})
 	wantRows(1)
-	wantAccess(t, "v2 records the same store's acknowledgement", ack("/api/v2", "OTHER", "archive", "none", 9), http.StatusNoContent, apicode.Code{})
+	wantAccess(t, "v2 records the same store's acknowledgement", ack("/api/v2", "OTHER", "archive", "none", 9), http.StatusOK, apicode.Code{})
 	wantRows(2)
 	var held string
 	if err := f.database.Pool.QueryRow(context.Background(), `
@@ -140,12 +164,27 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 		SELECT held FROM project_privacy_acks WHERE project_key = 'OTHER' AND revision = 9 AND store = 'archive'`).Scan(&held); err != nil || held != "none" {
 		t.Errorf("OTHER revision 9 archive acknowledgement = %q (%v), want none", held, err)
 	}
+	retry := func() *httptest.ResponseRecorder {
+		t.Helper()
+		request := newDispatchRequest(t, http.MethodPut, "/api/v2/projects/OPEN/privacy-state/acks/archive",
+			map[string]any{"revision": 8, "held": "held"}, "")
+		request.Header.Set("Authorization", "Bearer "+listed)
+		request.Header.Set("Idempotency-Key", "archive-revision-8")
+		reply := httptest.NewRecorder()
+		f.handler.ServeHTTP(reply, request)
+		return reply
+	}
+	wantAccess(t, "a repeat at the open revision", retry(), http.StatusOK, apicode.Code{})
+	seedPrivacyPreparation(t, f, "OPEN", "cancelled", 9)
+	privacyTestState(t, agentRequest(t, f.handler, http.MethodGet, "/api/v2/projects/OPEN/privacy-state", nil, listed), "OPEN", "public", 9)
+	privacyTestRefusal(t, retry(), http.StatusConflict, stale)
+	wantRows(2)
 }
 
 func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
-	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), testHooks: true})
+	f := newAccessFixture(t, testServerOptions{oidc: issuer.verifier(t), testHooks: true, privacyStores: privacyTestStores()})
 	f.project(t, "TEST")
 	listed := privacyTestToken(t, issuer, privacyTestStoreSubject)
 	read := func() *httptest.ResponseRecorder {

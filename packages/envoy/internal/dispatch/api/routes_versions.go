@@ -485,6 +485,9 @@ type routeRow struct {
 	// it reads of private projects its account's viewer does not see. Only accessAccountsReachRows
 	// may set it. False for every other row.
 	AccessAccountsReach bool
+	// PrivacyStoresReach allows a listed store to read or acknowledge a project's privacy
+	// preparation even when it cannot see the project itself.
+	PrivacyStoresReach bool
 	// SessionPath is the path value that names the one session a scopeSession write belongs to
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
 	// empty where the path names none.
@@ -530,7 +533,7 @@ type routeRow struct {
 	// RefusesClosedOwner is an upload the owner's closed state refuses before its body is
 	// spooled (refuseUploadToAClosedIssue).
 	RefusesClosedOwner bool
-	// NoRequestKey prevents a read-only computation from storing or replaying its answer.
+	// NoRequestKey prevents replay where the handler must decide each request on its own.
 	NoRequestKey bool
 	// ProjectScopedCallers declares that every caller of the route holds a credential scoped to
 	// one project, so the project check (withinProjectScope) answers before the handler: a key of

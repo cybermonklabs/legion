@@ -190,6 +190,11 @@ func init() {
 			target:    version + "/projects/$project/access",
 			statement: statementOf(`\bfrom\s+project_access\s+listed\b`),
 		}
+		readRowDrives["GET "+version+"/projects/{key}/privacy-state"] = rowDrive{
+			target:     version + "/projects/$project/privacy-state",
+			fromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
+			status:     http.StatusForbidden,
+		}
 		readRowDrives["GET "+version+"/members"] = rowDrive{
 			target:     version + "/members",
 			fromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",

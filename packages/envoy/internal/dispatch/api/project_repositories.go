@@ -54,44 +54,40 @@ type ServiceSubject struct {
 // entries, and the routes, as routeName names them, a listed entry's token is admitted on.
 type serviceSubjectList struct {
 	entries []ServiceSubject
+	stores  PrivacyStores
 	routes  []string
 }
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-// serviceSubjectLists are the lists of verified service-account tokens this server admits, a row
-// for each list setting: DISPATCH_PROJECT_REPOSITORY_READERS at projectRepositoriesRoutes, and
-// DISPATCH_ACCESS_ACCOUNTS at accessAnswerRoutes. Another list setting is a row of its own, its
-// entries read by cmd/dispatch's serviceSubjects. In a deployment the first two are two accounts:
-// the reader is cipherd (system:serviceaccount:cipher:cipherd) and the access account is the
-// secrets broker's, so without a row of its own, listing a reader would refuse the broker's token
-// on its own answers.
-func (s *server) serviceSubjectLists() [2]serviceSubjectList {
-	return [2]serviceSubjectList{
+// The lists grant each credential only the routes of the settings that name it.
+func (s *server) serviceSubjectLists() [3]serviceSubjectList {
+	return [3]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
 		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
+		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
 	}
 }
 
 func listsAnySubject(lists []serviceSubjectList) bool {
-	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 })
+	return slices.ContainsFunc(lists, func(list serviceSubjectList) bool { return len(list.entries) > 0 || len(list.stores) > 0 })
 }
 
 // servesServiceToken reports whether a verified service-account token of subject, which issuer
 // signed, is accepted on ctx's request under lists. While any list names an entry, a token is
 // accepted only as an entry of a list, at that list's routes alone, whichever list it is, so a
 // listed subject is held to its own routes whether or not another list names anyone. While no list
-// names one, a token of the one bare issuer URL is accepted on every route, as before the lists,
-// and a token of a named issuer on none: an actor a write records names its subject alone, so an
-// unscoped caller of two trusted clusters would let a service account of one name in either act as
-// the other's. A request no mount served, a websocket's, is at no route.
+// names one, a token of the one unnamed issuer is accepted on routes other than the privacy
+// boundary, which always requires its own entry. A token of a named issuer always needs an
+// entry: two trusted clusters can each run a service account with the same subject.
 func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer, subject string) bool {
-	if !listsAnySubject(lists) {
+	route := routeName(ctx)
+	if !listsAnySubject(lists) && !slices.Contains(privacyStoreRoutes, route) {
 		return issuer == ""
 	}
-	route := routeName(ctx)
+	pair := ServiceSubject{Issuer: issuer, Subject: subject}
 	for _, list := range lists {
-		if slices.Contains(list.entries, ServiceSubject{Issuer: issuer, Subject: subject}) && slices.Contains(list.routes, route) {
+		if slices.Contains(list.routes, route) && (slices.Contains(list.entries, pair) || list.stores[pair] != "") {
 			return true
 		}
 	}
@@ -103,14 +99,12 @@ func servesServiceToken(ctx context.Context, lists []serviceSubjectList, issuer,
 // token serviceTokenActor refuses (errServiceTokenOffItsRoute) is refused on a route that never
 // resolves its caller, a public one, as on every other: 401 UNAUTHORIZED before anything is read.
 // That refusal is the one answer it writes; every other outcome, another refusal included, is the
-// route's to answer as it always was. While no list names an entry, or for a request presenting
-// no JWT-shaped bearer, it resolves nothing. The paths the router mounts outside the table
-// (/healthz, /livez, /readyz, /metrics, /auth/*, the dashboard) read no bearer, so this does not
-// reach them; the live socket resolves its caller through serviceTokenActor, which refuses such a
-// token there.
+// route's to answer. Outside the privacy boundary it only resolves JWT-shaped bearers when some
+// list names an entry. The live socket resolves through serviceTokenActor and admits no scoped
+// service token.
 func (s *server) decideServiceToken(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) {
+		if lists := s.serviceSubjectLists(); !listsAnySubject(lists[:]) && !slices.Contains(privacyStoreRoutes, routeName(r.Context())) {
 			handler(w, r)
 			return
 		}

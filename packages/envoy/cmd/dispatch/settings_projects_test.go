@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
 // subjectVerifier is a service-token verifier that takes every token as one its subject signed,
@@ -100,6 +101,41 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			!strings.Contains(response.Body.String(), "UNAUTHORIZED") {
 			t.Errorf("the access answer to another subject: %d %s, want 401 UNAUTHORIZED", response.Code, response.Body.String())
 		}
+	},
+	"DISPATCH_PRIVACY_STORES": func(t *testing.T) {
+		const subject = "system:serviceaccount:stores:archive"
+		first, second := oidctest.New(t), oidctest.New(t)
+		settings := map[string]string{
+			"DISPATCH_OIDC_ISSUER":    "first=" + first.URL() + ",second=" + second.URL(),
+			"DISPATCH_OIDC_AUDIENCE":  "dispatch",
+			"DISPATCH_PRIVACY_STORES": "archive/" + subject + "=first",
+		}
+		database := storetest.Open(t)
+		for _, tc := range []struct {
+			issuer *oidctest.Issuer
+			status int
+			code   string
+		}{
+			{first, http.StatusNotFound, "PROJECT_NOT_FOUND"},
+			{second, http.StatusUnauthorized, "UNAUTHORIZED"},
+		} {
+			boot := resolveWith(t, settings)
+			handler := routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)})
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/projects/GONE/privacy-state", nil)
+			token := tc.issuer.Mint(t, tc.issuer.PublishKey(t, "archive"), tc.issuer.Claims(subject, "dispatch"))
+			request.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if response.Code != tc.status || errorCode(response) != tc.code {
+				t.Errorf("privacy state from %s: %d %s, want %d %s", tc.issuer.URL(), response.Code, response.Body.String(), tc.status, tc.code)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_PRIVACY_STORES": subject}, "entry 1")
+		refusedWith(t, map[string]string{"DISPATCH_PRIVACY_STORES": "archive/" + subject + "=first"}, "one bare issuer URL")
+		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject
+		refusedWith(t, settings, "no issuer")
+		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
+		refusedWith(t, settings, "more than one store")
 	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {

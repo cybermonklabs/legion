@@ -127,6 +127,7 @@ type Deps struct {
 	// DISPATCH_ACCESS_ACCOUNTS; access_answer.go, servesServiceToken). Empty names none, and those
 	// routes admit no caller.
 	AccessAccounts []ServiceSubject
+	PrivacyStores  PrivacyStores
 	// NewIssueLabel and NewIssueSession configure the issue the dashboard's search bar files
 	// from the words a person typed when those words match nothing it found
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
@@ -540,6 +541,7 @@ type DepsInput struct {
 	// Admins and AccessAccounts are DISPATCH_ADMINS and DISPATCH_ACCESS_ACCOUNTS; see Deps.
 	Admins         []string
 	AccessAccounts []ServiceSubject
+	PrivacyStores  PrivacyStores
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
 	NewIssueLabel   string
@@ -816,6 +818,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CIStamps:                 input.CIStamps,
 		Admins:                   input.Admins,
 		AccessAccounts:           input.AccessAccounts,
+		PrivacyStores:            input.PrivacyStores,
 		NewIssueLabel:            newIssue.Label,
 		NewIssueSession:          newIssue.Session,
 		SpecForm:                 *specForm,
@@ -2384,15 +2387,9 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
-// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
-// its own issuer on the project repositories route, or as an entry of its own issuer that
-// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
-// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
-// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
-// another trusted cluster among them, and the broker's own credential reads nothing else. The
-// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
-// its issuers (serviceCaller).
+// reads its token as refused. A verified token that the route's service list does not admit
+// is 401 UNAUTHORIZED (servesServiceToken). The access log names the verified subject and,
+// when configured, its issuer's name (serviceCaller).
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {

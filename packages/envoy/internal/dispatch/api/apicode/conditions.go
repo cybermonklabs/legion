@@ -1003,7 +1003,9 @@ var (
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
-	AccessAccountMissing = Condition{"caller no access account"}
+	AccessAccountMissing   = Condition{"caller no access account"}
+	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store or does not represent the named store"}
+	PrivacyRevisionNotOpen = Condition{"revision is not the project's open privacy preparation"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 	// TokenProjectsInvalid is a personal token's list of projects past its bound, naming a project

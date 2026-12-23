@@ -86,5 +86,27 @@ func accessTourSteps() []tourStep {
 			},
 			Missing: projectMissing,
 		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/privacy-state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"key": tour.project(t)},
+					As:   tourBearer(tour.serviceTokens.mintAs(t, privacyTestStoreSubject)),
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodPut, Pattern: "/projects/{key}/privacy-state/acks/{store}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				key := tour.project(t)
+				seedPrivacyPreparation(t, accessFixture{database: tour.database}, key, "preparing", 1)
+				return tourRequest{
+					Path: map[string]string{"key": key, "store": "archive"},
+					Body: map[string]any{"revision": 1, "held": "held"},
+					As:   tourBearer(tour.serviceTokens.mintAs(t, privacyTestStoreSubject)),
+				}
+			},
+		},
 	}
 }

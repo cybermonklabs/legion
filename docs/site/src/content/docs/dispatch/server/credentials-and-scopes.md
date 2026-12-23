@@ -18,10 +18,14 @@ With neither setting, the server does not enable this credential.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
 A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
-While `DISPATCH_PROJECT_REPOSITORY_READERS` lists any entry, a verified token is admitted only as a listed entry, and only at `GET /api/v2/access/projects/{key}/repositories`: every other route of the table and `GET /ws/live` answer it `401 UNAUTHORIZED` before anything is read, as a bearer Dispatch does not know, and so does every route for a token no entry names (`servesServiceToken`, `errServiceTokenOffItsRoute`).
-While it lists none, a token of the one bare issuer URL is accepted on every route and a token of a named issuer on none, since two trusted clusters can each run a service account of one name and an actor a write records names its subject alone.
-Beside named issuers an entry is `<subject>=<issuer name>`, which matches that issuer's token alone.
-The access log names such a caller `<issuer name>/<subject>`.
+`DISPATCH_PROJECT_REPOSITORY_READERS` grants the repository read, `DISPATCH_ACCESS_ACCOUNTS` grants the project membership and person access reads, and `DISPATCH_PRIVACY_STORES` grants the privacy-state and acknowledgement routes.
+When any of those settings lists an entry, a verified service token can only call routes granted by its own entries. Dispatch refuses it on every other API route and on `GET /ws/live` with `401 UNAUTHORIZED`.
+When none lists an entry, a token from one unnamed issuer keeps its existing access to other routes, but no service token can call a privacy-store route. A named issuer's token requires an entry because two trusted clusters can each run a service account with the same subject.
+Beside named issuers, a repository or access-account entry is `<subject>=<issuer name>`. A privacy-store entry is `<store>/<subject>=<issuer name>`, or `<store>/<subject>` beside one unnamed issuer. The access log names a caller from a named issuer as `<issuer name>/<subject>`.
+
+The privacy-state read, `GET /api/{v1,v2}/projects/{key}/privacy-state`, returns `{project, state, revision}` from PostgreSQL. The state is `public`, `preparing`, or `private`. A project with no preparation starts at revision zero.
+A store uses `PUT /api/{v1,v2}/projects/{key}/privacy-state/acks/{store}` to acknowledge an open revision. It sends `revision` and `held`, with `held` set to `held` if the store has closed reads or `none` if it holds no project data. A store can acknowledge only for itself, and an absent or stale revision returns `409 PRIVACY_REVISION_STALE`.
+Neither route starts a preparation or changes project visibility.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
 It is presented under RFC 9449's DPoP scheme

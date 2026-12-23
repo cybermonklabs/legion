@@ -206,6 +206,7 @@ var versionTextRoutes = []versionTextRoute{
 	{route: "GET /api/v1/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
 	// Reads the project access rows for the secrets broker's answer; no artifact or version.
 	{route: "GET /api/v1/projects/{key}/membership", class: noVersion, handler: "(*server).getProjectAccessAnswer"},
+	{route: "GET /api/v1/projects/{key}/privacy-state", class: noVersion, handler: "(*server).getProjectPrivacyState"},
 	{route: "GET /api/v1/projects/{key}/plans", class: noVersion, handler: "(*server).listProjectPlans"},
 	{route: "GET /api/v1/projects/{key}/related", class: returnsVersionText, handler: "(*server).getRelated"},
 	{route: "GET /api/v1/projects/{key}/results", class: noVersion, handler: "(*server).listSpecCheckResults"},
@@ -381,6 +382,7 @@ var versionTextRoutes = []versionTextRoute{
 	// Reads legion_observations alone (LegionObservationsCountQuery, LegionObservationsPageQuery), after legionProject's read of projects.
 	{route: "GET /api/v2/projects/{key}/legion/observations", class: noVersion, handler: "(*server).listLegionObservations"},
 	{route: "GET /api/v2/projects/{key}/membership", class: noVersion, handler: "(*server).getProjectAccessAnswer"},
+	{route: "GET /api/v2/projects/{key}/privacy-state", class: noVersion, handler: "(*server).getProjectPrivacyState"},
 	{route: "GET /api/v2/projects/{key}/near-copy-checks", class: noVersion, handler: "(*server).listNearCopyChecksV2"},
 	// Reads the event store's views alone (telemetry.Reader), which carry no version text.
 	{route: "GET /api/v2/projects/{key}/pipeline", class: noVersion, handler: "(*server).getProjectPipeline"},

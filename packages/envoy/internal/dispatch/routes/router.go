@@ -159,6 +159,7 @@ type AppContextOptions struct {
 	// read them. See api.DepsInput.
 	Admins         []string
 	AccessAccounts []api.ServiceSubject
+	PrivacyStores  api.PrivacyStores
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
 	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
 	// where the deployment configured neither. See api.DepsInput.
@@ -403,6 +404,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		CIStamps:                 opts.CIStamps,
 		Admins:                   opts.Admins,
 		AccessAccounts:           opts.AccessAccounts,
+		PrivacyStores:            opts.PrivacyStores,
 		NewIssueLabel:            opts.NewIssueLabel,
 		NewIssueSession:          opts.NewIssueSession,
 		SpecForm:                 opts.SpecForm,
