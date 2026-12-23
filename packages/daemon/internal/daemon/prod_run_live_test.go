@@ -21,6 +21,8 @@ import (
 
 // TestProdRunRehearsalLive uses a fresh Dispatch issue and the real architect's plan tool. The
 // protected-merge acceptance run must not use this local GitHub fixture.
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestProdRunRehearsalLive(t *testing.T) {
 	r := startRig(t, rigOptions{script: "scripts/e2e/prod-run.sh", model: rigModelGateway, dispatch: true})
 	const project = "PRODRUN"
