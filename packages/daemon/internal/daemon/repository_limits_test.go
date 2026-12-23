@@ -178,10 +178,30 @@ func heldAdmission(t *testing.T, w *workflowRuntime, repo string) {
 // one owed: here GitHub has renamed the default branch since, and that read serves the new name.
 func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset(t *testing.T) {
 	t.Parallel()
+	// GitHub's client reads the reset header on the wall clock. Use the same time
+	// until the refresher arms its retry, then move the clock without waiting.
+	var advanced atomic.Pointer[time.Time]
+	now := func() time.Time {
+		if at := advanced.Load(); at != nil {
+			return *at
+		}
+		return time.Now()
+	}
 	var reset atomic.Int64
-	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 6*time.Second, &reset))
+	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", time.Minute, &reset))
 	logs := &syncBuffer{}
-	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs))
+	var armed atomic.Pointer[time.Time]
+	tick := make(chan time.Time, 1)
+	w, _, _, _ := repositoryRigWith(t, &installations{}, limitedRig(t, github, logs), func(w *workflowRuntime) {
+		w.recheckAfter = func(delay time.Duration) <-chan time.Time {
+			at := now().Add(delay)
+			armed.Store(&at)
+			// A wake can make the refresher arm the same deadline again. Keep the
+			// test's tick on the same channel so that rearming cannot lose it.
+			return tick
+		}
+		w.defaultBranches.now = now
+	})
 	resetAt := time.Unix(reset.Load(), 0)
 
 	testwait.Eventually(t, "the first job's line", func() bool { return len(loggedLines(t, logs.String(), preparedLine)) == 1 })
@@ -205,19 +225,40 @@ func TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterT
 		t.Fatalf("a read of zeta/tools inside the limit = %+v, %v; want the held main", got, err)
 	}
 	heldAdmission(t, w, "zeta/tools")
-	if !time.Now().Before(resetAt) {
+	if !now().Before(resetAt) {
 		t.Fatalf("the reads inside the limit ran past its reset at %s, so they prove nothing of it", resetAt)
 	}
 	if reads := github.readsOf("zeta/tools"); len(reads) != 1 {
 		t.Fatalf("GitHub was read for zeta/tools %d times by the reads inside the limit, want only the one it refused", len(reads))
 	}
 
+	// Wait for the refresher to arm the real retry path before moving the clock.
+	deadline := testwait.Until(t, "the repository refresher to arm its rate-limit reset", func() (time.Time, bool) {
+		if at := armed.Load(); at != nil {
+			return *at, true
+		}
+		return time.Time{}, false
+	})
+	if due := w.heldDue(); deadline.Before(due) || deadline.Before(resetAt) || deadline.After(resetAt.Add(10*time.Second)) {
+		t.Fatalf("refresher armed at %s for a limit due at %s; want the reset at %s", deadline, due, resetAt)
+	}
+	releasedAt := time.Now()
+	advanced.Store(&deadline)
+	tick <- deadline
+
 	testwait.Eventually(t, "zeta/tools read from GitHub again after the limit's reset", func() bool {
 		kept, ok := w.defaultBranches.Kept("zeta/tools")
 		return ok && kept.DefaultBranch == "trunk"
 	})
-	if reads := github.readsOf("zeta/tools"); len(reads) != 2 || reads[1].Before(resetAt) || reads[1].After(resetAt.Add(10*time.Second)) {
-		t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more soon after the reset at %s", reads, resetAt)
+	reads := github.readsOf("zeta/tools")
+	if len(reads) != 2 {
+		t.Fatalf("GitHub was read for zeta/tools %d times; want the refused read and one more", len(reads))
+	}
+	// The simulated clock stops at deadline. Use the server's wall-clock arrival
+	// to include real delays between firing the tick and making the HTTP read.
+	latest := releasedAt.Add(resetAt.Add(10 * time.Second).Sub(deadline))
+	if reads[1].Before(releasedAt) || reads[1].After(latest) {
+		t.Fatalf("GitHub was read again at %s; want one read between %s and %s", reads[1], releasedAt, latest)
 	}
 	if !recordsOn(w, "zeta/tools") {
 		t.Fatal("zeta/tools is not recorded on after its read again")
@@ -554,8 +595,15 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 
 // The refresher's first job reads the repositories the records name repositoryReads at a time:
 // here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch a moment, never has more than repositoryReads in flight, and every repository is
-// recorded on.
+// a default branch while the job could still send another beside it, never has more than
+// repositoryReads in flight, and every repository is recorded on.
+//
+// GitHub lets the held reads go once repositoryReads+1 are in flight; once repositoryReads are and
+// the job waits at its limit, its goroutine sending on errgroup's semaphore inside eachRepository,
+// which sends on nothing else; or once every repository's read is in flight or done (recorded on).
+// Without the limit the job never waits in Go and nothing is recorded on while every read is held,
+// so repositoryReads+1 reads are in flight together. The job's state is read rather than errgroup's
+// frame, which would have the test import errgroup.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -576,11 +624,34 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 	}); err != nil {
 		t.Fatal(err)
 	}
-	github := newLimitedGitHub(t, named, func(http.ResponseWriter, string, int) bool {
+	job := goroutineHeader()
+	free := func() bool {
+		// Recorded first: a read is recorded on only after it has left inFlight, so none is counted
+		// twice.
+		var recorded int64
+		for _, repo := range repos {
+			if recordsOn(w, repo) {
+				recorded++
+			}
+		}
+		n := inFlight.Load()
+		if n > repositoryReads || n+recorded == int64(len(repos)) {
+			return true
+		}
+		if n != repositoryReads {
+			return false
+		}
+		state, in := goroutineIn(job, frameOf(eachRepository))
+		return in && state == "chan send"
+	}
+	end := time.Now().Add(testwait.Remaining(t))
+	github := newLimitedGitHub(t, named, func(_ http.ResponseWriter, repo string, _ int) bool {
 		now := inFlight.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		time.Sleep(50 * time.Millisecond)
+		if !testwait.Holds(time.Until(end), testwait.Poll, free) {
+			t.Errorf("the read of %s was held to the test binary's deadline with %d reads in flight", repo, inFlight.Load())
+		}
 		inFlight.Add(-1)
 		return false
 	})
