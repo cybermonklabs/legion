@@ -34,9 +34,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
-	// The row was written behind the daemon, so only the outbox's sweep wakes its lane, and the
-	// lane's list leaves out a row the pause holds: a publish of it during the pause would have
-	// been made by a pass of the lane begun after the write.
 	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
 	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
 		t.Fatalf("the role message was published %d times while the project was paused, want it held", len(sent))
@@ -64,9 +61,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	testwait.WithinPolling(t, 6*time.Minute, 200*time.Millisecond, "the held role message to reach the role after its launch", func() bool {
 		return len(r.envoy.publishedTo(worker)) > 0 && attempts() == -1
 	})
-	// The publish is made inside the row's run, before the row ends: with no role message and no
-	// start of the issue left in the outbox, and the implementer's machine done with every event
-	// posted to it, nothing is left that could publish to the role or launch it again.
 	noRowLeft(t, r, issue, "role_message/", "supervise/start")
 	r.settled(worker)
 
@@ -119,9 +113,6 @@ func TestARoleMessageThePauseHeldForARoleReleasedBeforeThePauseKeepsMainsRule(t 
 	testwait.Eventually(t, "the held role message's row to finish after the resume", func() bool {
 		return r.count(`select count(*) from outbox where id = $1`, message) == 0
 	})
-	// The row's run ended it publishing nothing, for a role released before the pause, and took no
-	// wake (outbox.roleMessage): a launch could still come only from a start of the role or from the
-	// implementer's machine, which has handled every event posted to it.
 	if starts := r.startRows(issue, claim.RoleImplementer); len(starts) != 0 {
 		t.Fatalf("the held role message's end left the starts %v of %s's implementer, want none", starts, issue)
 	}
@@ -402,10 +393,6 @@ func heldRowAttempts(t *testing.T, r *pauseDaemonRig, id int64) func() int {
 	}
 }
 
-// noRowLeft fails t when issue's outbox holds a row whose kind, as outboxRows spells it, starts
-// with any of kinds ("role_message/", "supervise/start"): a row's publish or launch is made inside
-// its run, before the row ends, so with none of those kinds left no row is left that could
-// publish or launch again.
 func noRowLeft(t *testing.T, r *pauseDaemonRig, issue string, kinds ...string) {
 	t.Helper()
 	for id, what := range r.outboxRows(issue) {
