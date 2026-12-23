@@ -3,9 +3,12 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
@@ -13,6 +16,70 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// acquireLog counts the Acquires a driver tries, by session, and closes listening once its Wake
+// listens, after which no commit goes unseen.
+type acquireLog struct {
+	sessionlog.Log
+	listening chan struct{}
+	mu        sync.Mutex
+	tried     map[uuid.UUID]int
+}
+
+func (l *acquireLog) Acquire(ctx context.Context, sid uuid.UUID, owner string) (int64, error) {
+	l.mu.Lock()
+	l.tried[sid]++
+	l.mu.Unlock()
+	return l.Log.Acquire(ctx, sid, owner)
+}
+
+func (l *acquireLog) Wake(ctx context.Context) (<-chan sessionlog.Notice, error) {
+	wakes, err := l.Log.Wake(ctx)
+	close(l.listening)
+	return wakes, err
+}
+
+func (l *acquireLog) tries(sid uuid.UUID) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.tried[sid]
+}
+
+// A commit to a session another driver holds starts no loop and no Acquire in this driver: the
+// commit's notice names the live lease's owner, who serves it. A commit to a free session still
+// does. Control: a driver that serves every notice tries, and fails, an Acquire of the held
+// session for each of its commits.
+func TestADriverLeavesASessionAnotherDriverHoldsToIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	holding := make(chan struct{})
+	r.model.script = func(ctx context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "hold" {
+			close(holding)
+			<-ctx.Done()
+			return agentloop.CallResult{}, ctx.Err()
+		}
+		return say("done"), nil
+	}
+	r.start("a", nil)
+	held := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(held, "hold", "hold")
+	testwait.Receive(t, "driver a's model call", holding)
+	log := &acquireLog{Log: r.log, listening: make(chan struct{}), tried: map[uuid.UUID]int{}}
+	r.start("b", func(c *Config) { c.Log = log })
+	testwait.Receive(t, "driver b to listen", log.listening)
+	for i := range 5 {
+		r.send(held, fmt.Sprintf("more-%d", i), "more")
+	}
+	free := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(free, "free", "answer")
+	// Notices arrive in commit order, and a driver serves them one at a time.
+	testwait.Eventually(t, "driver b to try the free session", func() bool { return log.tries(free) > 0 })
+	if n := log.tries(held); n != 0 {
+		t.Fatalf("driver b tried %d Acquires of the session driver a holds, want none", n)
+	}
+}
 
 // A close that ends a turn while an input waits for the turn's next model call ends the session
 // with that input still pending, as the log keeps it. No turn can take it any more, so the driver

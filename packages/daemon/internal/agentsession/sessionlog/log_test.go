@@ -1070,11 +1070,11 @@ func TestWakeCarriesTheCommitsSeq(t *testing.T) {
 	seqs := mustWrite(t, l, s, epoch,
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "one"}),
 		mustEvent(t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: "notes", Text: "two"}))
-	next(Notice{Session: s, Seq: seqs[1]})
+	next(Notice{Session: s, Seq: seqs[1], Owner: "driver"})
 
 	acquire(t, l, pending, "driver")
 	seq, _ = mustAppend(t, l, pending, input(t, "pending", true, "hi"), AppendOpts{})
-	next(Notice{Session: pending, Seq: seq})
+	next(Notice{Session: pending, Seq: seq, Owner: "driver"})
 	next(Notice{Session: pending})
 }
 

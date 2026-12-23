@@ -278,6 +278,9 @@ func (d *Driver) Kick(ctx context.Context, sid uuid.UUID) {
 	d.notice(ctx, sessionlog.Notice{Session: sid})
 }
 
+// notice serves the session a commit names. A session this driver does not serve, whose lease was
+// live under another owner at the commit, is that owner's to serve: it hears the same notice, and
+// Wake's sweep yields the session once its lease runs out, so this driver starts no loop for it.
 func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 	if n.Session == uuid.Nil {
 		d.kickAll()
@@ -293,6 +296,9 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
 			return
 		}
 		e.notify(n.Seq)
+		return
+	}
+	if n.Owner != "" && n.Owner != d.cfg.Owner {
 		return
 	}
 	e := &entry{kick: make(chan struct{}, 1)}
