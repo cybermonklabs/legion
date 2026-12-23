@@ -201,7 +201,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	position, err := readCIPosition(ctx, c.pool, c.durable, false)
+	position, err := readCIPosition(ctx, c.pool, c.durable)
 	if err != nil {
 		return err
 	}

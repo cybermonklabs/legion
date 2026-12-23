@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -345,6 +346,136 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	if finding.recreated || len(finding.gaps) != 0 || gaps != 0 || fetched != 15 || applied != 10 || storedEpoch != epoch {
 		t.Errorf("a fetch recorded during the watch left gaps %+v (re-creation %t), %d gap rows, fetched %d, applied %d, epoch %d; "+
 			"want no gap, fetched 15, applied 10 and epoch %d", finding.gaps, finding.recreated, gaps, fetched, applied, storedEpoch, epoch)
+	}
+}
+
+// seedCIPosition stores durable's position at stream epoch epoch, applied and fetched to seq.
+func seedCIPosition(t *testing.T, pool *store.Pool, durable string, seq, epoch int64, at time.Time) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_positions
+			(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch)
+		values ($1, 0, $2, $3, now(), $2, $4)`, durable, seq, at, epoch); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordCIFetchUnheld records a fetch as the previous release does: one update of the position's
+// row, which takes no durable key.
+func recordCIFetchUnheld(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, at time.Time) error {
+	_, err := pool.Exec(ctx, `update ci_event_positions set
+			fetched_seq = greatest(coalesce(fetched_seq, last_applied_seq), $3),
+			fetched_published_at = greatest(coalesce(fetched_published_at, $4), $4),
+			oldest_open_published_at = $4
+		where durable = $1 and worker = 0 and stream_epoch = $2`, durable, epoch, int64(newestSeq), at)
+	return err
+}
+
+// ciWatchState is the count of gap rows and durable's position as a watch test reads them.
+type ciWatchState struct {
+	gaps                    int
+	fetched, applied, epoch int64
+}
+
+func readCIWatchState(t *testing.T, pool *store.Pool, durable string) ciWatchState {
+	t.Helper()
+	var state ciWatchState
+	if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_event_gaps), fetched_seq, last_applied_seq, stream_epoch
+		from ci_event_positions where durable = $1 and worker = 0`, durable).Scan(&state.gaps, &state.fetched, &state.applied, &state.epoch); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// A fetch the previous release records, with no durable key, after the watch has read the stream
+// and before its transaction is no stream created again: the watch finds the position moved since
+// its first read, reads both again, and records no gap and keeps the fetched sequence. Control: the
+// watch that reads the position in its transaction alone (a gap, and the position moved back to the
+// stale reading's last sequence; fails).
+func TestAFetchRecordedWithNoKeyBetweenTheWatchsReadsIsNoRecreation(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const durable = "dispatch-ci-unheld-fetch"
+	const epoch int64 = 1_797_000_000_000_003
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	seedCIPosition(t, pool, durable, 10, epoch, at)
+	reads := 0
+	read := func(context.Context) (ciStreamReading, error) {
+		reads++
+		if reads > 1 {
+			return ciStreamReading{firstSeq: 1, lastSeq: 15, firstTime: at, lastTime: at, epoch: epoch, delivered: 15}, nil
+		}
+		// The stream as it stood before 11 to 15 were published, whose fetch's record then lands.
+		if err := recordCIFetchUnheld(context.Background(), pool, durable, epoch, 15, at); err != nil {
+			return ciStreamReading{}, err
+		}
+		return ciStreamReading{firstSeq: 1, lastSeq: 10, firstTime: at, lastTime: at, epoch: epoch, delivered: 10}, nil
+	}
+	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())
+	if err != nil {
+		t.Fatalf("watch: %v", err)
+	}
+	state := readCIWatchState(t, pool, durable)
+	if finding.recreated || len(finding.gaps) != 0 || state.gaps != 0 || state.fetched != 15 || state.applied != 10 || state.epoch != epoch {
+		t.Errorf("a fetch recorded with no key between the watch's reads left gaps %+v (re-creation %t), %d gap rows, fetched %d, applied %d, "+
+			"epoch %d; want no gap, fetched 15, applied 10 and epoch %d", finding.gaps, finding.recreated, state.gaps, state.fetched, state.applied,
+			state.epoch, epoch)
+	}
+	if reads != 2 {
+		t.Errorf("the watch read the stream %d times, want 2: once more after its transaction found the fetch", reads)
+	}
+}
+
+// A watch whose position moves under each of its tries, between its read of the stream and its
+// transaction, gives up after its third, answers an error, records no gap and leaves the position
+// as those fetches left it, for the next pass.
+func TestAWatchWhosePositionMovesUnderEveryTryRecordsNothing(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const durable = "dispatch-ci-moving"
+	const epoch int64 = 1_797_000_000_000_004
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	seedCIPosition(t, pool, durable, 10, epoch, at)
+	reads := 0
+	read := func(context.Context) (ciStreamReading, error) {
+		last := uint64(10 + reads)
+		reads++
+		if err := recordCIFetchUnheld(context.Background(), pool, durable, epoch, last+1, at); err != nil {
+			return ciStreamReading{}, err
+		}
+		return ciStreamReading{firstSeq: 1, lastSeq: last, firstTime: at, lastTime: at, epoch: epoch, delivered: last}, nil
+	}
+	if _, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now()); err == nil || reads != 3 {
+		t.Fatalf("the watch = %v after %d reads of the stream; want it to give up with an error after 3", err, reads)
+	}
+	if state := readCIWatchState(t, pool, durable); state.gaps != 0 || state.fetched != 13 || state.applied != 10 || state.epoch != epoch {
+		t.Errorf("the watch that gave up left %d gap rows, fetched %d, applied %d, epoch %d; want none, fetched 13, applied 10, epoch %d",
+			state.gaps, state.fetched, state.applied, state.epoch, epoch)
+	}
+}
+
+// A stream created again, with no fetch recorded between the watch's reads, records its gap and
+// moves the position to the new stream though its last sequence is past the stored fetch: the epoch
+// alone tells it. Control: the judgement without the epoch's comparison (no gap; fails).
+func TestAStreamCreatedAgainPastTheStoredFetchRecordsItsGap(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const durable = "dispatch-ci-new-stream"
+	const epoch int64 = 1_797_000_000_000_005
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	seedCIPosition(t, pool, durable, 10, epoch, at)
+	reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch + 1}
+	finding, counted, err := watchCIPosition(t.Context(), pool, durable, func(context.Context) (ciStreamReading, error) {
+		return reading, nil
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("watch: %v", err)
+	}
+	state := readCIWatchState(t, pool, durable)
+	if !finding.recreated || len(counted) != 1 || counted[0].reason != ciGapStreamRecreated || counted[0].epoch != epoch || counted[0].firstSeq != 11 ||
+		state.gaps != 1 || state.epoch != epoch+1 || state.fetched != 12 || state.applied != 12 {
+		t.Errorf("a stream created again past the stored fetch counted gaps %+v (re-creation %t), left %d gap rows, epoch %d, fetched %d, applied %d; "+
+			"want one stream_recreated gap of epoch %d from 11, and the position at epoch %d, 12", counted, finding.recreated, state.gaps, state.epoch,
+			state.fetched, state.applied, epoch, epoch+1)
 	}
 }
 

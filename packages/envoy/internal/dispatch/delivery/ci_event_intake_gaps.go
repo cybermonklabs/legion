@@ -4,17 +4,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"log/slog"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 const ciGapsLost = "dispatch ci intake: messages left the stream before Dispatch read them"
@@ -119,96 +116,106 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
+// ciWatchTries is how many times watchCIPosition reads the position and the stream again where the
+// position moved between its first read and its transaction.
+const ciWatchTries = 3
+
+// errCIPositionMoved is a try of the watch finding the position's epoch or fetched sequence moved
+// since the read it made before the stream's; past ciWatchTries the watch answers it, having
+// recorded nothing, and the next pass judges the position again.
+var errCIPositionMoved = errors.New("the position moved between the watch's first read and its transaction")
+
+// ciPositionRow is durable $1's position row, for update. A fetch record of the previous release
+// takes no durable key and holds this row alone, so the watch's transaction takes it NOWAIT and
+// waits for it outside (store.HoldStep.AwaitingRows).
+const ciPositionRow = `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`
+
+// watchCIPosition judges read's reading of the stream against durable's stored position, records
+// the gaps it finds and moves the position.
 func watchCIPosition(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
-	conn, ctx, release, err := holdCIDurable(ctx, pool, durable)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	defer release()
-	// The stream is read only once the durable's key is held: a fetch's record (recordCIFetch)
-	// waits for the key, so every fetched sequence stored is one the reading's stream holds, and a
-	// last sequence below it is a stream created again, never a reading older than the fetch.
-	reading, err := read(ctx)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	stored, err := readCIPosition(ctx, tx, durable, true)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	finding := findCIGaps(stored, reading, now)
-	inserted, counted, err := storeCIGaps(ctx, tx, finding)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	rows, err := countCIGaps(ctx, tx, now, inserted)
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	counted = append(counted, rows...)
-	if reading.quiet {
-		closedAt := reading.now
-		if closedAt.IsZero() {
-			closedAt = now
-		}
-		if _, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1 where closed_at is null`, closedAt); err != nil {
-			return ciGapFinding{}, nil, err
+	for try := 1; ; try++ {
+		finding, counted, err := watchCIPositionOnce(ctx, pool, durable, read, now)
+		switch {
+		case !errors.Is(err, errCIPositionMoved):
+			return finding, counted, err
+		case try == ciWatchTries:
+			return ciGapFinding{}, nil, fmt.Errorf("%w, in each of %d tries", err, ciWatchTries)
 		}
 	}
-	if finding.first {
-		_, err = tx.Exec(ctx, `insert into ci_event_positions
-				(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since)
-			values ($1, 0, $2, $3, now(), $2, $4, $5, $6)`,
-			durable, int64(finding.position.lastAppliedSeq), finding.position.lastAppliedPublishedAt, finding.position.epoch,
-			finding.position.consumerCreated, finding.position.behindSince)
-	} else if finding.position != stored {
-		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
-			consumer_created = $5, behind_since = $6,
-			last_applied_published_at = case when $8 then $7 else last_applied_published_at end,
-			fetched_published_at = case when $8 then $7 else fetched_published_at end,
-			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
-			last_commit_at = case when $8 then $7 else last_commit_at end
-			where durable = $1 and worker = 0`,
-			durable, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
-			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated)
-	}
-	if err != nil {
-		return ciGapFinding{}, nil, err
-	}
-	return finding, counted, tx.Commit(ctx)
 }
 
-func holdCIDurable(ctx context.Context, pool *store.Pool, durable string) (*pgxpool.Conn, context.Context, func(), error) {
-	key := cievents.DurableKey(durable)
-	conn, err := pool.Acquire(ctx)
-	if err != nil {
-		return nil, ctx, nil, err
-	}
-	marked, unmark := poolguard.HoldsConnection(ctx)
-	release := func() {
-		defer unmark()
-		if err := duty.FreeSessionLock(conn, key.Unlock, key.Args...); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
-			slog.Error("dispatch ci intake: give back the durable's key; its connection leaves the pool", "error", err)
+// watchCIPositionOnce reads the position, then the stream, both under the durable's key and
+// outside any transaction, and judges them in a transaction that holds the position's row, only
+// where that row's epoch and fetched sequence are still what the first read found. A fetch
+// recorded between the stream's read and the transaction by a writer that takes no durable key
+// would otherwise stand as a fetched sequence past the reading's last, which reads as a stream
+// created again.
+func watchCIPositionOnce(ctx context.Context, pool *store.Pool, durable string, read func(context.Context) (ciStreamReading, error),
+	now time.Time) (ciGapFinding, []ciGap, error) {
+	var before ciPosition
+	var reading ciStreamReading
+	step := store.HoldKeys(cievents.DurableKey(durable)).AwaitingRows(ciPositionRow, ciPositionRow+` nowait`, durable).
+		Then(func(ctx context.Context, q store.Queryer) error {
+			var err error
+			if before, err = readCIPosition(ctx, q, durable); err != nil {
+				return err
+			}
+			reading, err = read(ctx)
+			return err
+		})
+	var finding ciGapFinding
+	var counted []ciGap
+	err := pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{step}, func(tx pgx.Tx) error {
+		stored, err := readCIPosition(ctx, tx, durable)
+		if err != nil {
+			return err
 		}
-	}
-	// The wait runs in bounded tries, each its own implicit transaction, so no transaction spans another holder.
-	held, err := store.WaitForSessionLock(marked, conn, key.Session, key.Unlock, key.Args...)
-	if err != nil {
-		if held {
-			release()
-		} else {
-			conn.Release()
-			unmark()
+		if stored.stored != before.stored || stored.epoch != before.epoch || stored.fetchedSeq != before.fetchedSeq {
+			return errCIPositionMoved
 		}
-		return nil, ctx, nil, err
+		finding = findCIGaps(stored, reading, now)
+		inserted, recorded, err := storeCIGaps(ctx, tx, finding)
+		if err != nil {
+			return err
+		}
+		rows, err := countCIGaps(ctx, tx, now, inserted)
+		if err != nil {
+			return err
+		}
+		counted = append(recorded, rows...)
+		if reading.quiet {
+			closedAt := reading.now
+			if closedAt.IsZero() {
+				closedAt = now
+			}
+			if _, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1 where closed_at is null`, closedAt); err != nil {
+				return err
+			}
+		}
+		if finding.first {
+			_, err = tx.Exec(ctx, `insert into ci_event_positions
+					(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since)
+				values ($1, 0, $2, $3, now(), $2, $4, $5, $6)`,
+				durable, int64(finding.position.lastAppliedSeq), finding.position.lastAppliedPublishedAt, finding.position.epoch,
+				finding.position.consumerCreated, finding.position.behindSince)
+		} else if finding.position != stored {
+			_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
+				consumer_created = $5, behind_since = $6,
+				last_applied_published_at = case when $8 then $7 else last_applied_published_at end,
+				fetched_published_at = case when $8 then $7 else fetched_published_at end,
+				oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
+				last_commit_at = case when $8 then $7 else last_commit_at end
+				where durable = $1 and worker = 0`,
+				durable, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
+				finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated)
+		}
+		return err
+	})
+	if err != nil {
+		return ciGapFinding{}, nil, err
 	}
-	return conn, marked, release, nil
+	return finding, counted, nil
 }
 
 const ciGapRecordedOutside = "recorded_outside_the_intake"
@@ -278,13 +285,10 @@ func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int
 	return gaps, nil
 }
 
-func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpdate bool) (ciPosition, error) {
-	query := `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
+func readCIPosition(ctx context.Context, q store.Queryer, durable string) (ciPosition, error) {
+	const query = `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
 		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
 		from ci_event_positions where durable = $1 and worker = 0`
-	if forUpdate {
-		query += ` for update`
-	}
 	var position ciPosition
 	var fetched, applied int64
 	err := q.QueryRow(ctx, query, durable).Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
