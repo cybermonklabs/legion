@@ -682,21 +682,21 @@ def DutyFinalAt {rules : Rules} (r : Runner rules) (m : Nat) (address : NativeDu
   (r.state m).native.dutyDrain.dispositions address = none ∧
   (r.state (m + 1)).native.dutyDrain.dispositions address = some final
 
-/-- A fence is not itself a disposition. The exact row is first recorded
-during that drain and a carried source is installed by that drain's CAS. -/
+/-- Check the final row at or after the observation cut. A carry proposal
+may precede that cut, but only a final disposition settles the old debt. -/
 def DutyModeDispositionAt {rules : Rules} (r : Runner rules) (n : Nat)
     (key : EscalationKey) (duty : DutyId) (old fence : Nat) : Prop :=
   DutyFenceAt r key.issue old fence ∧
-  ∃ m ≥ n, fence < m ∧ DutyDrainAt (r.state m) key.issue old ∧ ∃ record,
+  ∃ m, fence < m ∧ DutyDrainAt (r.state m) key.issue old ∧ ∃ record,
     r.event m = .dutyDrain key.issue old duty.native record ∧
     record.debt.key = key ∧ DutyClock (r.state n) duty = some (record.debt.since, record.debt.deadline) ∧
     let address : NativeDutyDrain.Address := (key.issue, old, duty.native)
-    ((record.conclusion ≠ .carry ∧ DutyFinalAt r m address record ∧
+    ((n ≤ m ∧ record.conclusion ≠ .carry ∧ DutyFinalAt r m address record ∧
       (r.state (m + 1)).native.dutyDrain.successors address = none) ∨
      (record.conclusion = .carry ∧
       (r.state m).native.dutyDrain.proposals address = none ∧
       (r.state (m + 1)).native.dutyDrain.proposals address = some record ∧
-      ∃ settled > m, ∃ final, DutyFinalAt r settled address final ∧
+      ∃ settled > m, n ≤ settled ∧ ∃ final, DutyFinalAt r settled address final ∧
         final.debt.key = key ∧ final.debt.since = record.debt.since ∧ final.debt.deadline = record.debt.deadline ∧
         (∀ stamp, record.debt.nudged = some stamp → final.debt.nudged = some stamp) ∧
         ((final.conclusion ≠ .carry ∧ (r.state (settled + 1)).native.dutyDrain.successors address = none ∧
