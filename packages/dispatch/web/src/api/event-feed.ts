@@ -11,7 +11,12 @@ import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
-import { askThreadsIssue, eventRefreshTargets, isQuietWorkFact, unknownEventTargets } from "./event-refresh";
+import {
+  askThreadsIssue,
+  eventRefreshTargets,
+  isQuietWorkFact,
+  unknownEventTargets,
+} from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
 import { inboxQuery } from "./queries";
 import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
