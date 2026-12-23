@@ -676,6 +676,52 @@ private theorem workerOutcomes (good : Runner Original) (bad : Runner unsolicite
     rw [((settledPrefix true).joinBefore bad bUniform bAt bMail).1 6 (by decide) |>.1] at found
     cases found
 
+private theorem clockAtOwnTime (s : RuleRunner.State) : Settled.atClock s s.fleet.now = s := by
+  cases s
+  expose_names
+  cases fleet
+  rfl
+
+private theorem workerViewStarts (faulty : Bool) :
+    ((workerPolicy faulty).view 0).state = (settledPrefix faulty).state 21 := by
+  have stable := clockAtOwnTime (settled faulty)
+  cases faulty <;> exact stable
+
+private theorem workerTailStarts {faulty : Bool} {tail : Runner (workerRules faulty)} {states : Nat → Nat}
+    {choices : Nat → Unit} (start : states 0 = 0) (follows : (workerPolicy faulty).Follows tail states choices) :
+    tail.state 0 = (settledPrefix faulty).state 21 := by
+  exact (follows.2 0).1.trans
+    ((congrArg (fun n => ((workerPolicy faulty).view n).state) start).trans (workerViewStarts faulty))
+
+private theorem workerTailLabels {faulty : Bool} {tail : Runner (workerRules faulty)}
+    {states : Nat → Nat} {choices : Nat → Unit} (follows : (workerPolicy faulty).Follows tail states choices) :
+    ∀ n, tail.owner n = .daemon ∧ tail.event n = .fleet .tick ∧ tail.senderEvent n = none := by
+  intro n
+  obtain ⟨_, _, actor, event, mail, _⟩ := follows.2 n
+  cases faulty <;> exact ⟨actor, event, mail⟩
+
+private theorem joinedWorkerStates (a : Runner Original) (b : Runner unsolicitedRules)
+    (aUniform aAt aMail bUniform bAt bMail) :
+    let good := (settledPrefix false).join a aUniform aAt aMail
+    let bad := (settledPrefix true).join b bUniform bAt bMail
+    ∀ m ≤ 6, good.state m = bad.state m ∧ good.sender m = bad.sender m := by
+  intro good bad m early
+  have ga := ((settledPrefix false).joinBefore a aUniform aAt aMail).1 m (by omega)
+  have ba := ((settledPrefix true).joinBefore b bUniform bAt bMail).1 m (by omega)
+  rcases m with _ | _ | _ | _ | _ | _ | _ | later <;>
+    first | exact ⟨ga.1.trans ba.1.symm, ga.2.trans ba.2.symm⟩ | omega
+
+private theorem joinedWorkerLabels (a : Runner Original) (b : Runner unsolicitedRules)
+    (aUniform aAt aMail bUniform bAt bMail) :
+    let good := (settledPrefix false).join a aUniform aAt aMail
+    let bad := (settledPrefix true).join b bUniform bAt bMail
+    ∀ m < 6, good.owner m = bad.owner m ∧ good.event m = bad.event m ∧ good.senderEvent m = bad.senderEvent m := by
+  intro good bad m early
+  have ga := ((settledPrefix false).joinBefore a aUniform aAt aMail).2 m (by omega)
+  have ba := ((settledPrefix true).joinBefore b bUniform bAt bMail).2 m (by omega)
+  rcases m with _ | _ | _ | _ | _ | _ | later <;>
+    first | exact ⟨ga.1.trans ba.1.symm, ga.2.1.trans ba.2.1.symm, ga.2.2.trans ba.2.2.symm⟩ | omega
+
 /-- The matched counterexample has a real first turn, but no authored
 request. The unchanged original progress theorem is a separate dependency. -/
 theorem workerMatchedRuns :
@@ -688,43 +734,25 @@ theorem workerMatchedRuns :
       Temporal good ∧ Temporal bad ∧ ControlTrigger good ∧ ControlTrigger bad ∧
       ¬ Seen good 6 (.worker key workerId) ∧ Seen bad 6 (.worker key workerId) ∧
       (world (bad.state 10)).daemon.attempts workerId = some ⟨key, .worker, .running⟩ ∧ ¬ WorkerRequested bad := by
-  obtain ⟨a, b, states, actions, start, aRuns, bRuns, aFair, bFair⟩ :=
+  obtain ⟨a, b, _, _, start, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (workerPolicy false) (workerPolicy true) rfl 0
-  have aAt : a.state 0 = (settledPrefix false).state 21 := by
-    have same := (aRuns.2 0).1
-    rw [start] at same
-    exact same
-  have bAt : b.state 0 = (settledPrefix true).state 21 := by
-    have same := (bRuns.2 0).1
-    rw [start] at same
-    exact same
+  have aAt := workerTailStarts start aRuns
+  have bAt := workerTailStarts start bRuns
   have aMail : a.sender 0 = (settledPrefix false).sender 21 := (aRuns.2 0).2.1
   have bMail : b.sender 0 = (settledPrefix true).sender 21 := (bRuns.2 0).2.1
-  have aMoves (n : Nat) : a.owner n = .daemon ∧ a.event n = .fleet .tick ∧ a.senderEvent n = none := by
-    obtain ⟨_, _, actor, event, mail, _⟩ := aRuns.2 n
-    exact ⟨actor, event, mail⟩
-  have bMoves (n : Nat) : b.owner n = .daemon ∧ b.event n = .fleet .tick ∧ b.senderEvent n = none := by
-    obtain ⟨_, _, actor, event, mail, _⟩ := bRuns.2 n
-    exact ⟨actor, event, mail⟩
+  have aMoves := workerTailLabels aRuns
+  have bMoves := workerTailLabels bRuns
   let good := (settledPrefix false).join a aRuns.1 aAt aMail
   let bad := (settledPrefix true).join b bRuns.1 bAt bMail
   refine ⟨good, bad, workerBoots a aRuns.1 aAt aMail, workerBoots b bRuns.1 bAt bMail,
     workerInputsFit a aRuns.1 aAt aMail aMoves, workerInputsFit b bRuns.1 bAt bMail bMoves,
-    rfl, workerArrivalsMatch, workerCausalComparison a b aRuns.1 aAt aMail bRuns.1 bAt bMail, ?_, ?_,
+    rfl, workerArrivalsMatch, workerCausalComparison a b aRuns.1 aAt aMail bRuns.1 bAt bMail,
+    joinedWorkerStates a b aRuns.1 aAt aMail bRuns.1 bAt bMail,
+    joinedWorkerLabels a b aRuns.1 aAt aMail bRuns.1 bAt bMail,
     (settledPrefix false).temporalJoin a aRuns.1 aAt aMail (workerReleaseCarry false) aFair,
     (settledPrefix true).temporalJoin b bRuns.1 bAt bMail (workerReleaseCarry true) bFair,
     workerTrigger a aRuns.1 aAt aMail, workerTrigger b bRuns.1 bAt bMail,
     workerOutcomes a b aRuns.1 aAt aMail bRuns.1 bAt bMail⟩
-  · intro m early
-    have ga := ((settledPrefix false).joinBefore a aRuns.1 aAt aMail).1 m (by omega)
-    have ba := ((settledPrefix true).joinBefore b bRuns.1 bAt bMail).1 m (by omega)
-    rcases m with _ | _ | _ | _ | _ | _ | _ | later <;>
-      first | exact ⟨ga.1.trans ba.1.symm, ga.2.trans ba.2.symm⟩ | omega
-  · intro m early
-    have ga := ((settledPrefix false).joinBefore a aRuns.1 aAt aMail).2 m (by omega)
-    have ba := ((settledPrefix true).joinBefore b bRuns.1 bAt bMail).2 m (by omega)
-    rcases m with _ | _ | _ | _ | _ | _ | later <;>
-      first | exact ⟨ga.1.trans ba.1.symm, ga.2.1.trans ba.2.1.symm, ga.2.2.trans ba.2.2.symm⟩ | omega
 
 #print axioms workerMatchedRuns
 
