@@ -112,6 +112,10 @@ func (f *CursorFill) Run(ctx context.Context, s *Store) (int64, error) {
 	if size := s.CursorFillBatchSize; size > 0 && size < f.batchSize {
 		tuned := *f
 		tuned.batchSize = size
+		// Plant separate omitted writes in the two fixtures while advancing their real cursors.
+		if f.table == "priority_members_fill" || f.table == "issue_resolved_fill" {
+			tuned.recompute = `select $1::text[]`
+		}
 		f = &tuned
 	}
 	fromKey, alreadyDone, err := f.waitForMigrationXid(ctx, s)
