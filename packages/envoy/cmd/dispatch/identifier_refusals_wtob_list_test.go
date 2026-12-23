@@ -267,7 +267,8 @@ type identifierWToBCase struct {
 // in a W-to-H comparison no entry lets through a difference whose value holds one of them.
 // WindowAnswers is how many answers' effects the answer's window holds where the case gives one
 // window to answers that share one flight, and so name the same events; zero or one is the
-// answer's own alone.
+// answer's own alone. BrokerTie is the tie the verification of the broker token the request
+// presented writes (identifierBrokerTies), zero where it presented none.
 type identifierWToBRequest struct {
 	Method, Pattern, Path, RawQuery string
 	Body                            []byte
@@ -275,6 +276,7 @@ type identifierWToBRequest struct {
 	Prefer                          bool
 	Credential                      identifierCredentialKind
 	ProvedSession                   string
+	BrokerTie                       identifierBrokerTie
 	Replay                          identifierWToBReplay
 	KeyOrigin                       identifierWToBReplay
 	LoneCRValues                    []string
@@ -606,6 +608,9 @@ func identifierWToBFillRequest(request identifierWToBRequest, sent ...*identifie
 		}
 		if request.Credential == "" {
 			request.Credential = s.Credential
+		}
+		if request.BrokerTie == (identifierBrokerTie{}) {
+			request.BrokerTie = s.BrokerTie
 		}
 		request.Prefer = request.Prefer || s.Prefer
 	}
