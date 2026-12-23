@@ -779,5 +779,58 @@ theorem lateDutyFirstEnablesAfterLegacyInstall (merge : OpaqueMerge.State) :
 
 #print axioms lateDutyFirstEnablesAfterLegacyInstall
 
+private def reverseFenced (merge : OpaqueMerge.State) : RuleRunner.State :=
+  let s := legacy merge
+  let old := {row with stepless := false, modeEpoch := 1}
+  let f := NativeDrain.reflect s.fleet 0 old .a1 2
+  {s with fleet := f, native := {s.native with
+    drain := (s.native.drain.freezeWorkers s.fleet 0 2).setControl 0 {phase := .draining .a1 .a2, epoch := 2}
+    dutyDrain := Original.afterNativeDutyDrain s 0 f (.fence 0 .a2)}}
+
+private theorem reverseFenceEdge (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (legacy merge) .dispatch (.drain (.fence 0 .a2)) (reverseFenced merge) :=
+  .drain _ rfl (.fence _ _ 0 {row with stepless := false, modeEpoch := 1} .a1 .a2
+    rfl (by intro h; cases h) rfl rfl rfl (by decide))
+    (by intro _ h; cases h) (Or.inr (Or.inr (by intro h; cases h))) trivial
+
+/-- The same duty can first become executable while the legacy decider
+is draining toward A2. The older carry remains, but this A1 fence does
+not put the duty in an A2 snapshot. -/
+theorem carriedDutyEnablesDuringReverseDrain (merge : OpaqueMerge.State) :
+    ∃ installed fenced ready,
+      RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) installed ∧
+      (installed.native.drain.ledger installed.fleet 0).phase = .active .a1 ∧
+      installed.native.dutyDrain.successors (0, 0, .work 7) = some ⟨deliveredDebt, .a1, 1⟩ ∧
+      RuleRunner.Step Original installed .dispatch (.drain (.fence 0 .a2)) fenced ∧
+      ¬ DutyExecutable fenced key (.work 7) ∧
+      RuleRunner.Step Original fenced .dispatch (.duties (.answer 5 8)) ready ∧
+      IssueDrainPhase ready 0 .a1 .a2 ∧
+      DutyExecutable ready key (.work 7) ∧ (world ready).currentArchitect key 3 ∧
+      ready.native.dutyDrain.snapshots (0, 1, .work 7) = none := by
+  have append {a b c : RuleRunner.State} (left : RuleRunner.Path Original a b) (right : RuleRunner.Path Original b c) :
+      RuleRunner.Path Original a c := by
+    induction right with
+    | initial => exact left
+    | next _ edge ih => exact ih.next edge
+  obtain ⟨boot, waits⟩ := divergentPrefix merge
+  have source := (append boot waits).next (answerEdge _ 6 7 rfl rfl rfl ⟨rfl, rfl⟩)
+  have ordinary := append (source.next (fenceEdge merge)) (completesOrdinary merge)
+  have installed := (append ordinary (completesProposals merge)).next (finishes merge)
+  have final := NativeDutyDrain.State.concludesTypedDuty (owner := .a1) (installed := 1)
+    rfl rfl (typedResolves merge 7 (Or.inr rfl))
+  refine ⟨legacy merge, reverseFenced merge, answered (reverseFenced merge) 5 8, installed, rfl,
+    final.2, reverseFenceEdge merge, ?_, answerEdge _ 5 8 rfl rfl rfl ⟨rfl, rfl⟩, rfl,
+    ?_, ⟨rfl, rfl⟩, rfl⟩
+  · intro executable
+    exact executable.2.2.2.1 ⟨5, ask, rfl, rfl, rfl, rfl⟩
+  · refine ⟨⟨_, rfl, rfl, rfl⟩, ⟨{row with stepless := false, modeEpoch := 2}, rfl, rfl, Or.inl rfl⟩,
+      ⟨_, List.mem_cons_self .., rfl, Or.inr ⟨_, rfl⟩⟩, ?_, Or.inl ⟨3, rfl, rfl⟩⟩
+    rintro ⟨askId, _, registered, _, _, unanswered⟩
+    have same : 5 = askId := Option.some.inj registered
+    subst askId
+    cases unanswered
+
+#print axioms carriedDutyEnablesDuringReverseDrain
+
 end
 end Engine.V7.Contracts.Proofs.R9ADelivery
