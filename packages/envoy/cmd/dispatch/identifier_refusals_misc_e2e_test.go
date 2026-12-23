@@ -600,7 +600,14 @@ func famMiscRunMixedBuild(t *testing.T, h *identifierRefusalsHarness) {
 		if h.upgradedReference == "" {
 			t.Fatal("mixed-build: the upgraded database was not copied before H booted on it, so B-own has no database")
 		}
+		// W's seeding leaves its block index owed on the upgraded database and its copy, since
+		// every stack holds the pass's lease idle (holdIdleDuties): a shard's seeding owes some
+		// hundreds of documents their windows, which B's window arm takes 20 a pass. B's passes
+		// drain it on both before the first case, as B's set-up writes, so each case's own passes
+		// drain only what its steps owe.
+		m.blockIndexPasses(t, "mixed-build/set-up", base, "")
 		own := famMiscOwnOn(t, h, writers, "plain", h.upgradedReference, identifierStackOptions{}, baseProject)
+		m.blockIndexPasses(t, "mixed-build/set-up of "+own.stack.Role, own, "")
 		for _, entry := range plain {
 			t.Run(entry.ID, func(t *testing.T) {
 				m.runEntry(t, entry, head, base, own, nil)
@@ -1373,7 +1380,8 @@ func (m famMiscMixed) buildIn(t *testing.T, label string, b famMiscBuild, entry 
 // and the owners owed their windows, each as the window arm lists them: a document marked so that
 // holds a version, a block or a retirement (documentsOwedWindowsQuery, refs/blocks.go:1493-1504 at
 // B), and a comment, message or ask marked so that holds a body digest or a placed block
-// (itemsOwedWindowsQuery, refs/item_blocks.go:1750-1763 at B).
+// (itemsOwedWindowsQuery, refs/item_blocks.go:1750-1763 at B). Of the documents it lists apart, as
+// their ids, those the window arm cannot window (famMiscUnwindowableDocuments).
 var famMiscBlockIndexOwedSQL = `select
 	(select count(*) from (` + refs.OwedBlockIndexDebts + `) owed),
 	(select count(*) from block_grammar_owed),
@@ -1383,27 +1391,44 @@ var famMiscBlockIndexOwedSQL = `select
 	(select count(*) from ask_block_state where owed_at is not null),
 	(select count(*) from document_block_versions v where v.windows_owed_at is not null
 		and (v.version is not null or exists (select from document_blocks b where b.artifact_id = v.artifact_id)
-			or exists (select from artifact_retirements r where r.artifact_id = v.artifact_id))) +
+			or exists (select from artifact_retirements r where r.artifact_id = v.artifact_id))),
 	(select count(*) from comment_block_state s where s.windows_owed_at is not null
 		and (s.body_sha256 is not null or exists (select from comment_blocks b where b.comment_id = s.comment_id and b.position is not null))) +
 	(select count(*) from message_block_state s where s.windows_owed_at is not null
 		and (s.body_sha256 is not null or exists (select from message_blocks b where b.message_id = s.message_id and b.position is not null))) +
 	(select count(*) from ask_block_state s where s.windows_owed_at is not null
-		and (s.body_sha256 is not null or exists (select from ask_blocks b where b.ask_id = s.ask_id and b.position is not null)))`
+		and (s.body_sha256 is not null or exists (select from ask_blocks b where b.ask_id = s.ask_id and b.position is not null))),
+	(select coalesce(array_agg(v.artifact_id::text order by v.artifact_id), '{}') from ` + famMiscUnwindowableDocuments + `)`
+
+// famMiscUnwindowableDocuments is the rows, as a FROM item v, of the documents the window arm
+// lists and leaves owed on every pass: windowDocument answers false and writes nothing where the
+// document holds no version with markdown (docs/block_index.go:698-706 at B 222d669e; at B'
+// ccd91893 the same read is latestDocumentText, :616-622 and :714-720), once the retired path has
+// settled a retired document holding neither an indexed version nor a block
+// (SettleUnindexedDocumentWindows, refs/blocks.go:1252-1263 at B), so such a document holds one of
+// them.
+const famMiscUnwindowableDocuments = `document_block_versions v where v.windows_owed_at is not null
+	and (v.version is not null or exists (select from document_blocks b where b.artifact_id = v.artifact_id))
+	and not exists (select from artifact_versions a where a.artifact_id = v.artifact_id and a.markdown is not null)`
 
 // famMiscBlockIndexDebt is what the block-index reconciliation owes on a database, by its arm
-// (famMiscBlockIndexOwedSQL).
+// (famMiscBlockIndexOwedSQL): documentWindows and itemWindows are the owners its window arm windows,
+// and unwindowable the documents it lists and cannot window (famMiscUnwindowableDocuments), which
+// no pass settles and so owe nothing a pass can pay.
 type famMiscBlockIndexDebt struct {
-	documents, items, texts, itemBlocks, windows int64
+	documents, items, texts, itemBlocks, documentWindows, itemWindows int64
+	unwindowable                                                      []string
 }
 
-// String names each debt with its count, "" where nothing is owed.
+// String names each debt a pass can pay with its count, "" where nothing is owed.
 func (d famMiscBlockIndexDebt) String() string {
 	var owed []string
 	for _, debt := range []struct {
 		name  string
 		count int64
-	}{{"documents owed a block index", d.documents}, {"block_grammar_owed rows", d.items}, {"refs_grammar_owed rows", d.texts}, {"comments, messages and asks owed their blocks' index", d.itemBlocks}, {"owners owed their windows", d.windows}} {
+	}{{"documents owed a block index", d.documents}, {"block_grammar_owed rows", d.items}, {"refs_grammar_owed rows", d.texts},
+		{"comments, messages and asks owed their blocks' index", d.itemBlocks}, {"documents owed their windows", d.documentWindows},
+		{"comments, messages and asks owed their windows", d.itemWindows}} {
 		if debt.count > 0 {
 			owed = append(owed, fmt.Sprintf("%s: %d", debt.name, debt.count))
 		}
@@ -1414,22 +1439,28 @@ func (d famMiscBlockIndexDebt) String() string {
 // passes is the most passes of the block-index reconciliation that settle d with nothing new
 // owed. Each arm reads one batch a pass: 20 owed documents (blockIndexDocumentBatch,
 // docs/block_index.go:37 at B 222d669e), 200 owed items, texts and item blocks each
-// (blockIndexItemBatch, :38), and 200 owners owed their windows across their kinds
-// (blockIndexWindowBatch, :39). The documents and window arms read after keyset cursors the
-// process keeps from pass to pass and start again from the first row once a listing is not full
-// (windowDrift, docs/block_index.go:553-588 at B), so the first pass can stand past an owed row and
-// one more reaches it; and a document a pass indexes is owed its windows by the next one.
+// (blockIndexItemBatch, :38), and 200 owners owed their windows (blockIndexWindowBatch, :39), of
+// which the documents take at most blockIndexDocumentBatch and the comments, messages and asks the
+// rest (windowOwners, :498-520 at B, :499-521 at B' ccd91893), so at least 180. The documents the
+// window arm cannot window take their place in its listing too. The documents and window arms read
+// after keyset cursors the process keeps from pass to pass and start again from the first row once
+// a listing is not full (windowDrift, docs/block_index.go:553-588 at B), so the first pass can stand
+// past an owed row and one more reaches it; and a document a pass indexes is owed its windows by
+// the next one.
 func (d famMiscBlockIndexDebt) passes() int {
 	batches := func(n, batch int64) int { return int((n + batch - 1) / batch) }
-	return batches(d.documents, 20) + batches(max(d.items, d.texts, d.itemBlocks), 200) + batches(d.windows, 200) + 2
+	return batches(d.documents, 20) + batches(max(d.items, d.texts, d.itemBlocks), 200) +
+		batches(d.documentWindows+int64(len(d.unwindowable)), 20) + batches(d.itemWindows, 180) + 2
 }
 
 // famMiscBlockIndexOwed reads what the block-index reconciliation owes on pool's database.
 func famMiscBlockIndexOwed(ctx context.Context, pool *pgxpool.Pool) (famMiscBlockIndexDebt, error) {
 	var d famMiscBlockIndexDebt
-	if err := pool.QueryRow(ctx, famMiscBlockIndexOwedSQL, refs.BlockIndexMarkingRule).Scan(&d.documents, &d.items, &d.texts, &d.itemBlocks, &d.windows); err != nil {
+	var listed int64
+	if err := pool.QueryRow(ctx, famMiscBlockIndexOwedSQL, refs.BlockIndexMarkingRule).Scan(&d.documents, &d.items, &d.texts, &d.itemBlocks, &listed, &d.itemWindows, &d.unwindowable); err != nil {
 		return famMiscBlockIndexDebt{}, fmt.Errorf("read what the block index owes: %w", err)
 	}
+	d.documentWindows = listed - int64(len(d.unwindowable))
 	return d, nil
 }
 
@@ -1476,6 +1507,95 @@ func famMiscRunningAgain(procs map[string]int) error {
 	return nil
 }
 
+// famMiscProcessPorts is the local ports of pid's TCP sockets: each socket among its open files
+// (/proc/<pid>/fd), found by its inode in its network namespace's TCP tables (/proc/<pid>/net/tcp
+// and tcp6), so a database backend whose client_port is one of them is pid's.
+func famMiscProcessPorts(pid int) (map[int]bool, error) {
+	dir := fmt.Sprintf("/proc/%d/fd", pid)
+	fds, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	inodes := map[string]bool{}
+	for _, fd := range fds {
+		// A file closed between the listing and this read is no socket of pid's.
+		link, err := os.Readlink(filepath.Join(dir, fd.Name()))
+		if inode, ok := strings.CutPrefix(link, "socket:["); err == nil && ok {
+			inodes[strings.TrimSuffix(inode, "]")] = true
+		}
+	}
+	ports := map[int]bool{}
+	for _, table := range []string{"tcp", "tcp6"} {
+		data, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", pid, table))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, line := range strings.Split(string(data), "\n")[1:] {
+			fields := strings.Fields(line)
+			if len(fields) < 10 || !inodes[fields[9]] {
+				continue
+			}
+			local := fields[1]
+			port, err := strconv.ParseUint(local[strings.LastIndexByte(local, ':')+1:], 16, 16)
+			if err != nil {
+				return nil, fmt.Errorf("read the local port of %q in /proc/%d/net/%s: %w", local, pid, table, err)
+			}
+			ports[int(port)] = true
+		}
+	}
+	return ports, nil
+}
+
+// famMiscRestingRefusal names, by role, each database backend of a process of procs that is not at
+// rest on q's database: one in a statement or a transaction (pg_stat_activity's state other than
+// idle), whose locks and session a process stopped there would hold until it runs again; it is nil
+// where none is. A backend is a process's where its client_port is a port of the process's
+// (famMiscProcessPorts). It answers too how many backends each process has there.
+func famMiscRestingRefusal(ctx context.Context, q r4FactReader, procs map[string]int) (map[string]int, error) {
+	roleOf := map[int32]string{}
+	var ports []int32
+	for _, role := range slices.Sorted(maps.Keys(procs)) {
+		owned, err := famMiscProcessPorts(procs[role])
+		if err != nil {
+			return nil, fmt.Errorf("read the sockets of %s (pid %d): %w", role, procs[role], err)
+		}
+		for port := range owned {
+			roleOf[int32(port)] = role
+			ports = append(ports, int32(port))
+		}
+	}
+	rows, err := q.Query(ctx, `select pid, client_port, coalesce(state, ''), left(coalesce(query, ''), 160) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and client_port = any($1)`, ports)
+	if err != nil {
+		return nil, fmt.Errorf("read the database backends of %v: %w", slices.Sorted(maps.Keys(procs)), err)
+	}
+	defer rows.Close()
+	backends := map[string]int{}
+	var busy []string
+	for rows.Next() {
+		var pid, port int32
+		var state, query string
+		if err := rows.Scan(&pid, &port, &state, &query); err != nil {
+			return nil, fmt.Errorf("read a database backend: %w", err)
+		}
+		backends[roleOf[port]]++
+		if state != "idle" {
+			busy = append(busy, fmt.Sprintf("%s (backend pid %d, state %q): %s", roleOf[port], pid, state, query))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the database backends: %w", err)
+	}
+	if len(busy) > 0 {
+		slices.Sort(busy)
+		return backends, fmt.Errorf("not at rest for the block-index pass: %s", strings.Join(busy, "; "))
+	}
+	return backends, nil
+}
+
 // famMiscRequestsInFlight names each stack of inFlight, by role, with a request the harness sent it
 // that has not ended (identifierRoleStack.inFlight), and is nil where none has one.
 func famMiscRequestsInFlight(inFlight map[string]*atomic.Int64) error {
@@ -1495,17 +1615,27 @@ func famMiscRequestsInFlight(inFlight map[string]*atomic.Int64) error {
 // (oneBlockIndexPass).
 const famMiscBlockIndexPassStep = "block-index pass"
 
+// famMiscRestBound bounds the stops of the processes beside B before a block-index pass until
+// none has a database session in a statement or a transaction (oneBlockIndexPass): the passes of
+// their loops that open one, the coverage fold's every 10 s among them, end within it.
+const famMiscRestBound = 30 * time.Second
+
 // blockIndexPasses runs B's block-index passes on b's database one at a time (oneBlockIndexPass)
-// until the reconciliation owes nothing there (famMiscBlockIndexOwed), before the settle that
-// readies b for its request, whose capture reads b's prior state. It fails the case naming the
-// debt where the passes the debt before them bounds (famMiscBlockIndexDebt.passes) leave one, and
-// logs how many it ran.
+// until the reconciliation owes nothing a pass can pay there (famMiscBlockIndexOwed), before the
+// settle that readies b for its request, whose capture reads b's prior state, or at the family's
+// set-up. It names on a line of its own the documents the window arm lists and cannot window
+// (famMiscUnwindowableDocuments), which no pass settles. It fails the case naming the debt where
+// the passes the debt before them bounds (famMiscBlockIndexDebt.passes) leave one, and logs how many
+// it ran.
 func (m famMiscMixed) blockIndexPasses(t *testing.T, label string, b famMiscBuild, entry string) {
 	t.Helper()
 	ctx := context.Background()
 	debt, err := famMiscBlockIndexOwed(ctx, b.stack.Pool)
 	if err != nil {
 		t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
+	}
+	if len(debt.unwindowable) > 0 {
+		t.Logf("block-index-pass: left owed by B's window arm, no version holding markdown role=%s documents=%d ids=%v label=%q", b.stack.Role, len(debt.unwindowable), debt.unwindowable, label)
 	}
 	bound := debt.passes()
 	for pass := 1; ; pass++ {
@@ -1515,7 +1645,7 @@ func (m famMiscMixed) blockIndexPasses(t *testing.T, label string, b famMiscBuil
 			t.Fatalf("%s: %s: %v", label, b.stack.Role, err)
 		}
 		if left.String() == "" {
-			t.Logf("block-index-pass: settled role=%s passes=%d bound=%d owed_before=%q label=%q", b.stack.Role, pass, bound, debt.String(), label)
+			t.Logf("block-index-pass: settled role=%s passes=%d bound=%d owed_before=%q unwindowable=%d label=%q", b.stack.Role, pass, bound, debt.String(), len(left.unwindowable), label)
 			return
 		}
 		if pass >= bound {
@@ -1527,18 +1657,22 @@ func (m famMiscMixed) blockIndexPasses(t *testing.T, label string, b famMiscBuil
 // oneBlockIndexPass runs exactly one block-index pass (docs.RunBlockIndexReconciliation) on b's
 // database, in B's process, before the settle that readies b for its request, whose capture reads
 // b's prior state. The harness holds the pass's lease idle on every database (holdIdleDuties), so
-// without it the debts each database owes stand as passes before the hold left them: B-own's boot
-// pass drains on the copy what W's seeding owed, and on the shared database the rows H's schema
-// queues for B's writes stay owed. Every other process serving the database, H's beside B on the
-// shared one, is stopped (SIGSTOP), only where no request the harness sent it is in flight
-// (famMiscRequestsInFlight), and checked stopped before the lease is given back and once it is
-// taken again (famMiscHeldOut), so no tick of theirs takes the lease and the pass is B's; it is
-// continued (SIGCONT) right after that take and checked running again (famMiscRunningAgain), each
-// stop and continue logged with its time. A transaction holding refs_grammar_owed, which every
-// tick reads (refs.ListOwed), keeps the pass inside it, holding the lease, until the one-pass
-// driver (r4OnePass) has queued the stack's take of the lease again behind it. The pass's
-// transactions join m's writer log as B's "block-index pass" of entry on that database
-// (famMiscBlockIndexPassStep).
+// without it the debts each database owes stand as passes before the hold left them: what W's
+// seeding owed on the upgraded database and its copy, until the family's set-up drains it
+// (famMiscRunMixedBuild), and on the shared database the rows H's schema queues for B's writes.
+// Every other process serving the database, H's beside B on the shared one, is stopped (SIGSTOP),
+// only where no request the harness sent it is in flight (famMiscRequestsInFlight), and only at
+// rest: a process stopped with one of its database sessions inside a statement or a transaction
+// would hold that transaction's locks, such as the coverage counts' transaction lock B's fold
+// takes, through the closing wait of the pass's window, so it is continued and stopped again until
+// none is (famMiscRestingRefusal), within famMiscRestBound. It is checked stopped before the lease
+// is given back and once it is taken again (famMiscHeldOut), so no tick of theirs takes the lease
+// and the pass is B's; it is continued (SIGCONT) right after that take and checked running again
+// (famMiscRunningAgain), each stop and continue logged with its time. A transaction holding
+// refs_grammar_owed, which every tick reads (refs.ListOwed), keeps the pass inside it, holding the
+// lease, until the one-pass driver (r4OnePass) has queued the stack's take of the lease again
+// behind it. The pass's transactions join m's writer log as B's "block-index pass" of entry on
+// that database (famMiscBlockIndexPassStep).
 func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBuild, entry string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1558,7 +1692,6 @@ func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBui
 		t.Logf("block-index-pass: %s role=%s pid=%d at=%s label=%q", what, s.Role, pid, time.Now().UTC().Format(time.RFC3339Nano), label)
 	}
 	for _, s := range b.beside {
-		signal(s, syscall.SIGSTOP, "stopped")
 		others[s.Role] = s.Process.Cmd.Process.Pid
 	}
 	continued := false
@@ -1571,11 +1704,24 @@ func (m famMiscMixed) oneBlockIndexPass(t *testing.T, label string, b famMiscBui
 		}
 	}
 	defer resume()
-	r4PreparedPoll(t, label+": the processes beside "+b.stack.Role+" stopped for the block-index pass", 10*time.Second, func() (string, bool) {
+	stops := 0
+	r4PreparedPoll(t, label+": the processes beside "+b.stack.Role+" stopped at rest for the block-index pass", famMiscRestBound, func() (string, bool) {
+		stops++
+		for _, s := range b.beside {
+			signal(s, syscall.SIGSTOP, "stopped")
+		}
 		if err := famMiscHeldOut(others); err != nil {
 			return err.Error(), false
 		}
-		return "stopped", true
+		backends, err := famMiscRestingRefusal(ctx, b.stack.Pool, others)
+		if err != nil {
+			for _, s := range b.beside {
+				signal(s, syscall.SIGCONT, "continued to come to rest")
+			}
+			return err.Error(), false
+		}
+		t.Logf("block-index-pass: at rest backends=%v stops=%d label=%q", backends, stops, label)
+		return "stopped at rest", true
 	})
 	gate, err := b.stack.Pool.Begin(ctx)
 	if err != nil {
@@ -6739,7 +6885,11 @@ func TestMixedBuildPriorStatePairsFirstWritesAndHeldCounterparts(t *testing.T) {
 // on two migrated databases standing for B-own and B-shared. Without the pass, a refs_grammar_owed
 // row one of them still owes is named with its count (famMiscBlockIndexOwed), and prior states read
 // then differ by that row, which the prior-state check fails by name. Once the row is drained, as
-// the pass drains it, nothing is owed and the two prior states agree.
+// the pass drains it, nothing is owed and the two prior states agree. Owners owed their windows
+// are counted at the window arm's batches, 20 documents and 180 comments, messages and asks a pass
+// (famMiscBlockIndexDebt.passes), and a document holding no version with markdown, which the arm
+// lists and cannot window, is left out of the debt and named apart, while one holding such a
+// version stays owed.
 func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -6796,27 +6946,55 @@ func TestFamMiscBlockIndexPassLeavesNoOwedRowToThePriorStates(t *testing.T) {
 		t.Errorf("prior states read once nothing is owed must agree: %v", fake.errors)
 	}
 
-	// A document indexed at a version and still owed its windows, as a pass whose window arm's
-	// cursor stands past it leaves one, is a debt the fact names, and the passes it bounds count
-	// the window arm's batch and one pass more for that cursor and one for what the passes owe.
-	tx, err := pools[1].Begin(ctx)
-	if err != nil {
-		t.Fatalf("open a transaction on B-shared: %v", err)
+	// The window arm windows 20 documents a pass and the comments, messages and asks at least 180,
+	// and lists the documents it cannot window, those holding no version with markdown, in among
+	// them. Each owed row is written with the foreign keys off, as a document or an ask no route
+	// wrote.
+	owe := func(what, statement string, args ...any) {
+		t.Helper()
+		tx, err := pools[1].Begin(ctx)
+		if err != nil {
+			t.Fatalf("open a transaction on B-shared: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+			t.Fatalf("hold B-shared's foreign keys off: %v", err)
+		}
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("owe %s on B-shared: %v", what, err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit %s: %v", what, err)
+		}
 	}
-	if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-		t.Fatalf("hold B-shared's foreign keys off: %v", err)
+	oweDocuments := func(n int) {
+		t.Helper()
+		owe("documents' windows", `with owed as (
+				insert into document_block_versions (artifact_id, version, windows_owed_at)
+				select gen_random_uuid(), 1, now() from generate_series(1, $1) returning artifact_id)
+			insert into artifact_versions (artifact_id, number, markdown)
+			select artifact_id, 1, '# Owed' from owed`, n)
 	}
-	if _, err := tx.Exec(ctx, `insert into document_block_versions (artifact_id, version, windows_owed_at) values ($1::uuid, 1, now())`, document); err != nil {
-		t.Fatalf("owe a document's windows on B-shared: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the windows debt: %v", err)
-	}
+	oweDocuments(1)
 	owed, err := famMiscBlockIndexOwed(ctx, pools[1])
-	if err != nil || owed.String() != "owners owed their windows: 1" || owed.passes() != 3 {
-		t.Fatalf("a document owed its windows must be named and bound to 3 passes: owed=%q passes=%d err=%v", owed, owed.passes(), err)
+	if err != nil || owed.String() != "documents owed their windows: 1" || len(owed.unwindowable) != 0 || owed.passes() != 3 {
+		t.Fatalf("a document with a version holding markdown owed its windows must be named and bound to 3 passes: owed=%q unwindowable=%v passes=%d err=%v", owed, owed.unwindowable, owed.passes(), err)
 	}
-	t.Logf("must-fail control a windows debt one pass left: %s, bound %d passes", owed, owed.passes())
+	unwindowable := uuid.NewString()
+	owe("a document's windows with no version", `insert into document_block_versions (artifact_id, version, windows_owed_at) values ($1::uuid, 1, now())`, unwindowable)
+	owed, err = famMiscBlockIndexOwed(ctx, pools[1])
+	if err != nil || owed.String() != "documents owed their windows: 1" || !slices.Equal(owed.unwindowable, []string{unwindowable}) {
+		t.Fatalf("a document holding no version with markdown must be left out of the debt and named apart, and one holding such a version still owed: owed=%q unwindowable=%v err=%v", owed, owed.unwindowable, err)
+	}
+	t.Logf("must-fail control a document the window arm cannot window, left out and named: %v; the other still owed: %s", owed.unwindowable, owed)
+	oweDocuments(20)
+	owe("asks' windows", `insert into ask_block_state (ask_id, revision, next_block, body_sha256, windows_owed_at)
+		select gen_random_uuid(), 1, 1, 'owed', now() from generate_series(1, 181)`)
+	owed, err = famMiscBlockIndexOwed(ctx, pools[1])
+	if err != nil || owed.String() != "documents owed their windows: 21; comments, messages and asks owed their windows: 181" || owed.passes() != 6 {
+		t.Fatalf("22 documents listed for their windows, 21 of them owed, and 181 asks owed theirs must be bound to 2 passes of 20 documents, 2 of 180 asks and 2 more: owed=%q passes=%d err=%v", owed, owed.passes(), err)
+	}
+	t.Logf("must-fail control a windows debt counted at the window arm's batches: %s, bound %d passes", owed, owed.passes())
 }
 
 // TestFamMiscHeldOutNamesAProcessNotStopped holds the checks that keep H's process out of the
@@ -6869,6 +7047,54 @@ func TestFamMiscHeldOutNamesAProcessNotStopped(t *testing.T) {
 		}
 		return "running", true
 	})
+}
+
+// TestFamMiscRestingRefusalNamesASessionInATransaction holds the stop of H's process before a
+// block-index pass to its database sessions at rest (famMiscRestingRefusal), with this test's
+// process standing for H on a real database. While a session of the process holds the coverage
+// counts' transaction lock, which B's fold takes, in an open transaction, the process is named not
+// at rest with that session's backend, state and statement, so oneBlockIndexPass continues it and
+// stops it again rather than run the pass and its closing wait behind that lock; once the
+// transaction commits, the same session is found idle and the process is at rest.
+func TestFamMiscRestingRefusalNamesASessionInATransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	url := storetest.Open(t).Pool.Config().ConnString()
+	open := func() *pgxpool.Pool {
+		pool, err := pgxpool.New(ctx, url)
+		if err != nil {
+			t.Fatalf("open a migrated database: %v", err)
+		}
+		t.Cleanup(pool.Close)
+		return pool
+	}
+	reader, standIn := open(), open()
+	procs := map[string]int{"H-upgraded": os.Getpid()}
+	tx, err := standIn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the stand-in's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var backend int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&backend); err != nil {
+		t.Fatalf("read the stand-in's backend: %v", err)
+	}
+	const lock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
+	if _, err := tx.Exec(ctx, lock); err != nil {
+		t.Fatalf("take the coverage counts' lock: %v", err)
+	}
+	_, err = famMiscRestingRefusal(ctx, reader, procs)
+	if want := fmt.Sprintf(`H-upgraded (backend pid %d, state "idle in transaction"): %s`, backend, lock); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a session holding the coverage counts' lock in a transaction must be named not at rest (%q): %v", want, err)
+	}
+	t.Logf("must-fail control a process stopped inside a transaction: %v", err)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the stand-in's transaction: %v", err)
+	}
+	backends, err := famMiscRestingRefusal(ctx, reader, procs)
+	if err != nil || backends["H-upgraded"] == 0 {
+		t.Fatalf("a process whose sessions are idle must be at rest, its idle session found: backends=%v err=%v", backends, err)
+	}
 }
 
 // TestFamMiscStopRefusesARequestInFlight holds the block-index pass's stop of H's process to the
