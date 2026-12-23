@@ -326,7 +326,7 @@ func (s *server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		if err := clear(b); err != nil {
 			return err
 		}
-		queueDeletedPostSettlement(b, message.ID, messageAttemptsRead(pending))
+		queueDeletedPostSettlement(b, message.ID, messagePostAttempts.read(pending))
 		graphstore.QueueNodes(b, messageNode)
 		for _, receipt := range receipts {
 			if err := s.deps.Events.QueueAppend(b, receipt, collect); err != nil {

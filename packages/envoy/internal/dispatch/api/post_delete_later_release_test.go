@@ -42,11 +42,7 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 			 where d.comment_id = any($1::uuid[]) and d.attempt = 1`,
 			`select 'its message intent', coalesce(string_agg(to_jsonb(i)::text, E'\n'), '') from delivery_intents i
 			 where i.post_id = any($1::uuid[]) and i.post_kind = 'message' and i.attempt = 1`)
-		// created_at is when the fixture wrote each attempt, which decides nothing a delete does.
-		for index := range answer.Deliveries {
-			answer.Deliveries[index].CreatedAt = time.Time{}
-		}
-		if got, want := asJSON(t, answer.Deliveries), asJSON(t, []model.CommentDelivery{
+		if got, want := attemptsJSON(t, answer.Deliveries), attemptsJSON(t, []model.CommentDelivery{
 			{CommentID: comment, Target: "session:s1", Attempt: 1, Delivery: "steer", SessionID: &s1, State: "pending"},
 			{CommentID: comment, Target: "session:s1", Attempt: 2, Delivery: "aside", SessionID: &s1, State: "failed", Error: &cause},
 		}); got != want {
@@ -78,12 +74,8 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 			 where d.message_id = any($1::uuid[]) and d.attempt = 2`,
 			`select 'its comment intent', coalesce(string_agg(to_jsonb(i)::text, E'\n'), '') from delivery_intents i
 			 where i.post_id = any($1::uuid[]) and i.post_kind = 'comment' and i.attempt = 2`)
-		// created_at is when the fixture wrote each attempt, which decides nothing a delete does.
-		for index := range answer.Deliveries {
-			answer.Deliveries[index].CreatedAt = time.Time{}
-		}
 		alice := &model.Actor{Kind: "user", ID: "alice"}
-		if got, want := asJSON(t, answer.Deliveries), asJSON(t, []model.MessageDelivery{
+		if got, want := attemptsJSON(t, answer.Deliveries), attemptsJSON(t, []model.MessageDelivery{
 			{MessageID: message, Attempt: 1, Delivery: "steer", SessionID: "s1", State: "failed", Error: &cause, RequestedBy: alice},
 			{MessageID: message, Attempt: 2, Delivery: "aside", SessionID: "s1", State: "pending", RequestedBy: alice},
 		}); got != want {
@@ -119,16 +111,8 @@ func TestADeleteSettlesOnlyThisBuildsPendingAttempts(t *testing.T) {
 					select to_jsonb(m) from message_deliveries m where m.message_id = any($1::uuid[])) attempts`,
 				`select 'its intents', coalesce(string_agg(to_jsonb(i)::text, E'\n' order by i.post_kind, i.attempt), '')
 				 from delivery_intents i where i.post_id = any($1::uuid[])`)
-			var receipts int
-			if err := database.Pool.QueryRow(ctx, `
-				select count(*) from events
-				where type in ('comment.delivery', 'message.delivery')
-				  and coalesce(payload ->> 'comment_id', payload ->> 'message_id') = $1
-			`, post).Scan(&receipts); err != nil {
-				t.Fatalf("count the delivery receipts of %s: %v", post, err)
-			}
-			if receipts != 0 {
-				t.Errorf("DELETE %s%s of a post the later release carried appended %d delivery receipts, want none", route, post, receipts)
+			if receipts := deliveryReceipts(t, database, post); len(receipts) != 0 {
+				t.Errorf("DELETE %s%s of a post the later release carried appended the delivery receipts %+v, want none", route, post, receipts)
 			}
 		}
 	})
@@ -209,9 +193,21 @@ func deleteBesideTheLaterRelease[T any](
 	return decodeBody[T](t, deleted)
 }
 
-// onlyDeliveryReceipt fails t unless the comment.delivery and message.delivery events of post are
-// one event of eventType, and decodes that event's payload into payload.
+// onlyDeliveryReceipt fails t unless the delivery receipts of post are one event of eventType, and
+// decodes that event's payload into payload.
 func onlyDeliveryReceipt(t *testing.T, database *store.Store, post, eventType string, payload any) {
+	t.Helper()
+	receipts := deliveryReceipts(t, database, post)
+	if len(receipts) != 1 || receipts[0].Type != eventType {
+		t.Fatalf("the delete appended the delivery receipts %+v, want one %s", receipts, eventType)
+	}
+	if err := json.Unmarshal([]byte(receipts[0].Payload), payload); err != nil {
+		t.Fatalf("decode the %s receipt: %v", eventType, err)
+	}
+}
+
+// deliveryReceipts is the comment.delivery and message.delivery events of post, oldest first.
+func deliveryReceipts(t *testing.T, database *store.Store, post string) []struct{ Type, Payload string } {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select type, payload::text from events
@@ -226,10 +222,19 @@ func onlyDeliveryReceipt(t *testing.T, database *store.Store, post, eventType st
 	if err != nil {
 		t.Fatalf("read the delivery receipts of %s: %v", post, err)
 	}
-	if len(receipts) != 1 || receipts[0].Type != eventType {
-		t.Fatalf("the delete appended the delivery receipts %+v, want one %s", receipts, eventType)
+	return receipts
+}
+
+// attemptsJSON is attempts as JSON with each attempt's created_at left out: that is when the
+// fixture wrote the attempt, which decides nothing a delete does.
+func attemptsJSON(t *testing.T, attempts any) string {
+	t.Helper()
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(asJSON(t, attempts)), &rows); err != nil {
+		t.Fatalf("decode the attempts %T: %v", attempts, err)
 	}
-	if err := json.Unmarshal([]byte(receipts[0].Payload), payload); err != nil {
-		t.Fatalf("decode the %s receipt: %v", eventType, err)
+	for _, row := range rows {
+		delete(row, "created_at")
 	}
+	return asJSON(t, rows)
 }

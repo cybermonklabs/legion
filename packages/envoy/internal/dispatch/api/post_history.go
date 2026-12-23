@@ -223,38 +223,34 @@ func (s *server) clearDeletedPostBody(
 // (recordCommentIntentResolution: delivery, session_id, resolve_error), and a message's renews
 // its pin before another try (renewMessageIntentClaimTx: session_id).
 //
-// Its attemptsTable is its post kind's, args holds the arrays the kind's matches reads from $3, one
-// element per attempt read, and pending is how many were read.
+// table is the post's attempts table and owner the column naming the post in it; laterRelease and
+// matches are its kind's (postAttempts); args holds the arrays matches reads from $3, one element
+// per attempt read; and pending is how many were read.
 type pendingAttemptsRead struct {
-	attemptsTable
-	args    []any
-	pending int
+	table, owner, laterRelease, matches string
+	args                                []any
+	pending                             int
 }
 
-// attemptsTable is where a kind of post keeps its send attempts and the SQL its delete reads and
-// settles them by. table is the attempts table and owner the column naming the post in it. target
-// is the SQL of an attempt row d's target, which keys the attempt beside its number
-// (pendingAttemptKey). laterRelease is true of an attempt row d the later release's rows name,
-// which that release settles: the delete leaves such an attempt pending with no receipt
-// (postAttempts.laterReleasePending), and its settle does not reach it. matches is true of an
-// attempt row d the delete's read found as it stands now, over the arrays a pendingAttemptsRead of
-// the kind binds from $3.
-type attemptsTable struct {
-	table, owner, target, laterRelease, matches string
-}
-
-// pendingAttemptKey names one attempt of a post: its target, as attemptsTable.target reads it, and
+// pendingAttemptKey names one attempt of a post: its target, as postAttempts.target reads it, and
 // its number.
 type pendingAttemptKey struct {
 	target  string
 	attempt int
 }
 
-// postAttempts is a kind of post's attemptsTable, and key, which names an attempt of type A, as the
-// delete's answer holds it, by the key its row reads as (attemptsTable.target).
+// postAttempts is where a kind of post keeps its send attempts, of type A as a delete's answer
+// holds them, and the SQL its delete reads and settles them by. table is the attempts table and
+// owner the column naming the post in it. target is the SQL of an attempt row d's target, and key
+// names an attempt of A by that target and its number. laterRelease is true of an attempt row d
+// the later release's rows name, which that release settles: the delete leaves such an attempt
+// pending with no receipt (laterReleasePending), and its settle does not reach it. matches is true
+// of an attempt row d the delete's read found as it stands now, over the arrays args binds from
+// $3, one element per attempt read.
 type postAttempts[A any] struct {
-	attemptsTable
-	key func(A) pendingAttemptKey
+	table, owner, target, laterRelease, matches string
+	key                                         func(A) pendingAttemptKey
+	args                                        func([]A) []any
 }
 
 // commentPostAttempts and messagePostAttempts are the two kinds a delete settles. A comment's
@@ -265,42 +261,59 @@ type postAttempts[A any] struct {
 // target.
 var (
 	commentPostAttempts = postAttempts[model.CommentDelivery]{
-		attemptsTable: attemptsTable{
-			table:        "comment_deliveries",
-			owner:        "comment_id",
-			target:       "d.target",
-			laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
-			matches: `exists (
-				select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
-					as seen(target, attempt, delivery, session_id, resolve_error)
-				where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
-					is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
-			)`,
-		},
+		table:        "comment_deliveries",
+		owner:        "comment_id",
+		target:       "d.target",
+		laterRelease: model.LaterReleaseCommentAttemptSQL("d"),
+		matches: `exists (
+			select from unnest($3::text[], $4::int[], $5::text[], $6::text[], $7::text[])
+				as seen(target, attempt, delivery, session_id, resolve_error)
+			where (seen.target, seen.attempt, seen.delivery, seen.session_id, seen.resolve_error)
+				is not distinct from (d.target, d.attempt, d.delivery, d.session_id, d.resolve_error)
+		)`,
 		key: func(attempt model.CommentDelivery) pendingAttemptKey {
 			return pendingAttemptKey{attempt.Target, attempt.Attempt}
 		},
+		args: func(pending []model.CommentDelivery) []any {
+			targets := make([]string, len(pending))
+			attempts := make([]int32, len(pending))
+			modes := make([]string, len(pending))
+			sessions := make([]*string, len(pending))
+			resolveErrors := make([]*string, len(pending))
+			for i, attempt := range pending {
+				targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
+				sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
+			}
+			return []any{targets, attempts, modes, sessions, resolveErrors}
+		},
 	}
 	messagePostAttempts = postAttempts[model.MessageDelivery]{
-		attemptsTable: attemptsTable{
-			table:        "message_deliveries",
-			owner:        "message_id",
-			target:       "''",
-			laterRelease: model.LaterReleaseMessageAttemptSQL("d"),
-			matches: `exists (
-				select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
-				where (seen.attempt, seen.delivery, seen.session_id)
-					is not distinct from (d.attempt, d.delivery, d.session_id)
-			)`,
-		},
+		table:        "message_deliveries",
+		owner:        "message_id",
+		target:       "''",
+		laterRelease: model.LaterReleaseMessageAttemptSQL("d"),
+		matches: `exists (
+			select from unnest($3::int[], $4::text[], $5::text[]) as seen(attempt, delivery, session_id)
+			where (seen.attempt, seen.delivery, seen.session_id)
+				is not distinct from (d.attempt, d.delivery, d.session_id)
+		)`,
 		key: func(attempt model.MessageDelivery) pendingAttemptKey {
 			return pendingAttemptKey{"", attempt.Attempt}
+		},
+		args: func(pending []model.MessageDelivery) []any {
+			attempts := make([]int32, len(pending))
+			modes := make([]string, len(pending))
+			sessions := make([]string, len(pending))
+			for i, attempt := range pending {
+				attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
+			}
+			return []any{attempts, modes, sessions}
 		},
 	}
 )
 
 // laterReleasePending answers whether a pending attempt of the deleted post id, as the delete's
-// answer holds it, is one the later release's rows name (attemptsTable.laterRelease): that release
+// answer holds it, is one the later release's rows name (postAttempts.laterRelease): that release
 // settles it, so the delete leaves it pending and owes no receipt for it.
 func (kind postAttempts[A]) laterReleasePending(ctx context.Context, q queryer, id string) (func(A) bool, error) {
 	rows, err := q.Query(ctx, `
@@ -324,43 +337,17 @@ func (kind postAttempts[A]) laterReleasePending(ctx context.Context, q queryer, 
 	return func(attempt A) bool { return held[kind.key(attempt)] }, nil
 }
 
-// commentAttemptsRead is pendingAttemptsRead of the pending attempts of a comment, as its
-// delete's read found them.
-func commentAttemptsRead(pending []model.CommentDelivery) pendingAttemptsRead {
-	targets := make([]string, len(pending))
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]*string, len(pending))
-	resolveErrors := make([]*string, len(pending))
-	for i, attempt := range pending {
-		targets[i], attempts[i], modes[i] = attempt.Target, int32(attempt.Attempt), attempt.Delivery
-		sessions[i], resolveErrors[i] = attempt.SessionID, attempt.ResolveError
-	}
+// read is pendingAttemptsRead of pending, the attempts of a post of kind its delete's read found
+// still pending.
+func (kind postAttempts[A]) read(pending []A) pendingAttemptsRead {
 	return pendingAttemptsRead{
-		attemptsTable: commentPostAttempts.attemptsTable,
-		args:          []any{targets, attempts, modes, sessions, resolveErrors},
-		pending:       len(pending),
-	}
-}
-
-// messageAttemptsRead is pendingAttemptsRead of the pending attempts of a message, as its
-// delete's read found them.
-func messageAttemptsRead(pending []model.MessageDelivery) pendingAttemptsRead {
-	attempts := make([]int32, len(pending))
-	modes := make([]string, len(pending))
-	sessions := make([]string, len(pending))
-	for i, attempt := range pending {
-		attempts[i], modes[i], sessions[i] = int32(attempt.Attempt), attempt.Delivery, attempt.SessionID
-	}
-	return pendingAttemptsRead{
-		attemptsTable: messagePostAttempts.attemptsTable,
-		args:          []any{attempts, modes, sessions},
-		pending:       len(pending),
+		table: kind.table, owner: kind.owner, laterRelease: kind.laterRelease, matches: kind.matches,
+		args: kind.args(pending), pending: len(pending),
 	}
 }
 
 // queueDeletedPostSettlement queues the settle of every send of the deleted post still pending,
-// but the later release's (attemptsTable.laterRelease): failed with deletedPostDeliveryError.
+// but the later release's (postAttempts.laterRelease): failed with deletedPostDeliveryError.
 // A delivery Dispatch already sent keeps what it carried; one still waiting would send the text
 // after the delete, so it is settled here rather than left to the delivery sweep. claimed_at moves
 // with the settle, as every other settle of an attempt moves it. That move tells a sender still

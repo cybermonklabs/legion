@@ -278,7 +278,7 @@ func (s *server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 		receipts = append(receipts, commentDeliveryReceipt(comment, comment.Author, *attempt))
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		queueDeletedPostSettlement(b, comment.ID, commentAttemptsRead(pending))
+		queueDeletedPostSettlement(b, comment.ID, commentPostAttempts.read(pending))
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
