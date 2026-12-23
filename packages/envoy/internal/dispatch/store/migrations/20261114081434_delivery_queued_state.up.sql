@@ -22,9 +22,10 @@
 -- switch alone asks it, on the agents route (api/messages.go, createAgentMessageInput.ConnectedOnly).
 -- The flag is attempt 1's, which every later attempt inherits: a Retry or a mode change opens its
 -- attempt with the first attempt's value (api/message_delivery.go, insertMessageDeliveryAttempt),
--- so a refused switch is refused again and nothing is stored for it. It is persisted because a
--- later send of an attempt is made by someone else - the delivery sweep, or a repeat under the
--- request's key - which never saw the request. The switch rule itself is no row's: every send of a
+-- so a refused switch is refused again and nothing is stored for it. It is persisted because every
+-- send of an attempt is the outbox relay's, made from the attempt's row and its delivery intent,
+-- which never saw the request; neither the delivery sweep nor a repeat under the request's key
+-- sends an attempt. The switch rule itself is no row's: every send of a
 -- person's own Send or Aside (not one an agent wrote for them) on no issue, no broadcast's copy,
 -- whose body is one /model or /effort line asks for a running session, judged from the message and
 -- the mode that attempt is sent in (api/messages.go, isSessionSwitch; the relay asks the switch
@@ -35,16 +36,20 @@
 -- text column with no default is written into the catalogue alone and rewrites no row; null is
 -- every stored row's own answer, since no earlier release sent a request that asked. Its check is
 -- added `not valid` for the same reason as the state checks: no stored row holds a value.
--- comment_deliveries gains nothing: a comment's mention is never a switch.
+-- comment_deliveries gains no connected_only column (only its state check gains 'queued'): a
+-- comment's mention is never a switch.
 --
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:beeef3679bc6d6b1f6f6b9f1f8b22c05ce38973a96acac2af18c84cdac9bb825
 -- replaces: 20261114081434_delivery_queued_state.up.sql sha256:44698c468c8a69a7787aa54f6a7be2d6783363e2e0e664a53b865f71083c7b4b
+-- replaces: 20261114081434_delivery_queued_state.up.sql sha256:d3d9aaf9d2f8037132f208de22db8e2785f91d704dfe91565a6798dd80a68f8b
 -- Every statement changes only the catalog: drop a constraint without CASCADE, add a NOT VALID
--- check, or add a nullable text column without a default. Each holds its table ACCESS EXCLUSIVE
--- for the catalog write alone, under the runner's lock timeout, and refuses and rewrites no row.
--- Rolling back past this migration is an image rollback alone
--- while no row carries 'queued'; once one does, the checks have to be widened again by hand
--- before an earlier set is restored.
+-- check, or add a nullable text column without a default. Each ALTER takes ACCESS EXCLUSIVE on its
+-- table under the runner's lock timeout and holds it until the migration's transaction commits
+-- with its version record, and refuses and rewrites no row.
+-- Rolling back past this migration is an image rollback alone, which leaves the widened checks
+-- and the column in place. Restoring 0039's and 0046's narrower checks by hand needs nothing more
+-- while no row carries 'queued'; once one does, every 'queued' row has to be rewritten by hand
+-- first.
 --
 -- The index the session's answers read over these states is the next migration's
 -- (20261114081435), built concurrently, and the one it replaces is dropped after it

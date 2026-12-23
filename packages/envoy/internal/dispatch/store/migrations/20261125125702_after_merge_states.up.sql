@@ -42,35 +42,52 @@
 --                      decide no answer: they bound which open issues a recorded deploy is
 --                      announced on. check_results_live holds the rows that name a subject.
 --
--- How the merge columns fill. This release raises delivery.AttributionRuleVersion, so the
--- reconcile's rule arm offers each stored merged row once more (ListStalePullRequestHeads), and its
--- refresh writes the merge commit and its time from GitHub's answer. Until the offer reaches a row,
--- a read that must order it refreshes it first. A write that carries neither keeps both as stored.
--- No result recorded before this migration can name a subject or a program, since no build lets an
--- author write either yet, so no backfill is owed.
+-- How the merge columns fill. Raising delivery.AttributionRuleVersion, as this release did (to 6),
+-- makes the reconcile offer each stored merged row once more (ListStalePullRequestHeads: its rule
+-- arm a row a read has stamped, its unread arm one no read has), and its refresh writes the merge
+-- commit and its time from GitHub's answer. Neither arm offers a row with a read_via, a pull
+-- request of a fork's parent: the parent pull requests step reads it instead, a merged one only
+-- while no read has stamped it (Reconcile.ReadParentPullRequests). A read that must order a merged
+-- row with no merge time refreshes it first where a rule older than
+-- delivery.AttributionRuleVersion last judged it (api's fillMergeTimes). A write that carries
+-- neither keeps both as stored.
+-- No result recorded before this migration could name a subject or a program, since no build then
+-- let an author write either, so no backfill was owed; block schema version 7 and later let an
+-- author create both.
 --
 -- Adding a column with a constant default, or a nullable one, writes the catalog alone and
--- rewrites no row; each ALTER holds ACCESS EXCLUSIVE on its table for that write. Each create
--- index on an existing table holds SHARE on it while it reads it, inside the runner's one
--- transaction: pull_request_heads holds a row per pull request Dispatch has seen an event for,
--- and check_results a row per recorded result. commit_holds and deploys are new. The release
--- before this one neither reads nor writes any of it, and names its columns in each insert
--- (upsertHeadRow, insertCheckResult), so the defaults serve every row it writes while it still
--- serves (`internal/dispatch/store/README.md`).
+-- rewrites no row. Each ALTER takes ACCESS EXCLUSIVE on its table, and the runner's one
+-- transaction holds every lock until commit, so each read and write of pull_request_heads,
+-- delivery_runs and check_results waits from that table's first ALTER to the commit. The builds of
+-- pull_request_heads_merged_head_ref and check_results_live read their tables under that lock, not
+-- under the SHARE a create index takes alone: pull_request_heads holds a row per pull request
+-- Dispatch has learned of, from a `pull_request` event or from a read of GitHub, and check_results
+-- a row per recorded result. commit_holds and deploys are new. The release before this one neither
+-- reads nor writes any of it, and names its columns in each insert (upsertHeadRow,
+-- insertCheckResult), so the defaults serve every row it writes while it still serves
+-- (`internal/dispatch/store/README.md`).
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:05ca4a917f6fbe2495a40ee5c29a5a64dfa2f3ba88018430a3117d859f949d77
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:3f542440bbe212e7facf7aed5382ea1d24230fefa0f8b8b1bdba347947542a3c
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:6e78f523961a05c2fe511492b86b92ea3962b57cd0aa850fe61400e8475b1b98
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:7cf515106ed0e3cb453ea36567684e492b7fa7eb09c340f1917e792a3148809a
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:e9ed171d6b68900b0e0aef098749311f430f376d6096b4fee94938420123fb95
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:df78c69a04ee06f164d892ad23bb4677ae62c3149d1495a31f878391acbc041d
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:f17a7b004113475c1230946f08a8d189451a008013a6c0ead12839a9e50a7195
 --
--- The way back is an image rollback alone. By hand, with no process of this release serving,
+-- The way back is an image rollback alone. By hand, with no process of a release that carries this
+-- migration serving, and after the rollbacks of 20261203074731, 20261203074732 and 20261203080541
+-- where schema_migrations records them (the file refuses before that),
 -- 20261125125702_after_merge_states.down.sql also takes the schema back: it loses every stored
--- hold, deploy, merge commit, merge time and mark, and it deletes this migration's version row, so
--- the next boot of this release applies this migration again, which then reads each hold from
--- GitHub again, refreshes each merge it must order, and holds no deploy until the next one is
--- recorded. Run that file as it is: it is one statement, so its drops and its delete are one
--- transaction however it is run, and a failure of any part leaves the schema and the version row.
+-- hold, deploy, merge commit, merge time, run attempt and mark, and it deletes this migration's
+-- version row, so a release that carries this migration applies it again at its next boot with
+-- DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate` with it on, and the release
+-- then reads each hold from GitHub again and holds no deploy until the next one is recorded. To
+-- order merges, a results read then refreshes a merged row with no merge time only where a rule
+-- older than delivery.AttributionRuleVersion last judged it, but it refreshes a row whose merge
+-- commit it needs whatever its rule (mergeCommitOf), which stores that row's merge time too; a set
+-- of two or more merges that still holds a row with no merge time stays unordered. Run that file
+-- as it is: it is one statement, so its drops and its delete are one transaction however it is
+-- run, and a failure of any part leaves the schema and the version row.
 --
 -- The first text of this version, which the first replaces line names, differs in its comment
 -- alone: it copied the down file's drops and delete as separate statements, which psql with
@@ -80,9 +97,9 @@
 -- `pull_request_heads.merge_commit_sha` has default `''`, and `merged_at` is nullable. An open row
 -- stores neither: GitHub's open-pull-request `merge_commit_sha` is a test merge. Stored merges sort
 -- by `merged_at` newest first, nulls last, then by descending pull request number
--- (`delivery.Attributor.MergeOfIssue`, `delivery.Attributor.MergeIn`, `delivery.LandingOf`). If a
--- needed merge time is still unknown after the results reader attempts a refresh, the merged set
--- stays unordered.
+-- (`delivery.Attributor.MergeOfIssue`, `delivery.Attributor.MergeIn`, `delivery.LandingOf`). A
+-- set of two or more merges that still holds a row with no merge time after the results read's
+-- refreshes (api's fillMergeTimes) stays unordered.
 --
 -- The release that shipped this migration raised `delivery.AttributionRuleVersion` to 6. Later
 -- releases raised it again. Rule 8 broke ties between candidates by issue key in byte order.
@@ -105,7 +122,9 @@
 -- Reconciliation overlaps its last progress by up to one hour (`reconcileOverlap`), within the
 -- backfill window. The existing progress keys did not restart for `run_attempt`, so an older row
 -- outside those reads can remain unknown indefinitely. A GitHub answer that omits the attempt
--- leaves it unknown; Dispatch does not substitute attempt 1.
+-- leaves delivery_runs.run_attempt unknown: the delivery writes (UpsertRun) store no attempt rather
+-- than attempt 1. The CI-results reconcile alone keys such a run as its first attempt
+-- (cireconcile.latestAttempt).
 --
 -- The release that shipped this migration refused introducing `subject` or `program` in a document
 -- that did not already have the attribute. The transaction holds its locks until commit.

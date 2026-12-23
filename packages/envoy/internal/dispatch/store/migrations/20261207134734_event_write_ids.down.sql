@@ -7,8 +7,9 @@
 -- would take a write that copies such a UUID onto a second event. So while the table holds a row
 -- this refuses, naming why, and changes nothing: rolling back past 20261207134734 is an image
 -- rollback alone (20261207134734_event_write_ids.up.sql, rollback paragraph). On an empty table it
--- drops the table and deletes the migration's version row, so the next boot of a release that
--- carries it applies it again.
+-- drops the table and deletes the migration's version row, so a release that carries it applies
+-- it again at its next boot with DISPATCH_MIGRATE_STEP off, or its next `envoy-dispatch migrate`
+-- with it on.
 -- It is one statement, so the check, the drop and the delete are one transaction however it is
 -- run, and a refusal leaves both the table and the version row; the lock keeps a row from landing
 -- between the check and the drop. The drop also takes ACCESS EXCLUSIVE on events, which the

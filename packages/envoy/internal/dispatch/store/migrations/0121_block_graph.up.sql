@@ -1,9 +1,10 @@
 -- 0121_block_graph.up.sql
 -- replaces: 0121_block_graph.up.sql sha256:85021c47ac4eae83c73e8556df48534f5beae77ed0058197367f6a6f1070c55f
 --
--- Every identified block of a document's latest indexed version is a graph node (kind `block`,
--- id `<ref_key>#<block id>`), part_of its document; a mention written inside a block is an edge
--- out of the innermost block holding it. Additive while the previous build serves: new tables, a
+-- Every identified block of a document's latest indexed version whose id is no longer than
+-- text.MaxBlockIDBytes is a graph node (kind `block`, id `<ref_key>#<block id>`), part_of its
+-- document; a mention written inside a block is an edge out of the innermost such node holding
+-- it. Additive while the previous build serves: new tables, a
 -- function no trigger calls yet (0123-0125 attach it), and the view restated with two more arms.
 -- Nothing writes the artifacts row: the tables are its children, whose writes take only
 -- `for key share` on it.
@@ -11,9 +12,11 @@
 -- A node id holds its document's ref_key, which nothing bounds but artifacts_ref_key_key's own
 -- B-tree entry, so with '#' and a block id it can pass the 2704 bytes a B-tree index entry holds.
 -- node_id and from_node are hash indexed instead: an entry holds the value's 4-byte hash, and
--- every read of either column is an equality. node_id needs no unique constraint: it is ref_key,
--- '#' and block_id, ref_key is unique and holds no '#', and the primary key makes block_id unique
--- within the document.
+-- the reads those indexes serve are equalities. envoy-dispatch backfill-graph-store reads node_id
+-- by range (graphcensus.BlockRowsStatement), through the partial B-tree index
+-- document_blocks_naming_no_node (20261119020900). node_id needs no unique constraint: it is
+-- ref_key, '#' and block_id, ref_key is unique and holds no '#', and the primary key makes
+-- block_id unique within the document.
 --
 -- The new tables are `document_blocks`, `block_refs`, `document_block_versions`,
 -- `document_block_texts` and `document_indexed_versions`, each with a foreign key to `artifacts`,
@@ -28,6 +31,7 @@
 -- marks every document owed a block index in the new `document_block_versions` table. The server's
 -- reconciliation indexes them with no command run. It refuses and rewrites no existing row.
 -- replaces: 0121_block_graph.up.sql sha256:771011cb9cc41c9baa3360e60ec58fa1608104b13d9334f11361d30b44fee3e1
+-- replaces: 0121_block_graph.up.sql sha256:b5ab98cb8db1e637a5d5def8efe855b787c3f046652b3aa15d934f6b3b76b72d
 create table document_blocks (
   artifact_id uuid not null references artifacts (id) on delete cascade,
   block_id text not null,

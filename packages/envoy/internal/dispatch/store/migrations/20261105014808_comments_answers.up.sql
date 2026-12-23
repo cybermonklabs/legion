@@ -1,24 +1,29 @@
 -- 20261105014808_comments_answers.up.sql
 -- replaces: 20261105014808_comments_answers.up.sql sha256:336b168cd661236e1f8b6c95ae33380e7a00aed795cf306eade1d994c6b7b9d2
 -- replaces: 20261105014808_comments_answers.up.sql sha256:bff5249d01bf07bfbc7d3ea88c632916a14595e70761e3135850ddb0804ac5af
+-- replaces: 20261105014808_comments_answers.up.sql sha256:246da1ab642d1db48d3ec0f38e3b67d967ec84fee3def75b4f7cdf08410d20da
 --
--- A reply keeps the comment it answers. A comment write climbs the reply chain to the head of
--- the thread before it stores (`threadHeadOf`, `api/comment_create.go`), so `comments.reply_to`
--- holds the head and the comment the writer answered was lost, except where the reply also
--- named a block of it (`replies_to_block`). `answers` holds the comment the request named, and
--- `graph_edges` takes an `answers` arm from the reply to that comment, so a conversation can
--- nest a reply under the comment it answers.
+-- A reply keeps the comment it answers. The write of a reply that names a comment climbs the
+-- reply chain to the head of the thread before it stores (`threadHeadOf`, `api/comment_create.go`).
+-- So `comments.reply_to` holds the thread's root comment, or is null in an ask's thread, where
+-- `ask_id` holds the ask. Before this migration the comment the writer answered was lost, except
+-- where the reply also named a block of it (`replies_to_block`). `answers` holds the comment the
+-- request named, and `graph_edges` takes an `answers` arm from the reply to that comment, so a
+-- conversation can nest a reply under the comment it answers.
 --
--- `reply_to` keeps exactly the value it stored before, so every thread read, each of which reads
--- `reply_to`, keeps its result. `answers` is written on every reply that names a comment, the
--- head of its own thread included, so a reader never has to guess which rows carry it.
+-- `reply_to` keeps exactly the value it stored before, so each thread read that selects on
+-- `reply_to` alone keeps its result; the focused read of a reply (`focusedReplyChainQuery`,
+-- `api/comment_queries.go`) also follows `answers`, so it lists the replies that answer that
+-- reply. `answers` is written on every reply that names a comment, the head of its own thread
+-- included, so a reader never has to guess which rows carry it.
 --
 -- The column is a plain nullable add with no default, a catalog change that rewrites no row, and
 -- its foreign key matches `reply_to`'s (`0001_init`): `references comments(id)` with no delete
 -- action, so a delete of an answered comment is refused as a delete of a replied-to one is. The
 -- partial index over the rows that carry it serves the read of a comment's answers, as
 -- `comments_replies_to_block` (`0142`) serves a block's replies. The release before this one
--- names the column in no statement and rolls beside it.
+-- names the column in no statement and rolls beside it, so rolling Dispatch back past this
+-- migration is an image rollback alone.
 --
 -- graph_edges is re-stated with every arm of 20261101183525 and the `answers` arm added beside the
 -- comment reply arm; this migration's arm list is the one a later migration re-states from
@@ -30,9 +35,9 @@
 -- lists it. A reply listed under a current comment block is not also listed as an answer to the
 -- whole comment, including when that comment is nested; explicit `answers` queries still return it.
 --
--- Adding the column is a catalog change that takes milliseconds once it holds `ACCESS EXCLUSIVE`
--- on `comments`, but this migration's one transaction keeps that lock until commit, so the partial
--- `comments_answers` index builds under it and a comment read or write waits for the build.
+-- Adding the column takes milliseconds once it holds `ACCESS EXCLUSIVE` on `comments`, but this
+-- migration's one transaction keeps that lock until commit, so the partial `comments_answers`
+-- index builds under it and a comment read or write waits for the build.
 -- Re-stating `graph_edges` holds `ACCESS EXCLUSIVE` on the view until commit, so a reference read
 -- waits behind it.
 

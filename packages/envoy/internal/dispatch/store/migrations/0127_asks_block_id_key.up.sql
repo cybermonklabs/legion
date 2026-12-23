@@ -8,9 +8,11 @@
 -- block_id_key, the id's SHA-256, 32 bytes at any length. asks_block_id_unique keeps
 -- (block_artifact_id, block_id) unique, since two ids under one key would be a SHA-256 collision,
 -- and an id stored under the old index, a long one it held compressed included, is held by the
--- new one. Each index keeps its first column, which every read of it leads with; a read of one
--- block id matches block_id_key(block_id) too (docs/copied_asks.go). Its own migration, so the
--- transaction holds asks' lock alone (0075's precedent); 0128 rebuilds comments' anchor index.
+-- new one. Each index keeps its first column, which every read of it leads with. Some reads, such
+-- as docs/copied_asks.go's, also match block_id_key(block_id) beside the id; others, such as
+-- docs/ask_readings.go's asksOfBlocks, match block_id alone and use only the index's first column.
+-- Its own migration, so the transaction holds asks' lock alone (0075's precedent); 0128 rebuilds
+-- comments' anchor index.
 --
 -- An index expression must be immutable. block_id_key reads the id's UTF-8 bytes as decode's
 -- escape format reads text, each other character as its own bytes and a doubled backslash as one,
@@ -26,6 +28,7 @@
 -- lasts on production-scale data is unmeasured: a run on a throwaway Postgres gives a number from
 -- other disks, another cache and no live workload, which a deployer must not plan a lock window by.
 -- replaces: 0127_asks_block_id_key.up.sql sha256:4369095ea030df9722daa3b84d49723e9109e8f58b1bb534a8c237657e7042d8
+-- replaces: 0127_asks_block_id_key.up.sql sha256:5e5ca011a3720c8bb8804990587171ec74ccfdedbd966c72dba226d84121a8b2
 create function block_id_key(id text) returns bytea
   language sql immutable strict parallel safe
   as $$ select sha256(decode(replace(id, E'\\', E'\\\\'), 'escape')) $$;

@@ -8,11 +8,16 @@
 -- where it does not, and UNKNOWN while GitHub has not computed it. Outside the queue, a pull
 -- request GitHub answers CONFLICTING is not ready (mergewindow.Ready) and holds nothing.
 -- A queued pull request keeps its hold. The two columns record the conflict answer as a pair:
---   conflicting_head      the head GitHub answered the pull request CONFLICTING at, written by the
---                         reconcile's read in the write that writes head_sha, under the same fence
---                         against events (delivery.WindowReconcile, writePull); null while no read
---                         has answered so, or since a read answered MERGEABLE. A read that answers
---                         UNKNOWN, or no mergeable at all, leaves both columns as they are.
+--   conflicting_head      the head GitHub answered the pull request CONFLICTING at. Two reads
+--                         write it (delivery's writeWindowMergeableRead): the reconcile's read, in
+--                         the write that writes head_sha, under the same fence against events
+--                         (delivery.WindowReconcile, writePull); and the bounded repair of stale
+--                         mergeability (writeMergeableTarget), which writes no head_sha and writes
+--                         only where the facts row was last written before its read began and is
+--                         still at that head, and the pull request is open at that head and base.
+--                         Null while no read has answered so, or since a read answered MERGEABLE.
+--                         A read that answers UNKNOWN, or no mergeable at all, leaves both columns
+--                         as they are.
 --   conflicting_base_ref  the base branch that read answered it CONFLICTING on, written and
 --                         cleared with conflicting_head.
 -- The window reads the conflict only while both are the head row's head_sha and base_ref
@@ -30,6 +35,7 @@
 -- wrote it, and the window reads it only at that same head and base, so it is GitHub's own answer
 -- for that pair until a read of this release answers again.
 -- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:6a9445f1bc4615358c6c61a3515191cda6af55e2e7239d7d8ad09d88f2dc40ca
+-- replaces: 20261206113015_pull_request_window_facts_conflicting_head.up.sql sha256:16dbc24f5f5d0a1d7944422a38432efde15e8caf324095c9d65a182cd6dcc035
 
 alter table pull_request_window_facts
     add column conflicting_head text,

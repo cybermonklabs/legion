@@ -1,5 +1,6 @@
 -- 20261127073000_kept_delivery_expiries.up.sql
 -- replaces: 20261127073000_kept_delivery_expiries.up.sql sha256:8a798e59448118917ac7097809f2ddffe168572cc09d9ddef3008ef4e214768d
+-- replaces: 20261127073000_kept_delivery_expiries.up.sql sha256:ec5c2157853b51a3157f5e54866d3b8d265c3c53a6d9f44822f5269c41ba1c94
 --
 -- The copies of Dispatch's delivery of a post that the listener kept for a role's first holder
 -- and told Dispatch had ended with no session taking them (bus.KeptCopyExpiry, read by the outbox
@@ -7,13 +8,15 @@
 -- when the outbox reads the listener's notice of that copy, whether or not any attempt is queued
 -- under the copy's envelope yet.
 --
--- The attempt a copy carries is recorded queued, with the copy's envelope id, when the API's send
--- reports (internal/dispatch/api, settleDeliveryAttempt), and a listener's notice can be read
--- before that: the copy's hour is the listener's, and the send's report waits on the API's own
--- transaction. The notice then finds the attempt still pending and settles nothing, so the API
--- reads this table, in the transaction that would write queued and under the lock on the same
--- owner the outbox's record takes, and settles the attempt failed instead. Both orders end with
--- the attempt failed, with its envelope cleared.
+-- The attempt a copy carries is recorded queued, with the copy's envelope id, by the settle of
+-- the outbox's relay of its delivery intent once the listener has answered the send
+-- (settleRelayIntent in internal/dispatch/api/relay_intent.go), and a listener's notice can be
+-- read before that settle commits: the listener ends the copy without waiting for it, and the
+-- settle is a transaction of its own after the send. The notice then finds the attempt still
+-- pending and settles nothing, so the settle, in the transaction that would write queued and
+-- under the lock on the same owner the outbox's record takes, reads this table and writes the
+-- attempt failed instead (keptDeliveryExpired). Both orders end with the attempt failed, with its
+-- envelope cleared.
 --
 -- envelope_id is the copy's envelope id, which every attempt of the post that the copy carried
 -- records. role is the role the copy was kept on, which the notice names and the outbox checks

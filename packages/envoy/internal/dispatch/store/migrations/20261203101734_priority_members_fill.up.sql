@@ -1,6 +1,7 @@
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:17d7b538712cc2abaa18dea39eefdd307cd689417a8a481f6f71c141a21ba975
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:39c75b84a3e78e9426f6e881abae5e663d8778777cbe3317d9d41d307191ff3d
 -- replaces: 20261203101734_priority_members_fill.up.sql sha256:61322da6e48155ebc6de1423e16f394b2d1e44e435e681ca9b668f01c37535b1
+-- replaces: 20261203101734_priority_members_fill.up.sql sha256:886ac2a3cdbc9532a2c8974322816a68a5ca6a406577f704c6f3d686e9a0eecd
 --
 -- 20261203101734_priority_members_fill.up.sql — the single progress row for the batched boot fill
 -- of `priority_members` (store.FillPriorityMembers).
@@ -19,6 +20,8 @@
 --      such transaction has ended before the first fill batch reads any row. In the trigger's own
 --      migration, a concurrent writer could acquire an xid after the migration's own xid and before
 --      its commit, miss the trigger, and not be waited for.
+--   2. Catalog-only trigger migrations: with the progress row written here, 20261203101732 and
+--      20261203101733 write no row and change only the catalog.
 -- This migration touches only the new table `priority_members_fill` and locks no existing table.
 --
 -- `cursor` is the last `issues.key` the fill processed in keyset order (empty before the first

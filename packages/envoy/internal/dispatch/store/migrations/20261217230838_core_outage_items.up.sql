@@ -12,14 +12,15 @@
 -- over time, but at most one with ended = false. closed_at dates the end.
 --
 -- Two new tables: nothing existing is read or rewritten, and the release before this one neither
--- reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The foreign key of core_outage_effects names core_outage_items, made here, so no
+-- reads nor writes them, so it rolls beside this one (internal/dispatch/store/README.md, "Rolling
+-- releases"). The foreign key of core_outage_effects names core_outage_items, made here, so no
 -- existing table is locked. Rolling back past it is an image rollback alone: the tables and the
 -- version row stay, and the release before neither reads nor writes them. By hand,
 -- 20261217230838_core_outage_items.down.sql drops both tables and the version row while both are
 -- empty, and refuses while either holds a row: the outage issues and their comments stay in issues
 -- and comments, so without these rows a release that carries the migration would open a second
 -- outage issue for a project that has one open, and comment an obligation a second time.
+-- replaces: 20261217230838_core_outage_items.up.sql sha256:310943f761250eb279e5dd7d4c2a02daf9e5f86ea47f811ef06a172f7ad343ad
 create table core_outage_items (
     project       text        not null,
     item          bigint      not null check (item > 0),

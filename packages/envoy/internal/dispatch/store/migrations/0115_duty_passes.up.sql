@@ -1,6 +1,11 @@
 -- replaces: 0115_duty_passes.up.sql sha256:753eb5f49e3fe883643ceb7db0fbdfd3fe59bdaecdaad5d8dcefceb2e1cbf24b
+-- replaces: 0115_duty_passes.up.sql sha256:651f8786e9bddb661f409bf18cd98a804dd50e4943f06b5f37a28679ec7e80e0
 --
--- INFRA-66: when each leased maintenance loop's pass last began, one row per lease. The lease the
+-- INFRA-66: the period each leased maintenance loop's last pass served. Builds before #2461 kept
+-- one row per lease, keyed by its name. Later builds keep one row per lease and period, keyed
+-- <name>/<period_ns> (passKey in duty/exclusive.go). They still read the row keyed by the name
+-- alone, and write it when it is absent or holds their period, for a build that keeps only that row
+-- (readPeriod and recordPass in duty/exclusive.go). The lease the
 -- loops take (duty.Exclusive) is a session advisory lock, which excludes only passes that overlap:
 -- two processes whose tickers are out of phase - the ordinary case, since each draws its phase at
 -- boot (duty.RunJittered) and a rolling update starts the second process minutes after the first -
@@ -8,21 +13,32 @@
 -- GitHub webhook redelivery sweep listed the App webhook's deliveries twice for one sweep window,
 -- which is the cost redeliver/sweep.go's own comment says that lease exists to avoid.
 --
--- This row is what the second process's tick reads instead: a pass is due only once the loop's own
--- period has run out since the last one began, whichever process ran it, so one period costs one
--- pass however many processes tick. A departure from INFRA-66's plan, which promised "no new NATS
--- subject, durable, consumer or KV bucket, and no new table" (plan §6.2); the architect took it,
--- because a pass another process ran is what has to count, and nothing a process keeps to itself
--- can say so. No existing row is every leased loop's.
+-- This row is what the second process's tick reads instead: a tick runs its pass only when the
+-- moment it was due falls in a later aligned period than the one the last pass at its period
+-- served, whichever process ran it. So one period costs one pass however many processes tick, apart
+-- from the clock offset the boundary paragraph below describes. A departure from INFRA-66's plan,
+-- which promised "no new NATS subject, durable, consumer or KV bucket, and no new table" (plan
+-- §6.2); the architect took it, because a pass another process ran is what has to count, and
+-- nothing a process keeps to itself can say so. No table that existed then had a row for every
+-- leased loop, so this migration adds one.
 --
--- duty.Exclusive alone reads and writes this table, on the connection holding that loop's lease:
--- the decision and the record both sit inside the lease, so no process's tick can read a row the
--- pass it would skip for has not written yet.
+-- duty.Exclusive reads and writes this table on the connection holding that loop's lease: the
+-- decision and the record both sit inside the lease, so no process's tick can read a row the pass
+-- it would skip for has not written yet. duty.PeriodServed also reads it, outside the lease, for a
+-- loop whose Exclusive answered false (delivery's merge window reconcile).
 --
--- boundary is the aligned start of the period a pass served, to_timestamp(floor(extract(epoch
--- from now()) / period) * period), read and recorded in the database and never computed in Go:
--- two processes' wall clocks differ by whatever their hosts' do, so the database's is the one
--- clock every pass is judged by. The gate compares this tick's boundary with the stored one -
+-- boundary is the aligned start of the period a pass served: floor(due / period) * period from the
+-- Unix epoch, where due is the moment the tick was scheduled for. Go computes it (periodBoundary in
+-- duty/exclusive.go) on the process's own clock, the clock the tick's timer runs on. Until #2396 it
+-- was read and recorded in the database, to_timestamp(floor(extract(epoch from now()) / period) *
+-- period), and never computed in Go: two processes' wall clocks differ by whatever their hosts' do,
+-- so the database's was the one clock every pass was judged by. The alignment is the one the
+-- database gave, so a period of a day still starts at UTC midnight. The database's clock, read at
+-- the gate, would hold the clocks equal but let the gate's own delay decide the period, which costs
+-- a lone loop a period on any host. On the process's clock, two processes judge one period by their
+-- hosts' clocks: while both run, an offset between the clocks costs at most one extra pass, and
+-- once the process ahead stops, its last record can refuse one tick of the other's (the comment on
+-- readPeriod in duty/exclusive.go). The gate compares this tick's boundary with the stored one -
 -- both boundaries, never an instant.
 --
 -- Boundaries rather than a window measured back from now, because a loop whose period is its
@@ -36,25 +52,31 @@
 --
 -- period_ns is stored because a boundary alone cannot tell which scale produced it, and the gate
 -- counts a stored boundary only against a tick of the same period. That is not redundant with the
--- boundary and must not be dropped as if it were: docs.RunReferenceExcerptReconciliation varies
--- its own period between ticks - two seconds while drift remains, five minutes when none does -
--- and a two-second boundary is within two seconds of now while that tick's five-minute boundary
--- is on average 150 seconds behind it, so a scale-blind comparison refuses that loop's interval
--- tick about 149 times in 150 (measured). A record made on another scale therefore serves
--- nothing: the first tick of a changed period runs, and the loop is on its own scale from then
--- on, at the cost of one pass per change - the direction to err in, since the other direction is
--- a loop that stops. It is the whole number of nanoseconds the caller's own period is, stored and
--- compared as that integer, with the seconds the arithmetic above needs derived from it in
--- numeric: a scale equality decided by a float's rounding would be the same defect in a new coat.
+-- boundary and must not be dropped as if it were. Nor is it redundant with the key: a row keyed
+-- <name>/<period_ns> names its period, but the row keyed by the lease's name alone can hold any
+-- period. A loop's period can differ between the two builds that serve the database while a release
+-- rolls, and a two-second boundary lies at or after the current five-minute one for all but the
+-- first two seconds of every five-minute bucket, so a scale-blind comparison refuses a five-minute
+-- tick after a two-second record about 149 times in 150 (measured). A record made at another period
+-- therefore serves nothing, so a change of period costs at most one pass - the direction to err in,
+-- since the other direction is a loop that stops. When this table was added, one loop changed its
+-- own period between ticks: docs.RunReferenceExcerptReconciliation ran at a period of two seconds
+-- while drift remained and five minutes when none did, until #2391 made it a woken loop that
+-- records no period. period_ns is the whole number of nanoseconds the caller's own period is,
+-- stored and compared as that integer: a scale equality decided by a float's rounding would be the
+-- same defect in a new coat. Go derives the boundary from it in integers (periodBoundary); until
+-- #2396 the SQL derived the seconds its arithmetic needed from it in numeric.
 --
 -- What it costs: period boundaries are fixed rather than sliding, so a pass can run at the end of
--- one period and another at the start of the next - two passes close together, never two in a
--- period. For the loops leased here that is accepted deliberately. The lease exists against N
--- processes making N times one result's work, and a period holds one pass however many processes
--- serve the database; a pair across a boundary is a burst of two rather than a sustained
--- doubling, the rate over any two periods is unchanged, and the webhook sweep's deliveries are
--- claimed individually by its NATS key-value compare-and-set either way. Bucketing bounds the
--- work at one pass per aligned period, not one pass per any window of that length.
+-- one period and another at the start of the next - two passes close together. An offset between
+-- two processes' clocks can add one more pass, or skip one once the process ahead stops, as the
+-- boundary paragraph above says. For the loops leased here that is accepted deliberately. The lease
+-- exists against N processes making N times one result's work, and, clock offsets aside, a period
+-- holds one pass however many processes serve the database; a pair across a boundary is a burst of
+-- two rather than a sustained doubling, the rate over any two periods is unchanged, and the webhook
+-- sweep's deliveries are claimed individually by its NATS key-value compare-and-set either way.
+-- Bucketing bounds the work at one pass per aligned period, plus at most one for a clock offset,
+-- not one pass per any window of that length.
 --
 -- Mutual exclusion is not this table's: it is the advisory lease (duty.Exclusive), and it has to
 -- be, because a pass that spans a boundary holds its lease while the boundary moves on. The row

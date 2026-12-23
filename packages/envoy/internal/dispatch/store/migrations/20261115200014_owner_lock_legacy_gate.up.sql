@@ -2,15 +2,21 @@
 -- replaces: 20261115200014_owner_lock_legacy_gate.up.sql sha256:4b70be8aa90510585ebfb3a70d02ce94a4318f26faa0c296ff261d191817c2b5
 -- replaces: 20261115200014_owner_lock_legacy_gate.up.sql sha256:8f5864e52ae12e8b8804e6f92c24c9a992ca9607c3ecf8eaf073a603c7828736
 -- replaces: 20261115200014_owner_lock_legacy_gate.up.sql sha256:be3d6c2bbb4a8f06c4b3fe4ffac1daceb333ff35c2b08e15ef5c91944658808f
--- INFRA-636: an earlier build's boot is seen at its first step that can be seen, its dashboard
--- publish or else its registration, and a transaction of this build that read the fleet as having no
--- earlier build in it has ended before an earlier build is seen.
+-- replaces: 20261115200014_owner_lock_legacy_gate.up.sql sha256:6845b74b149bcea650d00223e04514f474e136d2dfdf9ba7f19970c1645506ee
+-- INFRA-636: this migration made an earlier build's boot seen at its first step that can be seen,
+-- its dashboard publish or else its registration, and ensured that a transaction of this build
+-- that read the fleet as having no earlier build in it ended before an earlier build was seen.
+-- 20261221082654_owner_lock_gate_retired retired this gate: the triggers this file adds now refuse
+-- a publish or a registration at protocol 0, and owner_lock makes no fleet read. That migration
+-- keeps owner_lock_legacy_mark, owner_lock_fleet_read and owner_lock_fleet unchanged for one
+-- release, for a call of the last release's owner_lock still in flight.
 --
 -- 20261115100924 registers each server process's owner lock protocol: a build at 1 serialises an
 -- owner's writers on the owner's advisory lock and takes the owner's row only in its write phase
 -- (store.LockOwner); a build before it, whose rows read the default 0, serialises them on the
--- owner's row alone, which it takes first. While the fleet holds a build at 0, a writer at 1 takes
--- the owner's row too, right after the advisory lock (the legacy mode). Two things left a window:
+-- owner's row alone, which it takes first. While the fleet held a build at 0, a writer at 1 took
+-- the owner's row too, right after the advisory lock (the legacy mode), until
+-- 20261221082654_owner_lock_gate_retired retired that mode. Two things left a window:
 --
 --   - every earlier build writes owners before it registers (its boot's repairs and seeds, the
 --     background passes that start before its registration), so a fleet read of server_processes
@@ -29,33 +35,47 @@
 --
 --   - dashboard_builds.owner_lock_protocol, a constant default of 0 that rewrites no row: this
 --     build's publish names 1 (dashboard.Publish), an earlier build's names nothing and reads 0.
---     Only the mark's insert below and the trigger read the column: it tells them which build
---     wrote the row.
+--     The mark's insert below, the trigger's WHEN and the guard of
+--     20261221082654_owner_lock_gate_retired read the column: it tells them which build wrote the
+--     row.
 --   - owner_lock_legacy_mark, one row: when an earlier build was last seen arriving. The migration
 --     stamps it at the newest earlier publish already in dashboard_builds, when that is within the
 --     hour, since a publish that came before the trigger made no arrival.
---   - owner_lock_legacy_arrival on dashboard_builds and owner_lock_legacy_registration on
---     server_processes, triggers for a row at protocol 0, BEFORE INSERT: each takes the gate, a
---     transaction advisory lock of its own (two keys, 0x4F574E47 "OWNG" and 0,
---     store.OwnerLockGateNamespace and store.OwnerLockGateKey), exclusively, and stamps the mark.
---     So the earlier build's publish or registration waits for every transaction of this build
---     that holds the gate, and its own transaction holds the gate until it commits. A publish waits
---     as long as the earlier build's publish deadline lets it; a registration, which holds the
---     registry's lock that every heartbeat takes, waits at most 5 seconds and is then refused.
+--   - dashboard_builds_owner_lock_legacy_arrival on dashboard_builds, which runs the function
+--     owner_lock_legacy_arrival, and server_processes_owner_lock_legacy_arrival on
+--     server_processes, which runs owner_lock_legacy_registration: triggers for a row at protocol
+--     0, BEFORE INSERT. As this file wrote them, each function took the gate, a transaction
+--     advisory lock of its own (two keys, 0x4F574E47 "OWNG" and 0), exclusively, and stamped the
+--     mark. So the earlier build's publish or registration waited for every transaction of this
+--     build that held the gate, and its own transaction held the gate until it committed. A
+--     publish waited as long as the earlier build's publish deadline let it; a registration, which
+--     holds the registry's lock that every heartbeat takes, waited only as long as its function's
+--     lock_timeout (below) and was then refused. 20261221082654_owner_lock_gate_retired keeps both
+--     triggers and replaces both functions: each now refuses the row with check_violation, takes
+--     no gate and stamps no mark.
 --   - owner_lock_fleet_read, the fleet read: an earlier build is in the fleet while a row at
---     protocol 0 has heartbeated within one window, store.OwnerLockLegacyWindow
---     (processes.PruneAge, 10 minutes), so until it is deregistered or pruned, or while the mark
---     is younger than another, store.OwnerLockMarkWindow (an hour), which covers an earlier
---     build's boot from its publish to its registration; the caller passes both.
+--     protocol 0 has heartbeated within one window, or while the mark is younger than another;
+--     the caller passes both. Until 20261221082654_owner_lock_gate_retired this build passed
+--     store.OwnerLockLegacyWindow, which equals processes.PruneAge, so a row counted until it was
+--     deregistered or pruned, and store.OwnerLockMarkWindow, which covered an earlier build's boot
+--     from its publish to its registration. Since then its owner lock statements pass 0 for both,
+--     owner_lock reads no fleet, and store declares no OwnerLockMarkWindow.
 --   - owner_lock_fleet, which reads the fleet, and when it finds none tries the gate shared,
 --     without waiting: a try that fails, while an arrival holds the gate or waits for it, answers
 --     as an earlier build in the fleet, and one that succeeds reads the fleet again, under a
 --     snapshot of its own, so a mark committed before the try is read.
---   - owner_lock, which every read-phase owner lock statement of this build calls: the fleet read,
---     and then the owners' advisory locks, exclusive, shared or tried, so the gate is tried before
---     any owner lock of the transaction. A transaction in the legacy mode holds no gate, and no
---     owner lock ever waits for the gate: an arrival waits only for the transactions that held it
---     when it asked.
+--   - owner_lock, which every read-phase owner lock statement of this build calls. As this file
+--     wrote it: the fleet read, and then the owners' advisory locks, exclusive, shared or tried, so
+--     the gate was tried before any owner lock of the transaction. A transaction in the legacy mode
+--     held no gate, and no owner lock ever waited for the gate: an arrival waited only for the
+--     transactions that held it when it asked. 20261221082654_owner_lock_gate_retired replaced its
+--     body: it now answers legacy_fleet false and takes the owners' advisory locks alone, with no
+--     fleet read and no try of the gate.
+--
+-- The body's comments above owner_lock_legacy_arrival, owner_lock_legacy_registration and
+-- owner_lock describe the bodies this file wrote, which 20261221082654_owner_lock_gate_retired
+-- replaced. The body's comment "(store.OwnerLockMarkWindow, an hour, spelled again here)" above
+-- the mark's insert names a constant that store no longer declares.
 --
 -- Every name is written with its schema, and every function it calls with pg_catalog: these
 -- functions run under the caller's search_path, and a login that can create objects in schema
@@ -65,9 +85,13 @@
 -- tables, so the column is one it neither reads nor writes, and the triggers and the functions
 -- are run only by its inserts and by this build
 -- (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). Rolled
--- back to that release, the column, the mark and the triggers stay: its publishes and
--- registrations take the gate and stamp the mark, which nothing of that release reads, and no
--- transaction of that release holds the gate, so they never wait.
+-- back to that release before 20261221082654_owner_lock_gate_retired, the column, the mark and the
+-- triggers stayed: its publishes and registrations took the gate exclusively and stamped the mark,
+-- which nothing of that release reads. Nothing else of that release takes the gate, so once no
+-- build that calls owner_lock served, an arrival waited only for another arrival's transaction.
+-- Since that migration the triggers refuse that release's publishes and registrations
+-- with check_violation, so it stops at its publish or its registration; processes.md names the
+-- rollback floor.
 --
 -- Locks: the ALTER holds dashboard_builds ACCESS EXCLUSIVE until the migration commits, so
 -- dashboard_builds reads and writes can wait until that commit. Each CREATE TRIGGER holds its

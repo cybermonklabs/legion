@@ -12,10 +12,14 @@
 -- Dropping it takes ACCESS EXCLUSIVE on broadcasts as well as on the table itself, since the
 -- table's foreign key puts triggers on broadcasts (measured on PostgreSQL 16: the lock is the same
 -- whether the constraint is dropped first or with the table). It reads no row, so it holds that
--- lock for the instant the migration's transaction lasts, and pgmigrate.LockTimeout bounds the
--- wait for it: a broadcast read or send waits that instant.
+-- lock for the instant the migration's transaction lasts. While the drop waits for the lock,
+-- broadcast reads and sends queue behind its request, as pgmigrate.LockTimeout's doc says, so each
+-- waits at most LockTimeout, then the instant the drop holds the lock. An attempt that times out
+-- rolls back, which lets the queued reads and sends run, and the runner tries it again within its
+-- retry budget (pgmigrate.RetryLockTimeouts).
 --
 -- replaces: 0141_drop_broadcast_idempotency_keys.up.sql sha256:50046add49aac8b12426baef8563dafe657f8fb31c3d29c60213aca382ba1265
+-- replaces: 0141_drop_broadcast_idempotency_keys.up.sql sha256:90992e2fb517b51de5478432c7ef739e0bb602a4fdc627c392bac6594799d612
 -- It follows `0139_related_checks` and `0140_issue_embedding_spec`, which
 -- already use the preceding migration numbers.
 drop table broadcast_idempotency_keys;

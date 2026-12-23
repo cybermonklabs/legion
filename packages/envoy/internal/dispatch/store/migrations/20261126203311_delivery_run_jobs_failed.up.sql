@@ -2,8 +2,9 @@
 -- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:784b652a43e59fa41807a1e1d5ce3a7bd208d50ff5e3b3f09934d3c13d4c02ab
 -- 20261126203311_delivery_run_jobs_failed.up.sql
 --
--- The index behind the Delivery timeline's read of its deploy runs' failed jobs
--- (dispatch://INFRA-2916, R13). The timeline lists each deploy run with its failed jobs and the job
+-- The index that served the Delivery timeline's read of its deploy runs' failed jobs
+-- (dispatch://INFRA-2916, R13), until delivery_run_jobs_failing (20261211100639) replaced it;
+-- 20261211125128 drops it. The timeline lists each deploy run with its failed jobs and the job
 -- that failed first (delivery.FailedJobs and delivery.RootFailingJob), which can be any job the
 -- run holds, so it read every job of every deploy run GitHub created from the window's start,
 -- where the production job each run is judged by is one row of it. With this index it read each
@@ -12,30 +13,35 @@
 --
 -- The predicate was that read's own `conclusion = 'failure'`, written into its statement rather
 -- than bound, so the planner proved the index from the statement under a generic plan too, and the
--- index holds the failed jobs alone: a few in a hundred of the table's rows. Its key is the read's
--- other two conditions, so the read was one descent of the index for each run it asked for. A job
--- enters it when a write records its failure, which costs a write to this index on those writes
--- alone.
+-- index holds the failed jobs alone: a few in a hundred of the table's rows. Its key is two of the
+-- read's three other conditions, repo and run_id, so the read was one descent of the index for
+-- each run it asked for, and it tested the third, `name <> all($3)`, on each failed job it found.
+-- A job enters it when a write records its failure, which costs a write to this index on those
+-- writes alone.
 --
 -- It is built `concurrently`, outside the runner's transaction, because delivery_run_jobs is the
 -- table every job listing the intake and the reconcile store writes. A plain build holds SHARE on
 -- it for one read of the table, which blocks every one of those writes until it ends. A concurrent
 -- build takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, at the cost of two
--- passes over the table and a wait for the transactions already open, each wait bounded by
--- pgmigrate.IndexBuildLockTimeout and tried again as the runner tries every lock wait
--- (pgmigrate.ExecNonTransactional). A
--- failed build leaves an INVALID index of this name on delivery_run_jobs, which the runner drops
--- with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+-- passes over the table and of its waits: for the table's writers before each pass, and after the
+-- second pass for each transaction whose snapshot is older than its own.
+-- pgmigrate.IndexBuildLockTimeout bounds each wait (pgmigrate.ExecNonTransactional). A wait that
+-- times out has spent more than pgmigrate.LockTimeoutRetryBudget, so that attempt is the start's
+-- last, and the next start tries again. A failed build leaves an INVALID index of this name on
+-- delivery_run_jobs, which the runner's next attempt drops with DROP INDEX CONCURRENTLY before it
+-- builds the index again.
 --
 -- `delivery_run_jobs_failed` keys `delivery_run_jobs` on `(repo, run_id)` with `where conclusion =
--- 'failure'`. The named and failed reads are `delivery.ListRunJobsForRuns` and
--- `delivery.listRunJobsFailedForRuns`; the named read uses `name = any($3)`. Before the covering
--- index, it descended the primary key for each run and name. The historical unfiltered read took
+-- 'failure'`. The read of failed jobs it served is `delivery.listRunJobsFailedForRuns`, which,
+-- from 20261211100639 on, reads through delivery_run_jobs_failing. The read by name is
+-- `delivery.ListRunJobsForRuns`, which uses `name = any($3)`. Before the covering index, it
+-- descended the primary key for each run and name. The historical unfiltered read took
 -- 660 ms a call at ten times the stated run rate.
 --
 -- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`.
 -- This non-unique index refuses and rewrites no row.
 -- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:32ebcf717a1b16011997cabe6236bfb5898211e56f6336e25a8d9d733e560efb
 -- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:4def3aa7dc7c4169c84d36954b8590c246b1168c1f117f61953413a3bef543d3
+-- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:2d629c2d797ab48ee956ca91b6a7473d5ea121bbedb1374c97293acfd55c321a
 create index concurrently if not exists delivery_run_jobs_failed on delivery_run_jobs (repo, run_id)
     where conclusion = 'failure';

@@ -5,10 +5,14 @@
 -- settlement after the issue reopens (docs.clearSettlementPending, docs.settlementPendingStatement).
 --
 --   artifact_id  the document, one row at most.
---   last_actor   the actor the document's latest settlement on its closed issue named on its
---                events (docs.settlementAuthors), the jsonb of model.Actor that
---                doc_settlements_pending.last_actor stores. Never SettlementActor: a settlement
---                that names no editor deletes the row instead.
+--   last_actor   the editor whom the document's latest settlement on its closed issue credited
+--                (docs.settlementAuthors), the jsonb of model.Actor that
+--                doc_settlements_pending.last_actor stores. That settlement names SettlementActor
+--                on the events of its reconciliation, and on its version too where its credit is
+--                only the editor already kept. Never SettlementActor: a settlement that credits
+--                no editor writes no row, and when it deletes the pending row it deletes this one
+--                too, except a closed issue's settlement that saved nothing, which leaves it
+--                (docs.clearSettlementPendingRow).
 --
 -- The release before this one settles no closed issue's document, so a document's
 -- doc_settlements_pending row, whose last_actor names the latest edit source, stands through the
@@ -32,10 +36,11 @@
 -- that release's document deletes working, a deleted document taking its row with it.
 --
 -- The release before this one neither reads nor writes the table, so the two roll side by side
--- (`internal/dispatch/store/README.md`). A settlement or a reopen by
--- that release leaves a row as it is: the next settlement of the document by this release deletes
--- it or writes it again. Rolling back past this migration is an image rollback alone; the table
--- left behind is read by nothing.
+-- (`internal/dispatch/store/README.md`). A settlement or a reopen by that release leaves a row as
+-- it is. The next settlement of the document by this release that deletes the pending row writes
+-- the kept row again or deletes it, except a closed issue's settlement that saved nothing, which
+-- leaves it; a reopen by this release deletes it if the document owes no settlement. Rolling back
+-- past this migration is an image rollback alone; the table left behind is read by nothing.
 --
 -- During that roll, a reopen by the earlier release did none of what the release that shipped this
 -- migration did once a settlement of the closed issue's document had saved it: no reopen mark
@@ -58,6 +63,7 @@
 -- named the kept editor on its version, since it could not tell that editor apart.
 --
 -- replaces: 20261115091510_doc_closed_edit_sources.up.sql sha256:3bf5f6f06bbaf9223e1af42049c15a535d30b7905c584b0477cc554f7d9ab353
+-- replaces: 20261115091510_doc_closed_edit_sources.up.sql sha256:91cc8b11e49da64a1de5679a5204e221437523e057c9d510ed94fdb39201c569
 create table doc_closed_edit_sources (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   last_actor jsonb not null

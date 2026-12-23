@@ -19,7 +19,8 @@
 -- GitHub's secondary limits an installation's scope is both struck and recorded -- a secondary
 -- limit a GraphQL query meets is struck there, because GitHub shares that limit with the
 -- installation's REST calls, while every ordinary REST limit of that installation is recorded
--- there with Record, which refreshes updated_at. Read from updated_at, the ordinary REST
+-- there with Record, or, since 20261222194400, a REST call's primary limit with
+-- RecordRESTPrimary, each of which refreshes updated_at. Read from updated_at, the ordinary REST
 -- limits of a busy installation would hold its run of strikes open for ever, and a secondary
 -- limit days after the last one would wait up to 64 minutes for it. The count resets by an
 -- hour with no strike, which is what StrikeReset says it is, rather than by an hour with no
@@ -43,4 +44,5 @@
 -- minute if the new build's own last strike of that scope is an hour old. That costs one shorter
 -- wait, as the deploy itself does. Rolling back past this migration is an image rollback alone;
 -- the column left behind is read by nothing.
+-- replaces: 20261110132532_github_rate_limits_struck_at.up.sql sha256:c0280ad526adcc87de7bfbbef831c2bcc3cb1bc82def6c86ec9682f162c89ef1
 alter table github_rate_limits add column struck_at timestamptz;

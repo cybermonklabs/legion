@@ -1,35 +1,38 @@
 -- replaces: 20261130131125_pull_request_texts.up.sql sha256:6ba6cddaf101fe1b87797c9f4f33dac1979ce5689ec0c469df58f021bace615b
+-- replaces: 20261130131125_pull_request_texts.up.sql sha256:c08103504e563c2cd3fd80c1e7301de952067b217c654c247c37608b9aa61b6f
 -- 20261130131125_pull_request_texts.up.sql
 --
 -- The texts of a pull request as a read of GitHub answers them, and the stamps of a refused read
 -- of a pull request's facts.
 --
---   pull_request_texts   one row per pull_request_heads row, keyed (repo, number) as that row
---                        is, which it follows on a rename (on update cascade) and goes with on a
---                        delete (on delete cascade): the head, the branch, the head repository
---                        ('' where GitHub names none, a deleted fork), the base, the title, the
---                        body and the commit messages of one read of GitHub, with GitHub's
---                        updated_at of that read and the moment it was stored. commit_messages is
---                        null where the read did not read the messages. The six key columns and
---                        `reading` take their defaults here; the trigger of
---                        20261130131127_attribution_reading sets them from the row's own texts.
+--   pull_request_texts   at most one row per pull_request_heads row, keyed (repo, number) as that
+--                        row is, which it follows on a rename (on update cascade) and goes with on
+--                        a delete (on delete cascade). A row is meant to hold the head, the
+--                        branch, the head repository ('' where GitHub names none, a deleted fork),
+--                        the base, the title, the body and the commit messages of one read of
+--                        GitHub, with GitHub's updated_at of that read and the moment it was
+--                        stored; commit_messages null where the read did not read the messages.
+--                        The six key columns and `reading` take their defaults here; the trigger
+--                        of 20261130131127_attribution_reading sets them from the row's own texts.
+--                        No statement inserts a row, and no Go code outside tests names the
+--                        table, so it holds no row.
 --   pull_request_heads.attribution_refused_at, .attribution_absent_at
---                        when a read of the pull request's facts was last refused, and when GitHub
---                        answered that no such pull request exists. Both null on every row stored
---                        before this migration.
+--                        meant to hold when a read of the pull request's facts was last refused,
+--                        and when GitHub answered that no such pull request exists. No statement
+--                        writes either, so both are null on every row.
 --   delivery_pull_requests.facts_refused_at
---                        the same refusal stamp for a timeline row.
+--                        meant to hold the same refusal stamp for a timeline row. No statement
+--                        writes it, so it is null on every row.
 --
 -- The guard comes first. The keys of a text are read under the collation "C"
 -- (20261130131127_attribution_reading), and a reader of pull_request_heads that compares
 -- repository names in any letter case compares them with lower() under the database's own
--- collation. The two answer alike only where the
--- database is UTF8 and its collation folds each ASCII letter as "C" does, so
--- attribution_database_refusal() answers the line that names the encoding or the collation of any
--- other database, and null for this one; attribution_database_refuse() raises that line, so a
--- refused database stores nothing of this migration, and it is dropped once it has run. It is a
--- function the migration selects and drops. A refused database fails this migration and the
--- boot applying it; there is no separate pre-deploy refusal.
+-- collation. The two answer alike only where the database is UTF8 and its collation folds each
+-- ASCII letter as "C" does, so attribution_database_refusal() answers the line that names the
+-- encoding or the collation of any other database, and null for this one; it stays after this
+-- migration. attribution_database_refuse() raises that line, so a refused database stores nothing
+-- of this migration; the migration selects it and then drops it. A refused database fails this
+-- migration and the boot applying it; there is no separate pre-deploy refusal.
 --
 -- pull_request_heads_unread_write, as 20261130131124 left it, is replaced with the same body
 -- without issue_key and attribution_source in its two tuples: an update of the issue alone neither
@@ -37,8 +40,10 @@
 -- of issue_key; an update of the head, its branch, the base, the state, the title, the URL or the
 -- time still does both. pull_request_heads_older_read does not name the issue and stays as it is.
 -- delivery_pull_requests_changed, as 0100 wrote it, is replaced with facts_refused_at beside the
--- two columns it already ignores, so a stamp of facts_refused_at logs no change; a write of any
--- other column still does.
+-- two columns it already ignores, so a stamp of facts_refused_at logs no change. A write of any
+-- other column logged one until 20261203200310 and 20261215043907 added attribution_tried_at,
+-- attribution_gone_since and attribution_retry_after to the columns it ignores; a write of a
+-- column outside those six still does.
 --
 -- The indexes: pull_request_texts_keys (GIN over the branch, title and commit keys and the cited
 -- issues) and pull_request_texts_reading on the new table; pull_request_heads_number and

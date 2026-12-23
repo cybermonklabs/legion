@@ -4,10 +4,11 @@
 -- 20261120140002_events_issue_activity.up.sql: the index on events through which a read at a cut
 -- finds when each issue last changed, built concurrently.
 --
--- Why it exists. A read at a cut gives an issue's updated_at as the latest created_at of the
--- issue's events at or before the cut, and its last_seq as the largest seq of them
--- (internal/dispatch/asof, issuesShadow). Without this index each of the two reads events of the
--- issue from the table, through events_issue_key_seq_key, since that index holds no created_at.
+-- Why it exists. A read at a cut gives an issue's last_seq as the largest seq of the issue's events
+-- at or before the cut, and its updated_at as the latest created_at of those events, or the newest
+-- whole-issue payload's own updated_at where that is later (internal/dispatch/asof, issuesShadow).
+-- Without this index each of the two reads events of the issue from the table, through
+-- events_issue_key_seq_key, since that index holds no created_at.
 -- On a copy of production's event log (843,238 events, 12,112 issues, 2026-11-20), the issue
 -- listing at a cut spent 12.4 s in the read of updated_at, 1 ms for each issue, and a search at a
 -- cut read it again for each comment it found. This index holds each event of an issue that is
@@ -22,7 +23,8 @@
 -- The predicate is the shadow's type list and `issue_key is not null`. The types are
 -- asof.IssueStateTypes (internal/dispatch/asof/shadows_issues.go), in its order, named as
 -- `type not in`, and the shadow writes its type list from them (issueActivityAt). When the two
--- lists do not agree, the answer stays correct, but the read does not use this index.
+-- lists do not agree, the answer stays correct, but the read does not use this index, or the
+-- index holds events that no read uses.
 -- asof.TestEachEventIndexNamesTheTypesItsShadowReads reads this file and compares the two lists,
 -- and asof.TestTheShadowsUseTheirIndexes reads the plan.
 --
@@ -35,28 +37,32 @@
 -- with no condition on an issue's key does not, so no such read can take this index. The events
 -- of no issue are also no part of any issue's activity.
 --
--- What it costs at boot. Dispatch applies migrations before this process serves. Under a
--- Kubernetes Deployment's `strategy: Recreate`, old pods stop before new ones start, so the
--- build's time is downtime. During a rolling update, earlier pods can keep serving; strategy
+-- What the build costs. With DISPATCH_MIGRATE_STEP off, the default, the server applies
+-- migrations at boot, before it serves. Under a Kubernetes Deployment's `strategy: Recreate`, old
+-- pods stop before new ones start, so the build's time is then downtime; during a rolling update,
+-- earlier pods can keep serving. With the step on, `envoy-dispatch migrate` builds the index, and
+-- where that step runs as a Job before the rollout, the old pods serve during the build. Strategy
 -- selection is in packages/envoy/infra/gcp/dispatch.go and dispatch_kube.go.
 -- The build reads all of events two times; on the copy, events and its indexes were 1,459 MB, and
--- a plain build of this index took 4.7 s on the pod. Each write of an event but a whole-issue one
--- writes this index too.
+-- a plain build of this index took 4.7 s on the pod. Each write of an issue's event, other than a
+-- whole-issue one, writes this index too.
 --
 -- replaces: 20261120140002_events_issue_activity.up.sql sha256:11e9359e5d99eb66de216aea3fee724325e3717ce88681fa1cbc00bee17aea88
+-- replaces: 20261120140002_events_issue_activity.up.sql sha256:c755b98117037d7afd14c99dbbcf115fd8d2e86f621e7fbe40588cd885f5aa85
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL
 -- can go on updating it on each write. Reads at a cut stay correct, but slow, until the index is
--- built. The runner records the version only after a build that finished. At the next boot it
--- drops the invalid index with DROP INDEX CONCURRENTLY and builds it again
--- (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do not drop it by
--- hand.
+-- built. The runner records the version only after a build that finished. The next attempt to
+-- apply the migration, such as at a boot with DISPATCH_MIGRATE_STEP off or in
+-- `envoy-dispatch migrate` with it on, drops the invalid index with DROP INDEX CONCURRENTLY and
+-- builds it again (pgmigrate/nontransactional.go, ExecNonTransactional and dropOwnLeftover). Do
+-- not drop it by hand.
 create index concurrently if not exists events_issue_activity
     on events (issue_key, created_at) include (seq)
     where type not in ('issue.created', 'issue.updated', 'issue.closed') and issue_key is not null;
