@@ -41,22 +41,14 @@ theorem releaseSampleStep {rules : Rules} {s : RuleRunner.State}
     split <;> simp
   have drainFrame : s.native.drain.afterFleet s.fleet releaseSample s.fleet = s.native.drain := by
     simp [NativeDrain.State.afterFleet, noQueue, noCommit]
-  have releaseFrame : (s.native.pendingRelease.bind fun queued =>
-      match s.fleet.fleet.release, s.fleet.fleet.release with
-      | .ready _, .active _ => none
-      | _, _ => some queued) = s.native.pendingRelease := by
-    cases s.native.pendingRelease <;> cases s.fleet.fleet.release <;> rfl
   have nativeFrame : s.native.captureFleet s.fleet releaseSample s.fleet = s.native := by
-    cases configured : s.native.limits with
-    | none =>
-      simp only [NativeState.captureFleet, NativeState.afterFleet, configured, Option.isSome_none,
-        Bool.false_eq_true, ite_false, Bool.false_and, releaseFrame]
-      rfl
-    | some limits =>
-      simp only [NativeState.captureFleet, NativeState.afterFleet, configured, Option.isSome_some,
-        ite_true, metering, drainFrame, releaseFrame, releaseSample, NativeChoice.observesFleet,
-        Bool.and_false, Bool.false_eq_true, ite_false, NativeDuties.State.captureFleet]
-      rfl
+    change s.native.drain.afterFleet s.fleet (.base .clock) s.fleet = s.native.drain at drainFrame
+    generalize s.native = ledger at metering drainFrame ⊢
+    rcases ledger with ⟨ready, stop, limits, buffered, spent, workers, sources, drain, duties, finalization,
+      ends, pending, blockers, verdict, debt, choice, queued⟩
+    cases limits <;> cases queued <;> cases phase : s.fleet.fleet.release <;>
+      simp [releaseSample, NativeState.captureFleet, NativeState.afterFleet, NativeChoice.observesFleet,
+        NativeDuties.State.captureFleet, metering, drainFrame, phase]
   have keep : s.keepsMode s.fleet := by
     intro i missing
     rw [attachment] at missing

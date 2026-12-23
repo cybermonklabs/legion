@@ -101,15 +101,13 @@ private theorem stopFamilyModes (w : World) (x : Issue) (root : w.dispatch.issue
   · subst i
     have same := Option.some.inj (root.symm.trans found)
     subst y
-    exact ⟨x.withStop CloseCleanup.root actor, by simp [World.stopFamily, put], rfl, rfl⟩
-  · unfold World.stopFamily
-    simp only [CloseCleanup.root, put, ite_eq_right atRoot]
-    split
-    · rw [found]
-      by_cases done : y.row.status = .done
-      · exact ⟨y, by simp [done], rfl, rfl⟩
-      · exact ⟨y.withStop (y.key i) actor, by simp [done], rfl, rfl⟩
-    · exact ⟨y, found, rfl, rfl⟩
+    exact ⟨x.withStop CloseCleanup.root actor, by simp [World.stopFamily, CloseCleanup.root, put], rfl, rfl⟩
+  · by_cases descendant : w.stopDescendant 0 i = true
+    · by_cases done : y.row.status = .done
+      · exact ⟨y, by simp [World.stopFamily, CloseCleanup.root, put, atRoot, descendant, found, done], rfl, rfl⟩
+      · exact ⟨y.withStop (y.key i) actor,
+          by simp [World.stopFamily, CloseCleanup.root, put, atRoot, descendant, found, done], rfl, rfl⟩
+    · exact ⟨y, by simp [World.stopFamily, CloseCleanup.root, put, atRoot, descendant, found], rfl, rfl⟩
 
 /-- Dispatch records the same stop and consumes only its typed request. -/
 theorem commitStop {rules : Rules} {s : RuleRunner.State} {x : Issue}
@@ -143,12 +141,10 @@ theorem commitStop {rules : Rules} {s : RuleRunner.State} {x : Issue}
     subst id
     change (decide (8 = 8 ∧ (fleet s).finalReplies 8 = none ∧ t.fleet.finalReplies 8 = some .committed) &&
       ((fleet s).finalRequests 8).any (fun req => decide (req.key.issue = i))) = true at seen
-    have reply : t.fleet.finalReplies 8 = some .committed := by
-      change put (fleet s).finalReplies 8 (some .committed) 8 = some .committed
-      simp [put]
-    rw [pending, reply, queued] at seen
-    have same : i = 0 := by simpa only [request, CloseCleanup.root, TerminalRequest.key, Bool.and_eq_true,
-      Option.any_some, decide_eq_true_eq, true_and, eq_comm] using seen
+    have reads := (Bool.and_eq_true.mp seen).2
+    rw [queued] at reads
+    change decide (0 = i) = true at reads
+    have same : i = 0 := (of_decide_eq_true reads).symm
     subst i
     refine ⟨?_, ?_⟩
     · intro e present

@@ -4,6 +4,7 @@ import Engine.Proofs.R12a2.GrantMailbox
 import Engine.Proofs.R12a2.StopCleanup
 import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12a2.ReleaseSample
+import Engine.Proofs.FairContinuation.Script
 import Engine.Proofs.R12a2.SettledTail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -1721,6 +1722,154 @@ theorem undrainedRunFair (merge : OpaqueMerge.State) (bad : Bool) : Temporal (un
     · exact SettledTail.quietRunTemporal (secondSettled merge true) .undrainedRelease
   exact (undrainedPrefix merge bad).temporalJoin (finiteTail merge bad) init.1 init.2.1 init.2.2
     (finiteReleaseCarry merge bad) fair
+
+private theorem finiteBefore (merge : OpaqueMerge.State) (bad : Bool) :
+    (∀ n ≤ 26, (undrainedRun merge bad).state n = finiteReleaseState merge bad n ∧
+      (undrainedRun merge bad).sender n = finiteReleaseSender n) ∧
+    (∀ n < 26, (undrainedRun merge bad).owner n = finiteReleaseOwner n ∧
+      (undrainedRun merge bad).event n = finiteReleaseEvent bad n ∧
+      (undrainedRun merge bad).senderEvent n = finiteReleaseSenderEvent n) :=
+  let init := finiteTailInitial merge bad
+  (undrainedPrefix merge bad).joinBefore (finiteTail merge bad) init.1 init.2.1 init.2.2
+
+private theorem finiteAfter (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) (after : 26 ≤ n) :
+    (undrainedRun merge bad).owner n = .daemon ∧ (undrainedRun merge bad).event n = .fleet .tick ∧
+      (undrainedRun merge bad).senderEvent n = none := by
+  let p := undrainedPrefix merge bad
+  let t := finiteTail merge bad
+  let init := finiteTailInitial merge bad
+  let k := n - 26
+  have shift : n = 26 + k := by dsimp [k]; omega
+  rw [shift]
+  exact ⟨(p.joinOwnerAtTail t init.1 init.2.1 init.2.2 k).trans (by cases bad <;> rfl),
+    (p.joinEventAtTail t init.1 init.2.1 init.2.2 k).trans (by cases bad <;> rfl),
+    (p.joinSenderEventAtTail t init.1 init.2.1 init.2.2 k).trans (by cases bad <;> rfl)⟩
+
+@[local simp] private theorem finiteOwner (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (undrainedRun merge bad).owner n = if n < 26 then finiteReleaseOwner n else .daemon := by
+  split
+  · exact ((finiteBefore merge bad).2 n (by assumption)).1
+  · exact (finiteAfter merge bad n (by omega)).1
+
+@[local simp] private theorem finiteEvent (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (undrainedRun merge bad).event n = if n < 26 then finiteReleaseEvent bad n else .fleet .tick := by
+  split
+  · exact ((finiteBefore merge bad).2 n (by assumption)).2.1
+  · exact (finiteAfter merge bad n (by omega)).2.1
+
+@[local simp] private theorem finiteWire (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
+    (undrainedRun merge bad).senderEvent n = if n < 26 then finiteReleaseSenderEvent n else none := by
+  split
+  · exact ((finiteBefore merge bad).2 n (by assumption)).2.2
+  · exact (finiteAfter merge bad n (by omega)).2.2
+
+private def finiteReleaseCommands : Nat → Option Input
+  | 0 => some (.dispatch (.base (.engine (.engine (.create 0)))))
+  | 1 => some (.eligibility grantLaunchVerdict)
+  | 6 => some (.senderAccepted (.grant 3))
+  | 8 => some (.releaseBegin 1)
+  | 9 => some (.releaseQueued 2 actor)
+  | 10 => some (.releaseEnd 1)
+  | 14 => some (.releaseEnd 2)
+  | 17 => some (.ready 3)
+  | 19 => some (.agent StopCleanup.submit)
+  | 24 => some (.senderAccepted (.terminal 8))
+  | _ => none
+
+def undrainedInputs : InputTrace := FairContinuation.sampleScript finiteReleaseCommands (fun _ => true) {}
+
+@[local simp] private theorem finiteInput (n : Nat) : undrainedInputs.at n = finiteReleaseCommands n := by
+  simp [undrainedInputs]
+
+attribute [local simp] timedEvent RuleRunner.Event.capturedFleet NativeDuties.Event.timedEvent
+attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand Seen Nat.add_assoc
+attribute [local simp] finiteReleaseOwner finiteReleaseEvent finiteReleaseSenderEvent
+attribute [local simp] releasePrefixOwner releasePrefixEvent releasePrefixSenderEvent finiteReleaseCommands
+attribute [local simp] releaseSample StopCleanup.submit StopCleanup.answer CloseCleanup.releaseEvent
+attribute [local simp] RuleRunner.EligibilityVerdict.event grantLaunchOwner
+
+@[local simp] private theorem finiteBootCreate :
+    grantLaunchEvent 0 = .fleet (.base (.engine (.engine (.create 0)))) := rfl
+@[local simp] private theorem finiteBootEligibility : grantLaunchEvent 1 = .eligibility grantLaunchVerdict := rfl
+@[local simp] private theorem finiteBootReserve :
+    grantLaunchEvent 2 = .fleet (.base (.admission (.reserve 3))) := rfl
+@[local simp] private theorem finiteBootGrant :
+    grantLaunchEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
+@[local simp] private theorem finiteBootIntent : grantLaunchEvent 4 = .fleet (.start key 3) := rfl
+
+local macro "finite_index " n:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| rcases $n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
+    _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | tail)
+
+local macro "finite_outside " n:Lean.Parser.Tactic.elimTarget "," b:Lean.Parser.Tactic.elimTarget : tactic =>
+  `(tactic| finite_index $n <;> cases $b <;> simp (disch := omega))
+
+private theorem finiteLimits (merge : OpaqueMerge.State) (bad : Bool) :
+    ((undrainedRun merge bad).state 0).native.limits = some undrainedInputs.limits := by
+  rw [((finiteBefore merge bad).1 0 (by decide)).1]
+  rfl
+
+set_option maxHeartbeats 1000000 in
+private theorem finiteFits (merge : OpaqueMerge.State) (bad : Bool) :
+    FitsInputs (undrainedRun merge bad) undrainedInputs := by
+  unfold FitsInputs NativeInputsFit
+  refine ⟨⟨?_, ?_⟩, ?_, ?_, ?_, ?_,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    FairContinuation.sampleScriptDelivers (fun _ _ _ _ => rfl), FairContinuation.sampleScriptListed,
+    FairContinuation.sampleScriptOrdered, finiteLimits merge bad⟩
+  · intro n entry; finite_outside n, bad
+  · intro n entry
+    finite_outside n, bad <;> (intro _ same; cases same <;> simp_all)
+  · intro n id; finite_outside n, bad
+  · intro n stop; finite_outside n, bad
+  · intro n id
+    finite_outside n, bad
+    all_goals
+      intro same
+      subst id
+      exact ⟨17, by decide, rfl⟩
+  · intro n ask; finite_outside n, bad
+  · intro n ep
+    finite_outside n, bad
+    all_goals
+      intro fixed
+      subst ep
+      exact .inr ⟨9, by decide, actor, rfl, rfl, rfl⟩
+  · intro n ep; finite_outside n, bad
+  · intro n id; finite_outside n, bad
+  · intro n; finite_outside n, bad
+  · intro n e; finite_outside n, bad
+  · intro n req; finite_outside n, bad
+  · intro n req; finite_outside n, bad
+  · intro n req; finite_outside n, bad
+  · intro n e; finite_outside n, bad
+  · intro n e
+    finite_outside n, bad <;> (intro same; cases same; trivial)
+
+set_option maxHeartbeats 450000 in
+theorem undrainedRunCausal (merge : OpaqueMerge.State) (bad : Bool) :
+    CausalInputs (undrainedRun merge bad) undrainedInputs := by
+  refine ⟨finiteFits merge bad, ?_, ?_, ?_⟩
+  · intro n id
+    finite_outside n, bad
+    · intro equal
+      subst id
+      exact ⟨12, by decide, key, rfl, rfl, rfl⟩
+    · intro equal
+      subst id
+      exact ⟨16, by decide, key, rfl, rfl, rfl⟩
+  · intro n stop; finite_outside n, bad
+  · intro n req
+    finite_outside n, bad
+    all_goals
+      intro equal
+      subst req
+      first
+      | exact ⟨6, Nat.le_refl _, by intro impossible; cases impossible⟩
+      | exact ⟨24, Nat.le_refl _, by intro impossible; cases impossible⟩
+
+#print axioms undrainedInputs
+#print axioms undrainedRunCausal
 
 #print axioms undrainedRun
 #print axioms undrainedRunFair
