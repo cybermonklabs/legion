@@ -255,6 +255,13 @@ private def owners (bad : Bool) : Nat → Part
       else if n = 0 then .dispatch else .daemon
   | _ => .dispatch
 
+private theorem owedTick (bad : Bool) (k : Nat) :
+    RuleRunner.Step (recordProfile bad) (owedFrame bad k).state .daemon (.fleet .tick)
+      (owedFrame bad (k + 1)).state := by
+  cases bad
+  · exact (owedFrame false k).tick Original
+  · exact (owedFrame true k).tick lostRecordRules
+
 private theorem tapeStep (bad : Bool) (n : Nat) :
     RuleRunner.Step (recordProfile bad) (samples bad n) (owners bad n) (labels bad n) (samples bad (n + 1)) := by
   rcases n with _ | _ | _ | _ | _ | _ | _ | n
@@ -274,14 +281,14 @@ private theorem tapeStep (bad : Bool) (n : Nat) :
           (.publish _ _ _ _ rfl rfl) (by intro _ h; cases h)
       | succ k =>
         have after : (k + 1) + 1 - 1 = k + 1 := by omega
-        simpa [samples, owners, labels, recordProfile, after] using (owedFrame false k).tick Original
+        simpa only [samples, owners, labels, Nat.succ_ne_zero, ite_false, after] using owedTick false k
     · by_cases even : (n + 1) % 2 = 0
       · have unchanged : (n + 1 + 1) / 2 = (n + 1) / 2 := by omega
         simpa only [samples, owners, labels, recordProfile, ite_true, even, unchanged, Nat.add_assoc] using
           badFork ((n + 1) / 2)
       · have later : (n + 1 + 1) / 2 = (n + 1) / 2 + 1 := by omega
-        simpa only [samples, owners, labels, recordProfile, ite_true, even, ite_false, later, Nat.add_assoc, whenReady] using
-          (owedFrame true ((n + 1) / 2)).tick lostRecordRules
+        simpa only [samples, owners, labels, ite_true, even, ite_false, later, Nat.add_assoc, whenReady] using
+          owedTick true ((n + 1) / 2)
 
 #print axioms tapeStep
 
@@ -295,6 +302,7 @@ private def run (bad : Bool) : Runner (recordProfile bad) where
     simp only [Nat.not_lt_zero, ite_false]
     have normal : (samples bad n).native.pendingInput = none := by
       rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;> try rfl
+      change (if n = 0 then recordedState else (owedFrame false (n - 1)).state).native.pendingInput = none
       split <;> rfl
     exact ⟨tapeStep bad n, rfl, Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, normal]))⟩
 
@@ -345,18 +353,19 @@ private theorem fits (bad : Bool) : FitsInputs (run bad) input := by
     exact before
   all_goals
     intro n
-    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;>
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad
+    all_goals try (by_cases h : n = 0 <;> by_cases hp : (n + 1) % 2 = 0)
+    all_goals
       simp [run, labels, owners, script, Seen, timedEvent, RuleRunner.Event.capturedFleet, nativeInputAt,
-        Input.isNativeIntake, DispatchCommand, pendingKey]
-  all_goals first
-  | rintro e typed rfl; exact typed
-  | split <;> simp [nativeInputAt, Seen, timedEvent, RuleRunner.Event.capturedFleet]
+        Input.isNativeIntake, DispatchCommand, pendingKey, TrainResult.ofNative, *]
+  all_goals rintro e typed rfl; exact typed
 
 private theorem causal (bad : Bool) : CausalInputs (run bad) input := by
-  refine ⟨fits bad, ?_, ?_, ?_⟩ <;>
-    intro n <;> rcases n with _ | _ | _ | _ | _ | _ | _ | n <;>
-    cases bad <;> simp [run, labels, script]
-  split <;> simp
+  refine ⟨fits bad, ?_, ?_, ?_⟩ <;> intro n <;>
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> cases bad <;>
+    first
+    | solve | simp [run, labels, script]
+    | by_cases h : n = 0 <;> by_cases hp : (n + 1) % 2 = 0 <;> simp [run, labels, script, h, hp]
 
 private theorem clock (bad : Bool) : ClockRuns (run bad) := by
   intro n due
@@ -393,10 +402,10 @@ private theorem badFrames (n : Nat) (late : 7 ≤ n) :
     cases pending
     refine ⟨(2 * n + 1) + 7, by omega, ?_, ⟨1, ?_⟩⟩
     · change (if (2 * n + 1 + 1) % 2 = 0 then Part.dispatch else .daemon) = .dispatch
-      rw [if_pos (by omega)]
+      split <;> first | rfl | omega
     · change (if (2 * n + 1 + 1) % 2 = 0 then RuleRunner.Event.duties (.finalized pendingKey .rejected 1)
         else .fleet .tick) = _
-      rw [if_pos (by omega)]
+      split <;> first | rfl | omega
 
 private theorem temporal (bad : Bool) : Temporal (run bad) := by
   cases bad
@@ -416,9 +425,9 @@ private theorem available (bad : Bool) : TrainAvailable (project (run bad) input
     · cases selected
     · cases selected
     cases bad
-    · change (if n = 0 then .finalization (.publish pendingKey .rejected) else .fleet .tick) = _ at selected
+    · change (if n = 0 then RuleRunner.Event.finalization (.publish pendingKey .rejected) else .fleet .tick) = _ at selected
       split at selected <;> cases selected
-    · change (if (n + 1) % 2 = 0 then .duties (.finalized pendingKey .rejected 1) else .fleet .tick) = _ at selected
+    · change (if (n + 1) % 2 = 0 then RuleRunner.Event.duties (.finalized pendingKey .rejected 1) else .fleet .tick) = _ at selected
       split at selected <;> cases selected
   subst n
   change RuleRunner.Event.finalization (.approve pendingKey 13) =

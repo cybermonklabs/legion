@@ -330,11 +330,10 @@ private theorem noDelivery (c : WrongCreditCase) (bad : Bool) (m : Nat) (before 
 private theorem wrongCreditControl (c : WrongCreditCase) :
     WrongTrainCredit c.profile.rules c.result c.wrongRevision := by
   unfold WrongTrainCredit ExactControl
-  have good := run c false
-  have bad := run c true
-  have sharedInput := input c
+  let good := run c false
+  let bad := run c true
+  let sharedInput := input c
   have counted : Credited bad (project bad sharedInput) 3 probe := by
-    change Credited (run c true) (project (run c true) (input c)) 3 probe
     cases c <;> exact ⟨⟨_, rfl, rfl⟩, rfl⟩
   refine ⟨fleetOnlyFault c.profile.fleet (by cases c <;> decide), originalOpaqueTrain,
     good, bad, sharedInput, sharedInput, 3, probe, boot c false, boot c true, causal c false, causal c true,

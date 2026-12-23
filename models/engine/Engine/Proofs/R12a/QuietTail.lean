@@ -330,8 +330,8 @@ private theorem handlerDemand {label} (handler : DaemonHandler label ∨ Dispatc
       cases action <;> simp_all
       case engine core => cases core <;> simp_all
 
-/-- No selector is ignored on the suffix: a run is fair because none of them
-is executable there. Clock progress and release-operator inputs are separate. -/
+/-- A quiet suffix owes no work except a named finalization handler. That
+handler must still be selected whenever its exact record remains pending. -/
 theorem temporalWithRecords {variant : Variant} {r : Runner variant.rules} {cut : Nat}
     (pendingFrames : ∀ n ≥ cut, ∃ f : Frame, r.state n = f.state ∧ r.sender n = {} ∧ ServesPending r n f)
     (clock : ClockRuns r) (operator : ReleaseOperatorService r) : Temporal r := by
