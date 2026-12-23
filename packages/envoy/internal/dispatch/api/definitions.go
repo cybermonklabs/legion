@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,12 +35,8 @@ const (
 	defineSelectionMax  = 500
 )
 
-// DefineBound limits the request context used for Define's reads, model call, transaction,
-// listener send and answer read. A stalled transaction must not keep a Define and its key for
-// the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
-// settlement deliberately uses postContext instead: the request's deadline must not prevent the
-// record of a confirmed delivery or a failed send from being written. A test process may shorten
-// it (Deps.DefineBound).
+// DefineBound runs from the start of the POST, including input reads and the
+// initial transaction. A recovered run has only the remainder of this time.
 const DefineBound = 150 * time.Second
 
 func (s *server) defineBound() time.Duration {
@@ -53,6 +48,10 @@ const (
 	definitionAgentWaiting    = "waiting"
 	definitionAgentAnswered   = "answered"
 	definitionAgentUnanswered = "unanswered"
+
+	definitionDefining = "defining"
+	definitionDefined  = "defined"
+	definitionFailed   = "failed"
 )
 
 var (
@@ -87,6 +86,7 @@ type definitionRead struct {
 	Version     *int                  `json:"version"`
 	Words       []string              `json:"words"`
 	Inputs      []string              `json:"inputs"`
+	State       string                `json:"state,omitempty" enum:"defining,defined,failed"`
 	Definitions []reviewer.Definition `json:"definitions"`
 	Failure     string                `json:"failure,omitempty"`
 	Agent       definitionAgent       `json:"agent"`
@@ -167,26 +167,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		}
 		held = heldWords(own, words)
 	}
-	keepKeyedFailure(ctx)
-	defined, err := reviewer.Define(ctx, chosen, rd.config.Rules, record, words, reviewer.Answer{}, nil)
 	id := uuid.NewString()
-	run := s.modelAidRecord("define", id, started, defined.Calls)
-	run.Outcome = "failed"
-	defer func() { modelrun.Log(s.log(), run) }()
-	failure := ""
-	var failed *reviewer.ModelError
-	switch {
-	case errors.As(err, &failed):
-		failure = defineFailure(failed)
-	case err != nil:
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	definitions := defined.Definitions
-	if definitions == nil {
-		definitions = []reviewer.Definition{}
-	}
-	lineFeedDefinitions(definitions)
 	writer, question := "", ""
 	if len(held) > 0 && s.sideQuestionSession(ctx, where.subject.Writer) {
 		if question, err = reviewer.DefineQuestion(s.askAddress(ctx, *where.askID), where.subject.Text.Kind, oneLineWords(held)); err != nil {
@@ -196,17 +177,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 			writer = where.subject.Writer
 		}
 	}
-	calls := callsOf(defined.Calls)
-	encodedDefinitions, err := encodeJSON(definitions)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	encodedCalls, err := encodeJSON(calls)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	keepKeyedFailure(ctx)
 	inputs := recordInputs(record)
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -218,17 +189,19 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	finished := s.clock().Now()
-	if _, err := tx.Exec(ctx, `
-		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs, definitions,
-			failure, calls, writer, agent_question, question_owed, started_at, finished_at)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8, $9, nullif($10, ''), $11, nullif($12, ''), nullif($13, ''), $14, $15, $16)`,
-		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs, encodedDefinitions,
-		failure, encodedCalls, writer, question, writer != "", started, finished); err != nil {
+	var created time.Time
+	if err := tx.QueryRow(ctx, `
+		insert into definitions (id, person, ask_id, artifact_id, version, project, words, inputs,
+			writer, agent_question, question_owed, started_at, heartbeat_at, attempts)
+		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
+			nullif($9, ''), nullif($10, ''), $9 <> '', $11, now(), 1)
+		returning created_at`,
+		id, person.ID, where.askID, where.artifactID, where.version, where.project, words, inputs,
+		writer, question, started).Scan(&created); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, calls); err != nil {
+	if err := s.recordDefineUse(ctx, tx, id, person.ID, where, words, defineDeployment(chosen)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -240,22 +213,21 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if failure == "" {
-		run.Outcome, run.Whole = "defined", finished.Sub(started)
-		run.FirstText = run.Whole
-	}
+	agent := definitionAgent{State: definitionAgentNone}
 	if writer != "" {
 		partialWriteRecipients(ctx)
-		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
-			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
-		}
+		until := created.Add(sideQuestionWait).UTC()
+		agent = definitionAgent{State: definitionAgentWaiting, Session: writer, Question: question, Until: &until}
 	}
-	read, err := s.loadDefinition(ctx, id, person.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	read := definitionRead{
+		ID: id, Person: person.ID, AskID: where.askID, ArtifactID: where.artifactID, Version: where.version,
+		Words: words, Inputs: inputs, State: definitionDefining, Definitions: []reviewer.Definition{},
+		Agent: agent, Calls: []reviewerCall{}, CreatedAt: created,
 	}
 	WriteJSON(w, http.StatusCreated, read)
+	s.detached.Go(func() {
+		s.runDefinition(definitionRun{id: id, attempt: 1, started: started, words: words, model: chosen}, &record)
+	})
 }
 
 func defineFailure(failed *reviewer.ModelError) string {
@@ -282,9 +254,13 @@ type definitionRecovery struct {
 	DefinitionID string `json:"definition_id"`
 }
 
-func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point definitionRecovery, _ []byte) {
+func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point definitionRecovery, stored []byte) {
 	person, ok := s.actingPerson(w, r)
 	if !ok {
+		return
+	}
+	if err := s.resumeDefinition(r.Context(), point.DefinitionID, person.ID); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	read, err := s.loadDefinition(r.Context(), point.DefinitionID, person.ID)
@@ -292,7 +268,7 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, read)
+	s.writeRefreshed(w, r, http.StatusCreated, stored, read)
 }
 
 func sideQuestionFrame(id, writer, question string) systemFrame {
@@ -628,7 +604,7 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person, c
 			}
 		}
 		return defineSubject{
-			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block,
+			subject: subject, answers: "ask:" + askID, project: project, askID: &askID, original: original, block: block, version: input.Version,
 		}, nil
 	}
 	if _, err := uuid.Parse(document); err != nil {
@@ -742,25 +718,21 @@ func recordInputs(record reviewer.Record) []string {
 	return inputs
 }
 
-func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, calls []reviewerCall) error {
-	served := ""
-	for _, call := range calls {
-		if call.Purpose == reviewer.PurposeDefine {
-			served = call.Served
-			if served == "" {
-				served = call.Deployment
-			}
-		}
-	}
+func defineDeployment(chosen reviewer.Model) string {
+	return cmp.Or(chosen.Model.Endpoint.Deployment, chosen.Model.ID)
+}
+
+func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person string, where defineSubject, words []string, deployment string) error {
 	return s.deps.Store.RecordDefineUse(ctx, tx, store.DefineUse{
-		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: pmdoc.LineFeeds(served),
+		DefinitionID: id, Person: person, Project: where.project, Words: words, Answers: where.answers, Model: pmdoc.LineFeeds(deployment),
 		At: s.clock().Now(),
 	})
 }
 
 const definitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
 	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
-	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now()`
+	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now(),
+	(attempts is not null and finished_at is null)`
 
 func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 	var (
@@ -768,10 +740,11 @@ func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 		definitions, calls []byte
 		until              time.Time
 		open               bool
+		pending            bool
 	)
 	columns := []any{&read.ID, &read.Person, &read.AskID, &read.ArtifactID, &read.Version, &read.Words, &read.Inputs,
 		&definitions, &read.Failure, &calls, &read.Agent.Session, &read.Agent.Question, &read.Agent.Answer,
-		&read.Agent.AnsweredAt, &read.CreatedAt, &until, &open}
+		&read.Agent.AnsweredAt, &read.CreatedAt, &until, &open, &pending}
 	if err := row.Scan(append(columns, after...)...); err != nil {
 		return definitionRead{}, err
 	}
@@ -780,6 +753,14 @@ func scanDefinition(row pgx.Row, after ...any) (definitionRead, error) {
 	}
 	if err := json.Unmarshal(calls, &read.Calls); err != nil {
 		return definitionRead{}, fmt.Errorf("read definition %s's calls: %w", read.ID, err)
+	}
+	switch {
+	case pending:
+		read.State = definitionDefining
+	case read.Failure != "":
+		read.State = definitionFailed
+	default:
+		read.State = definitionDefined
 	}
 	switch {
 	case read.Agent.Question == "":

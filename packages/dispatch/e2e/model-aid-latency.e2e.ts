@@ -52,7 +52,7 @@ const STAND_IN_GAP_MS = 1_000;
 const PIECE_MS = 150;
 
 const BARS: Record<"define" | "rewrite", Bars> = {
-  define: { firstWordMs: 20_000, wholeMs: 20_000 },
+  define: { firstWordMs: 5_000, wholeMs: 20_000 },
   rewrite: { firstWordMs: 5_000, wholeMs: 20_000 },
 };
 
@@ -73,7 +73,7 @@ const REWRITE_WATCH: AnswerWatch = {
 const DEFINE_WATCH: AnswerWatch = {
   failed: { selector: "[data-define-popover]", text: "could not define" },
   whole: '[data-define-popover]:not(:has([role="status"][aria-label^="Defining"]))',
-  words: "[data-define-popover] > p:first-child",
+  words: "[data-define-popover] [data-definition-meaning]",
 };
 
 function note(index: number): string {

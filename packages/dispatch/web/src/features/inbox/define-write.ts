@@ -1,15 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 
 import { api, apiErrorCodeIn, type WriteBounds } from "../../api/client";
+import { streamDraft } from "../../api/model-draft";
 import type { Definition } from "../../api/types";
-import {
-  defineWriteKind,
-  isLive,
-  ofKind,
-  signedInLogin,
-  type Writes,
-  writesOf,
-} from "../writes/write-store";
+import { WriteBoundError } from "../writes/keyed-write";
+import { defineWriteKind, signedInLogin, type Writes, writesOf } from "../writes/write-store";
 import type { DefinitionPlace } from "./ask-rewrite";
 
 export const DEFINE_BOUND_MS = 145_000;
@@ -46,9 +42,78 @@ async function defineAttempt(
   }
 }
 
+type DefinitionDraft = Pick<NonNullable<Definition["definitions"]>[number], "words" | "meaning">;
+type Draft = { readonly definitions: readonly DefinitionDraft[] } | null;
+
+interface DefineDrafts {
+  current(): readonly DefinitionDraft[] | undefined;
+  subscribe(listener: () => void): () => void;
+}
+
+interface WritableDefineDrafts extends DefineDrafts {
+  show(draft: Draft): void;
+}
+
+function definitionDrafts(): WritableDefineDrafts {
+  let held: readonly DefinitionDraft[] | undefined;
+  const listeners = new Set<() => void>();
+  return {
+    current: () => held,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    show(draft: Draft) {
+      held = draft?.definitions;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const noDrafts = definitionDrafts();
+
+export function useRunningDefineDraft(run: RunningDefine | undefined) {
+  const drafts = run?.drafts ?? noDrafts;
+  return useSyncExternalStore(drafts.subscribe, drafts.current, drafts.current);
+}
+
+async function waitForDefinition(
+  pending: Definition,
+  drafts: WritableDefineDrafts,
+  pressedAt: number
+): Promise<Definition> {
+  // The previous build has no state and already returned the complete meaning.
+  if (!("state" in pending) || pending.state !== "defining") return pending;
+  const deadline = pressedAt + DEFINE_BOUND_MS;
+  const controller = new AbortController();
+  const timeout = new WriteBoundError(DEFINE_BOUND_MS);
+  const timer = setTimeout(() => controller.abort(timeout), Math.max(deadline - Date.now(), 0));
+  try {
+    await streamDraft<Draft>(
+      `/api/v1/definitions/${encodeURIComponent(pending.id)}/stream`,
+      drafts.show,
+      controller.signal
+    ).catch(() => "gone" as const);
+    for (;;) {
+      controller.signal.throwIfAborted();
+      const read = await api.getDefinition(pending.id, controller.signal);
+      if (!("state" in read) || read.state !== "defining") return read;
+      const next = Promise.withResolvers<void>();
+      setTimeout(next.resolve, Math.min(1_000, Math.max(0, deadline - Date.now())));
+      await next.promise;
+    }
+  } catch (error) {
+    controller.signal.throwIfAborted();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface RunningDefine {
   readonly pressedAt: number;
   readonly definition: Promise<Definition>;
+  readonly drafts: DefineDrafts;
 }
 
 const running = new WeakMap<Writes, Map<string, RunningDefine>>();
@@ -77,16 +142,9 @@ export function runningDefine(
   const login = signedInLogin(client);
   const subject = subjectOf(login, place, words);
   const out = defines.get(subject);
-  if (
-    out !== undefined &&
-    writes.rows().some((row) => {
-      const write = ofKind(row, defineWrite);
-      return write?.subject === subject && write.login === login && isLive(write);
-    })
-  ) {
-    return out;
-  }
+  if (out !== undefined) return out;
   const pressedAt = Date.now();
+  const drafts = definitionDrafts();
   const pressed: RunningDefine = {
     definition: writes
       .run({
@@ -101,8 +159,9 @@ export function runningDefine(
       })
       .then((answer) => {
         if (answer === null) throw new DefineFailedError(DEFINITION_NOT_GIVEN);
-        return answer;
+        return waitForDefinition(answer, drafts, pressedAt);
       }),
+    drafts,
     pressedAt,
   };
   defines.set(subject, pressed);

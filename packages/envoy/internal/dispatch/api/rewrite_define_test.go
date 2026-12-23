@@ -575,7 +575,7 @@ func (rig *rewriteRig) runRow(id string) rewriteRun {
 
 func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
-	return testwait.Until(t, "the run record of rewrite run "+run, func() (map[string]string, bool) {
+	return testwait.Until(t, "the model aid run record "+run, func() (map[string]string, bool) {
 		found := runRecordOf(t, logged, run)
 		return found, found != nil
 	})
@@ -583,7 +583,7 @@ func awaitRunRecord(t *testing.T, logged *logBuffer, run string) map[string]stri
 
 func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string {
 	t.Helper()
-	for _, record := range runRecords(t, logged, "rewrite") {
+	for _, record := range runRecords(t, logged, "") {
 		if record["run"] == run {
 			return record
 		}
@@ -2206,7 +2206,24 @@ func (rig *rewriteRig) define(login string, body map[string]any) definitionRead 
 	if response.Code != http.StatusCreated {
 		rig.t.Fatalf("%s's Define: %d %s", login, response.Code, response.Body.String())
 	}
-	return decodeBody[definitionRead](rig.t, response)
+	return rig.completedDefinition(login, decodeBody[definitionRead](rig.t, response))
+}
+
+func (rig *rewriteRig) completedDefinition(login string, read definitionRead) definitionRead {
+	rig.t.Helper()
+	if read.State != definitionDefining {
+		return read
+	}
+	target := "/api/v1/definitions/" + read.ID
+	pollUntil(rig.t, 20*time.Second, "the completed Define", func() bool {
+		response := dispatchRequest(rig.t, rig.handler, http.MethodGet, target, nil, login)
+		if response.Code != http.StatusOK {
+			rig.t.Fatalf("read Define: %d %s", response.Code, response.Body)
+		}
+		read = decodeBody[definitionRead](rig.t, response)
+		return read.State != definitionDefining
+	})
+	return read
 }
 
 // A Define answers at once with the definition read from the record, records the use as the
@@ -2386,7 +2403,7 @@ func TestADefinitionThatSendsASideQuestionAnswersAnUnknownAudience(t *testing.T)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("alice's Define of %q: %d %s", words, response.Code, response.Body.String())
 		}
-		return decodeBody[definitionRead](t, response), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
+		return rig.completedDefinition("alice", decodeBody[definitionRead](t, response)), decodeBody[struct{ writeRecipientFields }](t, response).Recipients
 	}
 	asked, recipients := define("store")
 	if asked.Agent.State != definitionAgentWaiting || len(rig.definitionFrames(asked.ID)) != 1 {
@@ -2469,7 +2486,10 @@ func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 			if body := response.Body.String(); strings.Contains(body, "private words") || strings.Contains(body, "provider.invalid") {
 				t.Fatalf("the Define's answer holds what the provider wrote: %s", body)
 			}
-			defined := decodeBody[definitionRead](t, response)
+			defined := rig.completedDefinition("alice", decodeBody[definitionRead](t, response))
+			if strings.Contains(defined.Failure, "private words") || strings.Contains(defined.Failure, "provider.invalid") {
+				t.Fatalf("the Define's failure exposes the provider's words: %q", defined.Failure)
+			}
 			if defined.Failure == "" || len(defined.Definitions) != 0 ||
 				len(defined.Calls) != 1 || defined.Calls[0].Fault != string(agentloop.FaultProviderError) {
 				t.Fatalf("the definition's failure %q, definitions %+v and calls %+v; want a failure, none and one call ending on %s",
@@ -2540,7 +2560,7 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 				saved := func(step string, response *httptest.ResponseRecorder) definitionRead {
 					t.Helper()
 					t.Logf("%s answered %d %s", step, response.Code, response.Body.String())
-					defined := decodeBody[definitionRead](t, response)
+					defined := rig.completedDefinition("alice", decodeBody[definitionRead](t, response))
 					if !reflect.DeepEqual(defined.Definitions, variant.definitions) || (defined.Failure == "") != (variant.fault == "") ||
 						!slices.Equal(defined.Words, []string{"store"}) || defined.Person != "alice" || defined.AskID == nil || *defined.AskID != askID {
 						t.Fatalf("%s answered %+v, want alice's definition of [store] on the ask %s with definitions %+v and a failure only for a fault %q",
@@ -2588,11 +2608,10 @@ func TestADefinitionLostAnswerReplaysTheCommittedDefinition(t *testing.T) {
 				if kept.Code != http.StatusCreated || replayed(kept) {
 					t.Fatalf("alice's keyed Define: %d %s (replayed %v), want 201 run", kept.Code, kept.Body.String(), replayed(kept))
 				}
-				saved("alice's keyed Define", kept)
+				completed := saved("alice's keyed Define", kept)
 				counted("alice's keyed Define", 1)
-				if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || again.Body.String() != kept.Body.String() {
-					t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its kept answer %s, replayed",
-						again.Code, again.Body.String(), replayed(again), kept.Body.String())
+				if again := send("define-kept"); again.Code != http.StatusCreated || !replayed(again) || !reflect.DeepEqual(decodeBody[definitionRead](t, again), completed) {
+					t.Fatalf("the repeat of an answered Define: %d %s (replayed %v), want its completed read %+v", again.Code, again.Body.String(), replayed(again), completed)
 				}
 				counted("the repeat of the answered Define", 1)
 
@@ -3115,11 +3134,7 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 
 	defineAsks := func(t *testing.T, body map[string]any) (definitionRead, bool) {
 		t.Helper()
-		response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", body, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("alice's Define of %v: %d %s", body, response.Code, response.Body.String())
-		}
-		defined := decodeBody[definitionRead](t, response)
+		defined := rig.define("alice", body)
 		frames := rig.definitionFrames(defined.ID)
 		switch agent := defined.Agent; {
 		case agent.State == definitionAgentWaiting && agent.Session == askWriter && agent.Question != "" && len(frames) == 1:
@@ -3274,7 +3289,7 @@ func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string
 			}
 			pairs[match[1]] = value
 		}
-		if pairs["aid"] == aid {
+		if aid == "" || pairs["aid"] == aid {
 			records = append(records, pairs)
 		}
 	}
@@ -3306,19 +3321,15 @@ func TestADefinitionRecordsWhenItStartedAndFinished(t *testing.T) {
 	if startedAt == nil || finishedAt == nil || !startedAt.Equal(start) || finishedAt.Sub(*startedAt) != 2*time.Second {
 		t.Fatalf("the definition started at %v and finished at %v, want %s and 2 s later", startedAt, finishedAt, start)
 	}
-	records := runRecords(t, logged, "define")
-	if len(records) != 1 {
-		t.Fatalf("the Define logged %d run records, want one: %v", len(records), records)
-	}
-	if got := records[0]; got["run"] != defined.ID || got["outcome"] != "defined" || got["build"] != "3482759d" ||
+	got := awaitRunRecord(t, logged, defined.ID)
+	if got["run"] != defined.ID || got["outcome"] != "defined" || got["build"] != "3482759d" ||
 		got["started"] != "2026-12-17T09:00:00Z" || got["whole_ms"] != "2000" || got["first_text_ms"] != "2000" {
 		t.Fatalf("the Define's run record is %v, want run %s defined on build 3482759d, started at 09:00:00Z, its words at 2000 ms", got, defined.ID)
 	}
 }
 
-// A Define that fails after its model call logs its one run record too, failed and with no
-// words' time: one whose model refused it, whose definition holds the failure, and one whose
-// definition the database refused after the model answered, which answers 500.
+// A failed call logs no words' time. A database refusal before the call
+// starts does not log a run or call the provider.
 // If this test fails because it is brittle, delete it.
 func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
 	t.Parallel()
@@ -3329,7 +3340,7 @@ func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
 		code   int
 	}{
 		{name: "a model refusal", status: http.StatusInternalServerError, code: http.StatusCreated},
-		{name: "a refused insert after the model answered", refuse: true, code: http.StatusInternalServerError},
+		{name: "a refused initial insert", refuse: true, code: http.StatusInternalServerError},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -3354,11 +3365,14 @@ func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
 			if response.Code != test.code {
 				t.Fatalf("the Define: %d %s, want %d", response.Code, response.Body.String(), test.code)
 			}
-			records := runRecords(t, logged, "define")
-			if len(records) != 1 {
-				t.Fatalf("the Define logged %d run records, want one: %v", len(records), records)
+			if test.refuse {
+				if calls, records := rig.defineCalls(), runRecords(t, logged, "define"); calls != 0 || len(records) != 0 {
+					t.Fatalf("a refused insert made %d model calls and logged %d runs, want neither", calls, len(records))
+				}
+				return
 			}
-			if got := records[0]; got["outcome"] != "failed" || got["whole_ms"] != "0" || got["first_text_ms"] != "0" {
+			defined := rig.completedDefinition("alice", decodeBody[definitionRead](t, response))
+			if got := awaitRunRecord(t, logged, defined.ID); got["outcome"] != "failed" || got["whole_ms"] != "0" || got["first_text_ms"] != "0" {
 				t.Fatalf("the Define's run record is %v, want failed with no words' time", got)
 			}
 		})

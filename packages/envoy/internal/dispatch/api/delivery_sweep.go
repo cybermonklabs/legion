@@ -44,6 +44,9 @@ var (
 )
 
 func (s *server) settleOwedDeliveries(ctx context.Context) error {
+	if err := s.resumeStoppedDefinitions(ctx); err != nil {
+		return err
+	}
 	if s.deps.Envoy == nil {
 		return nil
 	}
