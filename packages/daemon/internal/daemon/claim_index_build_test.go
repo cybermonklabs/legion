@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,6 +34,12 @@ import (
 // Serving must still begin within 30 s and an unheld build must take at least one
 // second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
+
+// claimBuildOwn of the bulk claims are of the daemon's own project, as nearly every claim of
+// production's table is of the one project its daemon serves; the rest are of project bulk. Each
+// bulk claim's issue is recorded, as every claim's issue is in production: a done issue of project
+// BULK, so the issues table holds a million records no read of the daemon's project needs.
+const claimBuildOwn = 250_000
 
 // Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
 // another rig's bulk writes and heap scans cannot evict the boot's working set.
@@ -86,19 +94,20 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 	if _, err := st.Pool().Exec(r.ctx, claimseed.Visible); err != nil {
 		t.Fatalf("seed INFRA's claims: %v", err)
 	}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.measured {
-		if _, err := st.Pool().Exec(r.ctx, claimseed.Retired(claimBuildBulk)); err != nil {
-			t.Fatalf("seed %d retired claims of bulk: %v", claimBuildBulk, err)
+		if _, err := st.Pool().Exec(r.ctx, claimseed.Retired(claimBuildBulk, claimBuildOwn, project)); err != nil {
+			t.Fatalf("seed %d retired claims, %d of them of the daemon's project: %v", claimBuildBulk, claimBuildOwn, err)
 		}
 		var bytes int64
 		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("the large seed adds %d bulk claims; claims heap: %d bytes (%d pages)", claimBuildBulk, bytes, bytes/8192)
-	}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
+		t.Logf("the large seed adds %d retired claims, %d of them of the daemon's project %s, each on a done issue of project BULK; claims heap: %d bytes (%d pages)",
+			claimBuildBulk, claimBuildOwn, project, bytes, bytes/8192)
 	}
 	for i := 1; i <= 5; i++ {
 		issue := fmt.Sprintf("%s-%d", cfg.Project, i)
@@ -314,11 +323,16 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	r.t.Logf("state-table row %d: /readyz 200; daemon suspension, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
-func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
+// ready is whether GET /readyz answers 200 within the boot's 30 s budget from began. Where
+// LEGION_CLAIMS_MEASURE=1 and it does not, it goes on asking for up to two minutes more and logs
+// when the daemon first served, so a measured boot over its budget still says how long it took. A
+// measured boot also logs its stages, read from logged, the daemon's log (stages).
+func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {
 	r.t.Helper()
-	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
-	defer cancel()
-	return testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+	if r.measured {
+		defer r.stages(began, logged)
+	}
+	answers := func(ctx context.Context) bool {
 		request, err := http.NewRequestWithContext(ctx, http.MethodGet, d.base+"/readyz", nil)
 		if err != nil {
 			r.t.Fatal(err)
@@ -329,7 +343,65 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time) bool {
 		}
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK && ctx.Err() == nil
+	}
+	ctx, cancel := context.WithDeadline(r.ctx, began.Add(30*time.Second))
+	defer cancel()
+	served := testwait.Holds(testwait.Bounded(r.t, max(time.Until(began.Add(30*time.Second)), 0), 10*time.Second), 20*time.Millisecond, func() bool {
+		return answers(ctx)
 	})
+	if served {
+		r.t.Logf("GET /readyz answered 200 %s after the boot began (measured %t)", time.Since(began), r.measured)
+		return true
+	}
+	if r.measured {
+		if testwait.Holds(testwait.Bounded(r.t, 2*time.Minute, 10*time.Second), 20*time.Millisecond, func() bool { return answers(r.ctx) }) {
+			r.t.Logf("GET /readyz first answered 200 %s after the boot began, past its 30 s budget (measured)", time.Since(began))
+		} else {
+			r.t.Logf("GET /readyz gave no 200 within %s of the boot's start (measured)", time.Since(began))
+		}
+	}
+	return false
+}
+
+// stages logs when each stage of a measured boot began, from began, as the daemon's log (logged)
+// stamps its lines, and the two spans of the boot that grow with the store's records: from intake
+// to the first admission pass, and from that pass to the API.
+func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
+	r.t.Helper()
+	at := map[string]time.Duration{}
+	var names []string
+	for _, message := range []string{"legion workflow boot stage", "fleet alert: lines open at boot", "admission: pass"} {
+		for _, line := range loggedMessages(r.t, logged.String(), message) {
+			name := message
+			if stage, ok := line["stage"].(string); ok {
+				name = stage
+			}
+			if _, seen := at[name]; seen {
+				continue
+			}
+			stamp, err := time.Parse(time.RFC3339Nano, fmt.Sprint(line["time"]))
+			if err != nil {
+				r.t.Fatalf("read the time of the daemon's line %v: %v", line, err)
+			}
+			at[name] = stamp.Sub(began)
+			names = append(names, name)
+		}
+	}
+	slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(at[a], at[b]) })
+	stamps := make([]string, 0, len(names))
+	for _, name := range names {
+		stamps = append(stamps, fmt.Sprintf("%s %.1fs", name, at[name].Seconds()))
+	}
+	span := func(from, to string) string {
+		start, started := at[from]
+		end, ended := at[to]
+		if !started || !ended {
+			return "not logged"
+		}
+		return fmt.Sprintf("%.1fs", (end - start).Seconds())
+	}
+	r.t.Logf("boot stages from the boot's start (measured): %s; intake to the first admission pass %s, that pass to the API %s",
+		strings.Join(stamps, ", "), span("intake", "admission: pass"), span("admission: pass", "api"))
 }
 
 func (r *claimBuildRig) duration(logged *syncBuffer) {
@@ -390,10 +462,13 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 		return true
 	})
 	if !waiting {
+		if r.measured {
+			r.ready(d, began, logged)
+		}
 		t.Fatalf("the boot did not reach its claim index build within 30 s; daemon log:\n%s", logged.String())
 	}
 	writes := r.writes(1, builder)
-	ready := r.ready(d, began)
+	ready := r.ready(d, began, logged)
 	if !ready {
 		t.Errorf("GET /readyz gave no 200 within the boot's 30 s budget while the first writer's hold stood")
 	}
@@ -455,7 +530,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			o.claimIndexRetry = func(int) time.Duration { return 24 * time.Hour }
 			began := time.Now()
 			d := startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if !r.ready(d, began, logged) {
 				t.Fatal("GET /readyz gave no 200 within the boot's 30 s budget")
 			}
 			builder := r.phase("waiting for old snapshots", holder)
@@ -485,7 +560,7 @@ func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 			logged = &syncBuffer{}
 			began = time.Now()
 			d = startDaemonLogging(t, r.cfg, o, slog.New(slog.NewJSONHandler(logged, nil)))
-			if !r.ready(d, began) {
+			if !r.ready(d, began, logged) {
 				t.Fatal("the next boot's GET /readyz gave no 200 within its 30 s budget")
 			}
 			r.duration(logged)
