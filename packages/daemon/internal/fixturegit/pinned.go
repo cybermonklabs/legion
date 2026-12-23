@@ -83,7 +83,7 @@ func findJJPins() (dir, relative string, err error) {
 		}
 		parent := filepath.Dir(dir)
 		if dir == top {
-			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it up to the root of its runfiles, TEST_SRCDIR %s: a Bazel test that links this package holds //packages/daemon/internal/fixturegit:jj_rows through the package's data", strings.Join(jjPinFiles, ", "), top)
+			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it up to the root of its runfiles, TEST_SRCDIR %s: a Bazel test that calls PinnedJJ must declare //packages/daemon/internal/fixturegit:jj_rows in data", strings.Join(jjPinFiles, ", "), top)
 		}
 		if parent == dir {
 			return "", "", fmt.Errorf("none of %s in the test's working directory or any above it", strings.Join(jjPinFiles, ", "))

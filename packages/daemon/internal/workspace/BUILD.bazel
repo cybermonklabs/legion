@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 filegroup(name = "test_files")
@@ -70,6 +70,11 @@ go_library(
     ],
 )
 
+_PINNED_JJ = [
+    "TestAStaleIssuesWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit",
+    "TestAStaleTasksWorkingCopyWhoseGitWorktreeEntryWasPrunedStaysOnItsRewrittenCommit",
+]
+
 go_test(
     name = "workspace_test",
     size = "medium",  # keep
@@ -133,6 +138,10 @@ go_test(
         "work_test.go",
         "workspace_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_PINNED_JJ),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/daemon-api/task-dirs.json",  # keep
         "//packages/daemon:docker/git",  # keep
@@ -170,6 +179,24 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "workspace_pinned_jj_test",
+    size = "small",
+    of = "workspace_test",
+    args = [
+        "-test.run",
+        anchored(_PINNED_JJ),
+    ],
+    data = ["//packages/daemon/internal/fixturegit:jj_rows"],
+    deadline = 60,
+    shared = True,
+    tools = [
+        "git",
+        "jj",
     ],
 )
 

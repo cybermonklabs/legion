@@ -10,6 +10,10 @@ ci_tools_excerpt(
         "jj",
         "jj-aarch64",
     ],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/workspace:__pkg__",
+    ],
 )
 
 go_library(
@@ -27,7 +31,6 @@ go_library(
         "pinned.go",
         "subcommands.go",
     ],
-    data = [":jj_rows"],  # keep
     embedsrcs = ["gitcache.gitconfig"],
     importpath = "github.com/sjawhar/legion/daemon/internal/fixturegit",
     visibility = ["//packages/daemon:__subpackages__"],
