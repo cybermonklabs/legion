@@ -821,6 +821,11 @@ func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Is
 		return false, err
 	}
 	issue.Merge = fresh.Merge
+	if e.snapshotNames(*issue, merge.Repo, merge.Number) {
+		if err := e.deliveryOfRun(ctx, tx, *issue, issue.Merge); err != nil {
+			return false, err
+		}
+	}
 	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
 }
 

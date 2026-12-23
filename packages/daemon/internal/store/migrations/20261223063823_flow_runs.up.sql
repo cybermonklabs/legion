@@ -2,6 +2,7 @@
 -- Way back, with all daemons sharing the database stopped, discards the recorded run history:
 --
 -- begin;
+-- drop table if exists flow_merge_observations;
 -- drop table if exists flow_runs;
 -- delete from schema_version where version = 20261223063823;
 -- commit;
@@ -25,3 +26,15 @@ create table flow_runs (
 
 create unique index flow_runs_open_issue on flow_runs (project, issue) where ended_at is null;
 create index flow_runs_issue_history on flow_runs (project, issue);
+
+create unique index flow_runs_delivery on flow_runs (project, issue, lower(delivery_pr_repo), delivery_pr_number)
+    where delivered_at is not null;
+create index flow_runs_delivery_window on flow_runs (project, delivered_at) where delivered_at is not null;
+
+create table flow_merge_observations (
+    project text not null,
+    repo text not null check (repo = lower(repo)),
+    number integer not null,
+    first_recorded_at timestamptz not null,
+    primary key (project, repo, number)
+);

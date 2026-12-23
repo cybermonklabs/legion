@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -97,9 +96,11 @@ func TestFlowUndatedObservationSurvivesGenerationClear(t *testing.T) {
 	t.Parallel()
 	r := newFlowDelivery(t, phase.Implementing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		left := r.issue
-		left.Repo, left.GitHubRepo = "acme/other", "acme/other"
-		return recordtest.WriteIssue(ctx, tx, r.records, left)
+		moved, err := r.records.CorrectIssueRepository(ctx, tx, r.issue.Key, "acme/other", "main", "acme/other", r.now)
+		if err != nil || !moved {
+			return fmt.Errorf("move the issue off the pull request's repository: got %t (%v), want true", moved, err)
+		}
+		return nil
 	})
 	r.merge("undated-while-working-in-another-repository", time.Time{})
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -123,6 +124,22 @@ func (r *flowDeliveryRig) rejectReplayedMerge(first time.Time) {
 		t.Fatalf("original run after done: got ended=%t (%v), want true", ended, err)
 	}
 
+	if first.IsZero() {
+		r.write(func(ctx context.Context, tx pgx.Tx) error {
+			issue := r.issue
+			moved, err := r.records.CorrectIssueRepository(ctx, tx, issue.Key, issue.Repo, issue.DefaultBranch, issue.GitHubRepo, r.now)
+			if err != nil || !moved {
+				return fmt.Errorf("return the ended issue to its original repository: got %t (%v), want true", moved, err)
+			}
+			reopened, err := r.records.ReopenPullRequestEndedWhileLeft(ctx, tx, issue.Repo, r.number, nil)
+			if err != nil || !reopened {
+				return fmt.Errorf("restore the pull request before reading its merge: got %t (%v), want true", reopened, err)
+			}
+			return nil
+		})
+		r.merge("read-back-after-leave", time.Time{})
+		r.wantDelivery(r.run, time.Time{})
+	}
 	r.now = r.now.Add(time.Minute)
 	var reopened int64
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
@@ -133,6 +150,7 @@ func (r *flowDeliveryRig) rejectReplayedMerge(first time.Time) {
 			return fmt.Errorf("clear generation: old pull request got %+v (%v), want no row", pr, err)
 		}
 		issue := r.issue
+		issue.LingerUntil = nil
 		issue.Generation++
 		if _, err := seedIssueAt(ctx, tx, r.records, issue, phase.Implementing); err != nil {
 			return err
@@ -167,6 +185,9 @@ func TestFlowLinkedSnapshotIsNoDelivery(t *testing.T) {
 		if err := r.records.PutPullRequest(ctx, tx, *pr); err != nil {
 			return err
 		}
+		if _, err := r.records.PutMergeSnapshot(ctx, tx, r.issue.Key, pr.MergeSnapshot()); err != nil {
+			return err
+		}
 		if err := r.records.ReplacePullRequestLinks(ctx, tx, r.issue.Key, []record.PullRequestLink{{Repo: r.issue.Repo, Number: linked}}); err != nil {
 			return err
 		}
@@ -186,6 +207,9 @@ func TestFlowLinkedSnapshotIsNoDelivery(t *testing.T) {
 		return nil
 	})
 	r.wantDelivery(r.run, time.Time{})
+	if !strings.Contains(r.log.String(), `"reason":"not-the-merging-tasks-own-merge"`) {
+		t.Fatalf("the newer linked snapshot reached no distinct delivery judgment\n%s", &r.log)
+	}
 }
 
 type flowDeliveryRig struct {

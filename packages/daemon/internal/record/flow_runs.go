@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -48,4 +49,64 @@ func (s *Postgres) EndTreeFlowRuns(ctx context.Context, tx pgx.Tx, root Issue, a
 		noteRecordWrite(ctx)
 	}
 	return nil
+}
+
+type FlowRun struct {
+	ID          int64
+	BeganAt     time.Time
+	DeliveredAt *time.Time
+}
+
+func (s *Postgres) OpenFlowRunOf(ctx context.Context, tx pgx.Tx, issue Issue) (*FlowRun, error) {
+	var run FlowRun
+	err := tx.QueryRow(ctx, `select id, began_at, delivered_at from flow_runs
+		where project=$1 and issue=$2 and ended_at is null`, issue.Project, issue.Key).Scan(&run.ID, &run.BeganAt, &run.DeliveredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read open flow run of %s: %w", issue.Key, err)
+	}
+	return &run, nil
+}
+
+func (s *Postgres) ObserveFlowMerge(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, at time.Time) error {
+	tag, err := tx.Exec(ctx, `insert into flow_merge_observations (project, repo, number, first_recorded_at)
+		values ($1, lower($2), $3, $4) on conflict do nothing`, project, pr.Repo, pr.Number, at)
+	if err != nil {
+		return fmt.Errorf("record the first merge observation of %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	if tag.RowsAffected() != 0 {
+		noteRecordWrite(ctx)
+	}
+	return nil
+}
+
+func (s *Postgres) FlowMergeObservation(ctx context.Context, tx pgx.Tx, project string, pr PullRequest, beganAt time.Time) (legacy, observedInRun bool, err error) {
+	err = tx.QueryRow(ctx, `select first_recorded_at = '-infinity', first_recorded_at >= $4 from flow_merge_observations
+		where project=$1 and repo=lower($2) and number=$3`, project, pr.Repo, pr.Number, beganAt).Scan(&legacy, &observedInRun)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("read the first merge observation of %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	return legacy, observedInRun, nil
+}
+
+func (s *Postgres) DeliverFlowRun(ctx context.Context, tx pgx.Tx, id int64, issue Issue, pr PullRequest, at time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update flow_runs r set delivered_at=$3, delivery_repo=$4, delivery_pr_repo=$5, delivery_pr_number=$6
+		where r.id=$1 and r.project=$2 and r.ended_at is null and r.delivered_at is null
+		  and not exists (select 1 from flow_runs earlier
+			where earlier.project=r.project and earlier.issue=r.issue and earlier.delivered_at is not null
+			  and lower(earlier.delivery_pr_repo)=lower($5) and earlier.delivery_pr_number=$6)`,
+		id, issue.Project, at, issue.Repo, pr.Repo, pr.Number)
+	if err != nil {
+		return false, fmt.Errorf("deliver flow run %d of %s: %w", id, issue.Key, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	noteRecordWrite(ctx)
+	return true, nil
 }
