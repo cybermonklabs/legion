@@ -1,10 +1,3 @@
-// cmd/cipherd/airlock_settings_test.go
-// The airlock's settings against the REAL compiled broker. Only a secret behind a kind of the
-// profiles file is carried by the proxy port, so the settings that port cannot run without are
-// needed only when the profiles file declares a kind. config's own rows prove the check
-// (Config.RequireAirlock); these prove that the boot runs it on the profiles file it read, before
-// it binds anything, and that a broker whose profiles file declares no kind binds no proxy port
-// and still serves its GitHub profiles.
 package main
 
 import (

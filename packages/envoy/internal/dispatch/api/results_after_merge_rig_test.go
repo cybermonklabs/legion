@@ -9,11 +9,7 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"slices"
@@ -172,12 +168,7 @@ func newAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSo
 	t.Helper()
 	options := testServerOptions{resultsGitHubTokenSource: source}
 	if source == nil {
-		key, err := rsa.GenerateKey(rand.Reader, 2048)
-		if err != nil {
-			t.Fatalf("generate fixture key: %v", err)
-		}
-		pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
-		options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+		options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
 	}
 	github := &afterMergeGitHub{
 		carries: map[string][]string{}, holds: map[string][]string{},

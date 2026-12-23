@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/secret_aws_printed_test.go
-//
-// What the AWS store forms print about the web identity token file AWS_WEB_IDENTITY_TOKEN_FILE
-// names: the file holds a token, and the variable is where a person who pasted the token itself
-// puts it, so a file the forms cannot read is refused naming the variable and the system's reason,
-// never the path the AWS SDK's own error quotes.
 package main
 
 import (

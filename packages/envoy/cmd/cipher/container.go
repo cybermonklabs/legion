@@ -1,10 +1,3 @@
-// packages/envoy/cmd/cipher/container.go
-//
-// "agent-secrets container set": a person stores one of their own credentials in their container,
-// <kind>.<the part of their email before its @>, under this machine's login (the broker's operator
-// route PUT /v1/operator/containers/{name}, signed by the helper's sign-launcher op, as the machine
-// and grant forms are). The broker writes the container with its own store credential, so the
-// person needs no grant on the store. groupForms (main.go) dispatches it.
 package main
 
 import (

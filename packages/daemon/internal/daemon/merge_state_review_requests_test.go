@@ -192,8 +192,6 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 	}{
 		{"a check still running", "PENDING", "code", 0, record.HeadChecksRunning, new(0)},
 		{"every check done", "SUCCESS", "code", 0, record.HeadChecksConcluded, new(0)},
-		// The REST answer lists no request, and a review requested before the query is in its
-		// answer: the record takes the query's count beside the query's rollup.
 		{"a review requested between the two calls", "SUCCESS", "code", 1, record.HeadChecksConcluded, new(1)},
 		{"an answer about another head with checks running", "PENDING", "older", 0, record.HeadChecksUnread, nil},
 	} {
@@ -344,7 +342,6 @@ func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *te
 	if told := noticeReasons(t, pool, "review-stuck"); len(told) != 0 {
 		t.Fatalf("review-stuck notices %q, want none while a check of the head runs", told)
 	}
-	// Control: the run concludes, and its settlement asks for a read that finds nothing running.
 	running.Store(false)
 	later := settledChecksOnCode()
 	later.Generation, later.Snapshot = 2, "settled-later"
@@ -585,8 +582,6 @@ func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
 	}
 }
 
-// approvedOnMain is approvedCapture with the base the pull request's opened event records
-// (workflow's pullRequestOpened), so the record names main before any read of GitHub has answered.
 func approvedOnMain(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	approvedCapture(t, pool)
@@ -629,7 +624,6 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	t.Parallel()
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
 	concludedOnCode(t, rig.pool)
-	// The record a null read wrote an hour ago: GitHub has not computed whether head code merges.
 	if _, err := rig.pool.Exec(context.Background(), `update pull_requests set merge_state = 'blocked', mergeability = 'UNKNOWN',
 		null_mergeable_reads = 1, null_mergeable_since = now() - interval '1 hour', state_read_at = now() - interval '1 hour',
 		evidence_read_at = now() - interval '1 hour' where issue = 'CAPTURE-1'`); err != nil {
@@ -651,16 +645,12 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	}
 }
 
-// neverMints is a token source whose every mint fails, as an implement App that cannot mint does.
 type neverMints struct{ appauth.Tokens }
 
 func (neverMints) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
 	return appauth.Lease{}, mintTimedOut(role, owner)
 }
 
-// concludedOnCode records head code's own checks concluded, as a settlement before a restart left
-// them, straight into the row: a settlement applied as a fact would ask a read of its own, whose
-// climb would read the head and hide the path a test holds.
 func concludedOnCode(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `update pull_requests set checked_head = 'code',

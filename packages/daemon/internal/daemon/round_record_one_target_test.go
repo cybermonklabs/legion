@@ -1,37 +1,5 @@
 package daemon
 
-// The Legion reviewer's Important 1 on #5285 at 7da847c0: one replacement can leave two records,
-// each under an operation identity of its own, on one target (what the act takes and the uid of
-// what it takes). The runtime reads an act made from its target alone, so where two records of one
-// target stand, each reads as made, and each is finished with a notice of its own: the issue's
-// architect is told twice of one replacement, and the late notice, built once the round is over,
-// can say what is false of a kept volume or of the disk. One target is taken once, so the finish
-// of an act that took it finishes every record of that target, with one notice. The file holds six
-// tests, the reviewer's three traces at 7da847c0 and its Importants 1 to 3 at acda4d1e:
-//
-//   - a (TestAReplacementByIssueThatALaunchsReplacementOvertookTellsTheArchitectOnce): a
-//     replacement by issue has written its record and waits for the pod's launch turn, which a
-//     launch holds. The launch replaces the round's pod as the round's own replacement, with a
-//     record of its own, and the replacement by issue then finds another pod and asks no last
-//     word. Its own record is forgotten, and the round ends as the launch's, told once, from the
-//     read the launcher made at the launch.
-//   - b (TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement): a launch whose
-//     reading of the round answered that the round's pod is replaced fails before its suspension
-//     lands. Its record stands while the daemon remembers the launch. The round's replacement by
-//     issue then takes the pod under a record of its own, and its notice is the one notice.
-//   - c (TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce): a launch that deletes the
-//     issue's Sandbox and the kept volume it owns stops between its suspension and the delete, so
-//     its record stands uncertain. The next launch records its own delete of the same Sandbox,
-//     deletes it and tells the architect, and the first record tells nobody again.
-//   - Important 1 (TestALaunchsVolumeActOverTheLivePodOfARoundsRecordTellsTheArchitectOnce): a
-//     launch's delete of the issue's Sandbox over the live pod that a replacement by issue waits to
-//     take tells the architect once, and the round's record of the pod tells nothing more.
-//   - Important 2 (TestAReplacementThroughAProcessThatALaunchOvertookTellsTheLaunchsRead): the
-//     replacement through a process that a launch overtook forgets its own record, and the round
-//     is told once, from the launch's read.
-//   - Important 3 (TestTwoRecordsOfOneTargetAtOneSweepEndTheRoundOnceFromTheNewerRead): two
-//     records of one target at one sweep end the round once, and tell the architect once.
-
 import (
 	"strings"
 	"testing"
@@ -44,13 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// launchReadCommit is the commit the launcher's read at the launch finds in trace a, other than the
-// commit the read before the replacement by issue found (passedOverCommit).
 const launchReadCommit = "5a7c9e1b3d5f7a9c8c2e4a6b0d1f3e5a7c9b1d3f"
 
-// podlessBreakingRound is a rig whose implementer the daemon suspended with the round over a drift
-// that breaks the pod recorded, unasked, with no process in the pod, over a workspace that holds
-// passedOverCommit: the round is over, and nothing holds its pod.
 func podlessBreakingRound(t *testing.T) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateSuspended, session: true,
@@ -103,9 +66,6 @@ func TestAReplacementByIssueThatALaunchsReplacementOvertookTellsTheArchitectOnce
 func TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement(t *testing.T) {
 	t.Parallel()
 	rig := podlessBreakingRound(t)
-	// The launch's reading of the round answers that the round's pod is replaced: its record is
-	// written, and the daemon keeps the launch in memory. The launch then fails before its
-	// suspension lands, so the pod still runs.
 	if ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, rig.tokens[claim.RoleImplementer], podUpdatePod); err != nil || !ends {
 		t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced", ends, err)
 	}
@@ -125,8 +85,6 @@ func TestALaunchThatFailedBeforeItsSuspensionLeavesOneNoticeOfTheReplacement(t *
 func TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	// The first launch read the workspace through a launcher of the pod and found a commit,
-	// recorded its delete of the Sandbox, suspended the pod, and stopped before the delete.
 	first := volumeResetTaken(rig, "launch-reset-1", podUpdatePod)
 	first.Work, first.Err = roundUnpushed, nil
 	if err := rig.s.recordLaunchTakes(rig.ctx, first); err != nil {
@@ -140,8 +98,6 @@ func TestTwoLaunchesThatDeleteOneKeptVolumeTellTheArchitectOnce(t *testing.T) {
 		t.Fatalf("the store holds %d records while the Sandbox and its kept volume stand, want the first launch's", records)
 	}
 
-	// The next launch finds no live pod, records its own delete of the same Sandbox, deletes it,
-	// and hands the daemon what it took.
 	second := volumeResetTaken(rig, "launch-reset-2", "")
 	if err := rig.s.recordLaunchTakes(rig.ctx, second); err != nil {
 		t.Fatalf("record the second launch's delete of the Sandbox: %v", err)

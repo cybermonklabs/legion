@@ -1,16 +1,5 @@
 package daemon
 
-// The released daemon starts nothing. Each gate the project release's
-// mark is read by is driven here twice, the mark held and the mark clear, over the same act: the
-// launch check every machine launch makes, the runtime refusal a launch that raced the mark meets,
-// the task a turn's end would hand, the periodic work, and the outbox. The mark is set directly:
-// the release that sets it is projectrelease.go's, which project_release_rig_test.go runs.
-//
-// The delivery, the notice and the backstop that come due during the release are held here at the
-// unit level: each waits in the database while the mark holds and acts in a daemon whose mark is
-// clear, which is the next process. That the next boot's starts come before them is the rig's to
-// show, with a whole boot (project_move_test.go).
-
 import (
 	"context"
 	"errors"
@@ -138,11 +127,6 @@ func TestProjectReleaseHoldsEveryLaunchCheck(t *testing.T) {
 	})
 }
 
-// A launch that passed the launch check just before the mark was set meets it at the runtime
-// (runtime.ErrProjectReleased): that refusal charges no launch failure, and the claim waits to be
-// launched again, its process recorded nowhere. The decision answers the refusal marked routine
-// (wait.OnlyRoutine) and still no wait (wait.ErrWaiting). Any other refusal of the runtime is
-// charged, so what this reads is the sentinel's.
 func TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure(t *testing.T) {
 	t.Parallel()
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -343,50 +327,6 @@ func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	})
 }
 
-// Every outbox row that would start or prompt a role waits while the release holds, and every other
-// kind runs (record.HeldByProjectRelease). Every kind of every lane is named here, so a kind added
-// to the outbox without a decision for the release fails this test, and so is every supervise op
-// (record.SuperviseOps), so an op added without one fails it too: a
-// project pause's `pause_stop` and a stopped task's `step_stop` (stops, which run), the retirement
-// of a stopped phase's task (`retire_task`) and of an ended look's task (`retire_look`), which run:
-// each writes the claim's record alone, since the machine hands no claim anything while the
-// release holds, the launch the pause owes a role
-// it stopped, a start queued for news of the approved design alone and the two starts of a retro
-// after a close, its agent's and its tree root's architect's wake for its finding (starts, which
-// wait) among them, and the pause's two notices to the controller, which wait as every controller
-// notice of a wake or an escalation does, while an alert-class controller notice (worker-stalled,
-// stall-stopped) runs: it goes to the deployment's alert route and prompts no role. The bound of a
-// retro after a close (retro_bound) runs, as a pause lets it run: it
-// ends a retro nobody reported and starts no turn. The end of a parent's worker's phase
-// (phase_ended) waits, as a hook's prompt does: it tells a role and wakes a released one, and so
-// does the review round cap's prompt (cap_prompt), a kept role message as the other two are. So do
-// the architect's notice of a run of provider errors and the ask of the update round the
-// controller's pod update opens (`pod:<pod uid>`), as every round's ask but the release's own
-// does. The reconcile of a tree's news (design_changes), the two reads of Dispatch for a root's
-// design-gate basis and for a re-parented root (pending_basis_seed, reparent_seed), the read of an
-// issue's checks for its close (close_read), the read of whether a closed issue's work merged
-// (merge_read), the read through Dispatch of whether a head seen in merging is a forward merge
-// alone (forward_merge_read) and the read of GitHub of whether a merge into the default branch
-// holds the change a done issue's production check waits for (stacked_carry_read) run: each tells
-// a role only through a start or a notice, which waits, and forward_merge_read records its answer
-// and queues nothing. The
-// project's three state events run too
-// (state_change, state_admission and state_boot): they publish to Dispatch
-// what it observes of the daemon and start or prompt no role, and the release's own stops write
-// state_change rows, each claim it stops a change of that claim's state, which a held row would
-// keep from Dispatch, holding every later state event of the project behind it on the project's
-// one state lane. Both shapes of a Dispatch claim's release run (claim_release), the one a claim
-// write queues for a session it left behind among them: it
-// starts no role, and a claim the release stops keeps its session, so its stop leaves none behind.
-// The publish of the project's controller to Dispatch (project_controller_publish), the write of an
-// issue's close wait onto its document (close_wait_publish), the GitHub branch of a task of an
-// issue's plan (task_branch), the close of open pull requests of tasks of an issue
-// (task_pull_requests_close) and the removal of the working copy of a task a later version of the
-// plan removed (task_copy_remove) run: none of them starts or prompts a role. So do the open or
-// close of the project's outage issue on Dispatch (core_outage) and a point of an obligation the
-// workflow core keeps (core_point), which start or prompt no role themselves. The time of a
-// worker's declared wait (wait_due) waits: its fact hands the worker the task of its wait's time or
-// wakes its released pod for it.
 func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T) {
 	t.Parallel()
 	const ownRound = "release:7"
@@ -527,8 +467,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 		if round := release.askRound(); round != ownRound {
 			t.Fatalf("the round once release 7 is recorded = %q, want %q", round, ownRound)
 		}
-		// Once the release finished, its own asks still run, where they meet the claim-round
-		// read, and no ask is published without that read.
 		release.finish()
 		if ask, own := release.askRound(), release.ownRound(); ask != "" || own != ownRound || !release.held() {
 			t.Fatalf("once release 7 finished the ask round is %q and its own %q, held %t; want none, %q and the mark held",

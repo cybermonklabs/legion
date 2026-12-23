@@ -5,17 +5,6 @@ import (
 	"testing"
 )
 
-// NulInJSON finds the first string holding U+0000 wherever it stands in a JSON value: a member at
-// the top, a member of a nested object, an element of an array, an element of an array inside an
-// array, a member of an array's object, and a member's name, which it names with the six
-// characters \u0000 so the place carries no U+0000. It reads every string the value writes, not
-// the value a decoder keeps: a repeated member's earlier copy is found whatever the later one
-// holds, since a later null leaves a string field as the earlier copy set it and a later object
-// merges into a struct field's first copy. A bare string stands at prefix, "body" when prefix is
-// empty, and a prefix names every place under it. It answers the string itself, so each caller
-// says where in it the U+0000 stands in its own count. The controls find nothing: the same members
-// with no U+0000, repeated members holding none, a string holding the six characters \u0000 as
-// text, and a value that stops being JSON before its U+0000, which a decoder refuses on its own.
 func TestNulInJSONFindsTheFirstStringHoldingANulWhereverItStands(t *testing.T) {
 	for _, row := range []struct {
 		name, prefix, data, place, value string

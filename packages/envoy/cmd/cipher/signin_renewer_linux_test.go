@@ -1,13 +1,3 @@
-// packages/envoy/cmd/cipher/signin_renewer_linux_test.go
-//
-// A person's sign-in on a machine keeps its enrollment while the machine needs it: the built
-// agent-secrets against the real broker (ciphertest.NewRig: real handlers, real Postgres) with a
-// lease of a few seconds, and the broker's own sweep (enroll.Service.EndLapsed) run by the test.
-// Before the sign-in renewer, nothing renewed a sign-in's enrollment, so its lease lapsed after
-// BROKER_LEASE_SECONDS whatever it held: the sweep then revoked a grant a person had approved and
-// cancelled a request still waiting for one. They skip without BROKER_TEST_DATABASE_URL, as every
-// rig test does. Linux-only: each test reads the renewers it started through /proc, each by the pid
-// it names in the renewal directory, and stops them by their own pid when it ends.
 package main
 
 import (

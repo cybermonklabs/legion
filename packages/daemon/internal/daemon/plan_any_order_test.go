@@ -68,11 +68,6 @@ func TestAPlanInAnyOrderRunsToDone(t *testing.T) {
 	t.Logf("%s walked `implementer reviewer tester` to done; control: %v", walked, err)
 }
 
-// implementAfterTheTestersFail is the walk's implementer taking the task the tester's failed
-// verdict returned to it: the claim that implemented the task takes it in the session it
-// registered, with no launch after its first, and its task names the tester's handoff record the
-// daemon wrote for the tester's session, and the verdict fail. It implements again, and the task
-// moves on to its reviewer.
 func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	t := r.t
 	t.Helper()
@@ -125,9 +120,6 @@ func (r *ownerStepsRig) implementAfterTheTestersFail() {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Reviewing)
 }
 
-// launchedInOrder says whether the daemon first launched the workers of the walk's issue in the
-// order of steps, then its merger: each role's first launch on the issue, the architect's left
-// out. The error names the order of the launches.
 func (r *ownerStepsRig) launchedInOrder(steps []claim.Role) error {
 	r.t.Helper()
 	want := append(slices.Clone(steps), claim.RoleMerger)
@@ -180,14 +172,8 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	r.merge()
 }
 
-// testerFirstReason is the one reason register_plan gives the plan `tester implementer reviewer`:
-// its first step reads the pull request of an implementer no step before it names.
 const testerFirstReason = "step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."
 
-// testerFirstRefused is the architect of the walk's issue giving the plan `tester implementer
-// reviewer` (register_plan): it answers 409 PLAN_REFUSED with the one reason testerFirstReason for
-// task a, and the issue holds no plan rows. It answers the refusal's body. The reviewer attests a's
-// work, so the tester before the implementer is the plan's one cause.
 func (r *ownerStepsRig) testerFirstRefused() string {
 	t := r.t
 	t.Helper()
@@ -208,10 +194,6 @@ func (r *ownerStepsRig) testerFirstRefused() string {
 	return body
 }
 
-// unattestedRefused is the architect of the walk's issue giving the plan of one task a naming steps
-// (planOf), whose first step is its one step of the type implementation, the implementer's, and no
-// step after it attests a's work (register_plan): it answers 409 PLAN_REFUSED with the one reason
-// unattestedReason, and the issue holds no plan rows.
 func (r *ownerStepsRig) unattestedRefused(steps ...string) {
 	t := r.t
 	t.Helper()
@@ -231,7 +213,6 @@ func (r *ownerStepsRig) unattestedRefused(steps ...string) {
 	}
 }
 
-// pullRequest is the pull request the daemon's store records for the walk's issue, nil for none.
 func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 	r.t.Helper()
 	var pr *record.PullRequest
@@ -245,7 +226,6 @@ func (r *ownerStepsRig) pullRequest() *record.PullRequest {
 	return pr
 }
 
-// releaseBeforeTaskText is the text of the one task of the plan the release before took.
 const releaseBeforeTaskText = "Make the change the issue asks for."
 
 // An issue of the release before goes on. The store holds every migration of the release of the
@@ -315,10 +295,6 @@ func TestAnIssueOfTheReleaseBeforeGoesOn(t *testing.T) {
 	t.Logf("control: %v", err)
 }
 
-// approvedIntoRetro is the reviewer of the walk's issue taking its round in the session it was
-// resumed in and approving the pull request (approve), and says whether the approval moved the
-// issue into its retro, the step after the review on the plan `implementer reviewer`. The error
-// names where the issue stands instead.
 func (r *inFlightRig) approvedIntoRetro() error {
 	r.t.Helper()
 	reviewer := r.worker(claim.RoleReviewer)
@@ -336,14 +312,9 @@ func (r *inFlightRig) approvedIntoRetro() error {
 	return nil
 }
 
-// newReleaseBeforeRig is the store the release before plan step agents leaves, upgraded after the
-// seed of the walk's issue and the control in reviewing on the plan `implementer reviewer`
-// (seedPlanInReviewing), the control's plan rows deleted, with the daemon booted on it at the real
-// Dispatch of this package's tests, and each issue's recorded claims resumed in their sessions.
 func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	// Seed before the plan step agents' migration so the step runs' migration sees the old rows.
 	st, dsn := storeBefore(t, migrationsFrom(t, planStepAgentMigrationSuffix)...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RB" + randomSuffix(t)[:6]
@@ -366,11 +337,9 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
 	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
 	status := workflow.PhaseStatus(phase.Reviewing)
-	// Two titles of the in-flight run, which Dispatch takes as two issues of no near-copy title.
 	for place, title := range []string{inFlightTitles[3], inFlightTitles[7]} {
 		created, spec := r.approvedIssue(title)
 		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": status, "labels": []string{"legion"}}, http.StatusOK, &created)
-		// The seed writes no row of run_retros, so the run walks the line of the release before.
 		issue := &inFlightIssue{walkIssue: walkIssue{key: created.Key, title: title, number: int(number) + 1 + place, retroBefore: true},
 			stands: phase.Reviewing, sessions: map[claim.Role]inFlightSession{}}
 		r.issues = append(r.issues, issue.walkIssue)
@@ -396,13 +365,6 @@ func newReleaseBeforeRig(t *testing.T) *inFlightRig {
 	return r
 }
 
-// seedPlanInReviewing writes, with plain SQL in the columns of the release of the owner's plan,
-// what that release adds to an issue seedInFlight left in reviewing once its architect gave the
-// plan `implementer reviewer` at version 1: the plan's rows, its task a running at step 2 with the
-// counts of one round that requested changes (pass 1, rounds 1, one move back from reviewing to
-// implementing), which that release keeps on the task and not on the implementer's phases row,
-// each step with the type of its role, the step each phases row ran, and the claims' plugin
-// contract, the owner's plan's.
 func (r *inFlightRig) seedPlanInReviewing(issue *inFlightIssue) {
 	r.t.Helper()
 	key := issue.key

@@ -1,9 +1,5 @@
 //go:build linux && (amd64 || arm64)
 
-// The value prompt's deadline on a fake clock (promptClock): the timer that wakes the reader at the
-// deadline writes one byte, 0, which no signal uses, to the signal watcher's pipe, and each reader
-// of that pipe takes it as the deadline's wake and never as a signal. Linux-only, as
-// secret_tty_linux_test.go, whose pseudo-terminal these tests open.
 package main
 
 import (
