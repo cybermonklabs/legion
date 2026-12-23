@@ -56,6 +56,14 @@ func runDispatch(startup *startupState) {
 	closePrivateProjects := startup.startPrivateProjects()
 	defer closePrivateProjects()
 	startup.startGitHubLoops()
+	// Stop the rate publisher once serving has stopped, after the HTTP drain and the intakes' stop
+	// (deferred below, so run before this), and join it before closing its NATS connection. Its
+	// final flush ends by the serving exit deadline (githubrateevents.Config.StopBy), and within
+	// githubrateevents.ShutdownGrace on a stop before serving began.
+	defer func() {
+		startup.cancel()
+		startup.stopGitHubRate()
+	}()
 	waitIntakes := startup.startDelivery()
 	if startup.natsClient != nil {
 		// A stop before serving (the admission wait in serve, below) returns without shutdown, and
