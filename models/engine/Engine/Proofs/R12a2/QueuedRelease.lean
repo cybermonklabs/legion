@@ -6,7 +6,7 @@ import Engine.Proofs.R12a2.CloseMail
 import Engine.Proofs.R12a2.ReleaseSample
 import Engine.Proofs.FairContinuation.Script
 import Engine.Proofs.FairContinuation.Prefix
-import Engine.Proofs.R12a2.StartReceipt
+import Engine.Proofs.R12a2.ReleaseRetry
 import Engine.Proofs.R12a2.SettledTail
 
 namespace Engine.V7.Contracts.Proofs.R12a2
@@ -76,64 +76,27 @@ private theorem beginSecond (merge : OpaqueMerge.State) :
 
 private theorem sendOriginal (merge : OpaqueMerge.State) :
     RuleRunner.Step Original (reopened merge) .daemon (.fleet (.send 3)) (sent merge) := by
-  let s := reopened merge
-  let t := (sent merge).fleet
-  have move : TimedFleet.Step s.fleet .daemon (.send 3) t :=
-    .send _ _ ticket _ ⟨rfl, rfl, rfl⟩ (.engine _ _ _ _ (.engine _ _ _ _
-      (.sendStart _ 3 pending issue rfl rfl rfl rfl) rfl) trivial ⟨1, rfl⟩)
-  refine .fleet _ (.native move) (by intro _ impossible; cases impossible) rfl (.inl rfl) (.inl rfl)
-    ⟨trivial, trivial, ?_⟩ ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
-  · intro attempt found
-    have eq : pending = attempt := Option.some.inj found
-    subst attempt
-    exact ⟨Or.inl ⟨issue, rfl, rfl, Or.inl rfl⟩, Rules.permitsEpochZero _ _ _ rfl⟩
-  · rintro i ⟨kind, id⟩ effect captured
-    cases kind <;> try cases captured
-    by_cases same : id = 3
-    · subst id
-      by_cases atIssue : i = 0
-      · subst i
-        have exact : (⟨3, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
-        subst effect
-        exact ⟨rfl, rfl, issue, rfl, (by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
-      · change (match (NativeDrain.world s.fleet).daemon.attempts 3,
-            (s.native.drain.rows i).effects (.start, 3) with
-          | some a, some intent => if a.key.issue = i ∧ t.sent 3 = some () then
-              some { intent with kind := .executionGrant } else none
-          | _, _ => none) = some effect at captured
-        have prior : (NativeDrain.world s.fleet).daemon.attempts 3 = some pending := rfl
-        rw [prior] at captured
-        cases row : (s.native.drain.rows i).effects (.start, 3) with
-        | none => rw [row] at captured; cases captured
-        | some intent =>
-          rw [row] at captured
-          change (if 0 = i ∧ t.sent 3 = some () then some { intent with kind := .executionGrant }
-            else none) = some effect at captured
-          rw [ite_eq_right (fun h => atIssue h.1.symm)] at captured
-          cases captured
-    · simp [NativeDrain.captureQueue, same] at captured
-  · rintro i ⟨kind, id⟩ recorded
-    cases kind <;> try cases recorded
-    have atId : id = 3 := by
-      by_cases same : id = 3
-      · exact same
-      · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
-    subst id
-    have atIssue : i = 0 := by
-      have prior : (NativeDrain.world s.fleet).daemon.attempts 3 = some pending := rfl
-      change (decide (3 = 3 ∧ t.sent 3 = some ()) &&
-        ((NativeDrain.world s.fleet).daemon.attempts 3).any
-          (fun a => decide (a.key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 3 = some a.key))) =
-        true at recorded
-      rw [prior] at recorded
-      change decide (0 = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 3 = some key) = true at recorded
-      exact (of_decide_eq_true recorded).1.symm
-    subst i
-    refine ⟨?_, fun _ => rfl⟩
-    intro effect captured
-    have exact : (⟨3, .start, .a2, 0⟩ : OpaqueModeDrain.Effect) = effect := Option.some.inj captured
-    subst effect
-    exact ⟨issue, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl, rfl⟩
+  have cut : ReleaseRetry.SendCut (reopened merge) 3 ticket issue := {
+    configured := rfl
+    quiet := rfl
+    ungapped := rfl
+    unattached := rfl
+    pending := ⟨rfl, rfl, rfl⟩
+    architect := rfl
+    root := rfl
+    issue := rfl
+    current := rfl
+    active := .inl rfl
+    stepless := rfl
+    openRelease := ⟨1, rfl⟩
+    epoch := Rules.permitsEpochZero _ _ _ rfl
+    intent := rfl
+    grantUnwritten := rfl
+    intentActive := ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+    grantActive := ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩
+    noReceipt := rfl
+    noDisposition := rfl }
+  exact ReleaseRetry.send cut
 
 private def drainedPause (merge : OpaqueMerge.State) : RuleRunner.State :=
   let s := sent merge

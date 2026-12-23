@@ -4,7 +4,6 @@ namespace Engine.V7.Contracts.Proofs.R12a2.StartReceipt
 
 open Engine.V6 TimedFleet RuleRunner
 
-private def intent : OpaqueModeDrain.Effect := ⟨3, .start, .a2, 0⟩
 private def execution : OpaqueModeDrain.Effect := ⟨3, .executionGrant, .a2, 0⟩
 
 structure Common (s : RuleRunner.State) (t : TimedFleet.State) (x : Issue) : Prop where
@@ -19,58 +18,59 @@ private theorem modes {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} 
 
 /-- Receipt checks depend on the typed start effect, the real outbox, and
 unchanged mode rows, not on which release episode just completed. -/
-theorem send {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} {key : EscalationKey}
+theorem send {s : RuleRunner.State} {t : TimedFleet.State} {x : Issue} {key : EscalationKey} {id : SessionId}
     (h : Common s t x) (root : key.issue = 0)
-    (prior : (world s).daemon.attempts 3 = some ⟨key, .architect, .pending⟩)
-    (sent : t.sent 3 = some ())
-    (authored : (s.native.drain.rows 0).effects (.start, 3) = some intent)
-    (notQueued : (s.native.drain.rows 0).effects (.executionGrant, 3) = none)
-    (startActive : (s.native.drain.ledger s.fleet 0).activeAt x intent)
-    (grantActive : (s.native.drain.ledger s.fleet 0).activeAt x execution)
-    (noReceipt : (s.native.drain.rows 0).receipts (.start, 3) = none)
-    (notDisposed : (s.native.drain.rows 0).dispositions (.start, 3) = none) :
-    s.native.drain.permitsFleet s.fleet (.send 3) t .original := by
+    (prior : (world s).daemon.attempts id = some ⟨key, .architect, .pending⟩)
+    (sent : t.sent id = some ())
+    (authored : (s.native.drain.rows 0).effects (.start, id) = some ⟨id, .start, .a2, 0⟩)
+    (notQueued : (s.native.drain.rows 0).effects (.executionGrant, id) = none)
+    (startActive : (s.native.drain.ledger s.fleet 0).activeAt x ⟨id, .start, .a2, 0⟩)
+    (grantActive : (s.native.drain.ledger s.fleet 0).activeAt x ⟨id, .executionGrant, .a2, 0⟩)
+    (noReceipt : (s.native.drain.rows 0).receipts (.start, id) = none)
+    (notDisposed : (s.native.drain.rows 0).dispositions (.start, id) = none) :
+    s.native.drain.permitsFleet s.fleet (.send id) t .original := by
   refine ⟨modes h, ?_, ?_⟩
-  · rintro i ⟨kind, id⟩ e captured
+  · rintro i ⟨kind, j⟩ e captured
     cases kind <;> try cases captured
-    have idEq : id = 3 := by
-      by_cases same : id = 3
+    have idEq : j = id := by
+      by_cases same : j = id
       · exact same
       · simp [NativeDrain.captureQueue, same] at captured
-    subst id
-    change (match (world s).daemon.attempts 3, (s.native.drain.rows i).effects (.start, 3) with
-      | some a, some pending => if a.key.issue = i ∧ t.sent 3 = some () then
+    subst j
+    change (match (world s).daemon.attempts id, (s.native.drain.rows i).effects (.start, id) with
+      | some a, some pending => if a.key.issue = i ∧ t.sent id = some () then
           some { pending with kind := .executionGrant } else none
       | _, _ => none) = some e at captured
     rw [prior] at captured
     by_cases atIssue : i = 0
     · subst i
       rw [authored] at captured
-      have equal : execution = e := by simpa [root, sent, intent, execution] using captured
+      have equal : (⟨id, .executionGrant, .a2, 0⟩ : OpaqueModeDrain.Effect) = e := by
+        simpa [root, sent] using captured
       subst e
       exact ⟨rfl, notQueued, x, h.found, grantActive⟩
-    · cases seen : (s.native.drain.rows i).effects (.start, 3) with
+    · cases seen : (s.native.drain.rows i).effects (.start, id) with
       | none => rw [seen] at captured; cases captured
       | some pending =>
         rw [seen] at captured
-        change (if key.issue = i ∧ t.sent 3 = some () then some { pending with kind := .executionGrant }
+        change (if key.issue = i ∧ t.sent id = some () then some { pending with kind := .executionGrant }
           else none) = some e at captured
         rw [ite_eq_right (fun hit => atIssue (hit.1.symm.trans root))] at captured
         cases captured
-  · rintro i ⟨kind, id⟩ recorded
+  · rintro i ⟨kind, j⟩ recorded
     cases kind <;> try cases recorded
-    have idEq : id = 3 := by
-      by_cases same : id = 3
+    have idEq : j = id := by
+      by_cases same : j = id
       · exact same
       · simp [NativeDrain.captureCommit, Ne.symm same] at recorded
-    subst id
+    subst j
     have atIssue : i = 0 := by
-      change (decide (3 = 3 ∧ t.sent 3 = some ()) && ((world s).daemon.attempts 3).any
-        (fun a => decide (a.key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 3 = some a.key))) = true at recorded
+      change (decide (id = id ∧ t.sent id = some ()) && ((world s).daemon.attempts id).any
+        (fun a => decide (a.key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox id = some a.key))) = true at recorded
       simp only [Bool.and_eq_true] at recorded
       have matchKey := recorded.2
       rw [prior] at matchKey
-      change decide (key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox 3 = some key) = true at matchKey
+      change decide (key.issue = i ∧ (NativeDrain.world t).daemon.runtimeOutbox id = some key) = true at matchKey
       exact (of_decide_eq_true matchKey).1.symm.trans root
     subst i
     refine ⟨?_, ?_⟩

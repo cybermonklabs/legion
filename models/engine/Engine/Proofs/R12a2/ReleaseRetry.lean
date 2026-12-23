@@ -1,0 +1,191 @@
+import Engine.Proofs.R12a2.StartReceipt
+
+namespace Engine.V7.Contracts.Proofs.R12a2.ReleaseRetry
+
+open Engine.V6 TimedFleet RuleRunner
+
+private def startTicket (s : RuleRunner.State) (key : EscalationKey) : StartClock :=
+  ⟨key, .architect, s.fleet.now + s.fleet.startLimit⟩
+
+private def beginFleet (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : TimedFleet.State :=
+  let w := world s
+  let daemon := { w.daemon with attempts := put w.daemon.attempts id (some ⟨key, .architect, .pending⟩) }
+  let f := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := { w with daemon } } }
+  { s.fleet with fleet := f, starts := put s.fleet.starts id (some (startTicket s key)) }
+
+def allocated (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : RuleRunner.State :=
+  let t := beginFleet s key id
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.start key id) t }
+
+structure RetryCut (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) (row : Issue) : Prop where
+  configured : s.native.limits = some {}
+  quiet : s.native.pendingInput = none
+  ungapped : s.gap = none
+  unattached : s.modeIssue = none
+  queuePermit : Original.permitsCompetingStart s
+  openRelease : (fleet s).startsOpen
+  slot : (fleet s).hasAdmittedSlot key
+  listedSlot : key.issue ∈ (world s).daemon.slots
+  issue : (world s).dispatch.issues key.issue = some row
+  current : key = row.key key.issue
+  active : row.active
+  unborn : (world s).daemon.attempts id = none
+  noPriorTicket : (timed s).starts id = none
+  unanswered : (timed s).results id = none
+  noPriorEffect : (s.native.drain.rows key.issue).effects (.start, id) = none
+  modeGuard : Original.permitsEpoch s.fleet key
+  openMode : (s.native.drain.ledger s.fleet key.issue).activeAt row
+    ⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩
+  notWorking : ¬ LiveOrReplacing (world s) key
+  notWaiting : ¬ (world s).openPersonWait key
+  due : ((fleet s).engine.retries key |>.getD {}).nextAt ≤ s.fleet.now
+
+private theorem queueStart {s : RuleRunner.State} {key id row} (cut : RetryCut s key id row) :
+    s.native.drain.permitsFleet s.fleet (.start key id) (beginFleet s key id) .original := by
+  let t := beginFleet s key id
+  refine ⟨fun _ x found => ⟨x, found, rfl, rfl⟩, ?_, ?_⟩
+  · rintro i ⟨kind, j⟩ e authored
+    cases kind <;> try cases authored
+    change (if NativeDrain.authors s.fleet t (.start key id) i (.start, j) then
+      ((world s).dispatch.issues i).map (fun x => ⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩)
+      else none) = some e at authored
+    split at authored
+    · rename_i wrote
+      change (decide (id = j ∧ key.issue = i ∧ s.fleet.starts j = none) &&
+        (t.starts j).any (fun ticket => decide (ticket.key = key))) = true at wrote
+      simp only [Bool.and_eq_true] at wrote
+      have exactAddress := of_decide_eq_true wrote.1
+      obtain ⟨idEq, issueEq, _⟩ := exactAddress
+      subst j
+      subst i
+      rw [cut.issue] at authored
+      have same : (⟨id, .start, NativeDrain.issueMode row, row.modeEpoch⟩ : OpaqueModeDrain.Effect) = e :=
+        Option.some.inj authored
+      subst e
+      exact ⟨rfl, cut.noPriorEffect, row, cut.issue, cut.openMode⟩
+    · cases authored
+  · rintro _ ⟨kind, _⟩ impossible
+    cases kind <;> cases impossible
+
+/-- Retry uses the old admitted slot and a new addressed intent; neither a
+new grant nor leftover effects at another attempt's address are consumed. -/
+theorem retry {s : RuleRunner.State} {key id row} (cut : RetryCut s key id row) :
+    RuleRunner.Step Original s .daemon (.fleet (.start key id)) (allocated s key id) := by
+  let t := beginFleet s key id
+  have move : TimedFleet.Step s.fleet .daemon (.start key id) t :=
+    .start s.fleet key id _ (.engine _ _ _ _
+      (.retryArchitect _ key id row s.fleet.now cut.issue cut.current cut.active cut.listedSlot
+        cut.unborn cut.notWaiting cut.due) trivial ⟨cut.openRelease, cut.slot⟩)
+      cut.due cut.notWorking cut.noPriorTicket cut.unanswered
+  refine .fleet s (.native move) (by intro i absent; rw [cut.unattached] at absent; cases absent)
+    cut.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cut.configured]
+    exact ⟨by simp [Rules.allowsNormal, cut.quiet], cut.queuePermit, cut.modeGuard⟩
+  · rw [Rules.permitsDrainFleet, cut.configured]
+    exact queueStart cut
+
+private def timeoutFleet (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) : TimedFleet.State :=
+  { s.fleet with
+    fleet := s.fleet.afterFailure id ticket .firstTurnTimedOut
+    results := put s.fleet.results id (some (.timedOut s.fleet.now)) }
+
+def timedOut (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) : RuleRunner.State :=
+  let t := timeoutFleet s id ticket
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.timeout id) t }
+
+structure TimeoutCut (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) : Prop where
+  configured : s.native.limits = some {}
+  quiet : s.native.pendingInput = none
+  ungapped : s.gap = none
+  unattached : s.modeIssue = none
+  pending : s.fleet.pending id ticket
+  sent : s.fleet.sent id = some ()
+  due : ticket.dueAt ≤ s.fleet.now
+
+/-- A sent retry without a ready response takes the real timed failure. A
+timeout does not need an outside refusal or a planted result. -/
+theorem timeout {s : RuleRunner.State} {id ticket} (cut : TimeoutCut s id ticket) :
+    RuleRunner.Step Original s .daemon (.fleet (.timeout id)) (timedOut s id ticket) := by
+  let t := timeoutFleet s id ticket
+  have move : TimedFleet.Step s.fleet .daemon (.timeout id) t := .timeout s.fleet id ticket cut.pending cut.due
+  refine .fleet s (.native move) (by intro i absent; rw [cut.unattached] at absent; cases absent)
+    cut.ungapped trivial (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cut.configured]
+    exact ⟨by simp [Rules.allowsNormal, cut.quiet], cut.sent⟩
+  · rw [Rules.permitsDrainFleet, cut.configured]
+    refine ⟨fun _ row present => ⟨row, present, rfl, rfl⟩, ?_, ?_⟩
+    · rintro _ ⟨kind, _⟩ _ impossible
+      cases kind <;> cases impossible
+    · rintro _ ⟨kind, _⟩ impossible
+      cases kind <;> cases impossible
+
+#print axioms RetryCut
+#print axioms TimeoutCut
+#print axioms timedOut
+#print axioms timeout
+
+private def sendFleet (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : TimedFleet.State :=
+  let w := world s
+  let daemon := { w.daemon with runtimeOutbox := put w.daemon.runtimeOutbox id (some key) }
+  let f := { s.fleet.fleet with engine := { s.fleet.fleet.engine with world := { w with daemon } } }
+  { s.fleet with fleet := f, sent := put s.fleet.sent id (some ()) }
+
+def transmitted (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : RuleRunner.State :=
+  let t := sendFleet s key id
+  { s with fleet := t, native := s.native.captureFleet s.fleet (.send id) t }
+
+structure SendCut (s : RuleRunner.State) (id : SessionId) (ticket : StartClock) (row : Issue) : Prop where
+  configured : s.native.limits = some {}
+  quiet : s.native.pendingInput = none
+  ungapped : s.gap = none
+  unattached : s.modeIssue = none
+  pending : s.fleet.pending id ticket
+  architect : ticket.role = .architect
+  root : ticket.key.issue = 0
+  issue : (world s).dispatch.issues ticket.key.issue = some row
+  current : ticket.key = row.key ticket.key.issue
+  active : row.active
+  stepless : row.stepless = true
+  openRelease : (fleet s).startsOpen
+  epoch : Original.permitsEpoch s.fleet ticket.key
+  intent : (s.native.drain.rows 0).effects (.start, id) = some ⟨id, .start, .a2, 0⟩
+  grantUnwritten : (s.native.drain.rows 0).effects (.executionGrant, id) = none
+  intentActive : (s.native.drain.ledger s.fleet 0).activeAt row ⟨id, .start, .a2, 0⟩
+  grantActive : (s.native.drain.ledger s.fleet 0).activeAt row ⟨id, .executionGrant, .a2, 0⟩
+  noReceipt : (s.native.drain.rows 0).receipts (.start, id) = none
+  noDisposition : (s.native.drain.rows 0).dispositions (.start, id) = none
+
+theorem send {s : RuleRunner.State} {id ticket row} (cut : SendCut s id ticket row) :
+    RuleRunner.Step Original s .daemon (.fleet (.send id)) (transmitted s ticket.key id) := by
+  let t := sendFleet s ticket.key id
+  have prior : (world s).daemon.attempts id = some ⟨ticket.key, .architect, .pending⟩ := by
+    have found := cut.pending.2.2
+    rw [cut.architect] at found
+    exact found
+  have atRoot : (world s).dispatch.issues 0 = some row := cut.root ▸ cut.issue
+  have sent : t.sent id = some () := by simp [t, sendFleet, put]
+  have move : TimedFleet.Step s.fleet .daemon (.send id) t :=
+    .send s.fleet id ticket _ cut.pending (.engine _ _ _ _
+      (.engine _ _ _ _ (.sendStart _ id ⟨ticket.key, .architect, .pending⟩ row prior rfl cut.issue cut.current) rfl)
+      trivial cut.openRelease)
+  refine .fleet s (.native move) (by intro i absent; rw [cut.unattached] at absent; cases absent)
+    cut.ungapped (.inl rfl) (.inl rfl) ?_ ?_
+  · rw [Rules.permitsNativeFleet, cut.configured]
+    refine ⟨by simp [Rules.allowsNormal, cut.quiet], trivial, ?_⟩
+    intro a found
+    rw [prior] at found
+    have exactAttempt := Option.some.inj found
+    subst a
+    exact ⟨.inl ⟨row, cut.issue, cut.current, cut.active⟩, cut.epoch⟩
+  · rw [Rules.permitsDrainFleet, cut.configured]
+    exact StartReceipt.send ⟨atRoot, rfl, cut.stepless⟩ cut.root prior sent cut.intent cut.grantUnwritten
+      cut.intentActive cut.grantActive cut.noReceipt cut.noDisposition
+
+#print axioms transmitted
+#print axioms SendCut
+#print axioms send
+
+#print axioms allocated
+#print axioms retry
+
+end Engine.V7.Contracts.Proofs.R12a2.ReleaseRetry
