@@ -11,11 +11,9 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -30,12 +28,7 @@ func TestLookNamesItsCheckLive(t *testing.T) {
 	proof := newLiveProof(t, "scripts/e2e/look-names-its-check.sh")
 	l := newOwnerStepsClientLive(t, proof, 1, config.Project{ProductionCheck: claim.RoleTester})
 	root := l.root
-	binary := filepath.Join(t.TempDir(), "legion")
-	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
-	build.Dir = filepath.Join(root, "packages/daemon")
-	if _, err := testgo.Output(build); err != nil {
-		t.Fatalf("build legion: %v", err)
-	}
+	binary := buildProofLegion(t, root, t.TempDir())
 	home := t.TempDir()
 	// `legion state` presents the daemon's operator bearer (--operator-token-file), which every
 	// state read needs.

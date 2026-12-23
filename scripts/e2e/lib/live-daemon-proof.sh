@@ -44,6 +44,11 @@
 # TIMEOUT, and fails when the driver exits non-zero (check-states.sh's -states.bound). The driver
 # check builds with STAMP when the caller gives one
 # (build_daemon_driver's second argument); a handed DRIVER uses its caller's stamp.
+# A Bazel target (scripts/e2e/lib/proofs.bzl) hands the run what it would otherwise build:
+# LEGION_E2E_DRIVER, the daemon package's `-tags e2e` test binary, stands for DRIVER where the
+# caller gives none; LEGION_E2E_NATS_BIN names the nats-server; LEGION_E2E_LOOPBACKHOST names the
+# loopbackhost claim_nats_host runs. Each may be a runfiles path (rlocationpath), which the run reads
+# under TEST_SRCDIR (runfile). A run handed all three builds no Go program, so it needs no go.
 #
 # SLUG names the run's own files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp
 # when it is unset), which holds the broker's store and the driver binary SLUG.test, where the
@@ -127,6 +132,15 @@ check_jj() {
     fail "$jj --version printed '${said%%$'\n'*}', which names no release, so this run cannot tell its jj is 0.38 or later"
   ((BASH_REMATCH[1] > 0 || BASH_REMATCH[2] >= 38)) ||
     fail "$jj is jj ${BASH_REMATCH[1]}.${BASH_REMATCH[2]}, below 0.38, the oldest jj the daemon's boot starts with"
+}
+
+# runfile PATH prints PATH as a file this run can open: a Bazel test names its declared files by
+# their runfiles path, relative to TEST_SRCDIR; an absolute path, or any path outside Bazel, as given.
+runfile() {
+  case $1 in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "${TEST_SRCDIR:+$TEST_SRCDIR/}$1" ;;
+  esac
 }
 
 # key_leaks KEY_FILE EVIDENCE prints how many times the key in the file KEY_FILE, or a part of it,
@@ -228,7 +242,9 @@ start_nats_broker() {
   # listening: the server binds it before anything else can take it, which no free-port pick can
   # promise, and a pod with no `ss` runs the proof all the same. The address is the run's own
   # (claim_nats_host), so no client of another stack on this machine reaches the server.
-  claim_nats_host "$work/bin" || fail "no loopback address could be claimed for the nats-server (above)"
+  local loopbackhost=${LEGION_E2E_LOOPBACKHOST:-}
+  [ -z "$loopbackhost" ] || loopbackhost=$(runfile "$loopbackhost")
+  claim_nats_host "$work/bin" "$loopbackhost" || fail "no loopback address could be claimed for the nats-server (above)"
   "$nats_bin" -js -a "$nats_host" -p -1 -sd "$work/nats-store" >>"$evidence/nats.log" 2>&1 &
   nats_pid=$!
   for _ in $(seq 1 120); do
@@ -269,6 +285,17 @@ cleanup() {
 
 live_daemon_proof() {
   local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
+  if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
+    [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
+    # A driver Bazel built names no directory of this tree in its compiled paths, so the run names
+    # the checkout it reads (LEGION_E2E_CHECKOUT_ROOT, live_agent_proof_test.go's proofCheckoutRoot).
+    export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
+    # The `legion` a target hands the driver (buildProofLegion), which the driver opens by path.
+    if [ -n "${LEGION_E2E_LEGION_BINARY:-}" ]; then
+      LEGION_E2E_LEGION_BINARY=$(runfile "$LEGION_E2E_LEGION_BINARY")
+      export LEGION_E2E_LEGION_BINARY
+    fi
+  fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
@@ -283,8 +310,13 @@ live_daemon_proof() {
   driver=${handed:-$work/$slug.test}
 
   begin prerequisites
-  require_test_pg_dsn go awk python3
-  note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+  if [ -n "$handed" ] && [ -n "${LEGION_E2E_NATS_BIN:-}" ] && [ -n "${LEGION_E2E_LOOPBACKHOST:-}" ]; then
+    require_test_pg_dsn awk python3
+    note "store LEGION_TEST_PG_DSN (set; not printed); the driver, the nats-server and loopbackhost are handed, so this run builds no Go program"
+  else
+    require_test_pg_dsn go awk python3
+    note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
+  fi
   require_nats_server
   pass
 
