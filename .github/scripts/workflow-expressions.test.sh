@@ -274,10 +274,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
         for sha in (OLD_SHA, NEW_SHA):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
-                             (f"ci-{sha}", False))
+                             ("ci-main", False))
         # GitHub expression comparison is case-insensitive on refs/heads/Main.
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/Main", sha=OLD_SHA),
-                         (f"ci-{OLD_SHA}", False))
+                         ("ci-main", False))
         for ref in ("refs/heads/feature", "refs/heads/force-march/train", "refs/tags/v1"):
             for sha in (OLD_SHA, NEW_SHA):
                 self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=sha), (f"ci-{ref}", True))
@@ -291,8 +291,9 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/feature",
                                               inputs={"job": job, "fresh": True}),
                              (f"ci-refs/heads/feature-{job}", True))
-        self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
-                                          inputs={"job": "test-browser"}), (f"ci-{OLD_SHA}-test-browser", False))
+        for sha in (OLD_SHA, NEW_SHA):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha,
+                                              inputs={"job": "test-browser"}), ("ci-main-test-browser", False))
         for ref in ("refs/tags/legion-envoy-v1.2.3", "refs/heads/feature"):
             self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=OLD_SHA,
                                               inputs={"two-builds-previous": ""}), (f"ci-{ref}", True))
@@ -323,7 +324,10 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
                                           inputs={"job": "test-arm64"}), ("ci-refs/heads/feature", True))
         no_dispatch = mutate_ci(("github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || ", ""))
         self.assertEqual(eval_concurrency(no_dispatch, "workflow_dispatch", ref="refs/heads/feature", sha=OLD_SHA)[0],
-                         f"ci-{OLD_SHA}")
+                         "ci-main")
+        no_main_group = mutate_ci(("github.event_name == 'workflow_dispatch' && 'main' || ", ""))
+        self.assertEqual(eval_concurrency(no_main_group, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA),
+                         (f"ci-{OLD_SHA}", False))
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
