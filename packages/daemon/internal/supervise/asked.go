@@ -220,8 +220,10 @@ const (
 // the turn's turn-outcome report, which comes before or after the turn's end. Before it, the
 // pending delivery the asked turn confirmed loses its confirmation and stays pending
 // (takeBackPending), so the turn's end does not retire it. After it, the copy the turn's end
-// retired comes back as the pending delivery, unconfirmed and written with the claim. Either way
-// the daemon's own sends of it go on.
+// retired comes back as the pending delivery, unconfirmed and written with the claim; where that
+// retirement did not land and is owed (owedWrite.retire names the delivery), the owed retirement
+// and its completion go, so the repair writes the restored task rather than retiring it. Either
+// way the daemon's own sends of it go on.
 func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 	switch back {
 	case askBackPending:
@@ -230,6 +232,9 @@ func (m *Machine) takeBackAsked(ctx context.Context, back askBack) error {
 	case askBackRetired:
 		restored := *m.askRetired
 		m.askRetired = nil
+		if m.owedWrite != nil && m.owedWrite.retire == restored.ID {
+			m.owedWrite.retire, m.owedWrite.completion = "", PhaseCompletion{}
+		}
 		restored.ConfirmedAt = time.Time{}
 		restored.Ran = false
 		m.claim.Pending = &restored

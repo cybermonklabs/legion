@@ -93,6 +93,50 @@ func askedTurnRetiresTheTask(t *testing.T, h *harness) {
 	h.wantPrompts(1)
 }
 
+// An asked turn whose end's retirement did not land (a broken connection: the retirement is owed,
+// owedWrite.retire) and whose refusal report then takes the task back ends that owed retirement:
+// the restored task is pending and unconfirmed, and once the store takes writes again the next
+// decision's repair writes it rather than retiring it, so the sweep's finding sends it again. Its
+// control, in the same test: before the report the owed retirement names the delivery.
+func TestARefusedAskedTurnEndsTheOwedRetirementOfTheTaskItTakesBack(t *testing.T) {
+	h, _ := promptNoTurnTook(t)
+	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
+		t.Fatalf("AskTask = %+v, %v; want %s", asked, err, askedDelivery.ID)
+	}
+	if err := h.m.AskCarried(h.ctx, h.claim(), askedDelivery.ID); err != nil {
+		t.Fatalf("AskCarried: %v", err)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.store.fail("RetireDelivery", brokenConnection())
+	_ = h.handle(StreamTurnEnd{Claim: h.token})
+	h.store.fail("RetireDelivery", nil)
+	h.m.mu.Lock()
+	owed := h.m.owedWrite != nil && h.m.owedWrite.retire == askedDelivery.ID
+	h.m.mu.Unlock()
+	if !owed {
+		t.Fatalf("control: the failed retirement of %s at the asked turn's end left no retirement owed", askedDelivery.ID)
+	}
+	refused := RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
+		HTTPStatus: 429, Message: "rate limited", Unprompted: true, Carried: askedDelivery.ID}
+	if err := h.handleQuiet(refused); err != nil {
+		t.Fatalf("the refused report: %v", err)
+	}
+	h.m.mu.Lock()
+	stillOwed := h.m.owedWrite != nil && h.m.owedWrite.retire != ""
+	h.m.mu.Unlock()
+	if stillOwed {
+		t.Fatal("the take-back left the retirement of the task it restored owed; the repair would retire it")
+	}
+	h.observe(runtime.Alive)
+	h.m.Wait()
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != askedDelivery.ID || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("the store holds %+v after the repair, want %s pending and unconfirmed", p, askedDelivery.ID)
+	}
+	if prompts := h.prompts(); len(prompts) < 2 {
+		t.Fatalf("the daemon sent %d prompts, want the restored task sent again", len(prompts))
+	}
+}
+
 // A turn that carried an answered task (an asked turn) runs no prompt of the daemon's, so only its
 // turn-outcome report tells that the provider refused it, before the turn's end or after it. The
 // report names the delivery its turn carried (Carried), and that report takes the task back, as a

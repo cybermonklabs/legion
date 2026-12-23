@@ -2429,10 +2429,11 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
-	// A task an asked turn confirmed is kept in memory past its retirement, once that retirement
-	// has landed, until the next turn starts, so a refusal report of that turn that arrives after
-	// its end can take it back (takeBackAsked). A refused or failed retire returned above and
-	// leaves askConfirmed as it was, with the task still pending.
+	// A task an asked turn confirmed is kept in memory past its retirement until the next turn
+	// starts, so a refusal report of that turn that arrives after its end can take it back
+	// (takeBackAsked). A retirement the store refused, or one refused for another delivery,
+	// returned above and leaves askConfirmed as it was, with the task still pending; one owed
+	// (below) is kept too, and a take-back ends that owed retirement.
 	if p.ID == m.askConfirmed {
 		kept := *p
 		m.askRetired, m.askConfirmed = &kept, ""
