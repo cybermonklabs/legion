@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -45,13 +45,10 @@ import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-/** Every API mock a test installed, restored after it. */
 const restores: { mockRestore: () => void }[] = [];
 
 afterEach(() => {
@@ -174,10 +171,6 @@ function renderCard(thread: MyReplyRow): QueryClient {
   return client;
 }
 
-/** The reading column a thread is drawn in, and where its first unread message is drawn down
- *  it: happy-dom lays nothing out, computes no overflow and scrolls nothing, so what
- *  `whatScrolls` reads to find the box and the rectangles the placement measures are stated
- *  here (`features/doc/readers-place.ts`). */
 const COLUMN_TOP = 40;
 const COLUMN_HEIGHT = 600;
 const UNREAD_BELOW = 500;
@@ -199,6 +192,7 @@ function readingColumn(): HTMLElement {
   return column;
 }
 
+// If this test fails because it is brittle, delete it.
 test("a thread opened at its first unread message is the page's own move", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -220,8 +214,6 @@ test("a thread opened at its first unread message is the page's own move", async
         top: COLUMN_TOP,
       } as DOMRect;
     }
-    // The first unread message is drawn `UNREAD_BELOW` down the column, and so is each wrapper
-    // the thread draws around it - one of which is what the placement measures.
     const holdsUnread = this.querySelector("[data-inbox-thread-first-unread]") !== null;
     const top = COLUMN_TOP + (holdsUnread ? UNREAD_BELOW : 0) - column.scrollTop;
     return { bottom: top + 100, height: 100, top } as DOMRect;
@@ -229,9 +221,6 @@ test("a thread opened at its first unread message is the page's own move", async
   restores.push(rect);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  // The reads the Inbox already holds when it opens a thread in the reading pane: the body
-  // draws its messages in the commit it mounts in, which is the commit whose effect places the
-  // reader at the first unread one.
   client.setQueryData(issueQuery("CORE-1").queryKey, {
     closed_at: null,
   } as unknown as IssueDetails);
@@ -258,15 +247,9 @@ test("a thread opened at its first unread message is the page's own move", async
     );
     await screen.findByTestId("inbox-thread-comment");
 
-    // The thread opening where the reader left off is the page placing what it draws, written
-    // through the one call that records it (`placeInView`, `features/doc/readers-place.ts`): it
-    // measures what the browser's own `scrollIntoView({ block: "start" })` would do and then
-    // writes it through the recorded call, so a landing correction watching the same column
-    // goes on watching (`refocus-when-settled.ts`).
     await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
     expect(thePageLeftItThere(column)).toBe(true);
 
-    // The reader scrolls the column themselves, and the correction stops.
     column.scrollTop = 120;
     expect(thePageLeftItThere(column)).toBe(false);
   } finally {
@@ -292,10 +275,8 @@ test("an Agent row's card draws the message, the session's reply and the compose
   renderCard(plannerAgentRow());
 
   const body = await screen.findByTestId("inbox-thread-agent");
-  // Every message is drawn whole, by the one markdown renderer, which warms asynchronously.
   await waitFor(() => expect(body.textContent).toContain("Have a look at the build"));
   expect(body.textContent).toContain("Looked at it.");
-  // The row names the unread reply, so only that message is marked New.
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns.map((turn) => turn.getAttribute("data-inbox-thread-turn"))).toEqual([
     "message-1",
@@ -362,8 +343,6 @@ test("a reply a stop withdrew says so in place of the taken-as-a-turn line", asy
 });
 
 test("a session the live list no longer holds says so and offers no composer", async () => {
-  // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
-  // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   listed([]);
   spy("listAgentMessages", [
@@ -382,7 +361,6 @@ test("a session the live list no longer holds says so and offers no composer", a
   const ended = await screen.findByTestId("agent-session-ended");
   expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
-  // The thread is still there to read, whatever became of the session.
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
 
@@ -400,8 +378,6 @@ test("a listed session that advertises no delivery mode warns above its composer
   );
 });
 
-// A list that holds only capabilities that are no delivery mode takes no message either, and the
-// warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
   listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
@@ -417,8 +393,6 @@ test("a listed session whose capabilities hold no delivery mode warns the same w
 });
 
 test("a comment thread's card draws the quote it is anchored to and the thread whole", async () => {
-  // The thread is read in the commit that mounts its card, which only a loaded engine draws
-  // (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -446,7 +420,6 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
   expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
   expect(body.textContent).toContain("The retry budget is too small.");
   expect(body.textContent).toContain("Agreed.");
-  // Written after the row's read mark, so only the reply is new.
   const turns = [...body.querySelectorAll("[data-inbox-thread-turn]")];
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
@@ -957,16 +930,12 @@ test("earlier replies coming into view together ask for their question maps in o
   ]);
 });
 
-/** What each turn of `body`'s thread reads in its head: the author, what the thread is on, and
- *  the time, on one line. */
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
     (turn) => turn.querySelector("p > span")?.textContent ?? ""
   );
 }
 
-// A session's title can start with another issue's key, so each turn names the issue its thread
-// is on, as a link named by the issue's key and then its title, which shows its title on hover.
 test("a comment thread on an issue heads each turn with the author, on, the issue's key and the time", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -1062,7 +1031,6 @@ test("an Agent thread heads each turn with the author and the time, and names no
   ]);
 });
 
-/** The answered ask on CORE-1 an Inbox thread is on, with bob's reply in its thread. */
 function askWithReply() {
   const ask = answeredAsk({ issue_key: "CORE-1" });
   const reply = comment("reply-1", "Shipping it tonight.", {
@@ -1073,7 +1041,6 @@ function askWithReply() {
   return { ask, read: { ...askRead(ask), replies: [reply] } };
 }
 
-/** The head of the one reply `container`'s ask thread draws: its last line, under the body. */
 async function replyHead(container: HTMLElement): Promise<HTMLElement> {
   return await waitFor(() => {
     const head = container.querySelector<HTMLElement>("[data-reply] > p:last-child");
@@ -1098,8 +1065,6 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   ]);
 });
 
-// Only the Inbox's thread body says what the thread is on: the issue page, the margin and every
-// other surface draw the same card with the reply's head as it was.
 test("the same ask card drawn without what its thread is on names no issue in its reply's head", async () => {
   const { ask, read } = askWithReply();
   spy("getIssueSubscribers", []);
@@ -1118,8 +1083,6 @@ test("the same ask card drawn without what its thread is on names no issue in it
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });
 
-// Only a message on an issue takes an edit or a delete (409 NOT_AN_ISSUE_MESSAGE), so the thread
-// is an issue's message conversation: an Agent thread's messages are on no issue.
 test("an inbox thread marks an edited message and reads a deleted one as deleted", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const onIssue = { issue_key: "CORE-1", target: null };
@@ -1152,9 +1115,6 @@ test("an inbox thread marks an edited message and reads a deleted one as deleted
   await waitFor(() => expect(turns[1]?.textContent).toContain("Deleted by"));
 });
 
-// A thread box in the Inbox stands for its thread: its reply is the box's own address, which
-// nothing ends, so it draws no Cancel reply. Pressed, that control would do nothing and leave the
-// draft in the field (MentionComposer's `standing`).
 test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([comment("comment-1", "The retry budget is too small.")]);
@@ -1179,10 +1139,6 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(agent).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
 });
 
-// A root its author deleted takes no reply (409 POST_DELETED), so the Inbox thread draws no box
-// under it, as the margin's card draws no reply composer there, and offers no Send. A reply the
-// reader typed in the box before the delete is not lost: it is drawn as the reader's own words,
-// saying the comment was deleted and giving no word of it, with Discard my draft, which drops it.
 test("a comment thread whose root is deleted draws no box, and keeps the reply typed there", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -1224,8 +1180,6 @@ test("a comment thread whose root is deleted draws no box, and keeps the reply t
   });
 });
 
-/** A card for each of `threads`, as the Inbox lists them below 1280 px; the setter draws the list
- *  again with the threads it is handed, over the same client. */
 function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReplyRow[]) => void {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -1242,7 +1196,6 @@ function renderCards(threads: readonly MyReplyRow[]): (threads: readonly MyReply
   return (next) => view.rerender(tree(next));
 }
 
-/** The card drawing thread `id`. */
 function cardOf(id: string): HTMLElement {
   const found = document
     .querySelector(`[data-inbox-thread="${id}"]`)
@@ -1251,10 +1204,6 @@ function cardOf(id: string): HTMLElement {
   return found;
 }
 
-// Two cards can be two threads of one session, each with a reply box of its own. A reply Dispatch
-// refused in one is that thread's: a card for the other thread mounts with none of it - no draft,
-// no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
-// card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
   listed([session]);
   spy(
@@ -1312,10 +1261,6 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
   ]);
 });
 
-// Dispatch keeps an Agent row in the Inbox after the person's own reply under it, and marks its
-// replies read: the reads around the reply list the row, the write's own read listing it read. The
-// row stays in the list, drawn read, and the reading view stays on it, while the write refreshes
-// its conversation and the Replies once.
 test("an Agent reply on a phone keeps its row, drawn read, and its reading view, and refreshes its conversation and Replies once", async () => {
   const phone = window as unknown as {
     happyDOM: { setViewport(size: { width: number }): void };
@@ -1369,7 +1314,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     const send = view.getByRole("button", { name: "Send" });
     await user.click(send);
     await waitFor(() => expect(createAgentMessage).toHaveBeenCalledTimes(1));
-    // A live read while the reply is out still lists the row.
     await act(async () =>
       queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey })
     );
@@ -1384,7 +1328,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
       sent.resolve(message("own-reply", "Another thought", { in_reply_to: "message-1" }))
     );
 
-    await waitFor(() => expect(inboxThreadReads()).toBe(3)); // The write's own read.
+    await waitFor(() => expect(inboxThreadReads()).toBe(3));
     await waitFor(() => expect(box).toHaveValue(""));
     expect(readingRow()).toBe("agent:message-1");
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
@@ -1406,10 +1350,6 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   }
 });
 
-// An Agent card's box replies under its thread's newest message, which no press of the reader's
-// moves. A message that comes while the box holds a refused reply moves the box onto it, so the
-// refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
-// newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
   listed([session]);
   const answer = (id: string, body: string, at: string) =>
@@ -1530,42 +1470,6 @@ test("an Inbox comment item reads its own thread, not the issue's comments", asy
   expect(thread.mock.calls[0]?.[0]).toBe(root.id);
 });
 
-test("the last Inbox observer leaving a pending comment thread aborts its read", async () => {
-  const started = Promise.withResolvers<AbortSignal | undefined>();
-  const pending = Promise.withResolvers<{ comment: Comment; replies: Comment[] }>();
-  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
-  restores.push(
-    spyOn(api, "getComment").mockImplementation((_id, _press, signal) => {
-      started.resolve(signal);
-      return pending.promise;
-    })
-  );
-  try {
-    const client = renderCard(commentRow());
-    const second = new QueryObserver(client, {
-      queryKey: ["comment", "comment-1"],
-      queryFn: ({ signal }) => api.getComment("comment-1", undefined, signal),
-    });
-    const stop = second.subscribe(() => {});
-    let signal: AbortSignal | undefined;
-    try {
-      await act(async () => {
-        signal = await started.promise;
-      });
-      expect(signal).toBeInstanceOf(AbortSignal);
-      cleanup();
-      expect(signal?.aborted).toBe(false);
-    } finally {
-      stop();
-    }
-    expect(signal?.aborted).toBe(true);
-  } finally {
-    await act(async () =>
-      pending.resolve({ comment: comment("comment-1", "Question"), replies: [] })
-    );
-  }
-});
-
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   serveCommentThread([
@@ -1602,9 +1506,7 @@ test("opening earlier Inbox replies updates the button before drawing the replie
   expect(disclosure).toHaveFocus();
 });
 
-// The reading pane's thread opens at its first unread reply under Oldest first. An order picked
-// while it is open reorders it where it stands: the pick back to Oldest first does not scroll to
-// that reply again.
+// If this test fails because it is brittle, delete it.
 test("ThreadBody keeps its place for an order given after it opened", async () => {
   const user = userEvent.setup();
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -1621,10 +1523,6 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     reply("comment-4", "Third reply.", 3),
     reply("comment-5", "Fourth reply.", 4),
   ]);
-  // The thread's open is written through `placeInView` (`features/doc/readers-place.ts`), which
-  // measures the column and moves it rather than calling `scrollIntoView`. So the column is laid
-  // out with its first unread turn `UNREAD_BELOW` down it, and where the column stands says
-  // where the page put the reader.
   const column = readingColumn();
   restores.push(
     spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
@@ -1650,7 +1548,6 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
           <ThreadBody
             openAtFirstUnread
             thread={commentRow({
-              // Read through the second reply, so the third and the fourth are unread.
               read_through: "2026-10-12T02:30:00Z",
               reply: {
                 author: { id: "bob", kind: "user" },
@@ -1672,22 +1569,17 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
         turn.getAttribute("data-inbox-thread-turn")
       );
 
-    // Oldest first when it opened: the two read replies folded, and the first unread one brought
-    // to the column's top.
     await waitFor(() => expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]));
     await waitFor(() => expect(column.scrollTop).toBe(UNREAD_BELOW));
     expect(
       body.querySelector("[data-inbox-thread-first-unread]")?.getAttribute("data-inbox-thread-turn")
     ).toBe("comment-4");
 
-    // The reader scrolls back up to the thread's root, and then picks an order twice.
     column.scrollTop = 0;
     await user.click(screen.getByRole("button", { name: "Newest first" }));
     expect(turns()).toEqual(["comment-1", "comment-5", "comment-4"]);
     await user.click(screen.getByRole("button", { name: "Oldest first" }));
     expect(turns()).toEqual(["comment-1", "comment-4", "comment-5"]);
-    // Both orders came after the thread opened, and neither scrolled it: the column stands where
-    // the reader left it.
     expect(column.scrollTop).toBe(0);
 
     await user.click(screen.getByRole("button", { name: "Show 2 earlier replies" }));

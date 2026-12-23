@@ -3,8 +3,8 @@ import { lastReadEnd, observedBetween, readsInFlight } from "./read-observation"
 import { rumMark } from "./rum";
 import { type FirstLoadRecord, TIMING_MARK } from "./timing-contract";
 
-export const FIRST_LOAD_QUIET_MS = 1_500;
-export const FIRST_LOAD_CAP_MS = 15_000;
+const FIRST_LOAD_QUIET_MS = 1_500;
+const FIRST_LOAD_CAP_MS = 15_000;
 const CHECK_MS = 100;
 const SAME_LOAD_MS = 100;
 
@@ -16,15 +16,15 @@ export type FirstLoadTrigger =
   | { kind: "navigation" }
   | { kind: "press" | "push"; timeStamp: number };
 
-export const HEADER_MARK = "issue-page-content";
+const HEADER_MARK = "issue-page-content";
 const PANEL_MARKS: readonly string[] = [
   "issue-panel-content",
   "issue-panel-empty",
   "issue-page-content",
   "issue-page-row",
 ];
-export const BOARD_MARKS: readonly string[] = ["board-card", "board-empty"];
-export const PAGE_ERROR_MARK = "issue-page-error";
+const BOARD_MARKS: readonly string[] = ["board-card", "board-empty"];
+const PAGE_ERROR_MARK = "issue-page-error";
 
 interface Press {
   readonly at: number;

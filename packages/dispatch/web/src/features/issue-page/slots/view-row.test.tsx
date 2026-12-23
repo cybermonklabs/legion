@@ -33,15 +33,6 @@ import type { Filter } from "../presets";
 import { ProvidersSlot } from "./providers";
 import { ViewRowSlot } from "./view-row";
 
-/**
- * The view row's counts. Each is read off the issue's tree, which lacks the nodes of a read
- * still out or failed, so a count read before every read holds its answer is short - often a
- * `0` - and reads as the real one. The row draws no count, unit word or flag until then, and the
- * real counts once it holds them.
- */
-
-/** A `requirement` block of the spec, as the blocks read answers it: a statement, which the Spec
- *  view counts. */
 function requirementBlock(id: string): ArtifactBlock {
   return {
     attributes: [],
@@ -54,7 +45,6 @@ function requirementBlock(id: string): ArtifactBlock {
   };
 }
 
-/** The address of the step `blocksWithStep` gives the spec, which the names read names it by. */
 const STEP = buildDispatchReference({
   block: { id: "t1" },
   key: KEY,
@@ -62,9 +52,6 @@ const STEP = buildDispatchReference({
   slug: SPEC_SLUG,
 });
 
-/** The blocks read's answer for the document `id`: the spec's two statements and a step (`STEP`),
- *  which the Plan view counts and whose words come from the names read alone; none for any other
- *  document. */
 function blocksWithStep(id: string): never {
   return Promise.resolve(
     id === "artifact-spec"
@@ -77,10 +64,6 @@ function blocksWithStep(id: string): never {
   ) as never;
 }
 
-/** The counts once every read has answered: two statements and no decisions, steps or checks.
- *  Conversation draws no count, and nor does Dashboard: what waits on the reader is counted in
- *  the header. Threads draws none: no unread thread of the reader's waits on them
- *  (`answerReads`). */
 const ANSWERED_COUNTS: Readonly<Record<Filter, string>> = {
   decisions: "0",
   plan: "0",
@@ -88,11 +71,8 @@ const ANSWERED_COUNTS: Readonly<Record<Filter, string>> = {
   verification: "0",
 };
 
-/** The row's text with each control's name alone, which is all it draws with no signals. */
 const NAMES_ALONE = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]).join("");
 
-/** The replies read's answer (`dashboardRepliesQuery`): the reader's unread threads of the issue,
- *  `rows`, which the Threads control counts by Waiting on me's rule. */
 function unreadReplies(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return {
     as_of: "2026-10-12T00:00:00Z",
@@ -103,20 +83,14 @@ function unreadReplies(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-/** The reader's unread thread `id`, which a person began, so it waits on the reader (R6). */
 function personThread(id: string): MyReplyRow {
   return replyRow(id, { root_author: { id: "bob", kind: "user" } });
 }
 
-/** The reader's unread thread that the Legion daemon of the issue's project began, which Waiting
- *  on me leaves out (`isDaemon`), so the Threads control does not count it. */
 const DAEMON_THREAD = replyRow("daemon-thread", {
   root_author: { id: `legion-daemon:${issueDetails().project}`, kind: "session" },
 });
 
-/** Answers every read the row reaches: the tree's six reads, the documents' blocks, the reader,
- *  the names, and the reader's unread threads, with no thread. A case changes the answer of the
- *  read it holds out or fails. */
 function answerReads() {
   return {
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([] as never),
@@ -137,9 +111,6 @@ function answerReads() {
   };
 }
 
-/** The view row of the fixtures' issue at `path`, its own address unless given, under the page's
- *  providers. Each case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row
- *  draws the controls as toggles. */
 function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")) {
   const issue = issueDetails();
   const route = { key: issue.key, kind: "conversation" } as const;
@@ -156,7 +127,6 @@ function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation
   );
 }
 
-/** Each count the row draws, by the view it is drawn for (its `data-preset-count`). */
 function drawnCounts(container: HTMLElement): Record<string, string> {
   return Object.fromEntries(
     [...container.querySelectorAll<HTMLElement>("[data-preset-count]")].map((count) => [
@@ -166,14 +136,12 @@ function drawnCounts(container: HTMLElement): Record<string, string> {
   );
 }
 
-/** A client as the page's tests take one: no read tried again, and none read again by its age. */
 function newClient(): QueryClient {
   return new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
 
-/** The row with the page's live route and cached issue, rather than a fixed slot fixture. */
 function AddressedViewRow(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
@@ -283,7 +251,6 @@ test("the view row draws no count, unit word or flag while a read of the tree is
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The asks' read, held out until the case answers it.
   const asks = Promise.withResolvers<never[]>();
   reads.asks.mockReturnValue(asks.promise as never);
   const view = renderViewRow(client);
@@ -320,18 +287,11 @@ test("the view row draws no count, unit word or flag while a read of the tree is
   }
 });
 
-// dispatch://INFRA-5704/spec#b-r-control (R1): the Threads control carries the number of the rows
-// of Waiting on me in the words "N with new replies to you", and draws no count where that
-// number is 0 or its read has not answered, even once every other control draws its count. The
-// number is read off no tree, so the control carries it while a read of the tree is out, when no
-// other control draws a count.
 test("the Threads control carries its count in R1's words while a read of the tree is out, and none at 0 or while its read is out", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const reads = answerReads();
-  // The asks' read, held out until the case answers it.
   const asks = Promise.withResolvers<never[]>();
   reads.asks.mockReturnValue(asks.promise as never);
-  // Three of the reader's unread threads wait on them; the one the Legion daemon began does not.
   reads.replies.mockResolvedValue(
     unreadReplies([personThread("a"), personThread("b"), DAEMON_THREAD, personThread("c")])
   );
@@ -359,8 +319,6 @@ test("the Threads control carries its count in R1's words while a read of the tr
     } finally {
       counted.unmount();
     }
-    // At 0 the replies read has answered before the row is drawn, its one thread the daemon's;
-    // with no number that read is out for the rest of the case.
     const uncounted = [
       { answer: unreadReplies([DAEMON_THREAD]), count: 0, status: "success" },
       { answer: undefined, count: undefined, status: "pending" },
@@ -427,13 +385,10 @@ test("the view row draws no count while a read of the tree stands failed", async
   }
 });
 
-// Decisions' flag counts decisions marked `waiting`, which the tree does not mark until the
-// reader's login has answered. The tree's other reads holding their answers is not enough.
 test("the view row draws no count while the reader's login is out, and the real counts once it has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The reader's login, held out until the case answers it.
   const who = Promise.withResolvers<never>();
   reads.who.mockReturnValue(who.promise as never);
   const view = renderViewRow(client);
@@ -464,22 +419,15 @@ test("the view row draws no count while the reader's login is out, and the real 
   }
 });
 
-// Under a words filter a plan task's or a callout's words come from the names read alone, so
-// until that read answered Plan matched none of the issue's steps and drew 0 as its count, which a
-// names read that failed left for good. Under one the row draws no count, unit word or flag until
-// the names are held, and the real counts once they are.
 test("under a words filter the view row draws no count while the names read is out, and the real counts once it has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The spec holds a step too.
   reads.blocks.mockImplementation(blocksWithStep);
-  // The names read, held out until the case answers it with the step's words.
   const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
   try {
-    // The names are read once every other read of the tree has answered.
     await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
@@ -506,18 +454,12 @@ test("under a words filter the view row draws no count while the names read is o
   }
 });
 
-// The names read is read under the set of addresses the tree holds, so a read that brings a node
-// whose words cite a new address reads the names again, of a new set. The names in hand stand
-// while that read is out, as the last answer the names read gave, so under a words filter the
-// row keeps drawing its counts meanwhile, and counts the node that read brought.
 test("under a words filter the view row keeps drawing its counts while the names read of a new set of addresses is out", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
   const cited = "dispatch://CORE-7";
-  // The names read of the first set answers with the step's words; the one of a set that holds
-  // the address a new decision cites is held out for the rest of the case.
   const held = Promise.withResolvers<never>();
   reads.names.mockImplementation((refs: readonly string[]) =>
     refs.includes(cited)
@@ -535,8 +477,6 @@ test("under a words filter the view row keeps drawing its counts while the names
       ).toEqual({ decisions: "0", plan: "1", spec: "0", verification: "0" })
     );
 
-    // The decisions are read again, and answer a decision too, whose words hold the filter's
-    // word and cite an issue no other node names: Decisions counts it.
     reads.decisions.mockResolvedValue(
       decisionsRead([decision("d1", { text: `Hang the lanterns as ${cited} asks.` })])
     );
@@ -559,18 +499,12 @@ test("under a words filter the view row keeps drawing its counts while the names
   }
 });
 
-// The one more names read names only what a block's words cite, and gives no node its words, so
-// a step's words are held once the first names read has answered. A step whose words matched
-// `?q=` and cited an address nothing else names left the row drawing no count until the one more
-// read, of that address, answered, and none for good while it stood failed.
 test("under a words filter the view row draws Plan's count while the one more names read stands failed", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
   reads.blocks.mockImplementation(blocksWithStep);
   const cited = "dispatch://CORE-7";
-  // The first names read names the step, whose words cite an issue nothing else names; the one
-  // more read, of that issue alone, fails.
   reads.names.mockImplementation(async (refs: readonly string[]) => {
     if (!refs.includes(STEP)) throw new Error("the one more names read failed");
     return {
@@ -605,18 +539,13 @@ test("under a words filter the view row draws Plan's count while the one more na
   }
 });
 
-// The names read is always made: the root's words write the issue's own key, which is an address
-// it names. So under a words filter an issue with no block, comment or other node draws no count
-// while that read is out, and its counts once it has answered.
 test("under a words filter the view row of an issue that holds no node draws no count until the names read of its own key has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // No document holds a block and nobody has commented: the tree is the issue alone.
   reads.blocks.mockResolvedValue([] as never);
   reads.comments.mockResolvedValue([] as never);
   const own = buildDispatchReference({ key: KEY, kind: "issue" });
-  // The names read, held out until the case answers it with the issue's own name.
   const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
   reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client, `${presetPath(KEY, "conversation")}?q=lanterns`);
@@ -646,13 +575,10 @@ test("under a words filter the view row of an issue that holds no node draws no 
   }
 });
 
-// With no filter on a count reads no words, so nothing waits on the names: the row draws the real
-// counts while the names read is still out.
 test("with no filter the view row draws the real counts while the names read is out", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The names read, held out for the whole case.
   reads.names.mockReturnValue(Promise.withResolvers<never>().promise);
   const view = renderViewRow(client);
   try {
