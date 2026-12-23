@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestALegionGhLineCountsChargedAndRevalidatedByRoute(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

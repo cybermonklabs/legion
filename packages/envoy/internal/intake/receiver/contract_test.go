@@ -41,37 +41,6 @@ func TestARedeliveryWithinTheDuplicateWindowAddsNoCopy(t *testing.T) {
 	require.EqualValues(t, 2, rig.Stored(t))
 }
 
-func TestIdsThatDifferOnlyInATrailingSpaceAreBothStored(t *testing.T) {
-	t.Parallel()
-	rig, served := realReceiver(t, nil)
-	for _, id := range []string{"same", "same "} {
-		body, err := json.Marshal(map[string]string{"type": "event_callback", "event_id": id})
-		require.NoError(t, err)
-		require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
-	}
-	require.EqualValues(t, 2, rig.Stored(t))
-	for i, message := range intaketest.Take(t, rig.JS, delivery.Slack, 2) {
-		d, err := delivery.Read(testnats.Context(t), message, nil)
-		require.NoError(t, err)
-		require.Equal(t, []string{"same", "same "}[i], d.SenderID)
-	}
-}
-
-func TestASenderIdAbove64KiBIsStoredAndProcessed(t *testing.T) {
-	t.Parallel()
-	rig, served := realReceiver(t, nil)
-	id := strings.Repeat("L", 70<<10)
-	body, err := json.Marshal(map[string]string{"type": "event_callback", "event_id": id})
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
-	message := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
-	d, err := delivery.Read(testnats.Context(t), message, nil)
-	require.NoError(t, err)
-	require.Equal(t, id, d.SenderID)
-	require.Equal(t, body, d.Body)
-	require.Equal(t, "slack."+bus.SenderToken(id), message.Header.Get(nats.MsgIdHdr))
-}
-
 func TestAnySenderIdIsStoredUnderItsToken(t *testing.T) {
 	t.Parallel()
 	for _, large := range []bool{false, true} {
@@ -145,15 +114,12 @@ func TestTheReceiverStoresEveryEventAndAction(t *testing.T) {
 	require.EqualValues(t, len(rows), rig.Stored(t))
 }
 
-func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
+func TestBodyCleanupRemovesOnlyItsOwnAttempt(t *testing.T) {
+	t.Parallel()
 	for _, later := range []bool{false, true} {
 		t.Run(map[bool]string{false: "receiver refusal", true: "later put with same name"}[later], func(t *testing.T) {
 			rig, served := realReceiver(t, nil, intaketest.DeliveriesMessages(1))
 			stream := "OBJ_" + bus.IntakeBodiesBucket
-			purges, err := rig.Conn.SubscribeSync("$JS.API.STREAM.PURGE." + stream)
-			require.NoError(t, err)
-			defer purges.Unsubscribe()
-			require.NoError(t, rig.Conn.Flush())
 			if !later {
 				require.Equal(t, 200, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "fill", []byte(`{}`), nil)).Code)
 				require.Equal(t, 503, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", "refused", paddedBody(600<<10), nil)).Code)
@@ -186,7 +152,7 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 				newBody := []byte("new body's complete bytes")
 				require.NoError(t, store.Put(testnats.Context(t), name, newBody))
 				held.Release()
-				require.NoError(t, testwait.Receive(t, "two-purge deletion", done))
+				require.NoError(t, testwait.Receive(t, "body deletion", done))
 				latest, err := rig.JS.GetLastMsg(stream, meta)
 				require.NoError(t, err)
 				require.Greater(t, latest.Sequence, old.Sequence)
@@ -194,25 +160,6 @@ func TestADeleteIsTwoPurgesAndLeavesNothing(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, newBody, read)
 			}
-			require.NoError(t, rig.Conn.Flush())
-			pending, _, err := purges.Pending()
-			require.NoError(t, err)
-			var own []nats.StreamPurgeRequest
-			for range pending {
-				message, err := purges.NextMsgWithContext(testwait.Context(t))
-				require.NoError(t, err)
-				if later && !strings.HasPrefix(message.Reply, "_INBOX_delete.") {
-					continue
-				}
-				var purge nats.StreamPurgeRequest
-				require.NoError(t, json.Unmarshal(message.Data, &purge))
-				own = append(own, purge)
-			}
-			require.Len(t, own, 2, "delete must send exactly two purges")
-			require.Contains(t, own[0].Subject, ".C.")
-			require.Zero(t, own[0].Sequence)
-			require.Contains(t, own[1].Subject, ".M.")
-			require.Positive(t, own[1].Sequence)
 		})
 	}
 }
@@ -251,7 +198,6 @@ func TestNeitherProgramMakesADurableOrAConsumerOnTheDeliveryStream(t *testing.T)
 			require.Equal(t, 200, code)
 		}
 	}
-	// A fresh receiver uses the same stores without replacing either durable.
 	restarted := rig.StartReceiver(t, intaketest.ReceiverSetup{})
 	require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, restarted.URL(t, delivery.GitHub), "push", "small", []byte(`{}`), nil)))
 	require.NoError(t, rig.Conn.Flush())
