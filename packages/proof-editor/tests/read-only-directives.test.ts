@@ -3,6 +3,7 @@ import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof, type SoftBreaks } from "../src/lib-headless.js";
 import { remarkReadOnlyDirectives } from "../src/read-only-directives.js";
 import { blocks, runs, serverBlockSchema } from "./block-schema-fixture";
+import { corpusFile, readerBlockSchema } from "./content-shapes-fixture";
 
 const blockSchema: BlockSchema = {
   version: 1,
@@ -202,6 +203,43 @@ test("read-only keeps a typed block whose content fits its rule typed", async ()
   expect(blocks(doc)).toEqual([["ask", "Which option?firstsecond"]]);
   expect(blocks(doc.child(0)).map(([type]) => type)).toEqual(["paragraph", "bullet_list"]);
   expect(doc.child(0).attrs.blockId).toBe("a1");
+});
+
+test("read-only keeps a requirement holding a list, whose content shape the schema reads, typed", async () => {
+  const proof = await createHeadlessProof({ blockSchema: readerBlockSchema, readOnly: true });
+  const doc = proof.parseMarkdown(corpusFile("requirement", "paragraph-then-list").markdown);
+  expect(blocks(doc).map(([type]) => type)).toEqual(["requirement"]);
+  expect(blocks(doc.child(0)).map(([type]) => type)).toEqual(["paragraph", "bullet_list"]);
+  expect(doc.child(0).attrs.blockId).toBe("r-paragraph-then-list");
+  expect(doc.textContent).toContain("late-requirement-1");
+});
+
+test("read-only still draws a requirement holding a bare list item, outside its content shape's rule, as text", async () => {
+  const { schema } = await createHeadlessProof({ blockSchema: readerBlockSchema });
+  const transform = remarkReadOnlyDirectives(readerBlockSchema, schema);
+  const source = ":::requirement{#r1}\n- An item\n:::\n";
+  const item = {
+    type: "listItem",
+    children: [{ type: "paragraph", children: [{ type: "text", value: "An item" }] }],
+    position: { start: { offset: 20 }, end: { offset: 29 } },
+  };
+  const tree = {
+    type: "root",
+    children: [
+      {
+        type: "containerDirective",
+        name: "requirement",
+        children: [item],
+        position: { start: { offset: 0 }, end: { offset: source.length - 1 } },
+      },
+    ],
+  };
+  transform(tree, { toString: () => source });
+  expect(tree.children as unknown[]).toEqual([
+    { type: "paragraph", children: [{ type: "text", value: ":::requirement{#r1}" }] },
+    item,
+    { type: "paragraph", children: [{ type: "text", value: ":::" }] },
+  ]);
 });
 
 test("read-only draws the drawn directive and the typed block it breaks, in order", async () => {

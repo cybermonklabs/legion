@@ -2,9 +2,11 @@ import type {
   BlockAttributeKind,
   BlockAttributeSchema,
   BlockContentRule,
+  BlockContentVersions,
   BlockElementVersions,
   BlockSchema,
   BlockSchemaElement,
+  BlockSchemaNode,
   BlockTypeSchema,
 } from "@legion/contracts";
 import { PARENT_ATTRIBUTE } from "@legion/contracts/dispatch-block-ref";
@@ -19,6 +21,8 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 import { $nodeSchema } from "@milkdown/kit/utils";
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
+import { admittedAfterContent, isContentRule } from "./content-shape-entries.js";
+import { readContentShapeNode, uncreatableShape } from "./content-shapes.js";
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
@@ -30,14 +34,17 @@ import {
 } from "./minutes-attribute.js";
 import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
+import { UncreatableShapeError } from "./uncreatable-shape-error.js";
 
 export type {
   BlockAttributeKind,
   BlockAttributeSchema,
   BlockContentRule,
+  BlockContentVersions,
   BlockElementVersions,
   BlockSchema,
   BlockSchemaElement,
+  BlockSchemaNode,
   BlockTypeSchema,
 };
 
@@ -70,15 +77,17 @@ export function elementVersions(
   );
 }
 
-function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | undefined {
+function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): Error | undefined {
   const name = node.type.name;
   const type = schema.types.find((candidate) => candidate.name === name);
   if (!creatable(schema.version, elementVersions(schema, "node", name))) {
-    return `this editor cannot create ${type ? "typed block" : "node"} ${JSON.stringify(name)} yet`;
+    return new Error(
+      `this editor cannot create ${type ? "typed block" : "node"} ${JSON.stringify(name)} yet`
+    );
   }
   for (const mark of node.marks) {
     if (!creatable(schema.version, elementVersions(schema, "mark", mark.type.name))) {
-      return `this editor cannot create mark ${JSON.stringify(mark.type.name)} yet`;
+      return new Error(`this editor cannot create mark ${JSON.stringify(mark.type.name)} yet`);
     }
   }
   for (const [attributeName, attribute] of Object.entries(type?.attributes ?? {})) {
@@ -88,19 +97,22 @@ function uncreatableNode(schema: BlockSchema, node: ProseMirrorNode): string | u
       value !== null &&
       !creatableValue(schema.version, attribute, value)
     ) {
-      return `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`;
+      return new Error(
+        `this editor cannot write ${JSON.stringify(value)} into typed block ${JSON.stringify(name)} attribute ${JSON.stringify(attributeName)} yet`
+      );
     }
   }
-  return undefined;
+  const shape = uncreatableShape(schema, node);
+  return shape === undefined ? undefined : new UncreatableShapeError(shape);
 }
 
 export function assertCreatable(schema: BlockSchema, content: Fragment): void {
-  let refusal: string | undefined;
+  let refusal: Error | undefined;
   content.descendants((node) => {
     refusal ??= uncreatableNode(schema, node);
     return refusal === undefined;
   });
-  if (refusal !== undefined) throw new Error(refusal);
+  if (refusal !== undefined) throw refusal;
 }
 
 export function creatableDomParser(schema: Schema, blockSchema: BlockSchema): DOMParser {
@@ -137,6 +149,34 @@ function knownNames(schema: BlockSchema): string {
     .map(({ name }) => name)
     .sort()
     .join(", ");
+}
+
+/**
+ * Refuses `entries`, the content_versions of `owner` in a schema of version `version`, unless each
+ * is keyed by a content rule and holds a `since` from 1 to `version` and a `creatable_since` that
+ * is null or from `since` on. A missing `creatable_since` is refused, never read as 1: null is how
+ * a manifest keeps the shape uncreatable at every version. A member an entry holds beyond these two
+ * is one a later release added, which this editor ignores.
+ */
+function validateContentVersions(
+  owner: string,
+  entries: Readonly<Record<string, BlockContentVersions>>,
+  version: number
+): void {
+  for (const [rule, entry] of Object.entries(entries)) {
+    if (!isContentRule(rule))
+      throw new Error(`${owner} content_versions key ${JSON.stringify(rule)} is no content rule`);
+    const where = `${owner} content_versions ${JSON.stringify(rule)}`;
+    if (!Object.hasOwn(entry, "creatable_since"))
+      throw new Error(`${where}: creatable_since is required; null means creation is off`);
+    const { since, creatable_since: creatableSince } = entry;
+    if (!Number.isInteger(since) || since < 1 || since > version)
+      throw new Error(`${where}: since must be a whole schema version from 1 to ${version}`);
+    if (creatableSince !== null && (!Number.isInteger(creatableSince) || creatableSince < since))
+      throw new Error(
+        `${where}: creatable_since must be null or a whole schema version from ${since} on`
+      );
+  }
 }
 
 export function validateBlockSchema(schema: BlockSchema): void {
@@ -184,6 +224,12 @@ export function validateBlockSchema(schema: BlockSchema): void {
         );
       }
     }
+    if (type.content_versions !== undefined)
+      validateContentVersions(
+        `typed block ${JSON.stringify(type.name)}`,
+        type.content_versions,
+        schema.version
+      );
   }
   for (const type of schema.types) {
     const parents = type.parents ?? [];
@@ -200,16 +246,32 @@ export function validateBlockSchema(schema: BlockSchema): void {
         );
     }
   }
+  // The document service reads a core node's content_versions for list_item alone.
+  for (const node of schema.nodes ?? []) {
+    if (node.content_versions === undefined) continue;
+    if (node.name !== "list_item")
+      throw new Error(
+        `node ${JSON.stringify(node.name)} carries content_versions, which no node but list_item may`
+      );
+    validateContentVersions(`node "list_item"`, node.content_versions, schema.version);
+  }
+  for (const mark of schema.marks ?? []) {
+    if (Object.hasOwn(mark, "content_versions"))
+      throw new Error(
+        `mark ${JSON.stringify(mark.name)} carries content_versions, which no mark may`
+      );
+  }
 }
 
-export function admittedAfterContent(schema: BlockSchema, parent: string): string[] {
-  return schema.types
-    .filter((type) => type.parents?.includes(parent) === true)
-    .map((type) => type.name);
-}
-
-export function typedBlockContent(type: BlockTypeSchema, admitted: readonly string[]): string {
-  return [type.content, ...admitted.map((name) => `${name}*`)].join(" ");
+export function typedBlockContent(
+  type: BlockTypeSchema,
+  admitted: readonly string[],
+  version = Number.POSITIVE_INFINITY
+): string {
+  const widened = type.content_versions?.["block+"]?.creatable_since;
+  const rule =
+    widened !== undefined && widened !== null && widened <= version ? "block+" : type.content;
+  return [rule, ...admitted.map((name) => `${name}*`)].join(" ");
 }
 
 function parseAttribute(
@@ -400,7 +462,7 @@ export function typedBlockSpec(
   const placed = (type.parents?.length ?? 0) > 0;
   return withBlockIdSpec({
     attrs: schemaAttrs(type, version),
-    content: typedBlockContent(type, context.admitted ?? []),
+    content: typedBlockContent(type, context.admitted ?? [], version),
     ...(placed ? { parents: type.parents } : { group: "block" }),
     defining: true,
     isolating: true,
@@ -431,7 +493,17 @@ export function typedBlockSpec(
         const directive = node as MarkdownNode;
         state.openNode(nodeType, directiveAttrs(type, directive.attributes, version));
         state.next(directive.children as unknown as ParsedMarkdownNode[]);
-        state.closeNode();
+        // A read keeps a block whose content follows a content shape's wider rule, which
+        // Milkdown's `createAndFill` refuses (./content-shapes.ts).
+        const open = state.top();
+        const read =
+          open === undefined ? undefined : readContentShapeNode(nodeType, open.attrs, open.content);
+        if (read === undefined) {
+          state.closeNode();
+        } else {
+          state.close();
+          state.push(read);
+        }
       },
     },
     toMarkdown: {
