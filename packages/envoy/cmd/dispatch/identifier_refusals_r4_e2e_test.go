@@ -447,6 +447,34 @@ func r4HealthzSent() *identifierSentRequest {
 	return &identifierSentRequest{Method: http.MethodGet, Pattern: "/healthz", Path: "/healthz", Credential: credUnauthenticated}
 }
 
+// r4ListenerSubscribeSent is the request a native listener registration sends, body its JSON,
+// kept on the answer an R4 case observes of it so that the compatibility list sees the answer's
+// route: B's listener names subagent_direct in a stored registration's answer, which W's does not
+// (cmd/listener/api.go:4585 at B ccd91893). It carries the listener's API token, no credential of
+// Dispatch's.
+func r4ListenerSubscribeSent(body map[string]any) *identifierSentRequest {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		panic(fmt.Sprintf("encode a registration body: %v", err))
+	}
+	return &identifierSentRequest{Method: http.MethodPost, Pattern: "/v1/interests/subscribe", Path: "/v1/interests/subscribe", ContentType: "application/json", Body: raw}
+}
+
+// r4NativeRegistrationBody is the body r4NativeRegisterSession sends for sid, with overrides.
+func r4NativeRegistrationBody(sid string, overrides map[string]any) map[string]any {
+	body := map[string]any{
+		"session_id":   sid,
+		"dir":          "/work/r4-" + sid,
+		"title":        "clean session " + sid,
+		"host":         "r4-host-clean",
+		"topics":       []string{"notifications.team.r4"},
+		"capabilities": []string{"aside", "btw"},
+		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sid},
+	}
+	maps.Copy(body, overrides)
+	return body
+}
+
 // TestIdentifierR4HealthzAnswersShowWB39TheirRoute holds an R4 observation's /healthz answer to
 // WB-39 through the request r4HealthzSent keeps on it: B's missing_streams [], absent on W, passes
 // W-to-B. Without the request the list sees no route and the member fails, as the R4 /healthz
@@ -482,6 +510,33 @@ func TestIdentifierR4HealthzAnswersShowWB39TheirRoute(t *testing.T) {
 	}
 	failsNaming("an answer that keeps no request", "$.missing_streams unexpected member on right", compare(withStreams("[]"), nil))
 	failsNaming("a named missing stream", `B's missing_streams is ["ENVOY_NOTIFICATIONS"]`, compare(withStreams(`["ENVOY_NOTIFICATIONS"]`), sent))
+}
+
+// TestIdentifierR4RegistrationAnswersKeepTheirRequest holds a native listener registration's
+// observed answer to the request it answered (r4ListenerSubscribeSent), by which the compatibility
+// list sees its route, as WB-39 sees /healthz's: the request names POST /v1/interests/subscribe and
+// carries the body the registration sent, overrides included, and r4PreparedKeepSent adds it to an
+// observed answer and keeps the rest of the answer. An answer observed without it keeps no route.
+func TestIdentifierR4RegistrationAnswersKeepTheirRequest(t *testing.T) {
+	t.Parallel()
+	body := r4NativeRegistrationBody("r4-sid", map[string]any{"topics": []string{"notifications.agent.r4-own"}})
+	sent := r4ListenerSubscribeSent(body)
+	var decoded map[string]any
+	if err := json.Unmarshal(sent.Body, &decoded); err != nil || sent.Method != http.MethodPost || sent.Pattern != "/v1/interests/subscribe" ||
+		sent.Path != "/v1/interests/subscribe" || decoded["session_id"] != "r4-sid" || fmt.Sprint(decoded["topics"]) != "[notifications.agent.r4-own]" {
+		t.Fatalf("the registration's request must name its route and carry its body: %+v %v %v", sent, decoded, err)
+	}
+	answered := identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusOK, Body: []byte(`{"subagent_direct":true}` + "\n")}
+	obs := &r4Observation{Answers: map[string]identifierObservedAnswer{"register:own": answered}}
+	if obs.Answers["register:own"].Sent != nil {
+		t.Fatal("an answer observed with no request must keep none")
+	}
+	t.Logf("must-fail control: an answer observed with no request keeps no route")
+	r4PreparedKeepSent(obs, "register:own", r4ListenerSubscribeSent(r4PreparedRegisterBody("r4p-own", nil)))
+	got := obs.Answers["register:own"]
+	if got.Sent == nil || got.Sent.Pattern != "/v1/interests/subscribe" || got.Status != answered.Status || string(got.Body) != string(answered.Body) {
+		t.Fatalf("the kept request must name the route and leave the answer as observed: %+v", got)
+	}
 }
 
 // r4NativeListenerCallObserved calls a listener inside an R4 request window on the Dispatch
@@ -981,22 +1036,12 @@ func TestIdentifierR4SetupAnswersPairWAcrossItsStackName(t *testing.T) {
 // (r4NativeRegistrationSpan).
 func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
 	t.Helper()
-	body := map[string]any{
-		"session_id":   sid,
-		"dir":          "/work/r4-" + sid,
-		"title":        "clean session " + sid,
-		"host":         "r4-host-clean",
-		"topics":       []string{"notifications.team.r4"},
-		"capabilities": []string{"aside", "btw"},
-		"delivery":     map[string]any{"consumer": true, "epoch": "ep-" + sid},
-	}
-	for k, v := range overrides {
-		body[k] = v
-	}
+	body := r4NativeRegistrationBody(sid, overrides)
 	_, before := r4NotRemovableStreamOf(t, stack)
 	start := time.Now().UTC()
 	ans := r4NativeListenerCall(t, stack.DirectHTTP, http.MethodPost, stack.Listener.url("/v1/interests/subscribe"), idRefListenerAPIToken, body)
 	answered := r4NativeObservedFromAnswer(http.MethodPost, ans, nil, identifierTimeWindow{Start: start, End: time.Now().UTC()}, "")
+	answered.Sent = r4ListenerSubscribeSent(body)
 	stream, after := r4NotRemovableStreamOf(t, stack)
 	step := "register session " + sid
 	registration := r4NativeRegistrationSpan(stack, sid, r4NotRemovableRegistration{

@@ -688,15 +688,74 @@ func runtimeAwaitHorizon(ctx context.Context, db r4EventLogReaders, bound, poll 
 	}
 }
 
+// runtimePublishBound bounds runtimeAwaitPublished. Each event's insert wakes the outbox (the
+// events_notify trigger, migration 0107), whose batch waits for an undecided mention at most
+// mentionPendingDelay, 2 s, and records what it published within recordTimeout, 5 s
+// (outbox/publisher.go:49,55 at B ccd91893, :50,56 at H); the bound allows a second batch after one
+// that fails, and a poll.
+const runtimePublishBound = 2*(2*time.Second+5*time.Second) + r4EventLogResetPoll
+
+// runtimeUnpublished names each event of db's log the outbox has not published (events.published_at
+// null), with its type and the time it backs off until, or "" where it published them all.
+func runtimeUnpublished(ctx context.Context, db r4FactReader) (string, error) {
+	rows, err := db.Query(ctx, `select id, type, coalesce(next_attempt_at::text, '') from events where published_at is null order by id`)
+	if err != nil {
+		return "", fmt.Errorf("read the run's unpublished events: %w", err)
+	}
+	owed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var id int64
+		var kind, next string
+		err := row.Scan(&id, &kind, &next)
+		if next != "" {
+			return fmt.Sprintf("%d (%s, backing off until %s)", id, kind, next), err
+		}
+		return fmt.Sprintf("%d (%s)", id, kind), err
+	})
+	if err != nil {
+		return "", fmt.Errorf("read the run's unpublished events: %w", err)
+	}
+	if len(owed) == 0 {
+		return "", nil
+	}
+	return "the outbox has not published events " + strings.Join(owed, ", "), nil
+}
+
+// runtimeAwaitPublished waits until the outbox has published every event of db's log, the end of a
+// compared run's span, and fails naming each event it has not once bound has passed. It wakes
+// nothing: each event's own insert woke the outbox.
+func runtimeAwaitPublished(ctx context.Context, db r4FactReader, bound, poll time.Duration) error {
+	start := time.Now()
+	for {
+		owed, err := runtimeUnpublished(ctx, db)
+		if err != nil {
+			return err
+		}
+		if owed == "" {
+			return nil
+		}
+		if time.Since(start) >= bound {
+			return fmt.Errorf("within %s, %s", bound, owed)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the outbox's publication: %w", ctx.Err())
+		case <-time.After(poll):
+		}
+	}
+}
+
 // captureRefusal keeps a compared run for runtimeComparison: every table of the database, and the
 // run's generated values by role, which the comparison binds to the other build's. The persisted
-// event horizon must still cover the run's log as the dump is read.
+// event horizon must still cover the run's log, and the outbox must have published each of its
+// events, as the dump is read.
 func (h *mergeBotRuntime) captureRefusal(name string, staging mergebot.Staging) {
 	h.t.Helper()
-	if owed, err := runtimeHorizonOwed(h.t.Context(), h.database.Pool); err != nil {
-		h.t.Fatal(err)
-	} else if owed != "" {
-		h.t.Fatalf("right before the dump, %s", owed)
+	for _, owedOf := range []func(context.Context, r4FactReader) (string, error){runtimeHorizonOwed, runtimeUnpublished} {
+		if owed, err := owedOf(h.t.Context(), h.database.Pool); err != nil {
+			h.t.Fatal(err)
+		} else if owed != "" {
+			h.t.Fatalf("right before the dump, %s", owed)
+		}
 	}
 	if err := storetest.WriteDatabaseDump(h.t.Context(), h.database.Pool, filepath.Join(h.trace, "tables.json"), h.startedAt); err != nil {
 		h.t.Fatal(err)

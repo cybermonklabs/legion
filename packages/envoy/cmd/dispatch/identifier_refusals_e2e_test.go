@@ -11263,8 +11263,14 @@ var identifierFixtureTokenNames = []string{"idref-person", "idref-read", "actrow
 // (identifierBindFixtureTokens), each read from its own side's database. A request sent with one of
 // them writes its id into the rows and messages it makes (an actor's act.token_id, a
 // writing_check_events row's token_id), and no answer carries it. A read that fails binds nothing.
+// It also binds the own paths of the two stacks' GitHub stand-ins (identifierBindStandInPaths).
 func bindFixtureTokenRows(t *testing.T, left, right *identifierRoleStack, binder *identifierIDBinder) {
 	t.Helper()
+	if left.Probes != nil && right.Probes != nil {
+		if err := identifierBindStandInPaths(left.Probes.GitHubURL, right.Probes.GitHubURL, binder); err != nil {
+			t.Errorf("%s-to-%s GitHub stand-ins: %v", left.Role, right.Role, err)
+		}
+	}
 	rows := func(s *identifierRoleStack) (map[string][]identifierFixtureTokenRow, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

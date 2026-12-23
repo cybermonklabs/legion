@@ -143,7 +143,8 @@ type identifierTableFingerprint struct {
 
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
 // defaultSnapshotTables and of extraTables, the case's compared set, with its xmin (XMin), the
-// render stamp witness of each artifact_versions row it reads (RenderStamps), the last_seq of each
+// render stamp witness of each artifact_versions row it reads (RenderStamps), the default expiry of
+// each token row it reads (TokenLifetimeEnds), the last_seq of each
 // owner its events rows name whose table it reads no rows of (identifierReadOwnerSeqs), the
 // fingerprint of every other table of schema public (identifierGuardedTable), which
 // identifierTableGuard holds unchanged between two snapshots, each partition with its root and
@@ -250,6 +251,15 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, r
 					FROM artifact_versions r ORDER BY 1`
 			}
 		}
+		lifetime := false
+		if slices.Contains(identifierTokenTables, tbl) && !readOnly[tbl] {
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = 'expires_at')`, tbl).Scan(&lifetime); err != nil {
+				return identifierEffectSnapshot{}, fmt.Errorf("check the expiry of %s: %w", tbl, err)
+			}
+			if lifetime {
+				query = fmt.Sprintf(`SELECT row_to_json(r)::text, %s, r.xmin::text FROM %s r ORDER BY 1`, identifierTokenLifetimeEnd, tbl)
+			}
+		}
 		rows, err := pool.Query(ctx, query)
 		if err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
@@ -285,7 +295,13 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables, r
 			}
 			rowMap[rowKey] = cols
 			xmins[rowKey] = xmin
-			if stamp != nil {
+			switch {
+			case stamp != nil && lifetime:
+				if snap.TokenLifetimeEnds == nil {
+					snap.TokenLifetimeEnds = map[string]string{}
+				}
+				snap.TokenLifetimeEnds[rowKey] = *stamp
+			case stamp != nil:
 				if snap.RenderStamps == nil {
 					snap.RenderStamps = map[string]string{}
 				}
@@ -1586,6 +1602,13 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, span i
 // identifierTokenUseGap is how old a token's last use must be before a request's use of it stamps
 // it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B 222d669e and H).
 const identifierTokenUseGap = time.Minute
+
+// identifierTokenLifetimeEnd is a snapshot's read of a token row r's expiry where its mint named
+// none, in the database's own arithmetic and as JSON renders a timestamptz: the column's default,
+// now() + interval '90 days' (migration 20261222114300_agent_token_expiry.up.sql:28 and :30 at B
+// ccd91893 and H), which agentTokenInsert leaves to decide (api/agent_tokens.go:41-43,52-54), beside
+// created_at's default now() of the same insert.
+const identifierTokenLifetimeEnd = `to_jsonb(r.created_at + interval '90 days') #>> '{}'`
 
 // identifierIdentityCacheTTL is the longest a process serves a personal token from its identity
 // cache with no lookup, and so with no stamp of its use: the time to the token's expiry cut to

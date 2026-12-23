@@ -163,10 +163,11 @@ var r4PreparedCauseLogged = map[githubreads.Read]func(level, msg string) bool{
 }
 
 // r4PreparedObserveCauseLog adds to obs, under prefix, every line process wrote that family's loop
-// writes, and every refused write of last_error in a stream of its own.
+// writes, a scheduled architecture pass's own lines in the loop stream's scheduled-pass stream
+// (r4PreparedObserveProcessLog), and every refused write of last_error in a stream of its own.
 func r4PreparedObserveCauseLog(obs *r4Observation, prefix string, process *dispatchProcess, family githubreads.Read) {
 	output := process.Output.String()
-	r4PreparedObserveLog(obs, prefix+"loop-log", r4PreparedProducerLines(output, r4PreparedCauseLogged[family]))
+	r4PreparedObserveProcessLog(obs, prefix+"loop-log", output, r4PreparedCauseLogged[family])
 	if family == githubreads.DeliveryReconcile {
 		r4PreparedObserveLog(obs, prefix+"rejected-write", r4PreparedProducerLines(output, func(_, msg string) bool { return msg == r4PreparedCauseRejectedWrite }))
 	}
