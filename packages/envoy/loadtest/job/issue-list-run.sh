@@ -179,8 +179,9 @@
 #                 (loadtest/issuelist.go, formPager): by offset, as the deployed readers page it,
 #                 and the changed_after forms by changed_through to changed_complete. Every form
 #                 reads with a person's token, the reader who sees every project but the seed's
-#                 private one (a token sees the public projects alone), but the pinned forms, as
-#                 person-0, who owns every project; the changed_after, priority, advances and
+#                 private one (a token that lists no project, as every one the harness mints,
+#                 sees the public projects alone), but the pinned forms, as person-0, who owns
+#                 every project; the changed_after, priority, advances and
 #                 advances with own forms read twice more, as person-7, on the private project's
 #                 list, who sees every project, and as person-10, whom the seed lists on one small
 #                 project alone. The priority and advances forms also read as person-11, who sees

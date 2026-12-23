@@ -41,10 +41,11 @@
 -- Each form counts as its own reader (issuelist.go, v2Reader), whose projects a statement names as
 -- readable, a statement of the reader who sees every project naming none:
 --   every form but the two below's, the token lines: the reader who sees every project but the
---     private one. A personal token sees the public projects alone (access.VisibleProjectsSQL),
---     and its person, one of person-0 to person-6, is a full member and on no list of a private
---     project (check:token-readers-see-all-but-the-private-project), so it reads every public
---     project: readable is the public projects;
+--     private one. A personal token that lists no project, as every token the harness mints,
+--     sees the public projects alone (access.VisibleProjectsSQL), and its person, one of person-0
+--     to person-6, is a full member and on no list of a private project
+--     (check:token-readers-see-all-but-the-private-project), so it reads every public project:
+--     readable is the public projects;
 --   the listed- forms, person-7 in the identity header, and the pinned forms, person-0 in the
 --     identity header: the reader who sees every project. person-7 stands on the private
 --     project's list, and person-0 owns every project, the private one included

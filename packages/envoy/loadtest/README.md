@@ -1248,9 +1248,9 @@ writes, on the database the seed builds, in this order (`common.sh` `seed_writes
    end of every group's list).
    `person-7` alone stands on its list, and `person-0` stays its owner, as of every project of the
    corpus, since the stack's writes go through `person-0`'s identity header.
-   A personal token sees the public projects alone (`access.VisibleProjectsSQL`), so each of the
-   people's tokens sees every project but that one, while `person-0` and `person-7` in the identity
-   header see every project.
+   A personal token that lists no project, as every token the harness mints, sees the public
+   projects alone (`access.VisibleProjectsSQL`), so each of the people's tokens sees every project
+   but that one, while `person-0` and `person-7` in the identity header see every project.
    In the same transaction it reads what each of those readers sees, refuses the seed unless each
    sees that, naming what it sees, then keeps the project's key in the corpus as `private_project`
    and prints the project and its issues.
@@ -2061,7 +2061,7 @@ and with each of `status`, `parent`, `label`, `priority`, `advances` with and wi
 `ancestor`, `changed_after` and `key`, and `GET /api/v2/issues` with `ref` too,
 which the project's route does not take.
 Each form uses `limit=250`, `identity`, and a person's own token.
-The seed makes one project private (The issue list's corpus, above), and a personal token sees the public projects alone,
+The seed makes one project private (The issue list's corpus, above), and a personal token that lists no project, as every token the harness mints, sees the public projects alone,
 so each of those forms reads as the reader who sees every project but the private one;
 the pinned forms read as `person-0`, who owns every project, the private one included, so as a reader who sees every project.
 The `changed_after`, `priority`, `advances` and `advances` with `own` forms run twice more, as c-v2-tenfold asks,

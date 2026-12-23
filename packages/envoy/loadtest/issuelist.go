@@ -312,9 +312,10 @@ type v2Reader struct {
 
 var (
 	// v2OutsideReader sees every project but the private one: a person's own token, of person-0 to
-	// person-6 (routePeople), each a full member whom the private project's list does not name. A
-	// personal token is an agent credential that lists no project, and such a credential sees the
-	// public projects alone, whatever its person owns or is listed on (access.VisibleProjectsSQL).
+	// person-6 (routePeople), each a full member whom the private project's list does not name. The
+	// harness mints each such token with no project listed (mintTokens), and an agent credential that
+	// lists no project sees the public projects alone, whatever its person owns or is listed on
+	// (access.VisibleProjectsSQL).
 	v2OutsideReader = v2Reader{identity: identityToken}
 	// v2EveryProjectReader sees every project: person-7 in the identity header, a full member of the
 	// corpus's people, whom writePrivateProject names alone on the private project's list.
