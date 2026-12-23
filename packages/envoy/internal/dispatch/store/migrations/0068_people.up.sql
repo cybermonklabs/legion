@@ -1,18 +1,23 @@
 -- 0068_people.up.sql
 -- replaces: 0068_people.up.sql sha256:368294fc5b2ece5e231cc30cd63ed58620ea855e3c4341fd2e86f156f8775234
--- People sign in to Dispatch with Google Workspace through the shared sign-in pool
--- and are named by lowercase email.
+-- People sign in to Dispatch under the sign-in rule boot chooses (identity.SignInRule): as members
+-- of a Cognito sign-in pool's group, or with Google as people of a Google Workspace domain. At this
+-- migration's release they signed in with Google Workspace through the shared sign-in pool. Either
+-- way they are named by lowercase email.
 --
--- `people` is everyone who has signed in: the options the assignee picker offers and the only
--- names an issue may be assigned to. For a person signed in through the pool it also holds the
--- pool's refresh token, which Dispatch renews their membership with, and when it last confirmed
--- that membership; a person recorded any other way holds neither.
+-- `people` is everyone who has signed in: the options the assignee picker offers and the names a
+-- request may name as an issue's assignee (api.allowedLogin); the default assignee of a create that
+-- names nobody is not checked against it (api.defaultAssignee). For a person who signed in under
+-- either rule it also holds the refresh token that sign-in issued, which Dispatch renews their
+-- membership with, and when it last confirmed that membership; a person recorded any other way,
+-- such as by a header identity, holds neither.
 --
 -- `users` held each GitHub login's GitHub OAuth token pair, for the GitHub proxy that acted as the
 -- signed-in person. The proxy reads GitHub as the App now, and no sign-in stores a GitHub token,
 -- so the table and its rows are dropped.
 -- replaces: 0068_people.up.sql sha256:ed7daa5c57457951af0e34b4e3c34a779a387000b132b340df8597b62b16aa2d
 -- replaces: 0068_people.up.sql sha256:788de8cfae7fe6eba5e48177019e45bd96830a3927e18e68a792e95d0155fcf0
+-- replaces: 0068_people.up.sql sha256:cee3a48b0898e454821cb9e59134656b121c770ed338c6c329e48ff79f93e244
 --
 -- The migration takes `ACCESS EXCLUSIVE` on `users` for the drop; `people` is new.
 --

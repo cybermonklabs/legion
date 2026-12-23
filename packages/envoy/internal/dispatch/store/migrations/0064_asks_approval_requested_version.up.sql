@@ -1,13 +1,17 @@
 -- 0064_asks_approval_requested_version.up.sql
 -- replaces: 0064_asks_approval_requested_version.up.sql sha256:7db64afc252c3e21ecc32c2a9ab827ea0fa541bc636d68564ab0a95999899528
 -- replaces: 0064_asks_approval_requested_version.up.sql sha256:0caeb5c03c23612147ba611a7e4e22459ad1beed80baa5f5d400489bfe34a8f9
+-- replaces: 0064_asks_approval_requested_version.up.sql sha256:edf8d0278aac8816d061f87244fd372d9e65603148821d611ff10f41af3fd8b7
 -- An approval request follows a document's current version while requested_version records the
 -- version the agent last handed to a human. Every pre-0064 approval ask was shown at its stored
 -- version, so the backfill preserves that fact before the stricter shape takes effect.
 --
 -- 0053 already guarantees the remaining fields on every approval row. Rebuilding the check after
--- the backfill makes every approval ask decodable by model.AskApproval and preserves the stored
--- ordering invariant that a request can never name a version after the document's current one.
+-- the backfill makes every approval ask hold requested_version in the shape 0053's check holds
+-- version to, and adds the ordering invariant that a request can never name a version after the
+-- document's current one (requested_version <= version). Like 0053's, the check tests the exact
+-- keys, so it guarantees neither a decode by model.AskApproval nor that the versions decoded are
+-- the ones it tested, for the reasons 0053 gives.
 --
 -- handed_back_reply_id is the thread reply that was newest when the agent last handed the request
 -- back, read under the owner lock every reply also takes. The request waits on the human until a

@@ -7,9 +7,13 @@
 -- 2026-10-25 found asks_open_artifact unused from 2026-10-16 to 2026-10-25. An index nothing
 -- reads is write cost on every ask that opens, closes or changes its document, and one more
 -- plan the planner costs on every read of asks.
--- Dropping it is a contracting change, and the expand-then-contract rule does not hold it to
--- the next release: an index is not a shape the running code reads, so the release before this
--- one and the release after it both keep working over this schema, with one plan choice fewer.
+-- Dropping it is a contracting change. When this migration was written, the expand-then-contract
+-- rule did not hold it to the next release: an index is not a shape the running code reads, so the
+-- release before this one and the release after it both keep working over this schema, with one
+-- plan choice fewer. The store's README now asks that an index no statement of a release reads any
+-- longer be dropped by a later release's processes once they serve, not by a migration
+-- (`internal/dispatch/store/README.md`, "Rolling releases" and "Retired indexes"). The runner still
+-- runs a migration that drops an index, as 20261211125128 and 20261218172425 do.
 -- `drop index` takes `ACCESS EXCLUSIVE` on asks for the instant it unlinks the index, inside
 -- the runner's one transaction, so every read and write of an ask waits behind it for that
 -- moment; it reads no row of the table and rewrites none.
@@ -19,4 +23,5 @@
 -- is an image rollback alone: no release depends on the dropped index.
 -- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:92fc5e14af8620e929bda77c5dd8c01b4fe163733650b7619a3f7dc2b92552cc
 -- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:d6e9688015b527e84ff9ff7f7048816c36cd5a9072f49364f0cb89f8f390a82e
+-- replaces: 20261101182440_drop_asks_open_artifact.up.sql sha256:4b029a72e1874c43cc915d5d8e3f5517c4a952887688e4caf86609b658b5a5bc
 drop index asks_open_artifact;

@@ -2,9 +2,11 @@
 --
 -- Which pull_request_heads rows hold GitHub's own answer to a read of the pull request.
 --
---   github_read_at  when a read of GitHub wrote the row's head_sha, state and event_at, with
---                   event_at GitHub's own updated_at for the pull request; null where no read of
---                   GitHub wrote what the row holds.
+--   github_read_at  meant to be set on a row whose head_sha, state and event_at a read of GitHub
+--                   wrote, with event_at GitHub's own updated_at for the pull request.
+--                   20261130131126 reads its value as the moment that read began. No statement
+--                   in Dispatch's Go code writes or reads the column, so it is null on every row,
+--                   the rows the reconcile's own reads of GitHub write included.
 --
 -- The column is added nullable with no default, so every row stored before this migration reads
 -- as one no read of GitHub wrote, and no row is rewritten. The release before this migration
@@ -14,20 +16,25 @@
 -- The trigger pull_request_heads_unread_write takes the mark away from a marked row whose update
 -- changes one of its facts and leaves github_read_at as it was, since such an update carries no
 -- read of GitHub: the row is then unmarked (github_read_at null), unchecked (checked_at null) and
--- judged by no rule (attribution_rule 0). The facts are head_sha, head_ref, base_ref, state,
--- issue_key, attribution_source, title, url and event_at. An update that changes no fact (a stamp
--- of checked_at, a write of the same answer) keeps the mark, and so does an update that writes
--- github_read_at. A foreign key's `on delete set null` of issue_key is an update that changes a
--- fact. The trigger does nothing to a row whose github_read_at is null.
+-- judged by no rule (attribution_rule 0). As this migration wrote the trigger, the facts were
+-- head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url and event_at;
+-- 20261130131125 took issue_key and attribution_source out of them. An update that changes no fact
+-- (a stamp of checked_at, a write of the same answer) keeps the mark, and so does an update that
+-- writes github_read_at. As this migration wrote the trigger, a foreign key's `on delete set null`
+-- of issue_key was an update that changes a fact; since 20261130131125 it changes none. The
+-- trigger does nothing to a row whose github_read_at is null, so it changes no row.
 --
--- Adding a nullable column with no default writes the catalog alone, under pull_request_heads'
--- ACCESS EXCLUSIVE lock for milliseconds. `create function` locks no table. `create trigger`
--- takes SHARE ROW EXCLUSIVE on pull_request_heads until the commit, so a write of a head row waits
--- for that moment while a read does not. None of the three reads a row, so the time the locks are
--- held does not grow with the table.
+-- The migration has no non-transactional marker, so it runs in one transaction. Its first
+-- statement adds a nullable column with no default, which writes the catalog alone in
+-- milliseconds. It takes pull_request_heads' ACCESS EXCLUSIVE lock and holds it until the
+-- commit, so every read and every write of a head row waits for the whole migration.
+-- `create function` locks no table. `create trigger` takes SHARE ROW EXCLUSIVE on
+-- pull_request_heads, a weaker lock than the one the transaction already holds. None of the three
+-- reads a row, so the time the locks are held does not grow with the table.
 -- Rolling back past this migration is an image rollback alone: the release before reads none of
 -- it, and the trigger only ever clears the column of a row whose column is set.
 -- replaces: 20261130131122_pull_request_heads_github_read.up.sql sha256:0bf1d5f180de5ab89002688b259c976fc91330a27a4278ba3405e08f20b353aa
+-- replaces: 20261130131122_pull_request_heads_github_read.up.sql sha256:d76700d1294d093ddd02f88511e78c0d3d2add191177a51c178d157f8b7f48e6
 alter table pull_request_heads add column github_read_at timestamptz;
 
 create function pull_request_heads_unread_write() returns trigger language plpgsql as $$

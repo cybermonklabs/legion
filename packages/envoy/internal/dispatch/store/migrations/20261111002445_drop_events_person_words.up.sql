@@ -3,9 +3,13 @@
 -- events_person_words, `events (created_at desc, id desc)` where the actor is a person and the
 -- type is one of ask.answered, comment.created, message.created and message.answered (0145), was
 -- built for the one read that lists what people wrote to a session
--- (sessionanswers.List). That read names five types now and reads
--- events_person_words_with_declines (20261111002444) instead, so this index serves nothing and is
--- write cost on every event Dispatch appends, on the largest table it holds.
+-- (sessionanswers.List). From 20261111002444 on, that read named five types and read
+-- events_person_words_with_declines instead, so this index served nothing and was write cost on
+-- each of a person's events of its four types that Dispatch appended, on the largest table it
+-- holds. Since 20261125131000 the read finds
+-- a session's events through events_person_words_destinations; where a window holds far fewer of
+-- a person's events, the planner can take events_person_words_with_declines instead
+-- (sessionanswers' query).
 -- Dropping it in the same release as the wider index is safe while the release before this one
 -- still serves: that build's read names four of the five types the wider index is partial on, and
 -- a query over a subset of a predicate's values implies that predicate, so the planner uses the
@@ -27,4 +31,5 @@
 -- An index build and index drop each refuse and rewrite no row.
 -- replaces: 20261111002445_drop_events_person_words.up.sql sha256:66b20107129f6ada87e5b7534c4767871fd013f33cce69cc0af253eaa0455a36
 -- replaces: 20261111002445_drop_events_person_words.up.sql sha256:e956ad86aa4d68a0a4ff38452f068c165c885512be19dcc1f54d4f899b63955a
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:08ef1f3597aa8880c0868f0d77ab1691756587574e27a24de1776dac95fd356e
 drop index events_person_words;

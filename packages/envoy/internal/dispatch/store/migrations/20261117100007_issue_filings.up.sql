@@ -14,8 +14,10 @@
 --   filed_at        when it was filed: the time of its `issue.created` event.
 --   filer_role      the Legion role whose session filed it, or controller.
 --   filer_issue     the issue that role was working, empty for the controller, which works none.
---   filer_phase     the phase the filer's issue was in when it filed, named by the bar it falls
---                   on, and empty where the issue's timeline holds no phase at that moment.
+--   filer_phase     the phase the filer's issue was in when it filed, named by the word a table
+--                   names it by (tablePhase in legion/metrics): the phase's own word, but merging
+--                   for both of the merger's phases. It is empty where the issue's timeline holds
+--                   no phase at that moment.
 --   class           in_tree_at_design, in_tree_later, out_of_tree or by_the_controller, the four
 --                   classes of legion/metrics. The check holds the column to them, so a filing
 --                   counted under a class the evals do not list is refused rather than lost.
@@ -48,6 +50,7 @@
 -- replaces: 20261117100007_issue_filings.up.sql sha256:336df9a718e748cacad602d4590ded9a8c6d0b0b97307bf5439925fbd1ef4d01
 -- replaces: 20261117100007_issue_filings.up.sql sha256:673ad251efded64a9ce8e59c288bbeeee4ac994c5924b85e28b338f120be208b
 -- replaces: 20261117100007_issue_filings.up.sql sha256:245784d290b25ea468c5dca9723be06f9861d49862db318b524c03194ea969b3
+-- replaces: 20261117100007_issue_filings.up.sql sha256:c7a9f19cbfdf15a948e2345adafb788de3806c1271e147b20a6f6047149377d7
 create table issue_filings (
     issue_key text primary key,
     project_key text not null references projects (key) on delete cascade,

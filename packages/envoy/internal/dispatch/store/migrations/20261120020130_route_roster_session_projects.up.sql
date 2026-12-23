@@ -11,8 +11,8 @@
 -- The object holds a session only when its listener record lists its projects: a list, [] for a
 -- credential that lists none. A record with no projects key, or a null one, is a listener that does
 -- not know the session's projects, which is not a credential that lists none, so the object leaves
--- that session out, and SessionClause passes it to no viewer but its own while a project is
--- private.
+-- that session out, and SessionClause passes it to no viewer but the server's and its own while a
+-- project is private.
 --
 -- The trigger follows every old and new writer of route_roster, including a release that does not
 -- name this table and test fixtures that insert the row directly. The insert below copies the one
@@ -27,6 +27,7 @@
 -- refuses its rows. The release before this one keeps writing route_roster and the trigger keeps
 -- the projection current during a rolling deploy. Rollback is an image rollback alone.
 -- replaces: 20261120020130_route_roster_session_projects.up.sql sha256:c465f4039ebb3b76a27806513971aa346b73adc2aec1a1690a9baf2fc85f7a8b
+-- replaces: 20261120020130_route_roster_session_projects.up.sql sha256:30143e7496e985222ac5e85989a4df2969fef92d54f4f5bb1fe07da373d22952
 create table route_roster_session_projects (
     id boolean primary key default true check (id) references route_roster (id) on delete cascade,
     projects jsonb not null

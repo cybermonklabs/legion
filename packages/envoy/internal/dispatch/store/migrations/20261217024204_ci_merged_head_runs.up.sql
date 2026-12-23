@@ -1,4 +1,5 @@
 -- replaces: 20261217024204_ci_merged_head_runs.up.sql sha256:09bf631bed45eece331c2a4f65216dc896b4ba797cc07c20713e9d79bde02772
+-- replaces: 20261217024204_ci_merged_head_runs.up.sql sha256:b7125e798af3e8a9e6b1b653e5e17cf8d92d6de8ea9371129c0c8ac640251245
 -- 20261217024204_ci_merged_head_runs.up.sql
 --
 -- The CI runs of each merged pull request's final head, kept past the 7 days the listener's CI
@@ -19,7 +20,7 @@
 --   app_id        the id of the GitHub App that made the run, '' where the record named none.
 --   observed_at   the record's observed_at as written: completed_at for a completed run.
 --   pull_request  the number of the pull request whose write left the row.
---   source        what wrote the row: merge, settlement or backfill.
+--   source        what wrote the row: merge or settlement.
 --   written_at    the start of the transaction that wrote the row (now()).
 --
 -- A new table and its index: nothing existing is read, locked or rewritten, and the release before

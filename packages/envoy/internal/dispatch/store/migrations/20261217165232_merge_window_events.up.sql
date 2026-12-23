@@ -7,10 +7,12 @@
 --                                  it, with GitHub's own time as event_at and GitHub's own
 --                                  identity as source_id where the payload carries one) and
 --                                  dispatch for a change Dispatch made, with Dispatch's clock as
---                                  event_at and the event's, the design-gate change's or the
---                                  staging's id as source_id: a staging's trigger below writes
---                                  its rows, and each pass of the window's evaluator writes the
---                                  others from merge_window_dispatch_changes.
+--                                  event_at and, as source_id, the id of the event, of the
+--                                  design-gate change, of the written workflow node (a plan or
+--                                  an acceptance run, kind result) or of the staging: a
+--                                  staging's trigger below writes its rows, and each pass of the
+--                                  window's evaluator writes the others from
+--                                  merge_window_dispatch_changes.
 --                                  number is 0 for a push to the default branch, which moves
 --                                  every pull request's base. The decision fields stay empty
 --                                  until a pass fills them: decided_at, the verdict (held, free
@@ -33,9 +35,11 @@
 --                                  not depend on the window's other tables, and a Dispatch whose
 --                                  window never ran, which runs no evaluator to take the rows,
 --                                  records none; each pass of the evaluator turns the rows into
---                                  journal rows and deletes them
---                                  (merge_window_journal_dispatch_changes) before it reads the
---                                  journal. Each insert wakes the evaluator.
+--                                  journal rows and deletes them before it reads the journal.
+--                                  This migration's merge_window_journal_dispatch_changes did
+--                                  that; since 20261221220000 the pass calls that migration's
+--                                  merge_window_journal_claimed_dispatch_changes, and the older
+--                                  function only calls it. Each insert wakes the evaluator.
 --
 -- Rollout: new tables, and triggers that write only them, which no released build reads; a
 -- release before this one keeps posting as it does. Such a release, after a rollback, neither
@@ -47,8 +51,10 @@
 -- merge_bot_stagings in that order, each held to the commit while the next is waited for, so
 -- every write of a locked table waits behind this migration. Half a second makes the migration
 -- give up first (55P03, nothing applied) rather than hold those writes or close a deadlock with a
--- writer of two of them; the runner applies it again (pgmigrate.LockTimeoutAttempts), as
+-- writer of two of them; the runner applies it again within the run's retry budget
+-- (pgmigrate.RetryLockTimeouts, pgmigrate.LockTimeoutRetryBudget), as
 -- 20261101182522_search_term_queue_triggers.up.sql explains.
+-- replaces: 20261217165232_merge_window_events.up.sql sha256:b9cd9453a971b1a258dd7ebdbc7692053c05e074fadf127f33273df8e7177990
 set local lock_timeout = '500ms';
 
 create table merge_window_events (

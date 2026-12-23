@@ -22,12 +22,14 @@
 -- and the stored recorded_at: a row the release before wrote names neither claim nor works_step.
 --
 -- A server of this release writes both tables (api/issue_role_holders.go, putIssueRoleHoldersFrom):
--- it replaces the issue's rows in issue_role_session_holders, then writes issue_role_holders one
--- row per role — the holder whose claim works the role's step, else the newest (recorded_at, then
--- session), the fold it keeps. A server of the release before writes issue_role_holders
--- alone, with its PUT's `on conflict (issue_key, role)` insert, which the kept primary key still
--- takes, so while both builds serve during this release's roll that server answers 200 and loses
--- nothing. Its write reaches issue_role_session_holders through the trigger below.
+-- one statement deletes the issue's rows of issue_role_session_holders and of issue_role_holders,
+-- and, where the body names a holder, a second inserts the new by-session set together with one
+-- issue_role_holders row per role — the holder whose claim works the role's step, else the newest
+-- (recorded_at, then session), the fold it keeps. A server of the release before writes
+-- issue_role_holders alone, with its PUT's `on conflict (issue_key, role)` insert, which the kept
+-- primary key still takes, so while both builds serve during this release's roll that server
+-- answers 200 and loses nothing. Its write reaches issue_role_session_holders through the trigger
+-- below.
 --
 -- role_holders_mirror fires after every insert, update and delete on issue_role_holders and mirrors
 -- the row into issue_role_session_holders: an insert or update upserts the (issue_key, session) row
@@ -46,19 +48,26 @@
 --
 -- The new table holds no row at this schema and the migration fills it from issue_role_holders,
 -- which it only reads, and the function and the trigger are catalogue writes: nothing existing is
--- refused or rewritten. The migration takes SHARE ROW EXCLUSIVE on
--- issue_role_holders first, then the create holds issues in SHARE ROW EXCLUSIVE through its foreign
--- key: the order a writer takes them, so the roll and an old server's write cannot deadlock. The
+-- refused or rewritten. The migration takes SHARE ROW EXCLUSIVE on issue_role_holders first, then
+-- the create holds issues in SHARE ROW EXCLUSIVE through its foreign key. A role-holder write
+-- (api/issue_role_holders.go, putIssueRoleHoldersFrom) reads issues before it writes
+-- issue_role_holders, but neither that read's ACCESS SHARE nor its foreign-key check's ROW SHARE
+-- on issues conflicts with SHARE ROW EXCLUSIVE. Of its locks that do, it takes issue_role_holders'
+-- ROW EXCLUSIVE first and issues' ROW EXCLUSIVE (its event's append) after, the migration's order,
+-- so the roll and an old server's write cannot deadlock. The
 -- fill reads one row of issue_role_holders for each role a daemon published. The identifier is the
 -- UTC moment this file was created, as every migration past the numbered series is named.
 -- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:920ee6b55481804c2ea1d6951cc3814f20826c931d57b3452804d29a82d1cec0
 -- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:0314a183e0c4439ef5dc0178c5d5fca227c6c84dcfb19c072fff3897e7d793a4
+-- replaces: 20261203183106_issue_role_holders_by_session.up.sql sha256:a3d240df37364a513b21ee77bdacb87ed8dada648f506c7598b01801e19f9fc1
 --
 -- `GET /api/v1/issues/{key}/role-holders`, `GET /api/v2/issues/{key}/role-holder-set` and the
 -- previous fold a publication's event names read issue_role_session_holders and fold it to one
 -- session per role (api/issue_role_holders.go, readIssueRoleHolders). The release that moved those
--- reads added no migration: the dual write, the transaction marker, the trigger and its function,
--- both tables and issue_role_holders' primary key stay as this file made them, and servers of
+-- reads added no migration. Since then, 20261222141800_role_holder_session_proof has added
+-- issue_role_session_holders.daemon_proven and replaced the body of role_holders_mirror(), which
+-- also sets daemon_proven false on a row it updates. The dual write, the transaction marker, the
+-- trigger, issue_role_holders and its primary key stay as this file left them, and servers of
 -- earlier releases still read issue_role_holders while a release rolls out. The contract half
 -- ends the dual write and the trigger and drops issue_role_holders' own key, no earlier than every
 -- running Dispatch server runs a release that reads nothing from issue_role_holders and every
@@ -79,11 +88,15 @@
 -- silence (the decode ignores a field the shape does not declare), and two sessions of one role
 -- are refused a coded `400`.
 -- There is no down file. The way back is the one transaction that closes this header, run against
--- Dispatch's database with this release's servers stopped,
+-- Dispatch's database with every server of this release or a later one stopped,
 -- through psql '<DATABASE_URL>' -X -v ON_ERROR_STOP=1, and before the way back of any earlier
 -- migration. It drops the trigger, its function and the new table, and deletes this migration's
--- version row, so the roll forward runs this file again. It costs nothing the release before holds:
--- issue_role_holders is untouched, so the sessions it names and their roles stand.
+-- version row, so the roll forward runs this file again. Where
+-- 20261222141800_role_holder_session_proof is recorded, add `delete from schema_migrations where
+-- version = 20261222141800;` to that transaction: the drop of the table drops the daemon_proven
+-- column that migration added, and only a run of that migration adds it again. It costs nothing
+-- the release before holds: issue_role_holders is untouched, so the sessions it names and their
+-- roles stand.
 --
 -- begin;
 -- drop trigger role_holders_mirror on issue_role_holders;
