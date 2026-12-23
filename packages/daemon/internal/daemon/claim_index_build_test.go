@@ -30,23 +30,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The extra retired claims make a scan last long enough to observe real work.
-// Serving must still begin within 30 s and an unheld build must take at least one
-// second, so waiting behind a transaction cannot satisfy the size bound.
 const claimBuildBulk = 1_000_000
 
-// claimBuildOwn of the bulk claims are of the daemon's own project, as nearly every claim of
-// production's table is of the one project its daemon serves; the rest are of project bulk. Each
-// bulk claim's issue is recorded, as every claim's issue is in production: a done issue of project
-// BULK, so the issues table holds a million records no read of the daemon's project needs.
 const claimBuildOwn = 250_000
 
-// Measured rigs share PostgreSQL's memory budget. Keep each rig alive alone so
-// another rig's bulk writes and heap scans cannot evict the boot's working set.
-// Small-seed CI rigs need no such restriction.
 var claimBuildMeasured sync.Mutex
 
-// Pinned from git show 0aa49c56:packages/daemon/internal/record/launches.go.
 const claimBuildBaseStepAgents = `select token from claims where issue = $1 and state <> 'retired'
 	union
 	select token from claims where role = 'architect' and tree = (select tree from issues where key = $1) and state <> 'retired'
@@ -323,10 +312,6 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 	r.t.Logf("state-table row %d: /readyz 200; daemon suspension, second-connection insert and ready-to-working committed; StepAgentClaims matches 0aa49c56; claims_architect valid=%v", row, valid)
 }
 
-// ready is whether GET /readyz answers 200 within the boot's 30 s budget from began. Where
-// LEGION_CLAIMS_MEASURE=1 and it does not, it goes on asking for up to two minutes more and logs
-// when the daemon first served, so a measured boot over its budget still says how long it took. A
-// measured boot also logs its stages, read from logged, the daemon's log (stages).
 func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bool {
 	r.t.Helper()
 	if r.measured {
@@ -363,9 +348,6 @@ func (r *claimBuildRig) ready(d *daemon, began time.Time, logged *syncBuffer) bo
 	return false
 }
 
-// stages logs when each stage of a measured boot began, from began, as the daemon's log (logged)
-// stamps its lines, and the two spans of the boot that grow with the store's records: from intake
-// to the first admission pass, and from that pass to the API.
 func (r *claimBuildRig) stages(began time.Time, logged *syncBuffer) {
 	r.t.Helper()
 	at := map[string]time.Duration{}
@@ -428,8 +410,6 @@ func (r *claimBuildRig) duration(logged *syncBuffer) {
 	}
 }
 
-// An index built before serving makes the held writer stop the boot; a plain build
-// in a migration also queues the independent insert. Neither can pass the first row.
 func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	t.Parallel()
 	r := newClaimBuildRig(t)
@@ -512,8 +492,6 @@ func TestTheClaimIndexBuildsWhileTheDaemonServes(t *testing.T) {
 	}
 }
 
-// A cancelled build leaves an INVALID index, whose name alone must not make a
-// later boot skip it. The long retry pause keeps the first boot from repairing it.
 func TestACancelledClaimIndexBuildIsBuiltAgainAtTheNextBoot(t *testing.T) {
 	t.Parallel()
 	for _, cancelled := range []bool{true, false} {

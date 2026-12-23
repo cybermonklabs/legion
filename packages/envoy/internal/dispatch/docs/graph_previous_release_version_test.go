@@ -22,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// previousReleaseCommit is the commit a process of the release before this one registers under,
-// and nextBuildCommit the commit of a later build of this code: any commits but this build's own,
-// which the test's service leaves empty, as an unstamped build's.
 const (
 	previousReleaseCommit = "1111111111111111111111111111111111111111"
 	nextBuildCommit       = "2222222222222222222222222222222222222222"
@@ -71,8 +68,6 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	// The log holds an event before this build first boots, as every deployed database's log
-	// does, so the cursor starts above it rather than at an empty log.
 	appendIssueEvent(t, database)
 	slugs := []string{"rolled", "late"}
 	documents := map[string]string{}
@@ -80,8 +75,6 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 		documents[slug] = createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug), "")
 		settle(t, database, documents[slug])
 	}
-	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -90,7 +83,6 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	`); err != nil {
 		t.Fatalf("seed the comments and the route: %v", err)
 	}
-	// The documents as a build before the store wrote them: their rows, and nothing of the store.
 	drainBlockIndex(t, service, "seed")
 	takeTheStoreOff(t, database)
 
@@ -107,8 +99,6 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	}
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark, before any version of the previous release")
 
-	// This build serving alone: the tick reads no event, since its drain's ticks have read every
-	// one already.
 	tick := awaitedBlockIndexTick(t, service)
 	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
 		t.Errorf("the tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want none of them",
@@ -116,13 +106,9 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	}
 	cursor := blockIndexEventCursor(t, database, "")
 
-	// A roll: a process of this build and one of the release before serve side by side.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 
-	// The release before this one edits the first document, whose mark this build's drain has
-	// cleared: its index pass writes the new link's row naming no node, and no mark. It also
-	// creates a document after the drain, and an issue with its spec, whose rows all name no node.
 	rolled := documents["rolled"]
 	added := moveLinkAsThePreviousRelease(t, database, service, rolled, "rolled")
 	rolledEvent := latestVersionEvent(t, database, rolled)
@@ -140,8 +126,6 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 		t.Fatalf("the census passes over what the previous release indexed, so this test proves nothing")
 	}
 
-	// This build's next tick marks the three documents from their events, and its drain states
-	// them.
 	newest := max(rolledEvent, createdEvent, issueEvent)
 	pending := countEventsAfter(t, database, cursor)
 	tick = awaitedBlockIndexTick(t, service)
@@ -158,14 +142,11 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	requireVersionInTheStore(t, database, spec, specLink)
 	requireCensusReadsZero(t, database, "after this build's next tick with the previous release serving, with no second backfill")
 
-	// The release before edits the second document, and its process then leaves the fleet.
 	late := documents["late"]
 	lateAdded := moveLinkAsThePreviousRelease(t, database, service, late, "late")
 	lateEvent := latestVersionEvent(t, database, late)
 	previousLeaves()
 
-	// The first tick that finds this build serving alone reads the events after the cursor, as
-	// every tick does, and marks what the tick before it left.
 	pending = countEventsAfter(t, database, cursor)
 	tick = awaitedBlockIndexTick(t, service)
 	if tick.AnotherBuild || pending == 0 || tick.Events != pending || tick.Marked != 1 || tick.Documents != 1 {
@@ -178,15 +159,12 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	requireVersionInTheStore(t, database, late, lateAdded)
 	requireCensusReadsZero(t, database, "after this build's first tick serving alone, with no second backfill")
 
-	// The tick after it reads no event: none has been written since.
 	tick = awaitedBlockIndexTick(t, service)
 	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
 		t.Errorf("the second tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want none of them",
 			tick.Events, tick.Marked, tick.AnotherBuild)
 	}
 
-	// An event written after it, naming no document, is read by the next tick, which marks
-	// nothing and moves the cursor past it.
 	appended := appendIssueEvent(t, database)
 	tick = awaitedBlockIndexTick(t, service)
 	if tick.AnotherBuild || tick.Events != 1 || tick.Marked != 0 {
@@ -232,25 +210,14 @@ func TestAVersionThePreviousReleaseWritesBeforeTheNextBuildStartsReachesTheStore
 	requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t, nextBuildCommit)
 }
 
-// requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore is the deploy both tests above
-// drive: an unstamped build of this code seeds, backfills and drains one document and ticks once
-// with the fleet serving it alone, and its process stops. The release before serves alone and the
-// stand-in writes a version of the document with no tick of this code in between
-// (moveLinkAsThePreviousRelease, through the stopped service's room, which is only how the edit
-// reaches the store), and that release's process stops too. A new process of the build of started
-// then serves alone, and its first tick must mark the document and drain it, and the tick after
-// that must read the one event written since, which names no document, and mark nothing.
 func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testing.T, started string) {
 	database, stopped := blockIndexService(t)
 	ctx := context.Background()
 
-	// The log holds an event before this build first boots, as every deployed database's log does.
 	appendIssueEvent(t, database)
 	const slug = "away"
 	document := createOwedDocument(t, database, stopped, "CORE-1", "", slug, nestedSpec(slug), "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, as TestTheBlockParentCensusReachesZeroAfterTheBackfill
-	// seeds them, so the census can pass only on agreement and never refuses an empty kind here.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -274,7 +241,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	}
 	requireCensusReadsZero(t, database, "after this build drained the backfill's mark, before the rollback")
 
-	// This build's last tick before the rollback finds it serving alone.
 	thisStops := registerProcess(t, database, "")
 	tick := awaitedBlockIndexTick(t, stopped)
 	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
@@ -284,8 +250,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	left := blockIndexEventCursor(t, database, "")
 	thisStops()
 
-	// The rollback: the release before this one serves alone and edits the document, and the roll
-	// forward stops its process before it starts the next one of this code.
 	previousStops := registerProcess(t, database, previousReleaseCommit)
 	added := moveLinkAsThePreviousRelease(t, database, stopped, document, slug)
 	event := latestVersionEvent(t, database, document)
@@ -302,10 +266,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	process := blockIndexProcess(t, database, started)
 	registerProcess(t, database, started)
 
-	// The new process's first tick finds its build serving alone, reads from where its cursor
-	// starts - the stopped build's own row for the same build, and for a later build of the same
-	// marking rule the newest row a build of that rule left, which is the same row - through the
-	// newest event, marks the document and drains it.
 	start := left
 	pending := countEventsAfter(t, database, start)
 	tick = awaitedBlockIndexTick(t, process)
@@ -320,8 +280,6 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	requireVersionInTheStore(t, database, document, added)
 	requireCensusReadsZero(t, database, "after the first tick of the process started after the rollback, with no second backfill")
 
-	// The tick after it reads the one event written since, which names no document, marks
-	// nothing, and moves the cursor past it.
 	appended := appendIssueEvent(t, database)
 	tick = awaitedBlockIndexTick(t, process)
 	if tick.AnotherBuild || tick.Events != 1 || tick.Marked != 0 {
@@ -410,9 +368,6 @@ func TestABuildOfANewerMarkingRuleReadsFromTheBackfillHorizon(t *testing.T) {
 	newerRule := older.markingRule + 1
 	horizon := recordHorizonOfRule(t, database, newerRule)
 
-	// The older rule's build writes the document's next version itself and indexes it in the
-	// request, so its stand is at the version, and its ticks read the version's event, mark
-	// nothing and move its cursor above the newer rule's horizon.
 	version, event := writeNextVersionAsThisBuild(t, older, document, nestedSpec(slug)+"\nA paragraph the next version adds.\n")
 	tick := awaitedBlockIndexTick(t, older)
 	cursor := blockIndexEventCursor(t, database, "")
@@ -455,8 +410,6 @@ func TestAHigherRuleStartsAtItsOwnHorizonAboveALowerRulesBackfill(t *testing.T) 
 	higherRule := lower.markingRule + 1
 	higherHorizon := recordHorizonOfRule(t, database, higherRule)
 
-	// The lower rule's build writes the next version itself, and a backfill of the lower rule then
-	// records its horizon above that version's event and marks nothing.
 	version, event := writeNextVersionAsThisBuild(t, lower, document, nestedSpec(slug)+"\nA paragraph the next version adds.\n")
 	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill the store at marking rule %d: %v", lower.markingRule, err)
@@ -511,9 +464,6 @@ func TestABuildWithOnlyALowerRulesHorizonStartsAtItsSafeHorizon(t *testing.T) {
 	}
 }
 
-// markingRuleBuild is one process's document service on database, serving the build of commit,
-// that applies the block index's marking rule rule (Service.markingRule): a build of another rule
-// than this one's, beside it.
 func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule int) *Service {
 	t.Helper()
 	service := blockIndexProcess(t, database, commit)
@@ -521,10 +471,6 @@ func markingRuleBuild(t *testing.T, database *store.Store, commit string, rule i
 	return service
 }
 
-// backfilledDocument seeds document slug of issue CORE-1, a nestedSpec, as a build before the
-// store wrote it, beside the comments and the route TestTheBlockParentCensusReachesZeroAfterTheBackfill
-// seeds so the census can pass only on agreement, backfills the store and drains the backfill's
-// mark with service, and answers the document once the census reads zero.
 func backfilledDocument(t *testing.T, database *store.Store, service *Service, slug string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -549,9 +495,6 @@ func backfilledDocument(t *testing.T, database *store.Store, service *Service, s
 	return document
 }
 
-// recordHorizonOfRule records the newest event id of the log as the horizon of a backfill of the
-// marking rule rule, which every event the test wrote is at or below, as graphcensus's
-// recordBackfillHorizon records its own rule's row, and answers it.
 func recordHorizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
 	t.Helper()
 	var horizon int64
@@ -566,9 +509,6 @@ func recordHorizonOfRule(t *testing.T, database *store.Store, rule int) int64 {
 	return horizon
 }
 
-// writeNextVersionAsThisBuild writes the next version of document, whose text is markdown, as a
-// person's edit through this build's edit route writes it (writeVersionThroughTheRealPath), which
-// indexes the version in the request, and answers the version and its event.
 func writeNextVersionAsThisBuild(t *testing.T, service *Service, document, markdown string) (int, int64) {
 	t.Helper()
 	if _, err := joinedReplaceText(service, document, markdown, model.Actor{Kind: "user", ID: "alice"}); err != nil {
@@ -581,11 +521,6 @@ func writeNextVersionAsThisBuild(t *testing.T, service *Service, document, markd
 	return written.Version.Number, event
 }
 
-// oweTheNewerRule stands for the debt a build of a newer marking rule owes a version a build of the
-// older rule indexed itself: this code holds one marking statement for every rule, which marks a
-// document only where its store_version is not its version, so the test sets the version's
-// store_version back to null, which is what that statement reads of a version its rule's store
-// has not stated.
 func oweTheNewerRule(t *testing.T, database *store.Store, document string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -595,9 +530,6 @@ func oweTheNewerRule(t *testing.T, database *store.Store, document string) {
 	}
 }
 
-// tickStart is where tick started its read of the event log: the id below the oldest event it
-// read, as every event above that id is one it read (awaitedBlockIndexTick), and the newest event
-// id where it read none.
 func tickStart(t *testing.T, database *store.Store, tick BlockIndexTick) int64 {
 	t.Helper()
 	var start int64
@@ -609,16 +541,12 @@ func tickStart(t *testing.T, database *store.Store, tick BlockIndexTick) int64 {
 	return start
 }
 
-// blockRowState is a document's document_block_versions row: its version, its stand
-// (store_version), whether it holds this build's mark (store_owed_at) and the marking rule the row
-// records (store_owed_rule).
 type blockRowState struct {
 	version, stand *int
 	marked         bool
 	rule           int
 }
 
-// standsAt is whether the row stands at version on both columns.
 func (row blockRowState) standsAt(version int) bool {
 	return row.version != nil && *row.version == version && row.stand != nil && *row.stand == version
 }
@@ -627,7 +555,6 @@ func (row blockRowState) String() string {
 	return fmt.Sprintf("version %s, stand %s, marked %t, rule %d", standsText(row.version), standsText(row.stand), row.marked, row.rule)
 }
 
-// blockRowOf reads document's document_block_versions row, which has to be there.
 func blockRowOf(t *testing.T, database *store.Store, document string) blockRowState {
 	t.Helper()
 	var row blockRowState
@@ -666,7 +593,6 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	closer := "Closer of " + slug
 	document := createOwedDocument(t, database, service, "CORE-1", "", slug, nestedSpec(slug)+"\n"+closer+", after dispatch://CORE-2.\n", "")
 	settle(t, database, document)
-	// Rows of every other kind the census reads, so the census can pass only on agreement.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into comments (issue_key, author, body) values
 			('CORE-1', '{"kind":"user","id":"Alice"}', 'A remark written before the store existed.'),
@@ -695,11 +621,6 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	}
 	droppedAddress := refKey + "#" + dropped.blockID
 
-	// A process of the release before joins and takes every period of the lease: it writes a
-	// version that drops the closing paragraph and adds nothing, and leaves, and no tick of this
-	// build runs meanwhile. Its version write settles the re-index queue's row of the version as
-	// it indexes the text (moveLinkAsThePreviousRelease), so the version's event is the only way
-	// left for this build to reach the document.
 	registerProcess(t, database, "")
 	previousLeaves := registerProcess(t, database, previousReleaseCommit)
 	indexAsThePreviousRelease(t, database, service, document, removeBlockWithID(dropped.blockID), []blockLinkRow{dropped}, nil)
@@ -720,7 +641,6 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	}
 	previousLeaves()
 
-	// This build's next tick, serving alone again, and its drain.
 	tick := awaitedBlockIndexTick(t, service)
 	t.Logf("the first tick after the previous release left read %d event(s), marked %d document(s), indexed %d, another build %t",
 		tick.Events, tick.Marked, tick.Documents, tick.AnotherBuild)
@@ -736,11 +656,6 @@ func TestAVersionThePreviousReleaseWritesThatOnlyDropsABlockReachesTheStore(t *t
 	requireCensusReadsZero(t, database, "after the previous release, which only dropped a block while it held the block-index lease, left, with no second backfill")
 }
 
-// registerProcess records a live server process serving commit, as a process registers once it
-// has bound its port (processes.Register), with the fixtures' shared key (signingKeyFingerprints),
-// and answers the call that deregisters it, which the test's cleanup makes too where the test has
-// not. It fails the test where Register wrote no row in
-// server_process_excerpts_owed_by_document, the row that marks a process of this build.
 func registerProcess(t *testing.T, database *store.Store, commit string) func() {
 	t.Helper()
 	registration, err := processes.Register(context.Background(), database.Pool, processes.Instance{
@@ -764,18 +679,6 @@ func registerProcess(t *testing.T, database *store.Store, commit string) func() 
 	return deregister
 }
 
-// moveLinkAsThePreviousRelease has the stand-in for the release before this one write and index
-// the next version of document slug, a nestedSpec whose blocks this build has stated: the inner
-// paragraph's mention of CORE-2 moves onto the middle paragraph. That release's index pass deletes
-// the inner paragraph's link row, inserts the middle paragraph's naming no node and states nothing
-// in the store (indexAsThePreviousRelease). It answers the link the version adds.
-//
-// That release's version write also settles the row the version's insert owes the re-index queue
-// (refs_grammar_owed, migration 20261103205041), since it indexes the version's own text with the
-// whole grammar in the same transaction (refs.SettleOwed). The stand-in leaves that row, and this
-// build's drain of it would owe the document a block index with this build's own mark
-// (oweDocumentIndex): a mark that release never sets. So the row is settled here, before any
-// tick runs, and the only way left for this build to reach the document is the version's event.
 func moveLinkAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document, slug string) blockLinkRow {
 	t.Helper()
 	innerWords, middleWords := "Inner of "+slug, "Middle of "+slug
@@ -809,17 +712,6 @@ func moveLinkAsThePreviousRelease(t *testing.T, database *store.Store, service *
 	return added
 }
 
-// createAsThePreviousRelease has the stand-in for the release before this one create document
-// slug of issue CORE-1, a nestedSpec, as that release's upload does: the artifact, its live text
-// and version 1 (createOwedDocument), then, in one transaction, the artifact.created event, whose
-// payload carries the whole artifact (ArtifactCreatedEventPayload) and whose seq it takes
-// off the issue's own counter as that release's events.Append does, and that release's index
-// pass of version 1, which writes every block row and the inner paragraph's link row naming no
-// node and states nothing in the store (indexVersionAsThePreviousRelease). The link takes its kind
-// and far end from like, a link to the same issue. The version's insert owes the re-index queue a
-// row, which that release's write settles as it indexes the text (refs.SettleOwed), so it is
-// settled here too, as moveLinkAsThePreviousRelease settles its own. It answers the document, its
-// link and the event that created it.
 func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, slug string, like blockLinkRow) (string, blockLinkRow, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -861,17 +753,6 @@ func createAsThePreviousRelease(t *testing.T, database *store.Store, service *Se
 	return document, link, event
 }
 
-// createIssueAsThePreviousRelease has the stand-in for the release before this one create issue
-// key, number number of project CORE, with its spec, as that release's issue create does (api's
-// issue create): the issue row, its primary document spec.md, a nestedSpec, with its live text and
-// version 1, then, in one transaction, the issue.created event, which is the issue's own, names
-// the issue in issue_key and in its payload's key and no document, records the spec's version 1
-// and takes its seq off the issue's own counter as that release's events.Append does, and that
-// release's index pass of that version (indexVersionAsThePreviousRelease), which writes every
-// block row and the inner paragraph's link row naming no node and states nothing in the store.
-// The link takes its kind and far end from like, a link to the same issue, and the re-index
-// queue's row of the version is settled as that release's write settles it
-// (createAsThePreviousRelease). It answers the spec, its link and the issue's event.
 func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, key string, number int, like blockLinkRow) (string, blockLinkRow, int64) {
 	t.Helper()
 	ctx := context.Background()
@@ -921,9 +802,6 @@ func createIssueAsThePreviousRelease(t *testing.T, database *store.Store, servic
 	return document, link, event
 }
 
-// cutEnding cuts from the one text under node that starts with words what follows them, up to the
-// sentence's closing full stop, and answers what it cut: the empty string where no text starts
-// with words.
 func cutEnding(node *pmdoc.Node, words string) string {
 	if node.Type == "text" && strings.HasPrefix(node.Text, words) {
 		ending := strings.TrimSuffix(node.Text[len(words):], ".")
@@ -938,9 +816,6 @@ func cutEnding(node *pmdoc.Node, words string) string {
 	return ""
 }
 
-// requireVersionInTheStore holds document, once this build has drained it, to what its latest
-// version holds: no row of it names no node, it holds no mark of this build's, and the store
-// states the link added out of its block.
 func requireVersionInTheStore(t *testing.T, database *store.Store, document string, added blockLinkRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -969,8 +844,6 @@ func requireVersionInTheStore(t *testing.T, database *store.Store, document stri
 	}
 }
 
-// requireCensusReadsZero takes the census and fails the test on any difference it reads, of any
-// kind and in either direction.
 func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	census := takeStoreCensus(t, database)
@@ -984,9 +857,6 @@ func requireCensusReadsZero(t *testing.T, database *store.Store, when string) {
 	}
 }
 
-// awaitedBlockIndexTick runs one tick, from the start of every read, once the safe horizon the
-// tick reads the event log through has reached every event already written
-// (events.Horizon.Await), so the tick reads every event the test wrote before it.
 func awaitedBlockIndexTick(t *testing.T, service *Service) BlockIndexTick {
 	t.Helper()
 	if _, err := service.blockIndexHorizon().Await(testwait.Context(t)); err != nil {
@@ -995,9 +865,6 @@ func awaitedBlockIndexTick(t *testing.T, service *Service) BlockIndexTick {
 	return reconcileBlockIndex(t, service, "")
 }
 
-// blockIndexEventCursor reads the event_id of the row of block_index_event_cursors of the build of
-// commit (the empty string: an unstamped build's), the highest event id its ticks have read or
-// passed, which has to be there.
 func blockIndexEventCursor(t *testing.T, database *store.Store, commit string) int64 {
 	t.Helper()
 	var cursor int64
@@ -1009,8 +876,6 @@ func blockIndexEventCursor(t *testing.T, database *store.Store, commit string) i
 	return cursor
 }
 
-// recordedBackfillHorizon reads the horizon the newest backfill of the marking rule rule recorded
-// it began at (graph_backfill_horizon), which has to be there.
 func recordedBackfillHorizon(t *testing.T, database *store.Store, rule int) int64 {
 	t.Helper()
 	var horizon int64
@@ -1022,9 +887,6 @@ func recordedBackfillHorizon(t *testing.T, database *store.Store, rule int) int6
 	return horizon
 }
 
-// appendIssueEvent appends one event of issue CORE-1 that names no document, as the stand-in for
-// the previous release appends its own (indexAsThePreviousRelease), its seq taken off the issue's
-// own counter as that release's events.Append takes it (recordIssueEvent), and answers its id.
 func appendIssueEvent(t *testing.T, database *store.Store) int64 {
 	t.Helper()
 	id, err := recordIssueEvent(context.Background(), database.Pool, "CORE-1", "issue.updated", aliceActor, []byte(`{}`))
@@ -1034,7 +896,6 @@ func appendIssueEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-// latestVersionEvent is the id of the newest artifact.version event naming document.
 func latestVersionEvent(t *testing.T, database *store.Store, document string) int64 {
 	t.Helper()
 	var id int64
@@ -1046,7 +907,6 @@ func latestVersionEvent(t *testing.T, database *store.Store, document string) in
 	return id
 }
 
-// countEventsAfter is how many events the log holds past id after.
 func countEventsAfter(t *testing.T, database *store.Store, after int64) int {
 	t.Helper()
 	var count int
@@ -1056,7 +916,6 @@ func countEventsAfter(t *testing.T, database *store.Store, after int64) int {
 	return count
 }
 
-// markedDocuments is how many documents hold this build's own mark (store_owed_at).
 func markedDocuments(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var marked int
@@ -1067,7 +926,6 @@ func markedDocuments(t *testing.T, database *store.Store) int {
 	return marked
 }
 
-// rowsNamingNoNode is how many document_blocks rows and block_refs rows of document name no node.
 func rowsNamingNoNode(t *testing.T, database *store.Store, document string) (blocks, links int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
