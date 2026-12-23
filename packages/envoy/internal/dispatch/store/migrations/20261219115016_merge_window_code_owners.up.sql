@@ -56,6 +56,7 @@
 -- writes any of them, and its writes of merge_window_repositories and pull_request_window_facts
 -- name their columns and leave the new ones as they are, so it rolls beside this one
 -- (internal/dispatch/store/README.md, "Rolling releases").
+-- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:786b76b9fe19926a39f72913b819585e9ea9a2f0098a53a77ee0ffd268bb92a4
 alter table merge_window_repositories
     add column required_approving_review_count bigint not null default 0,
     add column require_code_owner_review boolean not null default false,
