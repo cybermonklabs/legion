@@ -1,7 +1,7 @@
 """Loading and tag contracts, checked without a Docker daemon."""
 
 load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
-load("//bazel/sh:defs.bzl", "REQUIRES_DOCKER", "docker_refusal", test_tag_list = "test_tags")
+load("//bazel/sh:defs.bzl", "NO_REMOTE_EXEC", "REQUIRES_DOCKER", "REQUIRES_USERNS", "docker_refusal", test_tag_list = "test_tags")
 
 _PINNED = "//bazel/images:ci_busybox"
 _BUILT = "//bazel/images/testdata/built:probe_built_load"
@@ -27,9 +27,13 @@ def loader_contract():
         reason = docker_refusal(tags, images, env = env)
         if diagnostic not in reason:
             fail("expected %r for %s %s, got %r" % (diagnostic, images, env, reason))
-    if sorted(test_tag_list(tags)) != sorted([REQUIRES_DOCKER, "requires-network"]):
-        fail("declared Docker tests must keep network access and not be made external")
-    if sorted(test_tag_list(tags + ["external"])) != sorted(["external", REQUIRES_DOCKER, "requires-network"]):
+    if sorted(test_tag_list(tags)) != sorted([REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC]):
+        fail("declared Docker tests must keep network access, run where the job runs, and not be made external")
+    if sorted(test_tag_list(tags + ["external"])) != sorted(["external", REQUIRES_DOCKER, "requires-network", NO_REMOTE_EXEC]):
         fail("an explicitly external Docker test must stay external")
     if "external" not in test_tag_list(["requires-network"]):
         fail("unrelated network tests must not claim cacheability")
+    if NO_REMOTE_EXEC not in test_tag_list([REQUIRES_USERNS]):
+        fail("a user-namespace test must run where the job runs")
+    if NO_REMOTE_EXEC in test_tag_list([NO_REMOTE_EXEC]):
+        fail("only a Docker or user-namespace test may stay off a remote executor")

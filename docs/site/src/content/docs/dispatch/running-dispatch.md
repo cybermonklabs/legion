@@ -465,6 +465,25 @@ It stops a run whose worker lease and remaining working time have expired.
 The server logs each terminal transition committed by the run store with `aid=bar-run`.
 A build with no command-bar worker leaves new runs queued; the short-answer model does not take them.
 
+For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
+Keep this file out of the worker's environment.
+Dispatch reads it on each call, so replacing its contents affects the next call.
+A missing file does not prevent startup.
+The server checks the run's grant and lease before contacting the provider.
+Each batch of typed questions counts as one model call against the run's budget.
+Stopping a run cancels its pending decision and prevents the worker from saving a late answer.
+
+The worker socket accepts a plan proposal only under the run's live lease and the person's grant.
+Dispatch saves the ordered waiting rows and their event in the same transaction.
+Replaying the same proposal for a run step adds neither a plan nor an event.
+Only the run's owner can read the saved plan, either at `GET /api/v2/going-runs/{id}/plan` or with the run itself.
+These reads recheck visibility without refreshing the saved rows or approving changes.
+
+Plan rows look up the items they name using the person's access.
+Translation builds a request for a declared route without sending it, and refuses an unresolved reference to a new issue.
+For a row that depends on a new issue, the caller must supply the returned issue key only after the approved creation succeeds.
+Observation reads the current value for the plan and takes the value written by a route from that route's response, not from a later read.
+
 ## The command bar's card
 
 The command bar's card answers a question from what Dispatch holds ([Answering a question](/legion/dispatch/server/answering-a-question/)).
@@ -850,14 +869,18 @@ its first reading, and after GitHub no longer has the repository it read before.
   that GitHub charged up to that answer.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
-are sent even while the server holds back its other reads of that installation, and GitHub names
-the counter in a refusal too: about 6 + 2N core calls an hour of each such installation from each
-server, N being the App's installations. A secondary limit is different: GitHub asks a client to
-send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
-of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
-`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
-the hold as its `error`. A reading that fails carries
+are sent even while every server holds back its other REST calls of that installation for that
+primary limit, and GitHub names the counter in a refusal too: about 6 + 2N core calls an hour of
+each such installation from each server, N being the App's installations. A secondary limit is
+different: GitHub asks a client to send nothing while one holds, and may ban an integration that
+goes on. So once GitHub answers one of this server's calls with an installation's token with a
+secondary limit, the server sends that installation's reading nothing for the full wait GitHub
+names: `Retry-After`, else until `x-ratelimit-reset` when the answer has no requests remaining,
+else one minute. The line carries the hold as its `error`. While `github_rate_limits` keeps a hold
+on every transport of the installation, the reading sends nothing with the installation's token
+either, and its line carries that hold as its `error`: a secondary limit another server met, or a
+limit a release before migration `20261222194400` recorded, whose kind no server can tell. A
+reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
 gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
