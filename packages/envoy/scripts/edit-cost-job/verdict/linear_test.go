@@ -136,6 +136,15 @@ func TestTheLinearReadingHoldsEachSeriesToItsExpectation(t *testing.T) {
 		"the control allocating more a run at 512": {
 			rows: map[string]map[string][]benchSample{"head": allocating(writerWalkingControl, 3*bytesPerRun)},
 		},
+		"a control linear in time whose bytes per run grow past the bound": {
+			rows: map[string]map[string][]benchSample{"head": func() map[string][]benchSample {
+				rows := headRows(flat, flat)
+				for _, workload := range linearWorkloads {
+					allocateAt512(rows, writerWalkingControl, workload, 1.51*bytesPerRun)
+				}
+				return rows
+			}()},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -156,26 +156,29 @@ func readSeries(tree, bench, workload string, rows map[string][]benchSample) (li
 	return series, nil
 }
 
-// linearExpectation is what a series must read for the run to stand.
+// linearExpectation is what a series must read for the run to stand. ByAllocation counts a series
+// whose bytes per run grow past the bound as not linear too, as the head's check reads a writer.
 type linearExpectation struct {
 	Tree, Bench, Workload string
 	Want                  linearOutcome
+	ByAllocation          bool
 	Why                   string
 }
 
 // linearExpectations holds the head's two writers linear on both workloads, the head's control
-// not linear on both, and, when the run measured the base, the base's alternating series not
-// linear: that series is the check's negative control. The base's 1 MiB series is posted as it is.
+// failing the head's check on both, by its time or by its bytes per run, and, when the run measured
+// the base, the base's alternating series not linear: that series is the check's negative control.
+// The base's 1 MiB series is posted as it is.
 func linearExpectations(withBase bool) []linearExpectation {
 	var want []linearExpectation
 	for _, workload := range linearWorkloads {
 		want = append(want,
-			linearExpectation{"head", writerUpdateDocument, workload, linearPass, "a writer's walk is linear"},
-			linearExpectation{"head", writerUpdateDocumentBlocks, workload, linearPass, "a writer's walk is linear"},
-			linearExpectation{"head", writerWalkingControl, workload, linearFail, "the control shows the run sees a walk that is not linear"})
+			linearExpectation{"head", writerUpdateDocument, workload, linearPass, false, "a writer's walk is linear"},
+			linearExpectation{"head", writerUpdateDocumentBlocks, workload, linearPass, false, "a writer's walk is linear"},
+			linearExpectation{"head", writerWalkingControl, workload, linearFail, true, "the control shows the run sees a walk that is not linear"})
 	}
 	if withBase {
-		want = append(want, linearExpectation{"base", writerUpdateDocument, "alternating", linearFail, "the check fails at the base"})
+		want = append(want, linearExpectation{"base", writerUpdateDocument, "alternating", linearFail, false, "the check fails at the base"})
 	}
 	return want
 }
@@ -264,10 +267,13 @@ func linear(w io.Writer, rows map[string]map[string][]benchSample) error {
 	}
 	for _, want := range linearExpectations(withBase) {
 		series, ok := byKey[[3]string{want.Tree, want.Bench, want.Workload}]
-		if !ok || series.Outcome == want.Want {
+		if !ok || series.Outcome == want.Want || (want.ByAllocation && series.AllocRatio > linearBound) {
 			continue
 		}
 		what := fmt.Sprintf("the %s tree's %s on %s reads %s (512/64 between %.2f and %.2f), not %s: %s", want.Tree, want.Bench, want.Workload, series.Outcome, series.Low, series.High, want.Want, want.Why)
+		if want.ByAllocation {
+			what += fmt.Sprintf(", and its bytes per run at 512 are %.2f times those at 64, within %.1f", series.AllocRatio, linearBound)
+		}
 		if series.Outcome == linearNoResult {
 			what += "; add samples"
 		}
