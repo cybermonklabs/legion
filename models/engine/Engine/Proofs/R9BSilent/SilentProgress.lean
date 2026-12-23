@@ -53,6 +53,19 @@ private theorem clockMonotone (r : Runner Original) (n : Nat) :
     · have eq : n = m + 1 := by omega
       rw [eq] <;> exact Nat.le_refl _
 
+private theorem replacementFrame {rules : Rules} {s t : RuleRunner.State} {p id attempt}
+    (step : RuleRunner.Step rules s p (.replaceSilent id attempt) t) :
+    p = .daemon ∧ ∃ d nudge, (world s).dispatch.obligations id = some d ∧
+      (world t).dispatch.obligations id = some d ∧
+      (world s).daemon.nudged id = some nudge ∧ (world t).daemon.nudged id = some nudge ∧
+      (fleet t).occupied = (fleet s).occupied ∧
+      (world t).daemon.attempts attempt = some ⟨d.key, .architect, .ended⟩ := by
+  cases step with
+  | replaceSilent _ _ d _ nudge _ stored _ _ _ nudged _ _ _ _ =>
+    refine ⟨rfl, d, nudge, stored, stored, nudged, nudged, rfl, ?_⟩
+    change put _ attempt (some ⟨d.key, .architect, .ended⟩) attempt = _
+    simp [put]
+
 /-- Once both clocks exist, replacement service waits for the later clock
 and selects the exact old attempt, not some other architect's handler. -/
 theorem persistentDeliveredDutySelectsReplacement (r : Runner Original) (n id : Nat)
@@ -75,8 +88,7 @@ theorem persistentDeliveredDutySelectsReplacement (r : Runner Original) (n id : 
   have notTaken : ∀ j ≥ n, r.event j ≠ .replaceSilent id attempt := by
     intro j later selected
     have edge := r.nativeStepAt j _ selected (by intro _ impossible; cases impossible)
-    have owner : r.owner j = .daemon := by cases edge; rfl
-    exact missing ⟨j, later, owner, selected⟩
+    exact missing ⟨j, later, (replacementFrame edge).1, selected⟩
   obtain ⟨atDue, lower, elapsed⟩ := clock n (max nudge delivery + limits.replace d.key.issue)
   obtain ⟨_, _, _, _, _, _, _, _, service, _⟩ := daemon
   have recur : ∀ j ≥ atDue,
@@ -108,16 +120,7 @@ theorem selectedReplacementEndsAttempt (r : Runner Original) (k id : Nat) (attem
       (fleet (r.state (k + 1))).occupied = (fleet (r.state k)).occupied ∧
       (world (r.state (k + 1))).daemon.attempts attempt = some ⟨d.key, .architect, .ended⟩ := by
   have actual := r.nativeStepAt k _ selected (by intro _ impossible; cases impossible)
-  have pinned : r.policy k = Original := by simp [Runner.policy]
-  rw [pinned] at actual
-  generalize pre : r.state k = s at actual ⊢
-  generalize post : r.state (k + 1) = t at actual ⊢
-  clear pre post selected
-  cases actual with
-  | replaceSilent _ _ d _ nudge _ stored _ _ _ nudged _ _ _ _ =>
-    refine ⟨d, nudge, stored, stored, nudged, nudged, rfl, ?_⟩
-    change put _ attempt (some ⟨d.key, .architect, .ended⟩) attempt = _
-    simp [put]
+  exact (replacementFrame actual).2
 
 #print axioms selectedReplacementEndsAttempt
 #print axioms persistentDeliveredDutySelectsReplacement
