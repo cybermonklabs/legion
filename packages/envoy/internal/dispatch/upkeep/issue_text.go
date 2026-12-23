@@ -30,6 +30,7 @@ type IssueTextState struct {
 	markIDs []int64
 }
 
+// issueTextMarks reads marks by row visibility alone, as firstMarks does.
 var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
 	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'), case when $3 then body.text end,
 	coalesce(octet_length(vt.markdown_text), 0)
@@ -40,7 +41,7 @@ var issueTextMarks = `select m.key, m.source, m.id, m.xid, m.written_at,
 		select case when m.source = 'issue_text' then issue_embedding_text(m.title, vt.markdown_text) end offset 0
 	) body(text)
 	where m.source = any($1) and m.source in ('issue_text', 'issue_item') and (m.source = 'issue_text' or $4)
-	  and m.key = any($2) and pg_visible_in_snapshot(m.xid, pg_current_snapshot()) order by m.id`
+	  and m.key = any($2) order by m.id`
 
 const keptIssueTextMarks = `select m.key, m.id,
 	encode(sha256(convert_to(body.text, 'UTF8')), 'hex'), case when $3 then body.text end,

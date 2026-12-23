@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -323,6 +324,77 @@ func TestARestoredDumpServesTheSameReads(t *testing.T) {
 				and exists(select from embeddings where kind='issue' and id=$1 and embedding is not null)`,
 				pending.Key).Scan(&settled); err != nil || !settled {
 				t.Fatalf("restored pending item did not settle: %t, %v", settled, err)
+			}
+		})
+	}
+}
+
+// A dump restored into another cluster brings its waiting marks with the transaction ids of the
+// cluster that wrote them, which can be above the restoring cluster's counter. Search upkeep
+// applies them all the same: no mark is left waiting, and the renamed issue reaches its new
+// vector. This restore is into a database of the same server, whose counter has passed every id
+// the dump holds, so the test moves the restored marks' ids above that counter, as the ids of a
+// cluster ahead of the restoring one are. On the contract schema only upkeep's applying of the
+// rename's mark queues the new text.
+func TestARestoreWhoseMarksAreAboveItsTransactionCounterAppliesThem(t *testing.T) {
+	t.Parallel()
+	for _, schema := range []string{"expand", "contract"} {
+		t.Run(schema, func(t *testing.T) {
+			ctx := t.Context()
+			source := storetest.Open(t)
+			tools := requireR3RestoreTools(t, source)
+			if schema == "contract" {
+				if _, err := source.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
+					t.Fatal(err)
+				}
+			}
+			renamed := issueEmbeddingText("Renamed title", "One body.")
+			embedder := &fakeEmbedder{vectors: map[string][]float32{renamed: angledVector(0.77, 3)}}
+			writer, _, _ := newTestServer(t, testServerOptions{store: source, embedder: embedder, documentClock: clocktest.Held()})
+			issue := createInteractionIssue(t, writer, "RCTR", "First title", "One body.")
+			processAllPending(t, source, embedder)
+			// With upkeep stopped, a rename's issue text, a second issue's document version and a
+			// window's text wait as marks.
+			if _, err := source.Pool.Exec(ctx, `update issues set title = 'Renamed title' where key = $1`, issue.Key); err != nil {
+				t.Fatal(err)
+			}
+			createInteractionIssue(t, writer, "RCTS", "Second title", "Two body.")
+			if _, err := source.Pool.Exec(ctx, `select embedding_windows_enqueue('document_block', 'restored',
+				'[{"suffix":"1","text":"A waiting window","covers":["b1"]}]')`); err != nil {
+				t.Fatal(err)
+			}
+
+			archive := filepath.Join(testtmp.Dir(t, "dispatch.dump"), "dispatch.dump")
+			r3RunTool(t, tools.dump, source.Pool.Config().ConnString(), "--format=custom", "--no-owner", "--no-comments",
+				"--no-privileges", "--file="+archive)
+			dsn := storetest.Empty(t)
+			r3RunTool(t, tools.restore, dsn, "--no-owner", "--no-privileges", "--exit-on-error", archive)
+			restored, err := store.Open(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testcleanup.Add(t, restored.Pool.Close)
+			var sources []string
+			if err := restored.Pool.QueryRow(ctx, `with raised as (
+					update search_upkeep_marks set xid = (pg_current_xact_id()::text::numeric + 1000000 + id)::text::xid8
+					where source = any($1) returning source)
+				select coalesce(array_agg(distinct source order by source), '{}') from raised`, upkeep.OwnSources).Scan(&sources); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"count", "issue_text", "window"} {
+				if !slices.Contains(sources, want) {
+					t.Fatalf("the restored database waits with marks of %v, want %q among them", sources, want)
+				}
+			}
+
+			processAllPending(t, restored, embedder)
+			var waiting int
+			var stored bool
+			if err := restored.Pool.QueryRow(ctx, `select (select count(*) from search_upkeep_marks where source = any($1)),
+				coalesce((select embedded_hash = content_hash and content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')
+					from embeddings where kind = 'issue' and id = $2 and embedding is not null), false)`,
+				upkeep.OwnSources, issue.Key, renamed).Scan(&waiting, &stored); err != nil || waiting != 0 || !stored {
+				t.Fatalf("after the restore %d marks wait and the renamed issue's vector is stored: %t, %v", waiting, stored, err)
 			}
 		})
 	}
