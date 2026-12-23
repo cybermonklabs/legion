@@ -415,10 +415,11 @@ func TestLibsVProtocolInheritedRefusalLostAcknowledgementRestartUsesRealIntake(t
 // goes to the intake as the session's refusal of P's copy. While that request is held, the chain
 // ends P's mail at the instruction's stored time, so the intake no longer takes P's copy as one the
 // session may refuse and answers copy_not_found. The session counts that refusal and asks again a
-// heartbeat later, and the intake refuses again: the copy stays pending, with no record of it, the
-// progress the session reports and catch-up stores staying at the direct copy, no refused
-// position written, and the host shown the direct copy alone. Catches: a library that takes the
-// intake's refusal as the end of the refusal and passes the copy, which loses it with no record.
+// heartbeat later, and the intake refuses again: the copy stays pending and the read in progress,
+// with no record of the copy, the progress the session reports and catch-up stores staying at the
+// direct copy, no refused position written, and the host shown the direct copy alone. Catches: a
+// library that takes the intake's refusal as the end of the refusal and passes the copy, which
+// ends the read and loses the copy with no record.
 func TestLibsVProtocolAnInheritedRefusalTheIntakeRefusesStaysPending(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, false)
@@ -437,7 +438,7 @@ func TestLibsVProtocolAnInheritedRefusalTheIntakeRefusesStaysPending(t *testing.
 	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
 	held := proxy.Withhold(deadLetter, "")
 	host, tap := r.durableHost(), newWireTap()
-	r.startWith([]string{proxy.URL()}, "inherited-refusal-refused", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
+	s := r.startWith([]string{proxy.URL()}, "inherited-refusal-refused", func(cfg *nativeclient.SessionConfig) { tap.on(cfg); cfg.Host = host.run(nil) })
 	r.awaitHeld("the instruction's refusal held before the real intake", held, 1)
 	chains.Set(liveSession, catchup.ChainRow{Successor: liveSession, Predecessor: inheritedP, State: catchup.PredecessorGone, EffectiveEnd: stored.Time})
 	held.Release()
@@ -467,7 +468,18 @@ func TestLibsVProtocolAnInheritedRefusalTheIntakeRefusesStaysPending(t *testing.
 	tail := serviceSubject(t, listenerwire.CatchupVerbTail, r.ctx)
 	checks := len(sentOn(tap.carried.all(), tail))
 	r.clock.Advance(sessionPeriods.Heartbeat)
-	r.until("the heartbeat's tail check", func() bool { return len(sentOn(tap.carried.all(), tail)) > checks })
+	var view nativeclient.ContextView
+	r.until("the heartbeat's tail check, or the end of the inherited read", func() bool {
+		v, err := s.View(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("the session's view: %v", err)
+		}
+		view = v
+		return len(sentOn(tap.carried.all(), tail)) > checks || !v.Reading
+	})
+	if !view.Reading {
+		t.Fatalf("the inherited read ended, passing the instruction's copy, while its refusal had no record: %+v", view)
+	}
 	inheritedReportedPast(t, tap, r.ctx, inheritedP, instruction)
 	r.until("catch-up to store the progress the heartbeat's tail check reports", func() bool {
 		return inheritedProgress(t, r, inheritedP).Progress >= prior
