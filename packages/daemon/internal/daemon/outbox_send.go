@@ -223,7 +223,8 @@ func (r *outbox) finishEndedNotice(ctx context.Context, row record.OutboxRow, en
 // end of a notice a final answer refused, finishRefused), so a finish that is lost loses the end
 // with it: follow where set, a write that takes the project barrier (noReaderRefusalEnd, or a
 // local end's endNoticeLocally; store.EndNoReaderNoticeTx), then the settlement's locks, the
-// terminal marker under the row's lease (EndNotice), the settlement of what its catch-up named and
+// terminal marker under the row's lease (EndNotice), the role notice the listener took for the row
+// whose record did not commit (recordOwedNotice), the settlement of what its catch-up named and
 // the physical finish; told runs once it commits. Where follow is set or the settlement takes kept
 // rows, the transaction is the runner's, with the project barrier held exclusive before every
 // other lock (store.TransactScoped); otherwise it is a plain one. A lease another run holds, or a
@@ -255,6 +256,11 @@ func (r *outbox) endNotice(ctx context.Context, row record.OutboxRow, handOverKe
 			return err
 		}
 		if err := r.records.EndNotice(ctx, tx, row, r.clockNow()); err != nil {
+			return err
+		}
+		// After EndNotice, which locks the row's decisions and logical key before the row itself:
+		// the notice's write updates the row.
+		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
 		if handOverKept {
