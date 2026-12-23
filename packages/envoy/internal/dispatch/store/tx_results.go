@@ -129,8 +129,8 @@ func (b guardedBatch) Close() error {
 	return err
 }
 
-// Tx never exposes a raw pgx transaction, and has none to hand out: checkBatch refuses a batch that
-// begins one.
+// Tx never exposes a raw pgx transaction, and has none to hand out: checkBatch refuses a batch whose
+// text begins one, and guardCallbacks drops the options pgx.Batch.BeginTx sets.
 func (b guardedBatch) Tx() pgx.Tx { return nil }
 
 // checkBatch classes each item of batch before any of it is sent, and reports whether an item

@@ -68,8 +68,9 @@ const (
 	// batch failed before it ran, as a pipeline answers 25P02 for the items after a failure.
 	UnobservedFailed Unobserved = "failed"
 	// UnobservedBare is a statement read alone on a pool, through Query or QueryRow, that cannot
-	// run in the census's transaction, such as EXPLAIN or a multi-statement text. Exec records such
-	// a statement's command tag, which observes it.
+	// run in the census's transaction, such as EXPLAIN or a multi-statement text, and each item of
+	// a bare batch the census sends as a pipeline because one of its items cannot. Exec records
+	// such a statement's command tag, which observes it.
 	UnobservedBare Unobserved = "bare"
 )
 

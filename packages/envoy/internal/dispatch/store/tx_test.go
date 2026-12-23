@@ -490,30 +490,45 @@ func TestTheTransactionRefusesEachWayAroundItsRecord(t *testing.T) {
 	}
 }
 
-func TestABareBatchHoldingTransactionControlIsRefusedBeforeItIsSent(t *testing.T) {
+func TestTheBarePoolRefusesTransactionControlAndRewrittenArgumentsBeforeSendingThem(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)
 	sent := new(storetest.SentStatements)
 	p := storetest.SentStore(t, database, sent).Pool
 	before := len(sent.Statements())
-	for _, statements := range [][]string{
-		{"begin", "set local synchronous_commit = off", "select pg_advisory_xact_lock(71)", "select 42", "commit"},
-		{"begin", "insert into classed_items values (1)", "commit"}, {"commit"}, {"begin", "select 1", "end"},
-		{"begin", "select 1; commit", "commit"},
+	for _, input := range []struct {
+		sql  string
+		args []any
+	}{
+		{sql: "begin"}, {sql: "start transaction"}, {sql: "commit"}, {sql: "end"},
+		{sql: "rollback"}, {sql: "abort"}, {sql: "savepoint s"}, {sql: "release s"},
+		{sql: "rollback to s"}, {sql: "prepare transaction 's'"}, {sql: "commit prepared 's'"},
+		{sql: "rollback prepared 's'"}, {sql: "select 1; /* later */ commit"},
+		{"select @n::int", []any{pgx.NamedArgs{"n": 1}}},
+		{"select @n::int", []any{pgx.StrictNamedArgs{"n": 1}}},
 	} {
-		var refused pgx.Batch
-		for _, sql := range statements {
-			refused.Queue(sql)
-		}
-		requireRefusal(t, p.SendBatch(ctx, &refused).Close())
+		_, err := p.Exec(ctx, input.sql, input.args...)
+		requireRefusal(t, err)
+		_, err = p.Query(ctx, input.sql, input.args...)
+		requireRefusal(t, err)
+		requireRefusal(t, p.QueryRow(ctx, input.sql, input.args...).Scan())
+		var batch pgx.Batch
+		batch.Queue("select 21")
+		batch.Queue("select 22")
+		batch.Queue(input.sql, input.args...)
+		requireRefusal(t, p.SendBatch(ctx, &batch).Close())
 	}
-	_, err := p.Exec(ctx, "begin")
-	requireRefusal(t, err)
-	_, err = p.Query(ctx, "select @n::int", pgx.NamedArgs{"n": 1})
-	requireRefusal(t, err)
-	requireRefusal(t, p.QueryRow(ctx, "commit").Scan())
+	// A batch that bounds a transaction of its own around reads is refused like any other.
+	var contained pgx.Batch
+	for _, sql := range []string{"begin", "set local synchronous_commit = off", "select pg_advisory_xact_lock(71)", "select 42", "commit"} {
+		contained.Queue(sql)
+	}
+	requireRefusal(t, p.SendBatch(ctx, &contained).Close())
 	if got := sent.Statements()[before:]; len(got) != 0 {
 		t.Fatalf("refusals sent %+v", got)
+	}
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("could not record all statements: %v", blind)
 	}
 }
 

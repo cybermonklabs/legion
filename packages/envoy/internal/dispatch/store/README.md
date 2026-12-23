@@ -288,7 +288,7 @@ Until the owed second end is sent, the transaction refuses every statement and c
 Whether to send the second end is the caller's, and a second end that succeeds puts the record back as a first one would have: the savepoint's writes are undone, and the parent keeps the writes it had before.
 `BackendPID`, `TxStatus` and `ConnClosed` answer the backend's process id, the transaction status and whether the connection is closed without handing out the transaction's connection, and share one rule at a cut: each refuses as `Conn` does, whether or not the transaction has ended.
 Outside a cut, `TxStatus` and `ConnClosed` also refuse with `pgx.ErrTxClosed` on a transaction or savepoint whose level has ended, as the level's statement, batch, copy and end methods do: the state they would read can be another caller's once the connection is back in the pool.
-The bare pool refuses transaction-control SQL as well, in a batch as in a statement sent alone.
+The bare pool refuses transaction-control SQL too, as the transaction does, in a batch as in a statement sent alone.
 
 `WithAttempt` starts a request's attempt record.
 The store records committed writes, commits whose answer it lost, bare writes, and the SQLSTATE and the place of each serialization failure or deadlock.
@@ -307,7 +307,7 @@ It samples no batch under an as-of cut, which the cut's own path sends, and no b
 An item's failure stops later items, as in the pipeline.
 A callback's or a scan's error stops the reads and the callbacks, not the items.
 Each sample runs without the statement's cancellation; a sample that fails names its statement on stderr and fails the test binary.
-A text that no run observed is written with its causes (`txrecord.Unobserved`): a statement that failed, or that an earlier item's failure kept from running; and one read alone through `Query` or `QueryRow` that cannot run in the census's transaction, such as `EXPLAIN`.
+A text that no run observed is written with its causes (`txrecord.Unobserved`): a statement that failed, or that an earlier item's failure kept from running; one read alone through `Query` or `QueryRow` that cannot run in the census's transaction, such as `EXPLAIN`; and each item of a bare batch the census sends as a pipeline, because one of its items is neither a read nor runs alike in a transaction.
 From `packages/envoy`, use `go run ./internal/dispatch/store/cmd/classcorpus label --texts <dir> --out <tsv>` to compare the PostgreSQL parse-tree and observed classes.
 The TSV has a `normalized` column with libpg_query's text after replacing literals with parameters; an unparseable statement has an empty value.
 Settle the classes in the plain TSV before compressing it for `internal/dispatch/store/testdata/classof_sent.tsv.gz`.
@@ -340,7 +340,6 @@ It keeps a present row only where the row existed at the cut, and takes the row'
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
-A batch that begins its own transaction queues a `begin`, which is refused at a cut.
 `Bind` tells a read by the first word after the statement's WITH list, so a read that calls a function that writes, such as `nextval`, passes it.
 So every statement under a cut runs in a read-only transaction, and PostgreSQL refuses that write (SQLSTATE `25006`).
 A transaction that `Begin` or `BeginTx` opens under a cut is read-only, whatever access mode its options name.

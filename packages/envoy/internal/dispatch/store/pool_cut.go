@@ -205,8 +205,7 @@ type cutStatement struct {
 
 // bindBatch is each statement that batch queues, bound to cut (asof.Bind), and leaves the caller's
 // batch as the caller wrote it. Bind's refusal of one statement refuses the batch, before any
-// statement is sent. A batch that begins its own transaction (pgx.Batch.BeginTx) queues a begin
-// first, which Bind refuses.
+// statement is sent.
 func bindBatch(batch *pgx.Batch, cut asof.Cut) ([]cutStatement, error) {
 	statements := make([]cutStatement, len(batch.QueuedQueries))
 	for index, queued := range batch.QueuedQueries {
