@@ -160,10 +160,12 @@
 // deletes the events and restarts their sequence between browser scenarios
 // (packages/dispatch/e2e/reset.ts). An operator's log reset, truncate events restart identity,
 // restarts it the same way, and the readers of packages/envoy/internal/dispatch/events/reset.go
-// tell either reset from a quiet log. A migration baseline (a file whose first line is
-// -- pgmigrate:baseline, internal/pgmigrate/baseline.go) is outside
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault. The store runs its statements only on
-// a database whose version table records nothing (Store.executeBaselineWith). They create events
+// tell either reset from a quiet log. A migration baseline is outside
+// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault: that test leaves out each
+// migration pgmigrate.LoadBuilt loads with a valid baseline header
+// (internal/pgmigrate/baseline.go), and a file that starts with the -- pgmigrate:baseline
+// marker but holds no valid header fails its load. The store runs its statements only on a
+// database whose version table records nothing (Store.executeBaselineWith). They create events
 // and events_id_seq in the transaction that records the baseline, so no other transaction sees
 // either before it commits; they insert no event; and their setval('public.events_id_seq', 1,
 // false) leaves the sequence as its CREATE SEQUENCE made it. The rest is pg_dump's text of what the

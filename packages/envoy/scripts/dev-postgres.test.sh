@@ -32,7 +32,7 @@ mkdir -p "${temporary_dir}/bin"
 pinned="$(sed -n 's/^image="\(.*\)"$/\1/p' "$script")"
 readonly pinned
 readonly pinned_id="${pinned##*@}"
-if [ -z "$pinned" ] || [ "$pinned_id" = "$pinned" ]; then
+if ! [[ "$pinned" =~ ^[^@]+@sha256:[0-9a-f]{64}$ ]]; then
   printf 'FAIL: %s pins no image by digest (image="%s")\n' "$script" "$pinned"
   exit 1
 fi
@@ -649,14 +649,18 @@ EOF
   lost_move cut "a dump that stopped once its schema was written" 0
 fi
 
-# dev-postgres.runtime.test.sh removes, as it exits, exactly the containers docker created for it:
-# a create that failed, as one does on a name another process took after the harness checked it,
-# leaves that name to whoever holds it. The harness runs here on a fake docker first on PATH, which
-# answers the calls of a whole run (the -old container's server allows no prepared transaction),
-# records every call, and refuses the one create FAKE_TAKEN names: first, the container
-# dev-postgres.sh creates, or old, the one the harness creates itself; none refuses no create.
+# dev-postgres.runtime.test.sh removes, as it exits, exactly the containers docker created for it,
+# whatever docker run exited with: a create refused on a name another process took after the
+# harness checked it leaves that name to whoever holds it, and a create whose start then failed
+# leaves a container that is the harness's to remove. The harness runs here on a fake docker first
+# on PATH, which answers the calls of a whole run (the -old container's server allows no prepared
+# transaction), records every call and the label of each container it creates, lists the
+# containers of a label to ps, and fails the one create a case names, first (the container
+# dev-postgres.sh creates) or old (the one the harness creates itself): FAKE_TAKEN refuses it on a
+# taken name and creates nothing, and FAKE_START_FAILS creates it and then fails its start.
 readonly runtime="${project_root}/packages/envoy/scripts/dev-postgres.runtime.test.sh"
 readonly runtime_created="${temporary_dir}/runtime-created"
+readonly runtime_labels="${temporary_dir}/runtime-labels"
 mkdir -p "${temporary_dir}/bin-runtime"
 cat >"${temporary_dir}/bin-runtime/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -674,14 +678,38 @@ case "$1" in
     esac
     ;;
   run)
-    while [ "$#" -gt 0 ] && [ "$1" != --name ]; do shift; done
-    name="${2:?fake docker: a run with no --name}"
+    name='' label=''
+    shift
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift 2 ;;
+        --label) label="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    [ -n "$name" ] || { echo 'fake docker: a run with no --name' >&2; exit 2; }
     case "$name" in *-old) create=old ;; *) create=first ;; esac
     if [ "$create" = "${FAKE_TAKEN:?}" ]; then
       echo "docker: Error response from daemon: Conflict. The container name \"/$name\" is already in use." >&2
       exit 125
     fi
     printf '%s\n' "$name" >>"$FAKE_CREATED"
+    printf '%s %s\n' "$name" "$label" >>"${FAKE_LABELS:?}"
+    if [ "$create" = "${FAKE_START_FAILS:?}" ]; then
+      echo 'docker: Error response from daemon: failed to set up container networking: driver failed programming external connectivity' >&2
+      exit 125
+    fi
+    ;;
+  ps)
+    if [ "$#" -ne 4 ] || [ "$2" != -aq ] || [ "$3" != --filter ] || [ "${4%%=*}" != label ]; then
+      echo "fake docker: unexpected ps: $*" >&2
+      exit 2
+    fi
+    while read -r name label; do
+      if [ "$label" = "${4#label=}" ]; then
+        printf '%s\n' "$name"
+      fi
+    done <"${FAKE_LABELS:?}"
     ;;
   exec)
     case "$*" in
@@ -699,26 +727,48 @@ case "$1" in
 esac
 EOF
 chmod +x "${temporary_dir}/bin-runtime/docker"
-for taken in none first old; do
+for runtime_case in none taken:first taken:old start-fails:first start-fails:old; do
+  taken=none
+  start_fails=none
+  case "$runtime_case" in
+    taken:*) taken="${runtime_case#taken:}" ;;
+    start-fails:*) start_fails="${runtime_case#start-fails:}" ;;
+  esac
   : >"$out"
   : >"$err"
   : >"$calls"
   : >"$runtime_created"
+  : >"$runtime_labels"
   status=0
-  env PATH="${temporary_dir}/bin-runtime:${PATH}" FAKE_CALLS="$calls" FAKE_CREATED="$runtime_created" FAKE_TAKEN="$taken" \
+  env PATH="${temporary_dir}/bin-runtime:${PATH}" FAKE_CALLS="$calls" FAKE_CREATED="$runtime_created" \
+    FAKE_LABELS="$runtime_labels" FAKE_TAKEN="$taken" FAKE_START_FAILS="$start_fails" \
     DEV_POSTGRES_RUNTIME_IMAGE_TAG="pgvector-textsearch-${pinned_id:7:8}" bash "$runtime" >"$out" 2>"$err" || status=$?
   created="$(sort "$runtime_created")"
+  created_count="$(grep -c . "$runtime_created" || true)"
   removed="$(sed -n 's/^rm -f -v //p' "$calls" | tr ' ' '\n' | sort)"
-  if [ "$taken" = none ]; then
-    if [ "$status" -ne 0 ] || [ "$(grep -c . "$runtime_created")" -ne 2 ] || [ "$removed" != "$created" ]; then
-      fail "the runtime harness on a fake docker whose creates all succeed: it passes and removes both containers it created"
+  if [ "$runtime_case" = none ]; then
+    if [ "$status" -ne 0 ] || [ "$created_count" -ne 2 ] || [ "$removed" != "$created" ]; then
+      fail "the runtime harness on a fake docker whose creates all succeed: it passes and removes both containers it created (${created//$'\n'/ })"
     else
       printf 'PASS: the runtime harness removes both containers it created\n'
     fi
-  elif [ "$status" -eq 0 ] || ! grep -qF 'is already in use' "$err" || [ "$removed" != "$created" ]; then
-    fail "the runtime harness whose $taken create fails on a taken name: it fails and removes only the containers it created ($(echo "$created" | tr '\n' ' '))"
+  elif [ "$taken" != none ]; then
+    if [ "$status" -eq 0 ] || ! grep -qF 'is already in use' "$err" || [ "$removed" != "$created" ]; then
+      fail "the runtime harness whose $taken create fails on a taken name: it fails and removes only the containers it created (${created//$'\n'/ })"
+    else
+      printf 'PASS: the runtime harness whose %s create fails on a taken name removes only the containers it created\n' "$taken"
+    fi
   else
-    printf 'PASS: the runtime harness whose %s create fails on a taken name removes only the containers it created\n' "$taken"
+    want_created=1
+    if [ "$start_fails" = old ]; then
+      want_created=2
+    fi
+    if [ "$status" -eq 0 ] || ! grep -qF 'driver failed programming external connectivity' "$err" \
+      || [ "$created_count" -ne "$want_created" ] || [ "$removed" != "$created" ]; then
+      fail "the runtime harness whose $start_fails container fails to start after docker created it: it fails and removes every container it created, that one included (${created//$'\n'/ })"
+    else
+      printf 'PASS: the runtime harness whose %s container fails to start after docker created it removes every container it created, that one included\n' "$start_fails"
+    fi
   fi
 done
 

@@ -14,9 +14,10 @@
 # other command and any run option it does not know. The tag carries the first eight hex of the
 # digest it was pulled at (bazel/images/tags.bzl), and this harness refuses a pin whose digest does
 # not start with them, so a pin that moves without its loader fails here rather than starting the
-# old image. The wrapper also renames the container and lets Docker choose its loopback port, so the
-# run never touches a developer's dispatch-pg or port 55432, and fails at once if a name it would
-# use is taken. No Docker, no loaded image or a refused reference fails the run: there is no skip.
+# old image. The wrapper also renames the container, labels it as this run's, and lets Docker
+# choose its loopback port, so the run never touches a developer's dispatch-pg or port 55432, and
+# fails at once if a name it would use is taken. No Docker, no loaded image or a refused reference
+# fails the run: there is no skip.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -46,15 +47,19 @@ digest="${pinned##*@sha256:}"
 
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
-readonly container="dispatch-pg-rt-$$-${RANDOM}"
+readonly run_id="$$-${RANDOM}"
+readonly container="dispatch-pg-rt-${run_id}"
 readonly old_container="${container}-old"
-# A name joins owned only once the command that creates its container has succeeded: cleanup
-# removes every owned name, and a create that failed may have failed on a name another process took
-# after the check below.
-owned=()
+# Cleanup removes what docker lists under run_label, which the wrapper and the -old run below put
+# on each create. docker run exits 125 both when it made the container and then failed to start
+# it and when another process took the name after the check below; docker labels only a container
+# it made, so the label, not the exit, tells which containers are this run's to remove.
+readonly run_label="dispatch-pg-rt-run=${run_id}"
 cleanup() {
-  if [ "${#owned[@]}" -gt 0 ]; then
-    "$real_docker" rm -f -v "${owned[@]}" >/dev/null 2>&1 || true
+  local labelled=()
+  mapfile -t labelled < <("$real_docker" ps -aq --filter "label=${run_label}" 2>/dev/null)
+  if [ "${#labelled[@]}" -gt 0 ]; then
+    "$real_docker" rm -f -v "${labelled[@]}" >/dev/null 2>&1 || true
   fi
   rm -rf "$temporary_dir"
 }
@@ -111,7 +116,7 @@ case "$1" in
     done
     ;;
   run)
-    args=(run)
+    args=(run --label "${DEV_POSTGRES_RUNTIME_LABEL:?}")
     shift
     while [ "$#" -gt 0 ]; do
       case "$1" in
@@ -150,7 +155,7 @@ run_case() {
   status=0
   env PATH="${temporary_dir}/bin:${PATH}" DEV_POSTGRES_RUNTIME_DOCKER="$real_docker" \
     DEV_POSTGRES_RUNTIME_CONTAINER="$1" DEV_POSTGRES_RUNTIME_PINNED="$pinned" \
-    DEV_POSTGRES_RUNTIME_IMAGE_TAG="$loaded" \
+    DEV_POSTGRES_RUNTIME_IMAGE_TAG="$loaded" DEV_POSTGRES_RUNTIME_LABEL="$run_label" \
     bash "$script" >"$out" 2>"$err" || status=$?
 }
 
@@ -182,9 +187,6 @@ container_state() {
 
 # Creation: the server must load both libraries, allow 10 prepared transactions and prepare one.
 run_case "$container"
-if [ "$status" -eq 0 ]; then
-  owned+=("$container")
-fi
 require_url 'creation'
 shm_size="$("$real_docker" container inspect -f '{{.HostConfig.ShmSize}}' "$container")"
 [ "$shm_size" = 1073741824 ] ||
@@ -218,10 +220,9 @@ printf 'PASS: reuse prints the URL and keeps the same running container, id and 
 # setting, runs with PostgreSQL's default of no prepared transactions. This shell's PATH has no
 # wrapper, so docker here is the real one.
 # Give it 1 GiB of shared memory so the refusal tests prepared transactions, not /dev/shm.
-docker run -d --name "$old_container" --cpus 2 --memory 2g --shm-size 1g \
+docker run -d --name "$old_container" --label "$run_label" --cpus 2 --memory 2g --shm-size 1g \
   -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 "$loaded" \
   -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off >/dev/null
-owned+=("$old_container")
 wait_ready "$old_container"
 max_prepared="$(psql_in "$old_container" 'show max_prepared_transactions')"
 [ "$max_prepared" = 0 ] || fail "the server created without the setting reports max_prepared_transactions as '$max_prepared'; want 0"
