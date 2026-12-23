@@ -1,10 +1,7 @@
-/** GitHub's body on the envelopes the real webhook listener of a `DISPATCH_E2E_GITHUB_EVENTS=1`
- *  run publishes for each non-CI kind: each row posts signed deliveries of octokit's examples (the
- *  events README lists them) and reads what the stack's own JetStream stored for each. With
- *  `DISPATCH_E2E_GITHUB_BODIES=1` the listener carries the body (`ENVOY_GITHUB_BODIES=on`), and
- *  each envelope must hold it byte for byte, or its marker for a body the hub cannot take; without
- *  it no envelope may hold any `github_*` field. Run against a listener built before the bodies,
- *  with the variable set, the first row fails at its `github_body`: that run is the rows' control.
+/** Posts signed GitHub deliveries to the listener and checks which fields it stores on JetStream.
+ *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection.
+ *  A projection that does not fit goes as an omission marker. With the setting off, these
+ *  deliveries carry no github_* fields.
  *
  *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
  *  stack's own JetStream, which the rows read back */
@@ -55,21 +52,25 @@ function githubFields(envelope: Record<string, unknown>): string[] {
   return Object.keys(envelope).filter((key) => key.startsWith("github_"));
 }
 
-/** Holds `envelope`, one copy of `delivery`, to what the run's switch asks: the event and the
- *  body byte for byte with bodies on, and no `github_*` field with them off. Its capped payload
- *  stays either way: a JSON object of the listener's fields. */
+/** Checks the projection when enabled for this event. The capped payload stays either way. */
 function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
   const { envelope, subject } = stored;
-  if (githubBodiesRun) {
+  if (githubBodiesRun && ["pull_request", "pull_request_review", "push"].includes(delivery.event)) {
     expect(typeof envelope.github_body, `${subject}'s github_body`).toBe("string");
-    expect(
-      Buffer.from(envelope.github_body as string, "utf8").equals(delivery.body),
-      `${subject}'s github_body is the ${delivery.body.length} bytes posted`
-    ).toBe(true);
+    const projected = envelope.github_body as string;
+    expect(Buffer.byteLength(projected, "utf8"), `${subject}'s projected bytes`).toBeLessThan(
+      delivery.body.length / 2
+    );
+    const raw = JSON.parse(delivery.body.toString("utf8"));
+    expect(JSON.parse(projected)).toMatchObject({
+      repository: { full_name: raw.repository.full_name },
+      ...(raw.action === undefined ? {} : { action: raw.action }),
+    });
+    expect(JSON.parse(projected).repository).not.toHaveProperty("url");
     expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
     expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
   } else {
-    expect(githubFields(envelope), `${subject}'s github_* fields with the bodies off`).toEqual([]);
+    expect(githubFields(envelope), `${subject}'s github_* fields`).toEqual([]);
   }
   expect(typeof envelope.payload, `${subject}'s capped payload`).toBe("string");
   const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
@@ -109,7 +110,7 @@ function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; reposito
   }));
 }
 
-test("EB-C1 each non-CI delivery is stored with GitHub's body byte for byte, or none with the bodies off", async () => {
+test("EB-C1 only pull requests, reviews and pushes store a body projection when enabled", async () => {
   await waitForListener();
   const fullName = ownRepository("bodies");
   const nc = await stackBusConnection();
@@ -147,7 +148,7 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
     const [{ envelope }] = stored as [StoredDeliveryEnvelope];
     if (githubBodiesRun) {
       expect(envelope.github_event).toBe("push");
-      expect(envelope.github_body, "a body the hub cannot take whole").toBeUndefined();
+      expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
       expect(envelope.github_body_omitted).toMatchObject({
         body_bytes: delivery.body.length,
         delivery: delivery.delivery,
@@ -177,7 +178,7 @@ test("EB-C2 a push past the hub's max payload is stored as its marker with the c
   }
 });
 
-test("EB-C3 a comment that mentions @legion is stored on its three topics with one body and one dedupe key", async () => {
+test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe key without a body", async () => {
   await waitForListener();
   const fullName = ownRepository("mention");
   const delivery = githubDelivery("issue_comment", "recorded/issue_comment-created.json", {
@@ -195,10 +196,6 @@ test("EB-C3 a comment that mentions @legion is stored on its three topics with o
     expect(new Set(copies.map((copy) => copy.envelope.dedupe_key))).toEqual(
       new Set([`github.${delivery.delivery}`])
     );
-    expect(
-      new Set(copies.map((copy) => copy.envelope.github_body)).size,
-      "one body across the copies"
-    ).toBe(1);
     for (const copy of copies) expectBodyAsTheRunAsks(copy, delivery);
   } finally {
     await nc.close();

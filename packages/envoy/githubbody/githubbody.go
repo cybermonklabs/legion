@@ -1,10 +1,6 @@
-// Package githubbody reads the GitHub body an envelope of GitHub's lane carries: github_event and
-// github_body, GitHub's bytes as it sent them, or github_body_omitted, the marker of a body too
-// large for one message, which names the delivery's object so its reader reads that object from
-// GitHub once. Each object kind's view of a body (a pull request, a review, a push) is added beside
-// Of by the change that moves that kind's readers to the body.
-//
-// It is public so that the Legion daemon, a Go module of its own, reads a body as Dispatch does.
+// Package githubbody projects GitHub webhook bodies for the listener and reads them for
+// Dispatch's merge window. It also reads full bodies already stored on the stream and omission
+// markers for envelopes that did not fit.
 package githubbody
 
 import (
@@ -17,15 +13,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ErrNone: the envelope carries neither github_body nor github_body_omitted (a listener before
-// bodies, or ENVOY_GITHUB_BODIES off). A consumer then reads the capped payload.
+// ErrNone means the envelope carries neither a GitHub body nor an omission marker.
 var ErrNone = errors.New("the envelope carries no GitHub body")
 
 // ErrOtherObject: the body names a repository, or a number, other than the envelope's subject: a
 // renamed repository's copy under its former name, or a forged envelope.
 var ErrOtherObject = errors.New("the body names another repository or object than its subject")
 
-// Body is an envelope's GitHub body: Event always; Raw when it came whole; Omitted for a marker.
+// Body contains the event kind and either its JSON body or an omission marker.
 type Body struct {
 	Event   string
 	Raw     json.RawMessage

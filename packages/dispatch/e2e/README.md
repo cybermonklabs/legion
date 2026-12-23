@@ -688,12 +688,11 @@ The same run puts the Postgres notification relay (`e2e/pg-notify-relay.ts`) bet
 The relay connects upstream to the TCP host or unix socket directory and port the stack's libpq URL names; each Dispatch process connects to the relay's loopback TCP port, with no query `host`, `port` or `hostaddr` left to override it.
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
-`DISPATCH_E2E_GITHUB_BODIES=1`, beside `DISPATCH_E2E_GITHUB_EVENTS=1`, has `e2e/run-github-listener.sh` start that listener with `ENVOY_GITHUB_BODIES=on`, so each envelope of a non-CI kind carries GitHub's body (`github_body`), or its marker (`github_body_omitted`) for a body past the bus's max payload.
-BODIES' rows post signed deliveries of each such kind and read every envelope the listener stored for each from the stack's JetStream: with the variable they hold each to its body byte for byte, and without it to no `github_*` field. It is refused for any value but `1`, and outside an events run.
-`//packages/dispatch:e2e_github_bodies` lists and runs BODIES once each way, with declared Chromium,
-PostgreSQL, JetStream and listener binaries. It keeps the two reports and traces in `on` and `off`
-under its test outputs. Against a listener built before the bodies, the capture-on run's first row
-fails at `github_body`, which is the rows' control.
+`DISPATCH_E2E_GITHUB_BODIES=1` starts the listener with `ENVOY_GITHUB_BODIES=on`.
+BODIES posts signed deliveries and reads the envelopes from JetStream. With the setting on, it
+checks that only pull requests, reviews and pushes keep a projection, or a marker if it does not fit.
+With the setting off, it checks that no delivery adds a `github_*` field.
+`//packages/dispatch:e2e_github_bodies` runs both cases and saves their reports under `on` and `off`.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
 The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.

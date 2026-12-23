@@ -2002,9 +2002,9 @@ func main() {
 		line, attributes := ciCopiesLine(webhookCfg.GitHub)
 		logger.Info(line, attributes...)
 		if webhookCfg.GitHub.Bodies {
-			logger.Info(webhook.BodiesEnvVar + "=on: each non-CI envelope on GitHub's lane carries GitHub's body (github_body), or its marker (github_body_omitted) for a body too large")
+			logger.Info(webhook.BodiesEnvVar + "=on: pull request, review and push envelopes carry a GitHub body projection (github_body), or a marker (github_body_omitted) if it does not fit")
 		} else {
-			logger.Info(webhook.BodiesEnvVar + " unset: no envelope on GitHub's lane carries GitHub's body")
+			logger.Info(webhook.BodiesEnvVar + " unset: GitHub body projections are disabled")
 		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")

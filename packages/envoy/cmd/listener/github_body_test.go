@@ -12,18 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A listener started from its environment stores GitHub's body on a pull request's envelope only
-// with ENVOY_GITHUB_BODIES on: the start reads the setting and hands it to the route.
+// A listener started from its environment stores a pull request's body projection only with
+// ENVOY_GITHUB_BODIES on.
 func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 	t.Parallel()
 	body := recordedDelivery(t, "pull_request-opened")
 	for _, row := range []struct {
-		name  string
-		env   []string
-		whole bool
+		name string
+		env  []string
+		on   bool
 	}{
 		{name: "unset"},
-		{name: "on", env: []string{"ENVOY_GITHUB_BODIES=on"}, whole: true},
+		{name: "on", env: []string{"ENVOY_GITHUB_BODIES=on"}, on: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -48,10 +48,10 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 			if err := json.Unmarshal(held[0], &stored); err != nil {
 				t.Fatalf("decode the stored envelope: %v", err)
 			}
-			if row.whole && (stored.GithubEvent != "pull_request" || stored.GithubBody != string(body)) {
-				t.Fatalf("the stored envelope carries event %q and %d bytes of body, want pull_request and the %d bytes posted", stored.GithubEvent, len(stored.GithubBody), len(body))
+			if row.on && (stored.GithubEvent != "pull_request" || !json.Valid([]byte(stored.GithubBody)) || len(stored.GithubBody) >= len(body)/4 || stored.GithubBodyOmitted != nil) {
+				t.Fatalf("the stored envelope carries event %q and %d of %d body bytes, marker %v, want the projection", stored.GithubEvent, len(stored.GithubBody), len(body), stored.GithubBodyOmitted)
 			}
-			if !row.whole && (stored.GithubEvent != "" || stored.GithubBody != "" || stored.GithubBodyOmitted != nil) {
+			if !row.on && (stored.GithubEvent != "" || stored.GithubBody != "" || stored.GithubBodyOmitted != nil) {
 				t.Fatalf("the stored envelope carries event %q, %d bytes of body and marker %v, want none", stored.GithubEvent, len(stored.GithubBody), stored.GithubBodyOmitted)
 			}
 		})

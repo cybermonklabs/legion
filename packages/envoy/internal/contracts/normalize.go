@@ -29,16 +29,15 @@ func IsLegionDaemonSession(id string) bool {
 }
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
-// body decoded, and the ids its envelopes take. Raw is the body as GitHub sent it, given where the
-// listener publishes GitHub's body (ENVOY_GITHUB_BODIES): GithubEnvelopes then carries it whole on
-// each envelope of a non-CI kind (githubBodyEvent). Nil, no envelope carries a body.
+// body decoded, and the ids its envelopes take. BodyProjection is the JSON text the listener
+// retains for Dispatch's merge window. Empty means that the envelope carries no github_body.
 type GithubEnvelopeInput struct {
-	Event    string
-	Delivery string
-	Body     map[string]any
-	EventID  string
-	TraceID  string
-	Raw      []byte
+	Event          string
+	Delivery       string
+	Body           map[string]any
+	EventID        string
+	TraceID        string
+	BodyProjection string
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
@@ -99,15 +98,8 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// as poison.
 		return nil
 	}
-	if input.Raw != nil && githubBodyEvent(input.Event) {
-		// Every envelope of the delivery carries the body, each mention copy among them, since each
-		// is a copy of this one: a reader of any of its topics reads the same body. A body that holds
-		// another repository's object goes as its marker on each.
-		if reason := githubBodyOtherRepository(input.Event, input.Body); reason != "" {
-			item = GithubBodyMarker(item, input, len(input.Raw), reason)
-		} else {
-			item.GithubEvent, item.GithubBody = input.Event, string(input.Raw)
-		}
+	if input.BodyProjection != "" {
+		item.GithubEvent, item.GithubBody = input.Event, input.BodyProjection
 	}
 	if copied, ok := githubDefaultBranchWorkflowCopy(input, item); ok {
 		// The copy goes first and keeps the envelope's dedupe key, as a mention copy does below: a

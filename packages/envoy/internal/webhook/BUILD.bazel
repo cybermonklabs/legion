@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/commitid",
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/clock",
@@ -40,6 +41,7 @@ go_test(
         "ci_lane_lines_test.go",
         "ci_lane_test.go",
         "config_test.go",
+        "github_body_projection_test.go",
         "github_body_test.go",
         "github_delivery_key_test.go",
         "github_held_test.go",
@@ -64,6 +66,7 @@ go_test(
     ],
     embed = [":webhook"],
     deps = [
+        "//packages/envoy/githubbody",
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",

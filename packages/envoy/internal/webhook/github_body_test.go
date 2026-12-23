@@ -1,7 +1,6 @@
 package webhook
 
-// GitHub's body on each non-CI envelope the route publishes, behind ENVOY_GITHUB_BODIES
-// (WithBodies), and the marker that stands for a body the hub cannot take whole.
+// Body projections and omission markers on the route's published envelopes.
 
 import (
 	"context"
@@ -63,32 +62,8 @@ func marshalledSize(t *testing.T, item contracts.Envelope) int64 {
 	return int64(len(encoded))
 }
 
-// A signed pull_request delivery with bodies on is published once, carrying GitHub's event and
-// the bytes it posted, and its line says so with the body's size.
-func TestTheRoutePublishesTheBody(t *testing.T) {
-	logged := captureLog(t)
-	publisher := &bodyPublisher{maxPayload: 1 << 20}
-	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true))
-	body := githubFixtureBody(t, "recorded/pull_request-opened.json")
-	if rec := serveSigned(handler, "pull_request", uuid.NewString(), body, "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
-	}
-	if len(publisher.published) != 1 {
-		t.Fatalf("published %d envelopes, want 1", len(publisher.published))
-	}
-	item := publisher.published[0]
-	if item.GithubEvent != "pull_request" || item.GithubBody != string(body) || item.GithubBodyOmitted != nil {
-		t.Fatalf("published event %q with %d bytes of body and marker %v, want pull_request with the %d bytes posted", item.GithubEvent, len(item.GithubBody), item.GithubBodyOmitted, len(body))
-	}
-	lines := bodyLines(logged.String())
-	if len(lines) != 1 || !slices.Contains(lines[0], "body=whole") || !slices.Contains(lines[0], "body_bytes="+strconv.Itoa(len(body))) {
-		t.Fatalf("github published lines = %q, want one with body=whole body_bytes=%d", lines, len(body))
-	}
-}
-
-// An envelope whose body would take it within GithubBodyHeadroom of the hub's max payload goes as
-// the marker on the same topic under the same key, answered 200: whole, the session relay, which
-// adds headers of its own, could not take it on. One 12 KiB under the limit goes whole.
+// The listener leaves headroom for the session relay's headers. It publishes a marker when the
+// projected envelope would be 4 KiB under the limit, and the projection at 12 KiB under.
 func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	logged := captureLog(t)
 	body := githubFixtureBody(t, "recorded/pull_request-opened.json")
@@ -96,14 +71,14 @@ func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	if rec := serveSigned(GitHubHandler("s", "@legion", "", probe, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithBodies(true)), "pull_request", uuid.NewString(), body, "", ""); rec.Code != http.StatusOK || len(probe.published) != 1 {
 		t.Fatalf("the probe's status = %d, %d envelopes, want 200 and 1", rec.Code, len(probe.published))
 	}
-	whole := marshalledSize(t, probe.published[0])
+	projected := marshalledSize(t, probe.published[0])
 	for _, row := range []struct {
 		name   string
 		max    int64
 		marker bool
 	}{
-		{"4 KiB under the limit", whole + 4<<10, true},
-		{"12 KiB under the limit", whole + 12<<10, false},
+		{"4 KiB under the limit", projected + 4<<10, true},
+		{"12 KiB under the limit", projected + 12<<10, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged.Reset()
@@ -119,14 +94,14 @@ func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 			if item.Topic != probe.published[0].Topic || item.DedupeKey == "" {
 				t.Errorf("published on %s under %q, want %s", item.Topic, item.DedupeKey, probe.published[0].Topic)
 			}
-			state := "whole"
+			state := "projected"
 			if row.marker {
 				state = "omitted"
 				if item.GithubBody != "" || item.GithubBodyOmitted == nil || item.GithubBodyOmitted.BodyBytes != int64(len(body)) || item.Payload != probe.published[0].Payload {
 					t.Fatalf("published %d bytes of body and marker %+v, want the marker of %d bytes with the capped payload", len(item.GithubBody), item.GithubBodyOmitted, len(body))
 				}
-			} else if item.GithubBody != string(body) || item.GithubBodyOmitted != nil {
-				t.Fatalf("published %d bytes of body and marker %+v, want the body whole", len(item.GithubBody), item.GithubBodyOmitted)
+			} else if item.GithubBody == "" || item.GithubBody != probe.published[0].GithubBody || item.GithubBodyOmitted != nil {
+				t.Fatalf("published %d bytes of body and marker %+v, want the projection", len(item.GithubBody), item.GithubBodyOmitted)
 			}
 			lines := bodyLines(logged.String())
 			if len(lines) != 1 || !slices.Contains(lines[0], "body="+state) {
@@ -136,8 +111,8 @@ func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	}
 }
 
-// A body the hub refuses as too large goes as the marker, answered 200, since the same body would
-// fail again on every redelivery; a mention's three copies go as markers after that one refusal.
+// If the hub refuses the projection, the route publishes a marker and answers 200. A review
+// that mentions the bot still publishes three copies, but the hub refuses the projection once.
 func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 	logged := captureLog(t)
 	for _, row := range []struct {
@@ -146,8 +121,8 @@ func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 		topics      int
 	}{
 		{"a pull request", "pull_request", githubFixtureBody(t, "recorded/pull_request-opened.json"), 1},
-		{"a comment that mentions @legion", "issue_comment", bodyVariant(t, githubFixtureBody(t, "issue-comment-pr-created.json"), func(body map[string]any) {
-			body["comment"].(map[string]any)["body"] = "@legion please look"
+		{"a review that mentions @legion", "pull_request_review", bodyVariant(t, githubFixtureBody(t, "recorded/pull_request_review-submitted.json"), func(body map[string]any) {
+			body["review"].(map[string]any)["body"] = "@legion please look"
 		}), 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -177,9 +152,7 @@ func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 	}
 }
 
-// A route built with no WithBodies option publishes the envelope it published before bodies, and
-// its line names the body's size all the same, so the stream's growth with bodies on can be
-// reckoned while they are off.
+// With bodies off, the route publishes no projection but still logs the original webhook size.
 func TestBodiesOffPublishesTodaysEnvelope(t *testing.T) {
 	logged := captureLog(t)
 	publisher := &bodyPublisher{maxPayload: 1 << 20}

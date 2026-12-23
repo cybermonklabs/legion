@@ -142,8 +142,8 @@ const (
 	relaySocketCallerPendingBytes = relaySocketReplicaPendingBytes / 4
 	// relayFrameMaxBytes is the largest message the hub carries (nats-server's max_payload, 1 MiB),
 	// and so the largest relay frame. A stored message is republished to a session with headers of
-	// the relay's own, so the GitHub route stores an envelope that carries GitHub's body whole only
-	// below the max payload less contracts.GithubBodyHeadroom, and its marker above.
+	// the relay's own. The GitHub route reserves contracts.GithubBodyHeadroom when it stores a
+	// body projection and stores an omission marker if the projected envelope does not fit.
 	relayFrameMaxBytes = 1 << 20
 	// relaySocketReplyWindow is how long a forwarded frame's receipt subject may be published on.
 	relaySocketReplyWindow = 10 * time.Minute

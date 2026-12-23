@@ -300,8 +300,8 @@ func TestLoadWebhookConfigReadsTheCILaneSwitch(t *testing.T) {
 	}
 }
 
-// ENVOY_GITHUB_BODIES has the GitHub route publish GitHub's body on each non-CI envelope: "on"
-// does, unset or blank leaves the envelopes as they were, and any other value refuses the start.
+// ENVOY_GITHUB_BODIES enables the projection. Unset or blank disables it.
+// Any other value refuses the start.
 func TestLoadWebhookConfigReadsTheBodiesSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		value, err string

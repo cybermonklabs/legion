@@ -73,10 +73,10 @@ kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>` or `….str
 in the owner or repository position does not replace the kind name. The Legion daemon names
 `stream.>` for each repository it reads; Dispatch's intake excludes both kinds.
 
-With `ENVOY_GITHUB_BODIES=on`, each event of a non-CI kind also carries GitHub's own body
-(`github_event`, `github_body`), or, for a body too large for one message, a marker
-(`github_body_omitted`) that names the delivery's object and keeps the capped `payload`. Unset, the
-events are as before; a reader of the body falls back to `payload` for an event without one.
+With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
+`github_body`. The body contains only the JSON fields Dispatch's merge window decodes.
+If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
+Other events do not carry these fields. The capped `payload` is unchanged.
 
 With `ENVOY_GITHUB_CI_COPIES=on`, the listener also publishes each CI delivery whole on its `ci`
 subject: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status`
