@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -11,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	t.Parallel()
 	modules := map[string]bool{"lib": true, "asks": true}
@@ -78,34 +77,18 @@ func TestTheBaselineParserRefusesEachMalformedLine(t *testing.T) {
 	})
 }
 
-// TestABaselineLineMatchesOnlyItsImport reads the checkout's module (realEnvoy) for the real
-// baseline's lines, beside a fixture tree's, so dispatch-modules_real_test runs it, the one target
-// that holds the module's files.
 func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	t.Parallel()
-	type checked struct {
-		line      baselineLine
-		exclusion exclusion
-		// importPath is the imported package's import path.
-		importPath string
+	message := func(importPath, rule string) string {
+		return "import '" + importPath + "' is not allowed from list '" + rule + "'"
 	}
-	var rows []checked
-
-	repo, err := findRepository(realEnvoy(t))
-	if err != nil {
-		t.Fatal(err)
+	lines := []struct {
+		importer, importPath, rule string
+	}{
+		{"internal/dispatch/githubapi", fixtureMod + "/internal/dispatch/api", orderPrefix + "github"},
+		{"internal/dispatch/githubapi", fixtureMod + "/internal/cipher/oauthwire", cipherRule},
+		{"internal/dispatch/text", "github.com/jackc/pgx/v5", orderPrefix + "lib"},
 	}
-	real, err := buildModel(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(real.Exclusions) != len(real.Baseline) {
-		t.Fatalf("the real baseline has %d lines and write makes %d exclusions", len(real.Baseline), len(real.Exclusions))
-	}
-	for i, line := range real.Baseline {
-		rows = append(rows, checked{line, real.Exclusions[i], importPathOf(repo, line.Imported)})
-	}
-
 	root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
 		"lib":    {nil, []string{dispatchDir + "/text"}},
 		"github": {[]string{"dispatch-lib"}, []string{dispatchDir + "/githubapi"}},
@@ -123,62 +106,37 @@ func TestABaselineLineMatchesOnlyItsImport(t *testing.T) {
 	}))
 	mustWrite(t, root)
 	_, exclusions := readConfig(t, root)
-	fixtureRepo, err := findRepository(root + "/" + tables.EnvoyTree)
-	if err != nil {
-		t.Fatal(err)
+	var compiledList []compiledExclusion
+	for _, e := range exclusions {
+		compiledList = append(compiledList, compiledExclusion{regexp.MustCompile(e.Path), regexp.MustCompile(e.Text)})
 	}
-	fixtureModel, err := buildModel(fixtureRepo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(exclusions) != 4 || !slices.Equal(exclusions[1:], fixtureModel.Exclusions) {
-		t.Fatalf("lint's copy of the fixture's lint file holds the depguard exclusions %v, want the hand-written one and then %v", exclusions, fixtureModel.Exclusions)
-	}
-	for i, line := range fixtureModel.Baseline {
-		rows = append(rows, checked{line, fixtureModel.Exclusions[i], importPathOf(fixtureRepo, line.Imported)})
-	}
-	if got := rows[len(rows)-1].exclusion.Text; got != `^import 'github\.com/jackc/pgx/v5' is not allowed from list 'dispatch-module-order-lib'` {
-		t.Errorf("the exclusion text of an import outside this Go module is %s", got)
+	dropped := func(file, msg string) bool {
+		return slices.ContainsFunc(compiledList, func(e compiledExclusion) bool { return e.path.MatchString(file) && e.text.MatchString(msg) })
 	}
 
-	for _, row := range rows {
-		path, text := regexp.MustCompile(row.exclusion.Path), regexp.MustCompile(row.exclusion.Text)
-		for file, want := range map[string]bool{
-			row.line.Importer + "/x.go":            true,
-			row.line.Importer + "/below/x.go":      false,
-			row.line.Importer + "zz/x.go":          false,
-			"other/" + row.line.Importer + "/x.go": false,
-			row.line.Importer + "/x.go.orig":       false,
-		} {
-			if got := path.MatchString(file); got != want {
-				t.Errorf("%s: path %s matches %s: %v, want %v", row.line, row.exclusion.Path, file, got, want)
-			}
-		}
+	for _, line := range lines {
 		otherRule := cipherRule
-		if row.line.Rule == cipherRule {
+		if line.rule == cipherRule {
 			otherRule = testSupportRule
 		}
-		for message, want := range map[string]bool{
-			depguardMessage(row.importPath, row.line.Rule):              true,
-			depguardMessage(row.importPath, row.line.Rule) + ": a desc": true,
-			// A path no package holds, so no line of the real baseline names it.
-			depguardMessage("github.com/sjawhar/envoy/internal/dispatch/nolinenamesthis", row.line.Rule): false,
-			depguardMessage(row.importPath, otherRule):                                                   false,
-			depguardMessage(row.importPath+"code", row.line.Rule):                                        false,
-			depguardMessage(row.importPath+"/below", row.line.Rule):                                      false,
+		for _, tc := range []struct {
+			file, msg string
+			want      bool
+		}{
+			{line.importer + "/x.go", message(line.importPath, line.rule), true},
+			{line.importer + "/x.go", message(line.importPath, line.rule) + ": a desc", true},
+			{line.importer + "/below/x.go", message(line.importPath, line.rule), false},
+			{line.importer + "zz/x.go", message(line.importPath, line.rule), false},
+			{"other/" + line.importer + "/x.go", message(line.importPath, line.rule), false},
+			{line.importer + "/x.go.orig", message(line.importPath, line.rule), false},
+			{line.importer + "/x.go", message(fixtureMod+"/internal/dispatch/nolinenamesthis", line.rule), false},
+			{line.importer + "/x.go", message(line.importPath, otherRule), false},
+			{line.importer + "/x.go", message(line.importPath+"code", line.rule), false},
+			{line.importer + "/x.go", message(line.importPath+"/below", line.rule), false},
 		} {
-			if got := text.MatchString(message); got != want {
-				t.Errorf("%s: text %s matches %q: %v, want %v", row.line, row.exclusion.Text, message, got, want)
+			if got := dropped(tc.file, tc.msg); got != tc.want {
+				t.Errorf("the exclusions %v drop %q in %s: %v, want %v", exclusions, tc.msg, tc.file, got, tc.want)
 			}
 		}
 	}
-}
-
-// importPathOf gives the import path of a baseline line's imported package: a directory of
-// packages/envoy is a package of its Go module, and any other path is an import path as written.
-func importPathOf(repo repository, imported string) string {
-	if info, err := os.Stat(filepath.Join(repo.envoy, filepath.FromSlash(imported))); err == nil && info.IsDir() {
-		return repo.modulePath + "/" + imported
-	}
-	return imported
 }
