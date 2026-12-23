@@ -329,7 +329,7 @@ theorem checkedResolutionWritesExactRows (r : Runner Original) {m issue old : Na
 /-- A carry proposal is credited only when a covered switch from the
 same drain records the final disposition and installs the same debt. -/
 theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence proposed settled old : Nat}
-    {key : EscalationKey} {duty : DutyId} {debt : NativeDutyDrain.Debt}
+    {key : EscalationKey} {duty : DutyId} {debt installedDebt : NativeDutyDrain.Debt}
     {target : OpaqueModeDrain.Mode} {abort : Bool} {limits : NativeTiming.Limits} {res : Admission.Reservation}
     (configured : (r.state settled).native.limits = some limits)
     (fenced : DutyFenceAt r key.issue old fence) (later : n ≤ settled) (during : fence < proposed)
@@ -342,8 +342,11 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
     (unwritten : (r.state settled).native.dutyDrain.dispositions (key.issue, old, duty.native) = none)
     (uninstalled : (r.state settled).native.dutyDrain.successors (key.issue, old, duty.native) = none)
     (resolution : (r.state settled).native.dutyDrain.resolve (timed (r.state settled)) key.issue old duty.native =
-      some ⟨debt, .carry⟩)
-    (source : NativeDutyDrain.source (timed (r.state settled)) duty.native = some debt)
+      some ⟨installedDebt, .carry⟩)
+    (source : NativeDutyDrain.source (timed (r.state settled)) duty.native = some installedDebt)
+    (sameInstalledKey : installedDebt.key = debt.key)
+    (sameSince : installedDebt.since = debt.since) (sameDeadline : installedDebt.deadline = debt.deadline)
+    (sameNudge : ∀ stamp, debt.nudged = some stamp → installedDebt.nudged = some stamp)
     (installedRun : CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res) :
     DutyModeDispositionAt r n key duty old fence := by
   have edge := r.nativeStepAt proposed _ selected (by intro _ h; cases h)
@@ -358,8 +361,9 @@ theorem nativeCarrySettlesAtExactConclusion (r : Runner Original) {n fence propo
   have installedRow := conclusionReflectsExactRun r configured cutover installedRun
   have sourceAtInstall := (conclusionKeepsDutySource r cutover duty.native).trans source
   exact ⟨fenced, proposed, during, draining, ⟨debt, .carry⟩, selected, same, clock,
-    Or.inr ⟨rfl, fresh, written, settled, concludesLater, later, ⟨debt, .carry⟩, final,
-      same, rfl, rfl, (fun _ h => h), Or.inr ⟨rfl, _, _, installed, successor, sourceAtInstall, installedRow⟩⟩⟩
+    Or.inr ⟨rfl, fresh, written, settled, concludesLater, later, ⟨installedDebt, .carry⟩, final,
+      sameInstalledKey.trans same, sameSince, sameDeadline, sameNudge,
+      Or.inr ⟨rfl, _, _, installed, successor, sourceAtInstall, installedRow⟩⟩⟩
 
 #print axioms nativeCarrySettlesAtExactConclusion
 

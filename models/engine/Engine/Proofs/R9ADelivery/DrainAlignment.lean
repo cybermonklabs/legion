@@ -31,13 +31,74 @@ private theorem attachedFenceRow {rules : Rules} {s t : RuleRunner.State} {p iss
   · simp [RuleRunner.NativeState.afterAttachedMode, NativeDrain.State.followAttached, NativeDrain.mirrorsControl,
       NativeDrain.State.ledger, NativeDrain.State.setControl, cfg, put]
 
-private theorem fenceWritesAlignedRow (r : Runner Original) {n i old : Nat} {owner target : OpaqueModeDrain.Mode}
+theorem fenceWritesAlignedRow (r : Runner Original) {n i old : Nat} {owner target : OpaqueModeDrain.Mode}
     {limits : Limits} (cfg : (r.state n).native.limits = some limits) (fence : IssueFenceAt r i old n owner target) :
     ∃ row, (world (r.state (n + 1))).dispatch.issues i = some row ∧
       row.modeEpoch = ((r.state (n + 1)).native.drain.ledger (timed (r.state (n + 1))) i).epoch := by
   rcases fence.2.2 with native | ⟨attach, selected⟩
   · exact nativeFenceRow (r.nativeStepAt n _ native (by intro _ h; cases h)).drainEffect
   · exact attachedFenceRow (r.nativeStepAt n _ selected (by intro _ h; cases h)) attach cfg
+
+private theorem nativeFenceHasPreRow {d d' : NativeDrain.State} {f g : TimedFleet.State} {p issue target}
+    (step : NativeDrain.Step d f p (.fence issue target) d' g) :
+    ∃ row, (NativeDrain.world f).dispatch.issues issue = some row ∧ row.modeEpoch = (d.ledger f issue).epoch := by
+  cases step
+  expose_names
+  exact ⟨_, found, epoch.symm⟩
+
+private theorem attachedFenceHasPreRow {rules : Rules} {s t : RuleRunner.State} {p i target limits}
+    (step : RuleRunner.Step rules s p (.mode (.fence target)) t)
+    (attach : s.modeIssue = some i) (cfg : s.native.limits = some limits) :
+    ∃ row, (world s).dispatch.issues i = some row ∧ row.modeEpoch = (s.native.drain.ledger s.fleet i).epoch := by
+  have agrees := step.attachedControlAgreesAtPhaseEdge cfg attach rfl
+  cases step
+  expose_names
+  have same := Option.some.inj (bound.symm.trans attach)
+  subst i
+  obtain ⟨row, found, stamp, _⟩ := observes
+  exact ⟨row, found, stamp.trans agrees.2.1.symm⟩
+
+/-- A real fence reads the same old mode epoch from its Dispatch row
+and from its issue control. -/
+theorem fenceReadsAlignedRow (r : Runner Original) {n i old : Nat} {owner target : OpaqueModeDrain.Mode}
+    {limits : Limits} (cfg : (r.state n).native.limits = some limits) (fence : IssueFenceAt r i old n owner target) :
+    ∃ row, (world (r.state n)).dispatch.issues i = some row ∧ row.modeEpoch = old := by
+  have read : ∃ row, (world (r.state n)).dispatch.issues i = some row ∧
+      row.modeEpoch = ((r.state n).native.drain.ledger (timed (r.state n)) i).epoch := by
+    rcases fence.2.2 with native | ⟨attach, selected⟩
+    · exact nativeFenceHasPreRow (r.nativeStepAt n _ native (by intro _ h; cases h)).drainEffect
+    · exact attachedFenceHasPreRow (r.nativeStepAt n _ selected (by intro _ h; cases h)) attach cfg
+  obtain ⟨row, found, stamp⟩ := read
+  exact ⟨row, found, stamp.trans fence.2.1⟩
+
+/-- Once the row has recorded a fence, no later cut can fence the same
+issue again with that old epoch. This also orders typed proposal origins. -/
+theorem uniqueIssueFenceAtEpoch (r : Runner Original) {limits : Limits}
+    (config : (r.state 0).native.limits = some limits) {issue epoch left right : Nat}
+    {leftOwner leftTarget rightOwner rightTarget : OpaqueModeDrain.Mode}
+    (first : IssueFenceAt r issue epoch left leftOwner leftTarget)
+    (second : IssueFenceAt r issue epoch right rightOwner rightTarget) : left = right := by
+  have notLater (i j : Nat) {owner target laterOwner laterTarget : OpaqueModeDrain.Mode}
+      (one : IssueFenceAt r issue epoch i owner target) (two : IssueFenceAt r issue epoch j laterOwner laterTarget)
+      (strict : i < j) : False := by
+    have cfgI := (r.configurationIsImmutable i).trans config
+    have cfgJ := (r.configurationIsImmutable j).trans config
+    obtain ⟨row, found, stamp⟩ := fenceWritesAlignedRow r cfgI one
+    have advanced := stamp.trans (fenceStartsAndAdvances r cfgI one).2
+    obtain ⟨next, visible, grows⟩ := R9.issueModeEpochNeverBackwards r limits config (i + 1) issue row found j
+      (Nat.succ_le_of_lt strict)
+    obtain ⟨before, saved, previous⟩ := fenceReadsAlignedRow r cfgJ two
+    have same := Option.some.inj (visible.symm.trans saved)
+    subst before
+    omega
+  rcases Nat.lt_trichotomy left right with earlier | same | later
+  · exact (notLater left right first second earlier).elim
+  · exact same
+  · exact (notLater right left second first later).elim
+
+#print axioms fenceWritesAlignedRow
+#print axioms fenceReadsAlignedRow
+#print axioms uniqueIssueFenceAtEpoch
 
 /-- The draining ledger does not borrow its epoch from a different run
 or mode while the actual Dispatch issue row remains in this drain. -/

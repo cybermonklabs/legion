@@ -1,0 +1,103 @@
+import Engine.Proofs.R9ADelivery.DrainOrigin
+import Engine.Proofs.Ownership.ModePhase
+import Engine.Proofs.R9.TerminalLifetime
+
+namespace Engine.V7.Contracts.Proofs.R9ADelivery
+
+open Engine.V6 TimedFleet
+open OpaqueModeDrain (Mode)
+
+/-- The Dispatch row and native control agree on this installed owner. -/
+def ActiveIssueGenerationAt (s : RuleRunner.State) (issue : Nat) (mode : Mode) (epoch : Nat) : Prop :=
+  (∃ row, (world s).dispatch.issues issue = some row ∧ row.modeEpoch = epoch ∧ NativeDrain.issueMode row = mode) ∧
+  (s.native.drain.ledger (timed s) issue).phase = .active mode ∧
+  (s.native.drain.ledger (timed s) issue).epoch = epoch
+
+/-- Active cuts that enclose no exact conclusion belong to the same
+installed generation. An intervening fence could not leave its drain. -/
+theorem activeCutsWithoutConclusionKeepGeneration (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (first last issue : Nat) {mode : Mode} {epoch : Nat}
+    (initial : ActiveIssueGenerationAt (r.state first) issue mode epoch)
+    (liveAtLast : ∃ owner, ((r.state last).native.drain.ledger (timed (r.state last)) issue).phase = .active owner)
+    (noConclusion : ∀ k, first ≤ k → k < last → ∀ installed,
+      ¬ Ownership.Concludes (r.state k) (r.event k) issue installed) :
+    ∀ j, first ≤ j → j ≤ last → ActiveIssueGenerationAt (r.state j) issue mode epoch := by
+  have activeAt (j : Nat) (after : first ≤ j) (before : j ≤ last) :
+      ∃ owner, ((r.state j).native.drain.ledger (timed (r.state j)) issue).phase = .active owner := by
+    cases phase : ((r.state j).native.drain.ledger (timed (r.state j)) issue).phase with
+    | active owner => exact ⟨owner, rfl⟩
+    | draining _ _ =>
+      have stays := drainStaysUntilExactConclusion r configured j last issue _ before phase rfl
+        (fun k lower upper => noConclusion k (Nat.le_trans after lower) upper)
+      obtain ⟨_, active⟩ := liveAtLast
+      cases stays.1.symm.trans active
+  have through (offset : Nat) (upper : first + offset ≤ last) :
+      ActiveIssueGenerationAt (r.state (first + offset)) issue mode epoch := by
+    induction offset with
+    | zero => exact initial
+    | succ offset ih =>
+      let k := first + offset
+      obtain ⟨⟨row, seen, stamp, owner⟩, active, led⟩ := ih (by omega)
+      obtain ⟨after, found, _⟩ := R9.issueModeEpochNeverBackwards r limits configured k issue row seen (k + 1) (Nat.le_succ _)
+      obtain ⟨modeAtNext, nextActive⟩ := activeAt (k + 1) (by dsimp [k]; omega) upper
+      have cfg := (r.configurationIsImmutable k).trans configured
+      obtain ⟨sameStamp, _⟩ := Ownership.activeStampStepWithoutConclusion r k issue row after cfg seen found nextActive
+        (fun generation => noConclusion k (by dsimp [k]; omega) (by dsimp [k]; omega) generation)
+      obtain ⟨⟨samePhase, sameLedger, _⟩, sameMode⟩ := R9.composedWindow configured (.start, 0) mode
+        (by intro generation bad; cases bad) active seen found sameStamp.symm
+      exact ⟨⟨after, found, sameStamp.symm.trans stamp, sameMode.trans owner⟩,
+        samePhase.trans active, sameLedger.trans led⟩
+  intro j lower upper
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le lower
+  exact through offset upper
+
+private theorem lastSelectedCut (selected : Nat → Prop) (first last : Nat)
+    (witness : ∃ m, first ≤ m ∧ m < last ∧ selected m) :
+    ∃ m, first ≤ m ∧ m < last ∧ selected m ∧ ∀ j, m < j → j < last → ¬ selected j := by
+  classical
+  induction last with
+  | zero => obtain ⟨_, _, impossible, _⟩ := witness; omega
+  | succ last ih =>
+    by_cases atLast : first ≤ last ∧ selected last
+    · exact ⟨last, atLast.1, Nat.lt_succ_self _, atLast.2, fun j lower upper => (by omega : False).elim⟩
+    · obtain ⟨m, lower, upper, found⟩ := witness
+      have earlier : m < last := by
+        by_cases same : m = last
+        · subst m
+          exact (atLast ⟨lower, found⟩).elim
+        · omega
+      obtain ⟨cut, lowerCut, upperCut, chosen, afterwards⟩ := ih ⟨m, lower, earlier, found⟩
+      refine ⟨cut, lowerCut, by omega, chosen, ?_⟩
+      intro j lo hi seen
+      by_cases same : j = last
+      · exact atLast ⟨by omega, same ▸ seen⟩
+      · exact afterwards j lo (by omega) seen
+
+/-- The exact switch that installed the observed decider is the last
+conclusion for this issue, not a historical switch to another generation. -/
+theorem activeIssueHasInstalledGeneration (r : Runner Original) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) (first last issue : Nat) {mode : Mode} {epoch : Nat}
+    (initial : ActiveIssueGenerationAt (r.state first) issue mode epoch)
+    (liveAtLast : ∃ owner, ((r.state last).native.drain.ledger (timed (r.state last)) issue).phase = .active owner) :
+    (∀ k, first ≤ k → k ≤ last → ActiveIssueGenerationAt (r.state k) issue mode epoch) ∨
+    ∃ m, first ≤ m ∧ m < last ∧ ∃ installed owner,
+      Ownership.Conclusion (r.state m) (r.state (m + 1)) (r.owner m) (r.event m) issue installed owner ∧
+      ∀ k, m < k → k ≤ last → ActiveIssueGenerationAt (r.state k) issue owner installed := by
+  let picked (k : Nat) := ∃ installed, Ownership.Concludes (r.state k) (r.event k) issue installed
+  by_cases someCut : ∃ m, first ≤ m ∧ m < last ∧ picked m
+  · obtain ⟨m, lower, upper, ⟨installed, exit⟩, final⟩ := lastSelectedCut picked first last someCut
+    obtain ⟨owner, actual⟩ := Ownership.certifiedConclusionAt r m issue installed
+      ((r.configurationIsImmutable m).trans configured) exit
+    refine Or.inr ⟨m, lower, upper, installed, owner, actual, ?_⟩
+    intro k later before
+    exact activeCutsWithoutConclusionKeepGeneration r configured (m + 1) last issue
+      ⟨actual.reflection, actual.installed.1, actual.installed.2.1⟩ liveAtLast
+      (fun j lo hi g ran => final j (by omega) hi ⟨g, ran⟩) k (by omega) before
+  · exact Or.inl (activeCutsWithoutConclusionKeepGeneration r configured first last issue initial liveAtLast
+      (fun k lower upper installed actual => someCut ⟨k, lower, upper, installed, actual⟩))
+
+#print axioms ActiveIssueGenerationAt
+#print axioms activeCutsWithoutConclusionKeepGeneration
+#print axioms activeIssueHasInstalledGeneration
+
+end Engine.V7.Contracts.Proofs.R9ADelivery

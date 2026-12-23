@@ -1,4 +1,5 @@
-import Engine.Contracts
+import Engine.Proofs.R9ADelivery.DrainAlignment
+import Engine.Proofs.R9ADelivery.InitialDrain
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -129,5 +130,31 @@ theorem carryProposalHasExactOrigin {rules : Rules} (r : Runner rules) (boot : B
       · exact ⟨n, Nat.lt_succ_self _, exactWrite.1, exactWrite.2.1, exactWrite.2.2.1, exactWrite.2.2.2, saved⟩
 
 #print axioms carryProposalHasExactOrigin
+
+/-- The actual proposal must belong to the same fence whose epoch
+addresses the debt. An earlier drain cannot author this proposal. -/
+theorem carryProposalBelongsToFence (r : Runner Original) (boot : Boots r) {limits : Limits}
+    (configured : (r.state 0).native.limits = some limits) {n issue old fence : Nat}
+    {duty : NativeDuties.Duty} {record : NativeDutyDrain.Disposition}
+    (fenced : DutyFenceAt r issue old fence)
+    (saved : (r.state n).native.dutyDrain.proposals (issue, old, duty) = some record) :
+    ∃ m, fence < m ∧ m < n ∧ DutyDrainAt (r.state m) issue old ∧
+      r.event m = .dutyDrain issue old duty record ∧ record.conclusion = .carry ∧
+      (r.state m).native.dutyDrain.proposals (issue, old, duty) = none ∧
+      (r.state (m + 1)).native.dutyDrain.proposals (issue, old, duty) = some record := by
+  obtain ⟨m, before, event, carry, allowed, fresh, recorded⟩ :=
+    carryProposalHasExactOrigin r boot n issue old duty record saved
+  obtain ⟨_, _, stamp, _, target, phase, _⟩ := allowed
+  obtain ⟨prior, generation, earlier, real, history⟩ :=
+    initialDrainingCutHasExactFence r boot configured m issue .a2 target phase
+  have aligned := (history m earlier (Nat.le_refl _)).2
+  have sameEpoch : generation = old := by omega
+  subst generation
+  obtain ⟨active, modeEpoch, next, label⟩ := fenced
+  have same := uniqueIssueFenceAtEpoch r configured
+    (show IssueFenceAt r issue old fence .a2 next from ⟨active, modeEpoch, label⟩) real
+  exact ⟨m, same.symm ▸ earlier, before, ⟨stamp, target, phase⟩, event, carry, fresh, recorded⟩
+
+#print axioms carryProposalBelongsToFence
 
 end Engine.V7.Contracts.Proofs.R9ADelivery
