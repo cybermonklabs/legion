@@ -388,8 +388,9 @@ func (c servedConn) read(t *testing.T) []byte {
 
 // TestInboxProtocolReadsTheContractsFixture holds the bridge's copy of claude-envoy's inbox
 // protocol to fixtures/legion-inbox-protocol.json: the variables, each line served as a client
-// writes it, and each answer, turn state and receipts line written through the bridge's types on
-// the connection that asked for it, with the codes and words the bridge decides by.
+// writes it, each answer, turn state and receipts line written through the bridge's types on the
+// connection that asked for it, with the codes and words the bridge decides by, and the ack the
+// plugin writes in place of the handoff line's where Dispatch refuses the handoff record for good.
 func TestInboxProtocolReadsTheContractsFixture(t *testing.T) {
 	var protocol inboxProtocol
 	readContractsFixture(t, "legion-inbox-protocol.json", &protocol)
@@ -533,6 +534,32 @@ func TestInboxProtocolReadsTheContractsFixture(t *testing.T) {
 			if acked := c.next(t, "the ack of the "+name+" line").ack; acked == nil || *acked != ack.receiptAck || acked.Of != kinds[name] {
 				t.Errorf("the bridge reads the plugin's ack of a %s line as %+v, want %+v of %q", name, acked, ack.receiptAck, kinds[name])
 			}
+		}
+	})
+	t.Run("handoff refused", func(t *testing.T) {
+		raw, written := protocol.Acks["handoff_refused"]
+		if !written {
+			t.Fatal("the fixture holds no handoff_refused ack, which the plugin writes in place of the handoff line's ack where Dispatch refuses the handoff record for good")
+		}
+		for name := range protocol.Acks {
+			if _, line := protocol.ReceiptLines[name]; !line && name != "handoff_refused" {
+				t.Errorf("the plugin writes an ack %s that answers no receipts line and the bridge has no copy of", name)
+			}
+		}
+		var handoff receiptLine
+		decodeEvery(t, "handoff receipts line", protocol.ReceiptLines["handoff"], &handoff)
+		var ack struct {
+			Kind string `json:"kind"`
+			receiptAck
+		}
+		decodeEvery(t, "handoff_refused ack", raw, &ack)
+		if ack.Kind != "ack" || ack.ID != handoff.ID || ack.UUID != handoff.UUID || ack.Count != 0 {
+			t.Errorf("the plugin's handoff_refused ack is %s, want an ack of the handoff line %s/%s with no refusal number", raw, handoff.ID, handoff.UUID)
+		}
+		c := servedLine(t, protocol.Lines["receipts"])
+		c.write(t, raw)
+		if acked := c.next(t, "the handoff_refused ack").ack; acked == nil || *acked != ack.receiptAck || acked.Of != receiptHandoffRefused {
+			t.Errorf("the bridge reads the plugin's handoff_refused ack as %+v, want %+v of %q", acked, ack.receiptAck, receiptHandoffRefused)
 		}
 	})
 }

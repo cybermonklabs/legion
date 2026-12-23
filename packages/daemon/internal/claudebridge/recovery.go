@@ -92,6 +92,9 @@ type attemptState struct {
 	decided       bool
 	unsynced      bool
 	repaired      bool
+	// handoffRefused is whether a refused record of a handoff record Dispatch refused follows its
+	// newest handover or saved frame (refuseHandoff).
+	handoffRefused bool
 	// pass is the bound at which later deliveries stop waiting for the read of the restored
 	// transcript that a failed read at the restart left the attempt owed to (boundOwed), and
 	// passed whether it has passed (passRestart).
@@ -145,12 +148,13 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 		switch r.Kind {
 		case JournalHandover:
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
-			s.handover, s.earlier, s.notTaken = &r, b.journal == nil || !b.recovered, false
+			s.handover, s.earlier, s.notTaken, s.handoffRefused = &r, b.journal == nil || !b.recovered, false, false
 			if r.RowUUID != "" {
 				b.relate(JournalAttempt{ID: r.ID, UUID: r.UUID}, r.RowUUID)
 			}
 		case JournalHeld:
-			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
+			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s.held, s.handoffRefused = &r, false
 		case JournalTake:
 			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
 			if r.Row != "" {
@@ -168,6 +172,7 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.refused = max(s.refused, r.Count)
 			s.refusedUnread = s.refusedUnread || s.owedMark
+			s.handoffRefused = s.handoffRefused || r.Outcome == receiptHandoffRefused
 		case JournalOwed, JournalUndecided:
 			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.marked = true
@@ -1090,7 +1095,8 @@ func (b *bridge) confirmStanding() {
 // restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
 // behind input Claude Code had not decided (JournalHeld) and neither handed over nor withdrew, or
 // handed over only before a decision that Claude Code did not take it (notTaken): such a line
-// came again after that decision and is owned once more. Its
+// came again after that decision and is owned once more. A line refused since because its client
+// reported that Dispatch refused its handoff record for good (handoffRefused) is not queued. Its
 // line was answered, refused or undecided, so its client sends no other line of it, and only the
 // bridge still delivers it. The hold behind that input lasts until the next start, and this Claude
 // Code holds none of it, so each is handed over once, its exact frame, also where the input it
@@ -1105,7 +1111,7 @@ func (b *bridge) restoreHeld() []delivery {
 	var saved []*JournalRecord
 	for _, s := range b.attempts {
 		h := s.held
-		if h == nil || s.handover != nil && !(s.notTaken && h.Seq > s.handover.Seq) {
+		if h == nil || s.handoffRefused || s.handover != nil && !(s.notTaken && h.Seq > s.handover.Seq) {
 			continue
 		}
 		w, withdrawn := b.withdrawnSends[h.DispatchMessageID]
