@@ -1165,8 +1165,17 @@ func (m *Machine) dropOutlivedRelaunch() {
 // A launch the project pause's gate holds (wake.pause) is not run for the operator's task either:
 // nothing but the controller launches while the project is paused (pauseGate), so the task is
 // queued and kept, and goes where every task held for a launch goes once the claim runs again.
+//
+// Nor is a launch run for it inside the window after a refused claim write. The task of an
+// operator's spawn is asked (RequestDeliver.Asked), so its decision's writes pass the window, and
+// the launch run here would start its process inside it. The launch keeps its paced turn, where
+// its own writes wait out the window as every daemon decision's do (withheld), and the task is
+// queued for the process that launch starts.
 func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
+		return nil
+	}
+	if _, waits := m.writesWait(); waits {
 		return nil
 	}
 	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
