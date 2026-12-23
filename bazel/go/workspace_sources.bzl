@@ -6,6 +6,7 @@ _LOCAL_GROUPS = {
     "gazelle": ["gazelle_files"],
     "go": ["go_files", "go_tree_srcs"],
     "imports": ["go_import_files"],
+    "migrations": ["envoy_migration_up_sql"],
     "sleeps": ["go_sleeps"],
 }
 _MODULE_BY_PACKAGE = dict(PACKAGES)

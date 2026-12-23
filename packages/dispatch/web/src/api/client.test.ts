@@ -166,6 +166,29 @@ test("a 404 NOT_FOUND for a resource the server does not know is not sent again"
   expect(wait.waits).toEqual([]);
 });
 
+test("a projected issue read sends its fields and aborts with its caller", async () => {
+  const controller = new AbortController();
+  const reason = new Error("a newer read replaced this one");
+  const paths: string[] = [];
+  const api = createApiClient(async (input, init) => {
+    paths.push(input.toString());
+    const signal = init?.signal;
+    if (!signal) throw new Error("the request has no signal");
+    const { promise, reject } = Promise.withResolvers<Response>();
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    return promise;
+  });
+  const read = api.getIssue(
+    "CORE-1",
+    { artifacts: "documents", versions: "latest" },
+    controller.signal
+  );
+  const rejected = expect(read).rejects.toBe(reason);
+  controller.abort(reason);
+  await rejected;
+  expect(paths).toEqual(["/api/v1/issues/CORE-1?artifacts=documents&versions=latest"]);
+});
+
 test("a page of the issue list answered with a bare list rejects, and is not read as every issue", async () => {
   const page = { issues: [], limit: 200, offset: 0, total: 0 };
   const stub = scriptedFetch([() => Response.json([]), () => Response.json(page)]);

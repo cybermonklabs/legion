@@ -76,15 +76,33 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
-export const issueQuery = (key: string | undefined) =>
+export const issueQuery = (
+  key: string | undefined,
+  full = false,
+  { cancelable = false }: { cancelable?: boolean } = {}
+) =>
   queryOptions({
-    queryKey: ["issue", key],
-    queryFn: (): Promise<IssueDetails> => {
+    queryKey: full ? ["issue", key, "full"] : ["issue", key],
+    queryFn: (context): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key);
+      const projection = full
+        ? undefined
+        : ({ artifacts: "documents", versions: "latest" } as const);
+      return cancelable
+        ? api.getIssue(key, projection, context.signal)
+        : api.getIssue(key, projection);
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
+  });
+
+export const issueArtifactsQuery = (key: string | undefined) =>
+  queryOptions({
+    queryKey: ["artifacts", key],
+    queryFn: () => {
+      if (key === undefined) throw new Error("An artifact list needs the issue's key.");
+      return api.listArtifacts(key, { versions: "latest" });
+    },
   });
 
 export const issueCoverageQuery = (key: string) =>
