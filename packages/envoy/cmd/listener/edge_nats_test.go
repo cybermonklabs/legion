@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -83,11 +84,11 @@ func TestAnEdgeListenerWaitsForTheStreamUntilASharedListenerCreatesIt(t *testing
 	missing := func() []map[string]any {
 		return linesIn(waiting.Output.String(), edgeStreamMissingLine, map[string]any{"level": "ERROR", "stream": bus.Stream})
 	}
-	for deadline := time.Now().Add(30 * time.Second); len(missing()) < 2; time.Sleep(200 * time.Millisecond) {
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, waiting, "the server held no stream")
-		if time.Now().After(deadline) {
-			t.Fatalf("the edge listener logged %d of the two %q it owes within 30 s:\n%s", len(missing()), edgeStreamMissingLine, waiting.Output.String())
-		}
+		return len(missing()) >= 2
+	}) {
+		t.Fatalf("the edge listener logged %d of the two %q it owes within 30 s:\n%s", len(missing()), edgeStreamMissingLine, waiting.Output.String())
 	}
 	want := "the server holds no " + bus.Stream + " stream, and an edge listener may not create it"
 	lines := missing()
@@ -230,16 +231,19 @@ func TestAnEdgeListenerNamesItsOwnGrantInItsBucketRefusals(t *testing.T) {
 		bus.NkeySeedEnvVar+"="+seed)
 	refusal := func(line string, buckets ...string) map[string]any {
 		t.Helper()
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		var found map[string]any
+		if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 			for _, record := range linesIn(edge.Output.String(), line, map[string]any{"level": "ERROR"}) {
 				if bucket, _ := record["bucket"].(string); slices.Contains(buckets, bucket) {
-					return record
+					found = record
+					return true
 				}
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the edge listener logged no %q for %v within 30 s:\n%s", line, buckets, edge.Output.String())
-			}
+			return false
+		}) {
+			t.Fatalf("the edge listener logged no %q for %v within 30 s:\n%s", line, buckets, edge.Output.String())
 		}
+		return found
 	}
 
 	if record := refusal(spentProofBucketRefusedLine, bus.DPoPProofBucket); record["grant"] != edgeListenerGrant {

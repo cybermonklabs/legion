@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -176,13 +176,17 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 	caches := listenerCaches(registry, sessions, nil, nil)
 	logs := &cmdtest.LockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	var terminated atomic.Bool
 	done := make(chan struct{})
 	const interval = 50 * time.Millisecond
+	const probes = 15
+	start := time.Now()
+	fake := clocktest.New(start)
 	probe := func() error { return standby.receiver.probe(ctx) }
 	go func() {
 		defer close(done)
-		runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", logs),
+		runSelfHealthMonitor(ctx, fake, logging.NewWithWriter("test", logs),
 			func() error { return checkSelfHealth(caches, nil, probe) },
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, standby.client, caches) },
 			standby.client.Connected,
@@ -192,9 +196,29 @@ func TestAStandbyOutlivesThreeSelfHealthIntervals(t *testing.T) {
 			func() { terminated.Store(true) },
 			interval, 3)
 	}()
-	time.Sleep(15 * interval)
+	for tick := 1; tick <= probes+1; tick++ {
+		due := start.Add(time.Duration(tick) * interval)
+		testwait.Until(t, fmt.Sprintf("the standby monitor to arm tick %d", tick), func() ([]time.Time, bool) {
+			select {
+			case <-done:
+				t.Fatalf("the self-health monitor stopped before tick %d:\n%s", tick, logs.String())
+			default:
+			}
+			armed := fake.Armed()
+			for _, at := range armed {
+				if at.Equal(due) {
+					return armed, true
+				}
+			}
+			return armed, false
+		})
+		// The next timer is armed only after the previous probe and its recovery work return.
+		if tick <= probes {
+			fake.Set(due)
+		}
+	}
 	cancel()
-	<-done
+	testwait.Receive(t, "the standby monitor to stop after cancellation", done)
 	if terminated.Load() {
 		t.Fatal("the self-health monitor terminated a standby")
 	}

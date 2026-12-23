@@ -170,10 +170,13 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	binary := cmdtest.Build(t, "envoy-listener")
 	listener := startListenerProcessAsIs(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-late")
 	listener.WaitForOutput(t, "NATS connect failed; retrying")
-	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(250 * time.Millisecond) {
-		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`) {
-			t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
-		}
+	var status int
+	var body string
+	if testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+		status, body = callListener(t, listener.port, http.MethodGet, "/healthz", "")
+		return status != http.StatusServiceUnavailable || !strings.Contains(body, `"status":"starting"`)
+	}) {
+		t.Fatalf("/healthz while NATS is away = %d %s, want 503 starting", status, body)
 	}
 	if status, body := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusServiceUnavailable || !strings.Contains(body, "refilling") {
 		t.Fatalf("/v1/sessions while NATS is away = %d %s, want the refilling 503", status, body)
@@ -188,23 +191,18 @@ func TestAListenerStartedBeforeItsNATSWaitsForItThenServes(t *testing.T) {
 	}
 
 	server.Start(t)
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		status, body := callListener(t, listener.port, http.MethodGet, "/healthz", "")
+	if !testwait.Holds(10*time.Second, 200*time.Millisecond, func() bool {
+		status, body = callListener(t, listener.port, http.MethodGet, "/healthz", "")
 		var health map[string]any
 		_ = json.Unmarshal([]byte(body), &health)
-		if status == http.StatusOK && health["status"] == "healthy" && health["role"] == "active" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("/healthz 10 s after NATS answered = %d %s, want 200 healthy and active:\n%s", status, body, listener.Output.String())
-		}
-		time.Sleep(200 * time.Millisecond)
+		return status == http.StatusOK && health["status"] == "healthy" && health["role"] == "active"
+	}) {
+		t.Fatalf("/healthz 10 s after NATS answered = %d %s, want 200 healthy and active:\n%s", status, body, listener.Output.String())
 	}
 
 	standby := startListenerProcess(t, binary, uri, "box-late", "ENVOY_INSTANCE_ID=pod-standby")
 	standby.waitStandby(t, "pod-late")
-	status, body := callListener(t, standby.port, http.MethodGet, "/healthz", "")
+	status, body = callListener(t, standby.port, http.MethodGet, "/healthz", "")
 	var health map[string]any
 	_ = json.Unmarshal([]byte(body), &health)
 	if status != http.StatusOK || health["role"] != "standby" || health["active_instance"] != "pod-late" {
@@ -253,12 +251,12 @@ func TestAListenerWhoseClusterHasTooFewMembersForItsCopiesStaysUnreadyUntilTheyJ
 		return linesIn(listener.Output.String(), clusterStateLine,
 			map[string]any{"level": "ERROR", "stream": bus.Stream, "setting": bus.ReplicasEnvVar + "=3"})
 	}
-	for deadline := time.Now().Add(30 * time.Second); len(refusals()) < 2; time.Sleep(200 * time.Millisecond) {
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused create of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
-				bus.Stream, len(refusals()), listener.Output.String())
-		}
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused create of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			bus.Stream, len(refusals()), listener.Output.String())
 	}
 	for index, wait := range []string{"1s", "2s"} {
 		record := refusals()[index]
@@ -320,19 +318,16 @@ func TestAListenerWhoseGrantRefusesAStoreBucketNamesItAndStaysUnready(t *testing
 func awaitRefusedBucketNamed(t *testing.T, listener *listenerProcess, bucket, while string) {
 	t.Helper()
 	subject := "$JS.API.STREAM.INFO.KV_" + bucket
-	named := func() bool {
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		requireLiveAndStarting(t, listener, while)
 		for _, line := range strings.Split(listener.Output.String(), "\n") {
 			if strings.Contains(line, "envoy nats async error") && strings.Contains(line, subject) {
 				return true
 			}
 		}
 		return false
-	}
-	for deadline := time.Now().Add(30 * time.Second); !named(); time.Sleep(200 * time.Millisecond) {
-		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener did not name the refused read of %s within 30 s:\n%s", subject, listener.Output.String())
-		}
+	}) {
+		t.Fatalf("the listener did not name the refused read of %s within 30 s:\n%s", subject, listener.Output.String())
 	}
 }
 
@@ -356,12 +351,12 @@ func TestAListenerWhoseGrantRefusesTheNotificationStreamStaysUnreadyUntilTheGran
 		return linesIn(listener.Output.String(), streamRefusedLine,
 			map[string]any{"level": "ERROR", "stream": bus.Stream, "grant": listenerGrant, "subject": read})
 	}
-	for deadline := time.Now().Add(30 * time.Second); len(refusals()) < 2; time.Sleep(200 * time.Millisecond) {
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused read of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
-				bus.Stream, len(refusals()), listener.Output.String())
-		}
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused read of %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			bus.Stream, len(refusals()), listener.Output.String())
 	}
 	for index, wait := range []string{"1s", "2s"} {
 		if record := refusals()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), `Permissions Violation for Publish to "`+read+`"`) {
@@ -396,12 +391,12 @@ func TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes(t *testi
 		failures := func(level string) []map[string]any {
 			return linesIn(listener.Output.String(), step.line, map[string]any{"level": level})
 		}
-		for deadline := time.Now().Add(45 * time.Second); gate.refused(step.name) <= 10 || len(failures("WARN")) == 0; time.Sleep(200 * time.Millisecond) {
+		if !testwait.Holds(45*time.Second, 200*time.Millisecond, func() bool {
 			requireLiveAndStarting(t, listener, while)
-			if time.Now().After(deadline) {
-				t.Fatalf("within 45 s the relay refused %d dials of %s and the listener logged %d WARN %q, want past ten dials and a WARN:\n%s",
-					gate.refused(step.name), step.name, len(failures("WARN")), step.line, listener.Output.String())
-			}
+			return gate.refused(step.name) > 10 && len(failures("WARN")) > 0
+		}) {
+			t.Fatalf("within 45 s the relay refused %d dials of %s and the listener logged %d WARN %q, want past ten dials and a WARN:\n%s",
+				gate.refused(step.name), step.name, len(failures("WARN")), step.line, listener.Output.String())
 		}
 		if record := failures("WARN")[0]; record["retry_in"] != startRetry.String() {
 			t.Fatalf("the first failure of %s = %v, want retry_in %s", step.name, record, startRetry)
@@ -438,12 +433,12 @@ func TestAListenerWhoseNATSReleaseIsBelowItsFloorServesNothingUntilTheServerIsOn
 		return linesIn(listener.Output.String(), natsReleaseRefusedLine,
 			map[string]any{"level": "ERROR", "release": release, "floor": natsversion.FixedReleases})
 	}
-	for deadline := time.Now().Add(30 * time.Second); len(refusals()) < 2; time.Sleep(200 * time.Millisecond) {
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused release %s %d times at ERROR within 30 s, want it named at each try:\n%s",
-				release, len(refusals()), listener.Output.String())
-		}
+		return len(refusals()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused release %s %d times at ERROR within 30 s, want it named at each try:\n%s",
+			release, len(refusals()), listener.Output.String())
 	}
 	for index, wait := range []string{"1s", "2s"} {
 		if record := refusals()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "nats-server "+release) {
@@ -500,12 +495,12 @@ func TestAListenerWhoseJetStreamIsTemporarilyUnavailableWarnsForThirtySecondsThe
 		return linesIn(listener.Output.String(), clusterStateLine,
 			map[string]any{"level": level, "stream": bus.Stream, "code": float64(natsgo.JSErrCodeJetStreamNotAvailable)})
 	}
-	for deadline := time.Now().Add(100 * time.Second); len(answers("ERROR")) < 2; time.Sleep(time.Second) {
+	if !testwait.Holds(100*time.Second, time.Second, func() bool {
 		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener logged %d WARN and %d ERROR answers of 10008 within 100 s, want five WARN and then two ERROR:\n%s",
-				len(answers("WARN")), len(answers("ERROR")), listener.Output.String())
-		}
+		return len(answers("ERROR")) >= 2
+	}) {
+		t.Fatalf("the listener logged %d WARN and %d ERROR answers of 10008 within 100 s, want five WARN and then two ERROR:\n%s",
+			len(answers("WARN")), len(answers("ERROR")), listener.Output.String())
 	}
 	warned, erred := answers("WARN"), answers("ERROR")
 	if all := linesIn(listener.Output.String(), clusterStateLine, nil); len(all) != len(warned)+len(erred) {

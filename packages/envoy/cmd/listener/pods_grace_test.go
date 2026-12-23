@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type stateTestPod struct {
@@ -287,9 +288,8 @@ func TestARoleClaimReleaseReachedAfterTheLeaseSteppedDownKeepsTheNextHoldersClai
 	}
 }
 
-// A role holder whose session heartbeated only through pod A and then expired is reported with one
-// last_seen by every pod, pod B started after it lapsed included. Before, the last-seen time lived
-// in the memory of a pod whose cache had held the session, so pod B reported none.
+// A pod started after a role holder's registration expires must report the
+// same last_seen as the pod that received its heartbeat.
 func TestARoleHoldersLastSeenIsTheSameOnAPodStartedAfterItLapsed(t *testing.T) {
 	t.Parallel()
 	const (
@@ -306,18 +306,16 @@ func TestARoleHoldersLastSeenIsTheSameOnAPodStartedAfterItLapsed(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
 	}
-	deadline := time.Now().Add(ttl + 10*time.Second)
-	for {
-		if _, err := sessionKV.Get(holder); errors.Is(err, natsgo.ErrKeyNotFound) {
-			break
-		} else if err != nil {
+	testwait.WithinPolling(t, ttl+10*time.Second, 50*time.Millisecond, holder+"'s registration to expire", func() bool {
+		_, err := sessionKV.Get(holder)
+		if errors.Is(err, natsgo.ErrKeyNotFound) {
+			return true
+		}
+		if err != nil {
 			t.Fatalf("read %s while it expires: %v", holder, err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's registration was not removed within %s of its write", holder, ttl+10*time.Second)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	})
 	b := openStateTestPod(t, "pod-b", 0)
 
 	bodyA, onA := a.getLapsedRole(t, "role-a")

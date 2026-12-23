@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -196,19 +197,19 @@ func TestHubListenerIsReadyOnlyOnceItsV1Serves(t *testing.T) {
 		}
 
 		server.Start(t)
-		deadline := time.Now().Add(30 * time.Second)
-		for {
-			status, stderr := runHubProbe(t, path, "readinessProbe", ready, listener.port)
+		var status int
+		if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+			var stderr string
+			status, stderr = runHubProbe(t, path, "readinessProbe", ready, listener.port)
 			if status == 0 {
-				break
+				return true
 			}
 			if status != curlHTTPError {
 				t.Fatalf("the readiness probe of %s exits %d (stderr %q) after NATS answered, want %d until it passes:\n%s", path, status, stderr, curlHTTPError, listener.Output.String())
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("the readiness probe of %s still exits %d 30 s after NATS answered:\n%s", path, status, listener.Output.String())
-			}
-			time.Sleep(100 * time.Millisecond)
+			return false
+		}) {
+			t.Fatalf("the readiness probe of %s still exits %d 30 s after NATS answered:\n%s", path, status, listener.Output.String())
 		}
 		if listed, sampled := hubInterestsServed(t, listener); !listed || !sampled {
 			t.Fatalf("at the readiness probe's first pass GET /v1/interests/ answered 200: %v, and /metrics has the envoy_active_interests sample: %v; want both", listed, sampled)
@@ -305,22 +306,20 @@ func TestAReadyListenerStaysReadyWhileItsInterestCopyReadsAgainAfterAReconnect(t
 	}
 	rig.server.Start(t)
 
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		code, word := rigHealth(t, rig)
+	var code int
+	var word string
+	if !testwait.Holds(30*time.Second, 100*time.Millisecond, func() bool {
+		code, word = rigHealth(t, rig)
 		if word == listenerwire.HealthStarting {
 			t.Fatalf("/healthz answered %d %q after NATS answered again while the pod's interest copy reads its bucket again, want no \"starting\": only the copy's first read gates readiness", code, word)
 		}
-		if code == http.StatusOK {
-			status, _ := runHubProbe(t, path, "readinessProbe", ready, port)
-			if status == 0 {
-				break
-			}
+		if code != http.StatusOK {
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("30 s after NATS answered again /healthz still answers %d %q, want 200 and the readiness probe of %s passing", code, word, path)
-		}
-		time.Sleep(100 * time.Millisecond)
+		status, _ := runHubProbe(t, path, "readinessProbe", ready, port)
+		return status == 0
+	}) {
+		t.Fatalf("30 s after NATS answered again /healthz still answers %d %q, want 200 and the readiness probe of %s passing", code, word, path)
 	}
 	assertListRefilling(t, rig.get("/v1/interests/"))
 	rig.assertNoSample(t, gauge)

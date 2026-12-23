@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // An account at its JetStream stream limit (max_streams) refuses the create of the listener state
@@ -82,18 +83,22 @@ func startLeaseStartChild(t *testing.T, uri string, env ...string) *leaseStartCh
 
 func (r *leaseStartChildRun) await(t *testing.T, within time.Duration, what string, cond func(output string) bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !cond(r.output.String()) {
+	if !testwait.Holds(within, 50*time.Millisecond, func() bool {
+		if cond(r.output.String()) {
+			return true
+		}
 		select {
 		case err := <-r.exited:
 			r.exited <- err
+			if cond(r.output.String()) {
+				return true
+			}
 			t.Fatalf("%s: the child exited %v first:\n%s", what, err, r.output.String())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %s:\n%s", what, within, r.output.String())
-		}
-		time.Sleep(50 * time.Millisecond)
+		return false
+	}) {
+		t.Fatalf("%s: not within %s:\n%s", what, within, r.output.String())
 	}
 }
 

@@ -40,7 +40,10 @@ func TestAClearOfTheRelaysTermKeepsTheHandOverBoundItNames(t *testing.T) {
 		{name: "a clear of no term", handedOver: handedOver, left: 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			relays := &sessionRelays{logger: logging.NewWithWriter("test", &cmdtest.LockedBuffer{})}
+			relays := &sessionRelays{
+				delivery: &sessionDelivery{},
+				logger:   logging.NewWithWriter("test", &cmdtest.LockedBuffer{}),
+			}
 			var act context.Context
 			if row.term != nil {
 				relays.setOwned(row.term)

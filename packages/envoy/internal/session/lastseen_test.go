@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func lastSeenBucket(t *testing.T, conn *natsgo.Conn) bus.KeyValue {
@@ -50,12 +51,32 @@ func lastSeenPod(t *testing.T, name string, ttl time.Duration, options ...Sessio
 	return reg
 }
 
+func awaitLastSeenRegistrationExpiry(t *testing.T, reg *SessionRegistry, sessionID string, ttl time.Duration) int64 {
+	t.Helper()
+	kv := reg.watcher.KV()
+	written, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("read %s's registration before expiry: %v", sessionID, err)
+	}
+	testwait.WithinPolling(t, ttl+10*time.Second, 50*time.Millisecond, sessionID+"'s registration to expire in JetStream", func() bool {
+		_, err := kv.Get(sessionID)
+		if err != nil && !errors.Is(err, natsgo.ErrKeyNotFound) {
+			t.Fatalf("read %s while its registration expires: %v", sessionID, err)
+		}
+		return errors.Is(err, natsgo.ErrKeyNotFound)
+	})
+	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("pod a's cache still holds the expired %s: %v", sessionID, err)
+	}
+	return written.Created().UnixMilli()
+}
+
 // A session that heartbeated only through pod A and then expired is reported with one last-seen
 // time by every pod: pod B, started after the session lapsed on a connection of its own, answers
 // what pod A answers: both read the session's `seen.` record in the last-seen bucket, though pod
 // B's cache never held the session.
 func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
-	// Not parallel: the session lapses on the wall clock, 3 s after its registration (ttl), and both pods must read it before the window ends.
+	// Read the registration's server timestamp before JetStream expires it.
 	const (
 		sessionID = "ses_lapsing"
 		ttl       = 3 * time.Second
@@ -64,36 +85,13 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 	if err := a.Put(sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}); err != nil {
 		t.Fatalf("register %s through pod a: %v", sessionID, err)
 	}
-	written, err := a.watcher.KV().Get(sessionID)
-	if err != nil {
-		t.Fatalf("read %s's registration: %v", sessionID, err)
-	}
-	deadline := time.Now().Add(ttl + 10*time.Second)
-	for {
-		if _, err := a.watcher.KV().Get(sessionID); errors.Is(err, natsgo.ErrKeyNotFound) {
-			break
-		} else if err != nil {
-			t.Fatalf("read %s while it expires: %v", sessionID, err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s's registration was not removed within %s of its write", sessionID, ttl+10*time.Second)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if _, err := a.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("pod a's cache still holds the expired %s: %v", sessionID, err)
-	}
-
-	onA := a.LastSeen(context.Background(), sessionID)
-	if onA == 0 {
-		t.Fatalf("pod a reports no last-seen time for %s, which it registered %s ago", sessionID, time.Since(written.Created()))
+	want := awaitLastSeenRegistrationExpiry(t, a, sessionID, ttl)
+	if onA := a.LastSeen(t.Context(), sessionID); onA != want {
+		t.Fatalf("pod a reports %s last seen %d, want the server's registration timestamp %d", sessionID, onA, want)
 	}
 	b := lastSeenPod(t, "b", ttl)
-	if onB := b.LastSeen(context.Background(), sessionID); onB != onA {
-		t.Fatalf("pod b, started after %s lapsed, reports last seen %d; pod a reports %d", sessionID, onB, onA)
-	}
-	if want := written.Created().UnixMilli(); onA != want {
-		t.Fatalf("last seen = %d, want the server's timestamp of the registration write, %d", onA, want)
+	if onB := b.LastSeen(t.Context(), sessionID); onB != want {
+		t.Fatalf("pod b, started after %s lapsed, reports last seen %d, want the server's registration timestamp %d", sessionID, onB, want)
 	}
 }
 
@@ -105,7 +103,7 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 // A pod that kept an answer of its own would go on reporting the session after the bucket's
 // record was gone, and two pods would answer GET /v1/interests/ differently for one session.
 func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
-	// Not parallel: the record outlives a 2 s wall-clock ttl and the row reads both pods inside that window.
+	// Read the registration's server timestamp before JetStream expires it.
 	const (
 		sessionID = "ses_outlives_record"
 		ttl       = 2 * time.Second
@@ -114,21 +112,15 @@ func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
 	if err := a.Put(sessionID, SessionEntry{Port: 4243, MachineID: "box-a"}); err != nil {
 		t.Fatalf("register %s through pod a: %v", sessionID, err)
 	}
-	deadline := time.Now().Add(ttl + 10*time.Second)
-	for a.LastSeen(context.Background(), sessionID) == 0 || func() bool { _, err := a.Get(sessionID); return err == nil }() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not lapse on pod a with a last-seen time within %s", sessionID, ttl+10*time.Second)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	want := awaitLastSeenRegistrationExpiry(t, a, sessionID, ttl)
 	b := lastSeenPod(t, "b", ttl, WithLastSeenRetention(time.Minute))
-	if onA, onB := a.LastSeen(context.Background(), sessionID), b.LastSeen(context.Background(), sessionID); onA != onB {
-		t.Fatalf("pod a reports %s last seen %d while the record stands; pod b, started after it lapsed, reports %d", sessionID, onA, onB)
+	if onA, onB := a.LastSeen(t.Context(), sessionID), b.LastSeen(t.Context(), sessionID); onA != want || onB != want {
+		t.Fatalf("pods a and b report %s last seen %d and %d while the record stands, want the server's registration timestamp %d on both", sessionID, onA, onB, want)
 	}
 	if err := a.seen.Delete(bus.LastSeenKey(sessionID)); err != nil {
 		t.Fatalf("remove %s's seen record: %v", sessionID, err)
 	}
-	onA, onB := a.LastSeen(context.Background(), sessionID), b.LastSeen(context.Background(), sessionID)
+	onA, onB := a.LastSeen(t.Context(), sessionID), b.LastSeen(t.Context(), sessionID)
 	if onA != onB {
 		t.Fatalf("pod a, which watched %s, reports last seen %d once the bucket's record is gone; pod b reports %d", sessionID, onA, onB)
 	}

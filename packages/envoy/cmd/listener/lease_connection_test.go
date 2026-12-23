@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
@@ -31,12 +32,8 @@ func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuf
 
 func awaitLeaseLogged(t *testing.T, what string, within time.Duration, logs *lockedBuffer, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %s; the lease logged:\n%s", what, within, logs.String())
-		}
-		time.Sleep(10 * time.Millisecond)
+	if !testwait.Holds(within, testwait.Poll, cond) {
+		t.Fatalf("%s: not within %s; the lease logged:\n%s", what, within, logs.String())
 	}
 }
 

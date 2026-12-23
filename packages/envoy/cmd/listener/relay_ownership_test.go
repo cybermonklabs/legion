@@ -29,7 +29,10 @@ func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, han
 	leaseTiming := testLeaseTiming()
 	leaseTiming.standbyPoll = 3 * time.Second
 	rig := newReceiverRig(t, uri, machineID, instance, handle, testReceiveTiming(), leaseTiming)
-	relays := &sessionRelays{logger: logging.New("relay-ownership " + instance)}
+	relays := &sessionRelays{
+		delivery: &sessionDelivery{},
+		logger:   logging.New("relay-ownership " + instance),
+	}
 	rig.receiver.relays = relays
 	rig.lease.Start(context.Background(), nil)
 	rig.receiver.Start(nil)
@@ -157,10 +160,14 @@ func TestATermEndedBetweenPrepareAndBeginStartsNoRelayRun(t *testing.T) {
 	if relayRig.relays.owned.Load() {
 		t.Fatal("a term that ended before its receiving began elected this pod the relayer of its machine's session consumers: its relays restart each session's consumer on a pod whose lease another pod has taken")
 	}
-	time.Sleep(time.Second)
-	if n := restarts.Load(); n != 0 {
-		t.Fatalf("%d relay restarts of a session's consumer began for a term that ended before its receiving began, want none", n)
+	if testwait.Holds(time.Second, testwait.Poll, func() bool { return restarts.Load() != 0 }) {
+		t.Fatalf("%d relay restarts of a session's consumer began for a term that ended before its receiving began, want none", restarts.Load())
 	}
+
+	relayRig.relays.setOwned(endlessTerm())
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "a live receive term to start the registered session's relay", func() bool {
+		return restarts.Load() != 0
+	})
 }
 
 // A relay run that reaches its restart after the lease stepped down does not restart the
@@ -524,6 +531,61 @@ func heldLongLease(t *testing.T, clock *fakeLeaseClock) (*lease, bus.KeyValue, u
 	return held, kv, status.Term
 }
 
+// The successor's relay reaches the wait itself, while the lease clock is still
+// at its acquisition. A relay that skips the wait sends the frame before the clock moves.
+func TestARelayWaitsForAReleasedHoldersSettleBeforeItsFirstRestart(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		released bool
+	}{
+		{name: "no former holder sends without a wait"},
+		{name: "a released holder defers the first restart", released: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const sessionID = "ses_relay_waits_for_former"
+			leaseClock := newFakeLeaseClock()
+			kv := leaseBucket(t)
+			if row.released {
+				putLease(t, kv, `{"holder":"pod-old","boot":"0011223344556677","released":true}`)
+			}
+			held := testLease(kv, "pod-next", productionLeaseConfig(), leaseClock.now)
+			held.step()
+			if status := held.Status(); !status.Holding {
+				t.Fatalf("the successor did not take the lease: %+v", status)
+			}
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+			entered := make(chan time.Duration, 1)
+			var first sync.Once
+			rig.relays.restartWait = func() time.Duration {
+				remaining := relayRestartWait(held)
+				first.Do(func() { entered <- remaining })
+				return remaining
+			}
+			session := startSessionStandIn(t, rig.url, sessionID, nil)
+			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+			item, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+			rig.relays.setOwned(endlessTerm())
+
+			if row.released {
+				select {
+				case wait := <-entered:
+					if wait != relayFormerSettle {
+						t.Fatalf("the successor's first restart waited %s, want %s", wait, relayFormerSettle)
+					}
+				case frame := <-session.frames:
+					t.Fatalf("the successor sent %q before waiting for the former holder", frame.item.EventID)
+				case <-time.After(5 * time.Second):
+					t.Fatal("the successor did not reach its first restart")
+				}
+				session.none(t, 2*settlePoll)
+				leaseClock.advance(relayFormerSettle)
+			}
+			requireFrames(t, session.collect(t, 1, 5*time.Second), item)
+		})
+	}
+}
+
 // A relay whose term ends unsubscribes its pull's inbox at once, so the server drops the pull
 // request still waiting at the consumer and the next holder is its only puller (relayNATS): a
 // message stored after that never reaches the old pod's pull, and the session takes it once, from
@@ -562,14 +624,10 @@ func TestARelayUnsubscribesItsPullWhenItsTermEndsSoTheNextHolderTakesEachMessage
 	}
 	endTerm()
 	const gone = 2 * time.Second
-	for ended := time.Now(); ; time.Sleep(10 * time.Millisecond) {
-		if waiting, _ := consumerCounts(t, old, sessionID); waiting == 0 {
-			break
-		}
-		if time.Since(ended) > gone {
-			t.Fatalf("the old pod's pull request still waits at the session's consumer %s after its term ended: the server can hand it a message that then comes back only after the consumer's 60 s ack wait", gone)
-		}
-	}
+	testwait.WithinPolling(t, gone, 10*time.Millisecond, "the old pod's pull request to leave the consumer after the term ended", func() bool {
+		waiting, _ := consumerCounts(t, old, sessionID)
+		return waiting == 0
+	})
 
 	next.relays.setOwned(endlessTerm())
 	waitFor(t, "the next holder's pull request to wait at the session's consumer", func() bool {

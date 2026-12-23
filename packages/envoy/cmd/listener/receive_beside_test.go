@@ -76,6 +76,16 @@ func (rig *besideRig) startHolder(t *testing.T) time.Time {
 	return logRecordTime(t, rig.b.logRecord(t, "listener lease acquired", time.Second))
 }
 
+func releaseTakeNearBesideCap(t *testing.T, rig *besideRig, take *heldTakeKV, acquired time.Time) {
+	t.Helper()
+	late := rig.b.lease.besideCap() - rig.a.lease.handOverWait() + 100*time.Millisecond
+	releaseAt := acquired.Add(late)
+	testwait.WithinPolling(t, rig.b.lease.besideCap(), time.Millisecond, "pod-a's hand-over to extend past pod-b's cap", func() bool {
+		return !time.Now().Before(releaseAt)
+	})
+	take.Release()
+}
+
 func (rig *besideRig) holderFrame(t *testing.T, within time.Duration) time.Time {
 	t.Helper()
 	deadline := time.After(within)
@@ -138,9 +148,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)
 		acquired := rig.startHolder(t)
-		late := rig.b.lease.besideCap() - rig.a.lease.handOverWait() + 100*time.Millisecond
-		time.Sleep(time.Until(acquired.Add(late)))
-		take.Release()
+		releaseTakeNearBesideCap(t, rig, take, acquired)
 		decided := logRecordTime(t, rig.a.logRecord(t, leaseJoinedStandbyLine, 5*time.Second))
 		bound := decided.Add(rig.a.lease.handOverWait())
 		if !bound.After(acquired.Add(rig.b.lease.besideCap())) {
@@ -200,11 +208,13 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		if status := c.lease.Status(); status.Holding {
 			t.Fatalf("pod-c's join took the lease (%+v), want it standing by under pod-b's", status)
 		}
-		late := rig.b.lease.besideCap() - rig.a.lease.handOverWait() + 100*time.Millisecond
-		time.Sleep(time.Until(acquired.Add(late)))
-		take.Release()
+		releaseTakeNearBesideCap(t, rig, take, acquired)
 		decided := logRecordTime(t, rig.a.logRecord(t, leaseJoinedStandbyLine, 5*time.Second))
 		bound := decided.Add(rig.a.lease.handOverWait())
+		if !bound.After(acquired.Add(rig.b.lease.besideCap())) {
+			t.Fatalf("pod-a's hand-over bound ends %s after acquisition, inside pod-b's %s cap: the row would not need the mark",
+				bound.Sub(acquired), rig.b.lease.besideCap())
+		}
 		sent := rig.holderFrame(t, 10*time.Second)
 		if sent.Before(bound) {
 			t.Fatalf("pod-b's relay sent the session its frame %s after pod-a decided, before pod-a's relays' %s hand-over bound ended: both pods acted on the session's consumer",

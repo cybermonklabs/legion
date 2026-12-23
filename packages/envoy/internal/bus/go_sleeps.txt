@@ -2,7 +2,6 @@
 connect_background_test.go 2 pending
 connected_cut_during_hooks_test.go 1 pending
 connected_flag_test.go 1 pending
-connected_test.go 1 pending
 drain_kv_watcher_test.go 2 pending
 drain_late_bind_test.go 1 pending
 forced_order_families_test.go 1 pending

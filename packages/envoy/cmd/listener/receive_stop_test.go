@@ -335,18 +335,21 @@ func TestAGracefulStopKeepsItsSubscriptionUntilTheStandbyReceives(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	active.receiver.Stop(ctx)
+	stopSampling()
+	<-sampled
 	standby.awaitRecord(t, "pod-b's, receiving", func(record leaseRecord) bool {
 		return record.Holder == "pod-b" && !record.Released && record.Receiving
 	})
 	standby.awaitState(t, receiveActive, time.Second)
-	time.Sleep(200 * time.Millisecond)
-	stopSampling()
-	<-sampled
 	if samples.Load() == 0 {
 		t.Fatal("the sampler read the durable's consumer info zero times during the hand-over, so the push-bound check proved nothing")
 	}
 	if got := unbound.Load(); got != 0 {
 		t.Fatalf("the durable read not push-bound in %d of %d samples during the hand-over, want push-bound throughout", got, samples.Load())
+	}
+	info, err := js.ConsumerInfo(bus.Stream, active.consumer)
+	if err != nil || !info.PushBound {
+		t.Fatalf("the durable after pod-a stopped and pod-b became active: info %v, error %v; want it still push-bound", info, err)
 	}
 	end := handBackEnd(t, active)
 	lingered, _ := end["lingered_ms"].(float64)
@@ -659,7 +662,15 @@ func TestASuccessorThatSubscribesAfterTheLingerLetGoSettlesForTheAckWait(t *test
 	}()
 	released := awaitReleased(t, active)
 
-	time.Sleep(time.Until(released.Add(850 * time.Millisecond)))
+	takeAt := released.Add(850 * time.Millisecond)
+	testwait.WithinPolling(t, timing.lingerUntaken, time.Millisecond, "the late window inside pod-a's linger", func() bool {
+		select {
+		case <-stopped:
+			t.Fatal("pod-a finished stopping before pod-b could take its lease inside the linger")
+		default:
+		}
+		return !time.Now().Before(takeAt)
+	})
 	standby.lease.Start(context.Background(), nil)
 	testwait.WithinPolling(t, 2*time.Second, 50*time.Millisecond, "pod-b to take the released lease", standby.lease.Holding)
 	if took := standby.lease.Status(); !took.HandBack() {
@@ -741,9 +752,11 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 	if err := standby.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("resubscribe pod-b: %v", err)
 	}
-	time.Sleep(time.Until(subscribed.Add(handBackDelay + settleMargin + 500*time.Millisecond)))
-	if strings.Contains(standby.logs.String(), "settle hold ended") {
-		t.Fatalf("pod-b's settle hold ended inside the hand-back's %s with no mark to end it:\n%s", handBackDelay+settleMargin, standby.logs.String())
+	checkThrough := subscribed.Add(handBackDelay + settleMargin + 500*time.Millisecond)
+	if testwait.Holds(time.Until(checkThrough), testwait.Poll, func() bool {
+		return strings.Contains(standby.logs.String(), "settle hold ended")
+	}) {
+		t.Fatalf("pod-b's settle hold ended by %s after subscribing with no mark to end it:\n%s", checkThrough.Sub(subscribed), standby.logs.String())
 	}
 	if err := standby.lease.Release(context.Background()); err != nil {
 		t.Fatalf("release pod-b's lease: %v", err)
@@ -763,18 +776,15 @@ func TestASuccessorWhoseSubscribeTheServerNeverGotSettlesForTheAckWait(t *testin
 
 func awaitReleased(t *testing.T, rig *receiverRig) time.Time {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if entry, err := rig.lease.kv.Get(rig.lease.key); err == nil {
-			if record, err := decodeLeaseRecord(entry.Value()); err == nil && record.Released {
-				return time.Now()
-			}
+	testwait.WithinPolling(t, 10*time.Second, 2*time.Millisecond, "the stopping pod's released lease record", func() bool {
+		entry, err := rig.lease.kv.Get(rig.lease.key)
+		if err != nil {
+			return false
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the stopping pod did not release its lease within 10s")
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		record, err := decodeLeaseRecord(entry.Value())
+		return err == nil && record.Holder == rig.lease.instance && record.Released
+	})
+	return time.Now()
 }
 
 func pushToALostBinding(t *testing.T, uri string, client *bus.Client, consumer, data string, pending int) {

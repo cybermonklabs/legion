@@ -559,20 +559,25 @@ func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testi
 		})
 	}
 	waitFor(t, "the listener to name its refused durable create at ERROR", func() bool { return refusals() > 0 })
-	for deadline := time.Now().Add(liveHealthWindow); time.Now().Before(deadline); time.Sleep(time.Second) {
+	var violation string
+	if testwait.Holds(liveHealthWindow, time.Second, func() bool {
 		select {
 		case <-listener.Exited:
-			t.Fatalf("the listener exited at its refused durable create:\n%s", listener.Output.String())
+			violation = "the listener exited at its refused durable create"
+			return true
 		default:
 		}
 		if status, body := callListener(t, listener.port, http.MethodGet, "/healthz", ""); status == http.StatusOK {
-			t.Fatalf("/healthz answered %d %s while the grant refused the durable's create, want it unready:\n%s",
-				status, body, listener.Output.String())
+			violation = fmt.Sprintf("/healthz answered %d %s while the grant refused the durable's create, want it unready", status, body)
+			return true
 		}
 		if status, body := callListener(t, listener.port, http.MethodGet, "/livez", ""); status != http.StatusNoContent {
-			t.Fatalf("/livez answered %d %s while the grant refused the durable's create, want 204:\n%s",
-				status, body, listener.Output.String())
+			violation = fmt.Sprintf("/livez answered %d %s while the grant refused the durable's create, want 204", status, body)
+			return true
 		}
+		return false
+	}) {
+		t.Fatalf("%s:\n%s", violation, listener.Output.String())
 	}
 	if got := refusals(); got < 2 {
 		t.Fatalf("the listener named the refusal %d times in %s, want it named again at each try:\n%s", got, liveHealthWindow, listener.Output.String())
@@ -616,12 +621,15 @@ func TestAListenerWhoseRelaysReplySubscriptionIsRefusedNamesItAtEachTryAndStaysU
 		}
 		return refused
 	}
-	for deadline := time.Now().Add(30 * time.Second); len(refusals()) < 2; time.Sleep(200 * time.Millisecond) {
-		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused reply subscription %d times at ERROR within 30 s, want it named at each try:\n%s",
-				len(refusals()), listener.Output.String())
+	if !testwait.Holds(30*time.Second, 200*time.Millisecond, func() bool {
+		if len(refusals()) >= 2 {
+			return true
 		}
+		requireLiveAndStarting(t, listener, while)
+		return false
+	}) {
+		t.Fatalf("the listener named the refused reply subscription %d times at ERROR within 30 s, want it named at each try:\n%s",
+			len(refusals()), listener.Output.String())
 	}
 	for index, wait := range []string{"1s", "2s"} {
 		if record := refusals()[index]; record["retry_in"] != wait {

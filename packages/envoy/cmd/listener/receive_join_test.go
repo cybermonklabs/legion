@@ -133,9 +133,13 @@ func TestAStopEndsALeaseJoinStillTryingAndReleasesTheLeaseItTook(t *testing.T) {
 		if !found || record.Holder != "pod-a" || !record.Released {
 			t.Fatalf("the lease record after the stop is %+v (found %t), want pod-a's, released", record.leaseFields, found)
 		}
-		time.Sleep(joinOutlived)
-		if again, _ := leaseRecordOf(t, rig); !again.Released {
-			t.Fatalf("the lease record %s after the stop is %+v, want it still released: a renewal wrote it again", joinOutlived, again.leaseFields)
+		var again leaseRecord
+		if testwait.Holds(joinOutlived, testwait.Poll, func() bool {
+			var found bool
+			again, found = leaseRecordOf(t, rig)
+			return !found || again.Holder != "pod-a" || !again.Released
+		}) {
+			t.Fatalf("the lease record changed during the %s after the stop: got %+v, want pod-a's record to stay released", joinOutlived, again.leaseFields)
 		}
 	})
 }
@@ -427,7 +431,10 @@ func TestALeaseTakeBoundsTheRelaysBeforeTheAdopt(t *testing.T) {
 	// Not parallel: its test lease lapses if one renewal is 300 ms late.
 	uri := testnats.URL(t)
 	held := &heldLogLine{line: []byte(leaseJoinedHolderLine), at: make(chan struct{}), release: make(chan struct{})}
-	relays := &sessionRelays{logger: logging.NewWithWriter("box-join-bound-relays", io.Discard)}
+	relays := &sessionRelays{
+		delivery: &sessionDelivery{},
+		logger:   logging.NewWithWriter("box-join-bound-relays", io.Discard),
+	}
 	rig := startJoiningReceiverRig(t, uri, "box-join-bound", func(rig *receiverRig, options *joiningOptions) {
 		held.w = rig.logs
 		options.logger = logging.NewWithWriter("box-join-bound", held)

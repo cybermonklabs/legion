@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type mpRelayHold int
@@ -63,25 +65,36 @@ func mpStartRelayRow(t *testing.T, sessionID string, hold mpRelayHold) mpRelayRo
 	return mpRelayRow{a: a, b: b, serving: serving, publisher: publisher, warm: warm, held: held, release: release}
 }
 
-// A frame the active pod's relay sent as its session-consumer link dropped reaches the session
-// again as soon as the link is back, not half a minute later. The frame is at the session when
-// the pod's session-consumer connection drops; the session answers it, but neither that reply
-// nor the consumer's acknowledgement can reach the server, so the message stands unacked. The
-// link comes back and the relay restarts at the ack floor at once (relayReconnected, the pull
-// ending on its connection's event), so the session is given that one message a second time,
-// under the same event id, and nothing else repeats.
-//
-// That repeat is what relaying a session's own consumer costs here. A frame's reply and the
-// consumer's ack ride the one connection, so a drop loses both together and the relay has no
-// second channel it could have recorded the delivery on, as a ledger on another connection would
-// be. What this row holds is that one drop's cost: the frame the drop
-// cut comes back once, under its own event id, and at once rather than after the pull's 30 s
-// silence, and no other frame comes back with it. That is this drop's shape and not the general
-// rule: every relay restart sends again every frame above the ack floor, and a frame that draws
-// no reply inside the receipt wait is probed again and again, so a frame can come back more than
-// once (README, "When a session can see a message twice").
+func mpWatchRelayFrames(t *testing.T, serving *mpNATSSession, once []mpMessage, repeatable mpMessage) {
+	t.Helper()
+	limits := make(map[string]int, len(once)+1)
+	for _, m := range once {
+		limits[m.event] = 1
+	}
+	limits[repeatable.event] = 2
+	var counts map[string]int
+	if testwait.Holds(mpQuiet, 100*time.Millisecond, func() bool {
+		counts = serving.counts()
+		for event, count := range counts {
+			if count > limits[event] {
+				return true
+			}
+		}
+		return false
+	}) {
+		t.Fatalf("unexpected or repeated frames during the %s observation: event counts %v, maximum counts %v", mpQuiet, counts, limits)
+	}
+}
+
+func mpFrameInDoubt(pod *mpPod, frame mpMessage) bool {
+	return lineWith(pod.Output.String(), `"msg":"`+relayFrameInDoubtLine+`"`, `"event_id":"`+frame.event+`"`) != ""
+}
+
+// The session's reply and the consumer's acknowledgement share a connection.
+// A drop can replay the frame it cut, but not other frames; the replay must
+// start on reconnection rather than waiting out the pull's 30 s silence.
 func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t *testing.T) {
-	// Not parallel: pod-a must renew the lease inside leaseTTL (5 s) across the drop to stay the
+	// Not parallel: pod-a must renew its lease during the connection drop.
 	uri := mpNATS(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	a := mpStartPod(t, binary, uri, "pod-a")
@@ -120,7 +133,11 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 		return disconnected(mpSessionConsumerConnection)
 	})
 	release()
-	time.Sleep(200 * time.Millisecond)
+	serving.awaitAll(t, []mpMessage{m}, 2*time.Second)
+	if pending := publisher.sessionAckPending(sessionID); pending != 1 {
+		t.Fatalf("after the session answered during the drop, %d frames await an ack; want the cut frame still pending", pending)
+	}
+
 	reconnects := strings.Count(a.Output.String(), "envoy nats reconnected name="+mpSessionConsumerConnection)
 	healed := time.Now()
 	healSessions()
@@ -130,7 +147,7 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, 30*time.Second)
-	time.Sleep(mpQuiet)
+	mpWatchRelayFrames(t, serving, []mpMessage{warm, justBefore, after}, m)
 	if !a.active() {
 		_, body := a.health()
 		t.Fatalf("%s lost the lease over the drop, so the row did not keep one relayer: %v", a.instance, body)
@@ -157,22 +174,28 @@ func TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId(t
 // The session must take it exactly once: a stopping relay that left the frame unacked would have
 // the successor send it again at its restart at the ack floor, and the session take it twice.
 func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor(t *testing.T) {
-	// Not parallel: the session's done, sent 200 ms after the SIGTERM, must reach the stopping
 	const sessionID = "ses_mp_relay_term_end_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldGated)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 
 	a.Terminate(t)
-	time.Sleep(200 * time.Millisecond)
+	testwait.WithinPolling(t, mpGracefulBound, 5*time.Millisecond, a.instance+" to stop owning the session relays", func() bool {
+		return lineWith(a.Output.String(), `"msg":"session relays follow the receive term"`, `"relaying":false`) != ""
+	})
+	// Keep the reply out after ownership ends to exercise settling rather than an ordinary ack.
+	if testwait.Holds(200*time.Millisecond, 5*time.Millisecond, func() bool {
+		return mpFrameInDoubt(a, m)
+	}) {
+		t.Fatalf("%s left %s in doubt before the session could answer inside the settle grace", a.instance, m.event)
+	}
 	release()
 	a.WaitExit(t, "SIGTERM")
 	mpWaitActive(t, b, mpHardBound)
 
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, 30*time.Second)
-	time.Sleep(mpQuiet)
-	serving.requireOnce(t, []mpMessage{warm, m, after})
+	serving.requireOnceFor(t, []mpMessage{warm, m, after}, mpQuiet)
 	serving.requireOrder(t, []mpMessage{warm, m, after})
 }
 
@@ -188,28 +211,26 @@ func TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor
 // What the row refuses is a second repeat of it, a repeat of any other message, an event id no
 // message carried, and a stopping pod that says nothing about the frame it cut.
 func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMostOnceWithItsId(t *testing.T) {
-	// Not parallel: the session's done, sent relaySettleGrace (750 ms) and 2 s after the SIGTERM,
 	const sessionID = "ses_mp_relay_past_settle_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldGated)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 
 	a.Terminate(t)
-	time.Sleep(relaySettleGrace + 2*time.Second)
+	testwait.WithinPolling(t, mpGracefulBound, 10*time.Millisecond, a.instance+" to leave "+m.event+" in doubt", func() bool {
+		return mpFrameInDoubt(a, m)
+	})
 	release()
 	a.WaitExit(t, "SIGTERM")
 	mpWaitActive(t, b, mpHardBound)
 
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, 30*time.Second)
-	time.Sleep(mpQuiet)
+	mpWatchRelayFrames(t, serving, []mpMessage{warm, after}, m)
 	serving.requireOnce(t, []mpMessage{warm, after})
 	serving.requireAtMostTwice(t, m, "the frame whose reply the settle bound cut off")
 	serving.requireKnown(t, []mpMessage{warm, m, after})
 	serving.requireOrder(t, []mpMessage{warm, m, after})
-	if lineWith(a.Output.String(), `"msg":"`+relayFrameInDoubtLine+`"`, m.event) == "" {
-		t.Fatalf("%s logged no in-doubt line naming %s, so the frame its settle bound cut was left unsaid", a.instance, m.event)
-	}
 }
 
 // The hard take-over of the one delivery path that still runs through the listener: the relay
@@ -220,14 +241,9 @@ func TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMos
 // The session must have it within the 15 s a hard take-over is bounded at, every other message
 // exactly once, and that one frame at most twice, under its own event id.
 //
-// The bound is the lease's, not the durable's. A session on its own consumer is relayed from
-// the moment a term begins, so nothing of this delivery waits out the successor's settle hold:
-// raising receiveConfig.settleCap by 30 s leaves the row passing (measured: the session had the
-// frame 4.849 s after the kill either way). What the 15 s pays for is reading the dead holder's
-// record unchanged for a full leaseTTL, taking it at the next leaseStandbyPoll, and restarting
-// the session's consumer at its ack floor. Raise leaseTTL by 30 s and the row fails on the
-// 15 s bound, which is what makes the bound the row's subject rather than a side effect of how
-// fast the box is.
+// Session-consumer relays start with the term, without the durable's settle hold.
+// The 15 s bound covers reading the dead holder's record unchanged for a full
+// leaseTTL, taking it at the next leaseStandbyPoll, and restarting the consumer.
 //
 // settleCap keeps its own guard on the durable lane, where a take-over's delivery does wait for
 // the hold: TestASettleHoldEndsAtItsCap (cmd/listener/receive_settle_test.go) pins the
@@ -247,7 +263,7 @@ func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, mpHardBound+15*time.Second)
 	serving.requireWithin(t, []mpMessage{m}, mpHardBound, killed)
-	time.Sleep(mpQuiet)
+	mpWatchRelayFrames(t, serving, []mpMessage{warm, after}, m)
 	serving.requireOnce(t, []mpMessage{warm, after})
 	serving.requireAtMostTwice(t, m, "the frame in flight at the kill")
 	serving.requireKnown(t, []mpMessage{warm, m, after})
@@ -255,10 +271,9 @@ func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing
 }
 
 // A frame the session received but had not written when its relay's term ended is repeated at
-// most once, under its own event id. The session answers the frame "received" at once - it has
-// the frame - and "done" only once it has written it, here 2 s past the stopping relay's settle
-// grace. The pod is stopped in between. "received" says the client decoded the frame, not that
-// its host wrote it, so the stopping relay settles a frame on "done" alone (settleStoppedFrames
+// most once under its own event id. "Received" says the session decoded the
+// frame, not that it wrote it. The session sends "done" only after the stopping
+// relay's settle grace ends. The relay settles on "done" alone (settleStoppedFrames
 // waits for outstanding, which only done or nak clears): this one is left in doubt when the
 // grace ends and the successor sends it once more. The session must take that frame at most
 // twice and every other message exactly once, and be given no event id no message
@@ -267,21 +282,22 @@ func TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s(t *testing
 // drops one it has written). The same holds when the term ends for a lost receive connection
 // rather than a stop.
 func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithItsId(t *testing.T) {
-	// Not parallel: the session's done, sent relaySettleGrace (750 ms) and 2 s after the SIGTERM,
 	const sessionID = "ses_mp_relay_received_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
 
 	a.Terminate(t)
-	time.Sleep(relaySettleGrace + 2*time.Second)
+	testwait.WithinPolling(t, mpGracefulBound, 10*time.Millisecond, a.instance+" to leave the received frame "+m.event+" in doubt", func() bool {
+		return mpFrameInDoubt(a, m)
+	})
 	release()
 	a.WaitExit(t, "SIGTERM")
 	mpWaitActive(t, b, mpHardBound)
 
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, 30*time.Second)
-	time.Sleep(mpQuiet)
+	mpWatchRelayFrames(t, serving, []mpMessage{warm, after}, m)
 	serving.requireOnce(t, []mpMessage{warm, after})
 	serving.requireAtMostTwice(t, m, "the frame received but not written when the term ended")
 	serving.requireKnown(t, []mpMessage{warm, m, after})
@@ -298,21 +314,20 @@ func TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithIt
 // This is the one row that reads that wait: the stop rows reach the successor only after the
 // stopping pod has exited.
 //
-// The session holds its "done" until the release is 600 ms old. The row's wait also reads whether
-// the standby has taken the lease and whether its relay sent the frame again, but neither ends it
-// early: the standby takes the lease within leaseStandbyPoll (500 ms) of the release, and the
-// frame's handler holds the session's one subscription until the done goes out (mpHoldReceived),
-// so a frame sent again is not counted before then. 600 ms is inside relaySettleGrace (750 ms) of
-// the release, so the stopping relay acks the frame, and after the moment a successor that waited
-// out no settle would have restarted the consumer at its ack floor, which sends the frame again
-// at once. So with relayFormerSettle at zero the row fails at every run, the message taken twice,
-// and with the wait it passes.
+// Hold done until 600 ms after release: beyond the standby's 500 ms poll,
+// but within the former relay's 750 ms settle grace. Without the former-holder
+// wait, the successor restarts at the old ack floor while the reply is held.
 func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenOnce(t *testing.T) {
-	// Not parallel: the session's done, 600 ms after pod-a's release, must come inside
 	const sessionID = "ses_mp_relay_recvlost_grace_once"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
 	warm, m, release := row.warm, row.held, row.release
+	consumer, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	pulled := make(chan time.Time, 1)
+	b.relay.pause("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+consumer, 1, func() { pulled <- time.Now() })
 	t.Cleanup(a.relay.cutConnection(mpReceiveConnection(a.instance)))
 	var releasedLine string
 	mpEventually(t, mpHardBound, a.instance+" to release the lease for its lost receive connection", func() bool {
@@ -321,20 +336,30 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 	})
 	released := mpLineTime(t, releasedLine)
 	answerBy := released.Add(600 * time.Millisecond)
-	for time.Now().Before(answerBy) {
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-pulled:
+		t.Fatalf("%s began pulling %s while %s still held its reply", b.instance, sessionID, a.instance)
+	case <-time.After(max(0, time.Until(answerBy))):
 	}
-	took := lineWith(b.Output.String(), `"msg":"listener lease acquired"`) != ""
+	if mpFrameInDoubt(a, m) {
+		t.Fatalf("%s left %s in doubt before the session could answer inside the settle grace", a.instance, m.event)
+	}
 	answered := time.Now()
 	release()
-	t.Logf("the session answered done %s after %s's release (%s had taken the lease by then: %t; the frame had reached it again: %t)",
-		answered.Sub(released), a.instance, b.instance, took, serving.counts()[m.event] > 0)
+	t.Logf("the session answered done %s after %s's release", answered.Sub(released), a.instance)
+	select {
+	case started := <-pulled:
+		if started.Before(answered) {
+			t.Fatalf("%s began pulling %s before the reply was released", b.instance, sessionID)
+		}
+	case <-time.After(mpHardBound):
+		t.Fatalf("%s did not begin pulling %s after the grace", b.instance, sessionID)
+	}
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
 
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, 30*time.Second)
-	time.Sleep(mpQuiet)
-	serving.requireOnce(t, []mpMessage{warm, m, after})
+	serving.requireOnceFor(t, []mpMessage{warm, m, after}, mpQuiet)
 	serving.requireOrder(t, []mpMessage{warm, m, after})
 }
 
@@ -362,17 +387,10 @@ func mpLineTime(t *testing.T, line string) time.Time {
 // with the rest, and the successor sends it again under its own event id, as the rows above
 // hold.
 //
-// Giving the settled frames back as well fails it: the relay naks a message it has already
-// acked, which nats.go refuses (`nats: message was already acknowledged`), so the run writes the
-// WARN hand-over line naming that failure instead of the INFO one, and this row reads the level
-// and the error rather than trusting a count. Measured in a scratch copy where
-// settleStoppedFrames returns every frame it began with: `"level":"WARN" … "returned":0,"error":
-// "bus: the relay of session ses_mp_relay_move_in_settle could not return 1 of the messages it
-// held; the first failed with: nats: message was already acknowledged"`. That refusal is nats.go
-// holding one message object, not the server: the architect's rule is that the relay must not
-// try (the settle runs first, and only what it leaves unanswered goes back).
+// Returning an already acked frame would produce a warning instead of the
+// successful hand-over line: nats.go refuses to nak an acked message.
 func TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnce(t *testing.T) {
-	// Not parallel: the session must register through pod-b inside relaySettleGrace (750 ms) of
+	// Not parallel: the registration must reach pod-b within the stopping relay's grace.
 	const sessionID = "ses_mp_relay_move_in_settle"
 	row := mpStartRelayRow(t, sessionID, mpHoldReceived)
 	a, b, serving, publisher := row.a, row.b, row.serving, row.publisher
@@ -389,7 +407,7 @@ func TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnc
 
 	after := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{m, after}, 30*time.Second)
-	time.Sleep(mpQuiet)
+	mpWatchRelayFrames(t, serving, []mpMessage{warm, after}, m)
 	serving.requireOnce(t, []mpMessage{warm, after})
 	serving.requireKnown(t, []mpMessage{warm, m, after})
 	serving.requireOrder(t, []mpMessage{warm, m, after})
@@ -398,7 +416,7 @@ func TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnc
 	if handOver == "" {
 		t.Fatalf("%s wrote no hand-over line for %s, so what it gave the server back is unsaid", a.instance, sessionID)
 	}
-	if lineWith(a.Output.String(), `"msg":"`+relayFrameInDoubtLine+`"`, m.event) != "" {
+	if mpFrameInDoubt(a, m) {
 		t.Logf("the grace ended with the frame's reply still out, so it went back with the rest: %s", handOver)
 		serving.requireAtMostTwice(t, m, "the frame the settle grace left unanswered")
 		return

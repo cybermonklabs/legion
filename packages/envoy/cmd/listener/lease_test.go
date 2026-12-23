@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -116,12 +117,8 @@ func drainChanges(l *lease) bool {
 
 func awaitLease(t *testing.T, what string, within time.Duration, cond func() bool) time.Time {
 	t.Helper()
-	deadline := time.Now().Add(within)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %s", what, within)
-		}
-		time.Sleep(5 * time.Millisecond)
+	if !testwait.Holds(within, 5*time.Millisecond, cond) {
+		t.Fatalf("%s: not within %s", what, within)
 	}
 	return time.Now()
 }

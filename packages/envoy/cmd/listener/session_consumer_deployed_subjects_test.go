@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -17,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestSessionConsumerFiltersOnATopicOnlyTheDeployedStreamCaptures(t *testing.T) {
 	t.Parallel()
 	const (
@@ -199,30 +201,12 @@ func TestADeliveryExceptionOnALaneAddedSinceTheLastReadIsStoredOnce(t *testing.T
 
 const subjectsReadJoined = 2 * time.Second
 
-// A delivery exception is published on the one judgement of its lane that its publish makes
-// (bus.Client.Publish: PublishTakesJetStream, then PublishAckOn on that answer), and that judgement
-// waits, within the publish's own bound, for a read of the deployed stream's subjects already in
-// flight. Here a newer build's subject that captures the lane is added after the client read the
-// stream's subjects, and the client's read of them again is in flight past 2 s: another publish of
-// the lane started it while nats.go's connection lock was held, as
-// testnats.HandshakeHold.HoldWriteLock holds it, and the read first reads the connection's status,
-// which waits for that lock, so its own 2 s bound has not begun (bus.Client's startRereadLocked).
-// The client's ResendRefusedCore, the send the self-health probe makes on a role lane it finds
-// inactive (checkRoleLane), holds the client's own lock meanwhile: it reads the connection's
-// status under it and so waits there for nats.go's. The read takes no client's own lock before
-// its request goes out (clientOwning takes none), so it waits for nats.go's alone. The
-// exception's judgement joins that read. The locks are let go 3 s after the exception began,
-// inside the publish's 5 s bound, and the read lands and is kept: the client's subjects capture
-// the lane, the judgement answers JetStream, and the stream stores the exception under its
-// report's one id (exceptionReportMsgID).
-//
-// Control: a judgement made on the subjects the client held - a publish that read nothing, or
-// whose bound ended before the read landed - answers core NATS, and the stream stores the
-// exception under no Nats-Msg-Id. Every report publishDeliveryException raises takes Publish's
-// one judgement: no agent-subject exception is raised (isControlTopic), so none is
-// judged apart under a bound of its own.
+// Hold nats.go's lock before the reread reaches NATS so its request deadline has not started.
+// The exception must join the older read within its own publish budget, even while the core
+// resend holds the bus client's lock. A judgement that falls back to the stale subjects sends
+// over core NATS and leaves no Nats-Msg-Id on the stored message.
 func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
-	// Not parallel: the locks must be held for 3 s of the exception's publish.
+	t.Parallel()
 	const (
 		topic     = "notifications.x.judged"
 		lane      = bus.ExceptionTopicPrefix + topic
@@ -236,7 +220,10 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 	url := testnats.URL(t)
 	deployNewerBuildsStream(t, url)
 	hold := testnats.StartHandshakeHold(t, url)
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1))
+	fake := clocktest.New(time.Now())
+	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1),
+		bus.WithClock(fake), bus.WithSubjectsRereadClock(fake), bus.WithKeepClock(fake),
+		bus.WithStreamSubjectsRefresh(time.Hour))
 	if err != nil {
 		t.Fatalf("connect the listener through the handshake hold: %v", err)
 	}
@@ -252,40 +239,61 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 		t.Fatalf("the listener judged %s captured before reading the stream's subjects again; the row needs a stale read", lane)
 	}
 
-	release := hold.HoldWriteLock(t, client.Connection())
-	go func() { _ = client.ResendRefusedCore() }()
-	awaitClientLockHeld(t, client)
-	waits := func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		client.PublishTakesJetStream(ctx, lane)
-		return ctx.Err() != nil
+	nc := client.Connection()
+	release := hold.HoldWriteLock(t, nc)
+	defer release()
+	if t.Failed() {
+		return
 	}
-	read := time.Now()
-	if !waits() {
-		t.Fatal("the first publish's transport answered within its 50 ms deadline: it started no read of the subjects, or the read it started was answered under the held locks")
-	}
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the read of the stream's subjects in flight to outlast 2 s", func() bool {
-		return time.Since(read) > subjectsReadJoined && waits()
+	ids := make(chan uint64, 1)
+	resent := make(chan error, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		resent <- client.ResendRefusedCore()
+	}()
+	resendID := testwait.Receive(t, "the core resend goroutine to start", ids)
+	testwait.UntilBeforeAnswer(t, "the core resend to hold the bus lock while waiting for NATS", "the core resend", resent, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(resendID)
+		header, _, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(header, "[sync.RWMutex.RLock") && strings.Contains(trace, ".(*Conn).Status(")
 	})
+
+	advance := subjectsReadJoined + time.Second
+	probeCtx, cancel := fake.WithTimeout(testwait.Context(t), advance)
+	defer cancel()
+	probe := make(chan bool, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		probe <- client.PublishTakesJetStream(probeCtx, lane)
+	}()
+	probeID := testwait.Receive(t, "the first transport judgement goroutine to start", ids)
+	awaitDeployedSubjectsJoin(t, probeID, "the first transport judgement", probe)
+	fake.Advance(subjectsReadJoined + time.Nanosecond)
 
 	item := listenerTestEnvelope(topic, "exception-judged-lane")
 	published := make(chan error, 1)
-	began := time.Now()
-	go func() { published <- publishDeliveryException(client, item, reason, recipient) }()
-	time.Sleep(time.Until(began.Add(subjectsReadJoined + time.Second)))
-	release()
-	select {
-	case err := <-published:
-		if err != nil {
-			t.Fatalf("publish the delivery exception: %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatalf("the delivery exception was not published within 10 s of the locks' release")
+	go func() {
+		ids <- goroutinetest.ID()
+		published <- publishDeliveryException(client, item, reason, recipient)
+	}()
+	publishID := testwait.Receive(t, "the exception publish goroutine to start", ids)
+	awaitDeployedSubjectsJoin(t, publishID, "the exception publish", published)
+	fake.Advance(advance)
+	if takesJetStream := testwait.Receive(t, "the first transport judgement to run out of time", probe); takesJetStream || probeCtx.Err() != context.DeadlineExceeded {
+		t.Fatalf("the first judgement after its budget: JetStream=%t, context=%v; want core NATS at the deadline", takesJetStream, probeCtx.Err())
 	}
-	testwait.Eventually(t, "the listener to keep the read of the subjects that landed during the judgement, capturing "+lane, func() bool {
-		return client.DeployedStreamCaptures(lane)
-	})
+	awaitDeployedSubjectsJoin(t, publishID, "the exception publish after the first judgement's deadline", published)
+	testnats.RequireLockHeld(t, nc)
+	release()
+	if err := testwait.Receive(t, "the delivery exception to be published after the locks are released", published); err != nil {
+		t.Fatalf("publish the delivery exception: %v", err)
+	}
+	if err := testwait.Receive(t, "the core resend to return after the locks are released", resent); err != nil {
+		t.Fatalf("resend refused core subscriptions: %v", err)
+	}
+	if !client.DeployedStreamCaptures(lane) {
+		t.Fatalf("the listener did not keep the read that captured %s", lane)
+	}
 	requireStored(t, js, lane)
 	stored, err := js.GetLastMsg(bus.Stream, lane)
 	if err != nil {
@@ -297,20 +305,12 @@ func TestADeliveryExceptionIsPublishedOnTheOneJudgementOfItsLane(t *testing.T) {
 	}
 }
 
-func awaitClientLockHeld(t *testing.T, client *bus.Client) {
+func awaitDeployedSubjectsJoin[T any](t *testing.T, id uint64, call string, answered <-chan T) {
 	t.Helper()
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the client's lock to stay held", func() bool {
-		read := make(chan struct{})
-		go func() {
-			client.Connection()
-			close(read)
-		}()
-		select {
-		case <-read:
-			return false
-		case <-time.After(200 * time.Millisecond):
-			return true
-		}
+	testwait.UntilBeforeAnswer(t, call+" to wait for the in-flight subjects read", call, answered, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(id)
+		header, _, _ := strings.Cut(trace, "\n")
+		return trace, strings.Contains(header, "[select") && strings.Contains(trace, ".(*Client).rereadForTransport(")
 	})
 }
 

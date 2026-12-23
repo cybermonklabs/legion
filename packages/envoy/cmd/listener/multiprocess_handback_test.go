@@ -68,7 +68,7 @@ func TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s(t *testing.T) {
 
 	signalled := holder.Terminate(t)
 	holder.WaitExit(t, "SIGTERM")
-	time.Sleep(4 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(4*time.Second))
 	stop()
 
 	serving.awaitAll(t, publisher.since(frozen), mpGracefulBound+5*time.Second)
@@ -108,24 +108,22 @@ func TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder(t *testing.T) 
 
 	b.Terminate(t)
 	b.WaitExit(t, "SIGTERM")
-	time.Sleep(3 * time.Second)
+	// With b drained and c not started, only the lost pod's binding can take these messages.
+	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
 	c := mpStartPod(t, binary, uri, "pod-c")
 	mpWaitActive(t, c, 30*time.Second)
-	time.Sleep(2 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(2*time.Second))
 	stop()
 
 	messages := publisher.all()
 	serving.awaitAll(t, messages, mpHardBound+20*time.Second)
 	serving.requireKnown(t, messages)
 	serving.requireOrder(t, messages)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(mpPoll) {
-		if lineWith(c.Output.String(), "settle hold ended", `"hand_back_marked":false`) != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s did not hold for an ack wait after a stop that marked no hand-back:\n%s",
-				c.instance, mpTail(mpLinesWithout(c.Output.String()), 40))
-		}
+	if !testwait.Holds(10*time.Second, mpPoll, func() bool {
+		return lineWith(c.Output.String(), "settle hold ended", `"hand_back_marked":false`) != ""
+	}) {
+		t.Fatalf("%s did not hold for an ack wait after a stop that marked no hand-back:\n%s",
+			c.instance, mpTail(mpLinesWithout(c.Output.String()), 40))
 	}
 }
 
@@ -156,13 +154,32 @@ func TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder(t *testing.T) {
 	publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
 	t.Cleanup(thaw)
 	stop := publisher.every(100*time.Millisecond, sessions...)
+	mpEventually(t, 3*time.Second, "the durable to have messages outstanding on the frozen link", func() bool {
+		return publisher.ackPending() > 0
+	})
 	holder, other := mpTakeoverHolder(t, mpHardBound, b, c)
 	a.kill(t)
 	a.relay.close()
-	time.Sleep(2 * time.Second)
+	duringHold := time.Now().Add(2 * time.Second)
+	mpEventually(t, 2*time.Second, holder.instance+" to begin receiving with a settle hold", func() bool {
+		return lineWith(holder.Output.String(), `"msg":"durable receiving"`, `"lease":"expired"`, `"settle":true`) != ""
+	})
+	publisher.awaitPublishedThrough(t, duringHold)
+	record := publisher.stored(t, bus.ListenerStateBucket, bus.ListenerLeaseKey(mpMachine))
+	if record["holder"] != holder.instance || record["released"] == true || publisher.ackPending() <= 0 {
+		t.Fatalf("%s does not hold the lease with messages outstanding before SIGTERM: %v", holder.instance, record)
+	}
 	holder.Terminate(t)
 	holder.WaitExit(t, "SIGTERM")
-	time.Sleep(4 * time.Second)
+	if line := lineWith(holder.Output.String(), "settle hold ended"); line != "" {
+		t.Fatalf("%s settled before shutdown ended its hold: %s", holder.instance, line)
+	}
+	back := listenerJSONRecord(t, &listenerProcess{Process: holder.Process}, "handed the durable's messages back to the next holder")
+	handed, _ := back["handed_back"].(float64)
+	if handed <= 0 {
+		t.Fatalf("%s did not hand its queued messages back at SIGTERM: %v\n%s", holder.instance, back, holder.Output.String())
+	}
+	publisher.awaitPublishedThrough(t, time.Now().Add(4*time.Second))
 	stop()
 
 	messages := publisher.all()
@@ -190,14 +207,26 @@ func TestTwoPodsGracefulStopWithMessagesOnTheWireKeepsOrder(t *testing.T) {
 	for _, sessionID := range sessions {
 		a.registerNATS(t, serving, sessionID)
 	}
-	a.relay.delay(300 * time.Millisecond)
+	const wireDelay = 300 * time.Millisecond
+	a.relay.delay(wireDelay)
 	publisher := mpConnectPublisher(t, uri)
 
 	stop := publisher.every(50*time.Millisecond, sessions...)
-	time.Sleep(3 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
+	held, release := a.relay.holdClientWrite(mpReceiveConnection(a.instance), mpInbox(sessions[0]).topic)
+	defer release()
+	select {
+	case <-held:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the server did not send a frame for %s to the wire gate", sessions[0])
+	}
 	a.Terminate(t)
+	mpEventually(t, time.Second, a.instance+" to start shutdown with the frame still held", func() bool {
+		return strings.Contains(a.Output.String(), shutdownSignalLine)
+	})
+	release()
 	a.WaitExit(t, "SIGTERM")
-	time.Sleep(4 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(4*time.Second))
 	stop()
 
 	messages := publisher.all()
@@ -233,7 +262,7 @@ func TestTwoPodsSIGKILLMidFrameKeepsTheSessionsOrderWithin15s(t *testing.T) {
 	killed := a.kill(t)
 	awaitSessionConsumerStored(t, publisher.client.Conn, blocked)
 	stop := publisher.every(200*time.Millisecond, blocked)
-	time.Sleep(3 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(3*time.Second))
 	stop()
 
 	messages := append([]mpMessage{first}, publisher.since(killed)...)
@@ -349,8 +378,8 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 	})
 
 	nakedAt := time.Now()
-	var first *natsgo.ConsumerInfo
-	for {
+	var first, latest *natsgo.ConsumerInfo
+	if testwait.Holds(mpParkedQuiet, time.Second, func() bool {
 		info, err := js.ConsumerInfo(bus.Stream, publisher.consumer)
 		if err != nil {
 			t.Fatalf("read %s: %v", publisher.consumer, err)
@@ -363,20 +392,20 @@ func mpRetryOutstanding(t *testing.T, uri string, a *mpPod, row string) (serving
 		t.Logf("%s at %s (+%s after the NAKs): delivered %d (stream %d, last at %s), ack floor %d (stream %d), ack pending %d, redelivered %d",
 			publisher.consumer, at.Format("15:04:05.000"), at.Sub(nakedAt).Round(time.Millisecond), info.Delivered.Consumer, info.Delivered.Stream,
 			lastDelivery, info.AckFloor.Consumer, info.AckFloor.Stream, info.NumAckPending, info.NumRedelivered)
-		if info.NumAckPending < mpParkedMessages {
-			t.Fatalf("%s holds %d messages unacknowledged, want at least the %d parked", publisher.consumer, info.NumAckPending, mpParkedMessages)
-		}
+		latest = info
 		if first == nil {
 			first = info
-		} else if info.Delivered.Consumer != first.Delivered.Consumer || info.NumRedelivered != first.NumRedelivered {
-			t.Fatalf("%s delivered again within %s of the NAKs: delivered %d, redelivered %d, from %d, %d",
-				publisher.consumer, at.Sub(nakedAt).Round(time.Millisecond), info.Delivered.Consumer, info.NumRedelivered,
-				first.Delivered.Consumer, first.NumRedelivered)
 		}
-		if at.Sub(nakedAt) >= mpParkedQuiet {
-			break
+		return info.NumAckPending < mpParkedMessages ||
+			info.Delivered.Consumer != first.Delivered.Consumer ||
+			info.NumRedelivered != first.NumRedelivered
+	}) {
+		if latest.NumAckPending < mpParkedMessages {
+			t.Fatalf("%s holds %d messages unacknowledged, want at least the %d parked", publisher.consumer, latest.NumAckPending, mpParkedMessages)
 		}
-		time.Sleep(time.Second)
+		t.Fatalf("%s delivered again within %s of the NAKs: delivered %d, redelivered %d, from %d, %d",
+			publisher.consumer, time.Since(nakedAt).Round(time.Millisecond), latest.Delivered.Consumer, latest.NumRedelivered,
+			first.Delivered.Consumer, first.NumRedelivered)
 	}
 	return serving, publisher, healthy
 }
@@ -412,7 +441,7 @@ func TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s(t *testing.T)
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	signalled := a.Terminate(t)
-	time.Sleep(6 * time.Second)
+	publisher.awaitPublishedThrough(t, signalled.Add(6*time.Second))
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)
@@ -454,7 +483,7 @@ func TestTwoPodsEveryGracefulStopWithAFrameInHandAndARetryOutstandingDeliversWit
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	mpGracefulStopsInTurn(t, binary, uri, serving, publisher, healthy, "everystop", a, b, "pod-c", "pod-d")
-	time.Sleep(4 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(4*time.Second))
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)
@@ -494,7 +523,7 @@ func TestTwoPodsEveryGracefulStopAfterANodeLossWithAFrameInHandAndARetryOutstand
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	mpGracefulStopsInTurn(t, binary, uri, serving, publisher, healthy, "lossstops", holder, other, "pod-d")
-	time.Sleep(4 * time.Second)
+	publisher.awaitPublishedThrough(t, time.Now().Add(4*time.Second))
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)
@@ -525,7 +554,10 @@ func mpGracefulStopsInTurn(t *testing.T, binary, uri string, serving *mpNATSSess
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s never sent %s a frame", stopping.instance, sessionID)
 		}
-		time.Sleep(time.Second)
+		publisher.awaitPublishedThrough(t, time.Now().Add(time.Second))
+		if pending := publisher.sessionAckPending(sessionID); pending != 1 {
+			t.Fatalf("%s has %d messages unacknowledged, want only the held frame", sessionID, pending)
+		}
 		awaitSessionConsumerStored(t, publisher.client.Conn, sessionID)
 		stopping.Terminate(t)
 		stopping.WaitExit(t, "SIGTERM")
@@ -559,7 +591,7 @@ func TestTwoPodsSIGKILLWithARetryOutstandingHandsOverInOrderWithin15s(t *testing
 		return len(sent) >= 10 && serving.tookAll(sent[:10])
 	})
 	killed := a.kill(t)
-	time.Sleep(3 * time.Second)
+	publisher.awaitPublishedThrough(t, killed.Add(3*time.Second))
 	stop()
 
 	messages := mpTo(publisher.all(), healthy...)

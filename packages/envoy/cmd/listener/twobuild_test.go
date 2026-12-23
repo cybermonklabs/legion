@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -64,13 +65,42 @@ func tbQuiesce(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, fau
 	publisher.quiesce(t, serving, func() { fault(mpSessionsOf(publisher.sent)) })
 }
 
+func tbObserveTraffic(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, targets []mpTarget, within time.Duration, what string, ready func() bool) {
+	t.Helper()
+	started := time.Now()
+	if testwait.Holds(within, 100*time.Millisecond, func() bool { return !ready() }) {
+		t.Fatalf("%s did not hold throughout the %s publishing window", what, within)
+	}
+	messages := publisher.since(started)
+	sessions := mpSessionsOf(messages)
+	for _, target := range targets {
+		if !slices.Contains(sessions, target.session) {
+			t.Fatalf("no message was published on %s for %s during the %s publishing window (%s)", target.topic, target.session, within, what)
+		}
+	}
+	serving.awaitAll(t, messages, 30*time.Second)
+}
+
 func tbKill(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *mpPod) time.Time {
 	t.Helper()
 	var killed time.Time
 	tbQuiesce(t, publisher, serving, func([]string) {
+		before, err := durableInfo(t.Context(), publisher.client, publisher.consumer)
+		if err != nil || !before.PushBound {
+			t.Fatalf("before killing %s, want %s push-bound: %v, %v", pod.instance, publisher.consumer, before, err)
+		}
 		killed = pod.kill(t)
 		pod.WaitExit(t, "SIGKILL")
-		time.Sleep(time.Second)
+		// Publishing while JetStream still sees the dead pod's binding would cross the fault.
+		const within = 3 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), within)
+		defer cancel()
+		if !testwait.Holds(within, 50*time.Millisecond, func() bool {
+			info, err := durableInfo(ctx, publisher.client, publisher.consumer)
+			return err == nil && info.Name == before.Name && !info.PushBound
+		}) {
+			t.Fatalf("%s did not become unbound within %s of %s's exit", before.Name, within, pod.instance)
+		}
 	})
 	return killed
 }
@@ -152,14 +182,22 @@ func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSess
 	t.Helper()
 	messages := publisher.all()
 	serving.awaitAll(t, messages, 30*time.Second)
-	time.Sleep(mpQuiet)
-	serving.requireKnown(t, messages)
-	serving.requireOnce(t, messages)
+	tbRequireQuietDelivery(t, serving, messages)
 	perSession := map[string]int{}
 	for _, m := range messages {
 		perSession[m.session]++
 	}
 	t.Logf("%d messages, each delivered exactly once: %v", len(messages), perSession)
+}
+
+func tbRequireQuietDelivery(t *testing.T, serving *mpNATSSession, messages []mpMessage) {
+	t.Helper()
+	if testwait.Holds(mpQuiet, 100*time.Millisecond, func() bool {
+		return len(serving.notOnce(messages)) != 0 || len(serving.unknown(messages)) != 0
+	}) {
+		serving.requireKnown(t, messages)
+		serving.requireOnce(t, messages)
+	}
 }
 
 // No message on any subject is skipped, doubled, or dropped by both while two builds share the
@@ -173,7 +211,7 @@ func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSess
 // The subject only the other build adds has no session here: a session following it is
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
-	// Not parallel: each holder must renew the delivery lease inside leaseTTL (5 s) until the row
+	// Running other rows concurrently can starve lease renewals.
 	plain := cmdtest.Build(t, "envoy-listener")
 
 	t.Run("a build with a stream subject more", func(t *testing.T) {
@@ -186,26 +224,30 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 		tbRegister(t, plainA, serving, targets)
 		publisher := mpConnectPublisher(t, uri)
 		stop := publisher.everyOn(tbEvery, targets...)
-		time.Sleep(3 * time.Second)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active", plainA.active)
 
 		extraB := mpStartPod(t, extra, uri, "pod-b")
 		mpWaitStandby(t, extraB, 30*time.Second)
-		time.Sleep(3 * time.Second)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-a active and pod-b standby", func() bool {
+			return plainA.active() && extraB.standby()
+		})
 
 		stopped := tbTerminate(t, publisher, serving, plainA)
 		mpWaitActive(t, extraB, 60*time.Second)
 		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(stopped.signalled).Round(time.Millisecond), plainA.instance)
 		stopped.waitExit(t)
-		time.Sleep(3 * time.Second)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active", extraB.active)
 
 		plainC := mpStartPod(t, plain, uri, "pod-c")
 		mpWaitStandby(t, plainC, 30*time.Second)
-		time.Sleep(3 * time.Second)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-b active and pod-c standby", func() bool {
+			return extraB.active() && plainC.standby()
+		})
 
 		killed := tbKill(t, publisher, serving, extraB)
 		mpWaitActive(t, plainC, 30*time.Second)
 		t.Logf("%s (plain) took over %s after %s's SIGKILL", plainC.instance, time.Since(killed).Round(time.Millisecond), extraB.instance)
-		time.Sleep(3 * time.Second)
+		tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-c active", plainC.active)
 		stop()
 
 		tbRequireEachOnce(t, publisher, serving)
@@ -234,7 +276,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // consumer split its messages rather than copy them, so a build that subscribed beside the binding
 // doubles no message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
-	// Not parallel: this build's pod must take over within 60 s of the old pod's SIGTERM, and every
+	// Running other rows concurrently can delay the takeover past its bound.
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")
@@ -248,15 +290,18 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	tbRegister(t, oldA, serving, targets)
 	publisher := mpConnectPublisher(t, uri)
 	stop := publisher.everyOn(tbEvery, targets...)
-	time.Sleep(3 * time.Second)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-old active", oldA.active)
 
 	newB := mpStartPod(t, plain, uri, "pod-new")
 	var code int
 	var health listenerwire.Health
 	waiting := false
-	mpEventually(t, 30*time.Second, newB.instance+" to wait on "+oldA.instance+"'s binding of the durable, or to be active", func() bool {
+	awaitingBinding := func() bool {
 		code, health = newB.health()
-		waiting = code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
+		return code == http.StatusOK && health.Role == listenerwire.RoleStandby && health.Receive == receiveAwaitingBinding.String()
+	}
+	mpEventually(t, 30*time.Second, newB.instance+" to wait on "+oldA.instance+"'s binding of the durable, or to be active", func() bool {
+		waiting = awaitingBinding()
 		return waiting || (code == http.StatusOK && health.Role == listenerwire.RoleActive)
 	})
 	t.Logf("%s with %s running: /healthz %d, status %v, role %v, receive %v",
@@ -265,7 +310,9 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 		t.Fatalf("%s answered /healthz %d, status %v, role %v, receive %v with %s running; want 200, role standby, receive %q: it did not wait on the old build's binding of the durable",
 			newB.instance, code, health.Status, health.Role, health.Receive, oldA.instance, receiveAwaitingBinding.String())
 	}
-	time.Sleep(5 * time.Second)
+	tbObserveTraffic(t, publisher, serving, targets, 5*time.Second, "pod-old active and pod-new waiting on its durable binding", func() bool {
+		return oldA.active() && awaitingBinding()
+	})
 
 	stopped := tbTerminate(t, publisher, serving, oldA)
 	left := 60*time.Second - time.Since(stopped.signalled)
@@ -275,7 +322,7 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	mpWaitActive(t, newB, left)
 	t.Logf("%s took over %s after %s's SIGTERM", newB.instance, time.Since(stopped.signalled).Round(time.Millisecond), oldA.instance)
 	stopped.waitExit(t)
-	time.Sleep(3 * time.Second)
+	tbObserveTraffic(t, publisher, serving, targets, 3*time.Second, "pod-new active", newB.active)
 	stop()
 
 	tbRequireEachOnce(t, publisher, serving)
@@ -345,9 +392,7 @@ func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *tes
 		t.Logf("%s reached %s %s after %s (envoy_twobuild, standby) published it on %s, relayed by %s (plain, active)",
 			m.event, sessionID, at.Sub(m.published).Round(time.Millisecond), newerB.instance, topic, plainA.instance)
 	}
-	time.Sleep(mpQuiet)
-	serving.requireKnown(t, []mpMessage{m})
-	serving.requireOnce(t, []mpMessage{m})
+	tbRequireQuietDelivery(t, serving, []mpMessage{m})
 }
 
 type tbRoll struct {
@@ -478,9 +523,7 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 		t.Logf("%s reached %s %s after %s (envoy_twobuild, standby) published it on %s, relayed by %s (plain, active)",
 			m.event, sessionID, at.Sub(m.published).Round(time.Millisecond), roll.newerB.instance, topic, roll.plainA.instance)
 	}
-	time.Sleep(mpQuiet)
-	roll.serving.requireKnown(t, []mpMessage{m, next})
-	roll.serving.requireOnce(t, []mpMessage{m, next})
+	tbRequireQuietDelivery(t, roll.serving, []mpMessage{m, next})
 }
 
 // While two builds serve the machine during a roll, the older pod A, registering a session that
@@ -520,9 +563,7 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 		t.Logf("%s reached %s %s after %s (envoy_twobuild, standby) published it on %s, relayed by %s (plain, active)",
 			m.event, sessionID, at.Sub(m.published).Round(time.Millisecond), roll.newerB.instance, topic, roll.plainA.instance)
 	}
-	time.Sleep(mpQuiet)
-	roll.serving.requireKnown(t, []mpMessage{m})
-	roll.serving.requireOnce(t, []mpMessage{m})
+	tbRequireQuietDelivery(t, roll.serving, []mpMessage{m})
 }
 
 // While two builds serve the machine during a roll, a message published through the older pod A's
@@ -593,9 +634,7 @@ func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRe
 		t.Logf("%s reached %s %s after %s (plain, active) took its publish on %s and relayed it",
 			m.event, sessionID, at.Sub(published).Round(time.Millisecond), roll.plainA.instance, topic)
 	}
-	time.Sleep(mpQuiet)
-	roll.serving.requireKnown(t, []mpMessage{m})
-	roll.serving.requireOnce(t, []mpMessage{m})
+	tbRequireQuietDelivery(t, roll.serving, []mpMessage{m})
 }
 
 func tbRequireStored(t *testing.T, publisher *mpPublisher, topic, answer string) uint64 {
@@ -680,19 +719,17 @@ func tbRequireStreamSubject(t *testing.T, reader *bus.Client, subject string) {
 
 func tbAwaitCaptured(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, topic string, within time.Duration) {
 	t.Helper()
-	for deadline := time.Now().Add(within); ; time.Sleep(time.Second) {
-		_, warnings := tbRegisterOn(t, pod, serving, sessionID, topic)
-		if len(warnings) == 0 {
-			return
-		}
+	var warnings []string
+	if !testwait.Holds(within, time.Second, func() bool {
+		_, warnings = tbRegisterOn(t, pod, serving, sessionID, topic)
 		for _, warning := range warnings {
 			if !strings.Contains(warning, topic) {
 				t.Fatalf("%s's registration through %s warned of more than %s: %q", sessionID, pod.instance, topic, warnings)
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s still warned that no stream subject captures %s in its answer to %s's registration %s after the other build added its subject: %q", pod.instance, topic, sessionID, within, warnings)
-		}
+		return len(warnings) == 0
+	}) {
+		t.Fatalf("%s still warned that no stream subject captures %s in its answer to %s's registration %s after the other build added its subject: %q", pod.instance, topic, sessionID, within, warnings)
 	}
 }
 

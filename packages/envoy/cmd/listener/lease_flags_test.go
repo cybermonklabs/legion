@@ -300,10 +300,14 @@ func TestLeaseAHandBackCandidateIsJudgedByItsMarkAlone(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			kv := leaseBucket(t)
-			clock := newFakeLeaseClock()
 			replaced := putLease(t, kv, row.record)
-			time.Sleep(row.after)
-			a := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
+			if row.after > 0 {
+				_, entry := readLease(t, kv)
+				testwait.WithinPolling(t, row.after+time.Second, testwait.Poll, "the server's released record to age past the linger floor", func() bool {
+					return time.Since(entry.Created()) >= row.after
+				})
+			}
+			a := testLease(kv, "pod-a", productionLeaseConfig(), time.Now)
 			status := testwait.Until(t, "pod-a to take the released record", func() (leaseStatus, bool) {
 				a.step()
 				s := a.Status()
@@ -409,18 +413,27 @@ func TestLeaseReceivingIsWrittenAndAGracefulReleaseCarriesUnsettled(t *testing.T
 // A running lease writes receiving at once on SetReceiving rather than at its next renewal, so a
 // pod that stopped gracefully lets go of the deliver subject a renewal sooner.
 func TestLeaseSetReceivingIsWrittenAtOnce(t *testing.T) {
-	// Not parallel: the record must say receiving within 500 ms of SetReceiving.
+	// Keep the periodic renewal outside the observation window.
 	kv := leaseBucket(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	a := testLease(kv, "pod-a", productionLeaseConfig(), time.Now)
+	cfg := productionLeaseConfig()
+	cfg.renewEvery, cfg.ttl = time.Minute, 2*time.Minute
+	a := testLease(kv, "pod-a", cfg, time.Now)
+	status := a.Contend(ctx, nil)
+	if !status.Holding {
+		t.Fatalf("pod-a status = %+v, want the initial lease before starting the renewal loop", status)
+	}
+	_, before := readLease(t, kv)
 	a.Start(ctx, nil)
 	defer func() { _ = a.Release(context.Background()) }()
-	awaitLease(t, "pod-a holds", 5*time.Second, a.Holding)
-	time.Sleep(100 * time.Millisecond)
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the renewal loop's first write without receiving", func() bool {
+		record, entry := readLease(t, kv)
+		return entry.Revision() > before.Revision() && !record.Receiving
+	})
 
 	set := time.Now()
-	a.SetReceiving(a.Status().Term)
+	a.SetReceiving(status.Term)
 	written := awaitLease(t, "the record says receiving", leaseRenewEvery, func() bool {
 		record, _ := readLease(t, kv)
 		return record.Receiving

@@ -138,14 +138,22 @@ func TestAFreshListenerAcceptsDispatchsIdentityTokenAtReadinessInsideItsWindow(t
 		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience)
 	base := "http://127.0.0.1:" + strconv.Itoa(listener.port)
 
+	const readinessWindow = 60 * time.Second
+	probeCtx, cancelProbe := context.WithTimeout(testwait.Context(t), readinessWindow)
+	defer cancelProbe()
+	probe, err := http.NewRequestWithContext(probeCtx, http.MethodGet, base+"/healthz", nil)
+	if err != nil {
+		t.Fatalf("build the /healthz request: %v", err)
+	}
+
 	var ready time.Time
-	for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-		response, err := http.Get(base + "/healthz")
+	if !testwait.Holds(readinessWindow, 5*time.Millisecond, func() bool {
+		response, err := http.DefaultClient.Do(probe)
 		if err == nil {
 			_ = response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				ready = time.Now()
-				break
+				return true
 			}
 		}
 		select {
@@ -153,14 +161,14 @@ func TestAFreshListenerAcceptsDispatchsIdentityTokenAtReadinessInsideItsWindow(t
 			t.Fatalf("the listener exited before it was ready:\n%s", listener.Output.String())
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener's /healthz never answered 200 within 60s:\n%s", listener.Output.String())
-		}
+		return false
+	}) {
+		t.Fatalf("the listener's /healthz never answered 200 within %s:\n%s", readinessWindow, listener.Output.String())
 	}
 	client := dispatchenvoy.New(base, dispatchenvoy.WithAccountTokenFile(tokenFile))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	_, err := client.ListInterests(ctx, "")
+	_, err = client.ListInterests(ctx, "")
 	took := time.Since(ready)
 	t.Logf("the first identity call at readiness was accepted %s after /healthz first answered 200", took.Round(time.Millisecond))
 	if err != nil {
@@ -195,7 +203,10 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 	failedReads := func() int {
 		return countLines(listener.Output.String(), discoveryFailedLine, "issuer="+oidc.GoogleIssuer, googleStandInUnavailable)
 	}
-	for deadline := time.Now().Add(30 * time.Second); failedReads() == 0; time.Sleep(20 * time.Millisecond) {
+	if !testwait.Holds(30*time.Second, 20*time.Millisecond, func() bool {
+		if failedReads() > 0 {
+			return true
+		}
 		select {
 		case <-listener.Exited:
 			output := listener.Output.String()
@@ -203,10 +214,10 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 				listener.Cmd.ProcessState, google.failedReads(), lastOutputLine(output), output)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener logged no failed discovery of %s carrying the stand-in's 503 within 30s; the stand-in failed %d discovery reads and the proxy was asked for %v:\n%s",
-				oidc.GoogleIssuer, google.failedReads(), google.connects(), listener.Output.String())
-		}
+		return false
+	}) {
+		t.Fatalf("the listener logged no failed discovery of %s carrying the stand-in's 503 within 30s; the stand-in failed %d discovery reads and the proxy was asked for %v:\n%s",
+			oidc.GoogleIssuer, google.failedReads(), google.connects(), listener.Output.String())
 	}
 	listener.waitHealthy(t)
 

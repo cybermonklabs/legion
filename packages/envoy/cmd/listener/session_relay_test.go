@@ -2491,7 +2491,8 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 	rig.relays.clearOwned(nil)
 	testwait.Receive(t, "the stopped run of "+sessionID+" to begin its hand-over", handingBack)
 	rig.relays.setOwned(endlessTerm())
-	time.Sleep(2 * time.Second)
+	testwait.Quiet(t, "session frames", standIn.frames, 2*time.Second,
+		"the old run's hand-over is held outside the relay clock; a premature restart would send a frame over NATS before that gate opens")
 	released.Do(func() { close(release) })
 
 	var again []relayedFrame
@@ -2959,12 +2960,12 @@ accounts {
 	failures := func() []map[string]any {
 		return linesIn(listener.Output.String(), line, map[string]any{"level": "ERROR"})
 	}
-	for deadline := time.Now().Add(60 * time.Second); len(failures()) < 2; time.Sleep(200 * time.Millisecond) {
+	if !testwait.Holds(60*time.Second, 200*time.Millisecond, func() bool {
 		requireLiveAndStarting(t, listener, while)
-		if time.Now().After(deadline) {
-			t.Fatalf("the listener named the refused connection %d times at ERROR within 60 s, want it named at each try:\n%s",
-				len(failures()), listener.Output.String())
-		}
+		return len(failures()) >= 2
+	}) {
+		t.Fatalf("the listener named the refused connection %d times at ERROR within 60 s, want it named at each try:\n%s",
+			len(failures()), listener.Output.String())
 	}
 	for index, wait := range []string{"1s", "2s"} {
 		if record := failures()[index]; record["retry_in"] != wait || !strings.Contains(fmt.Sprint(record["error"]), "maximum account active connections exceeded") {

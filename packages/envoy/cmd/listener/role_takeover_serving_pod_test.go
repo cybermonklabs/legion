@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -136,34 +138,51 @@ func TestAClaimRoutePassOnAStandbyAndTheHoldersSweepPassGiveTheNewHolderEachMess
 	servingRequireOnce(t, rig, received, unread)
 }
 
+type servingHandoverClock struct {
+	clock.Clock
+	window *clocktest.Fake
+}
+
+func (c servingHandoverClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d == roleKeepHandoverWindow {
+		return c.window.WithTimeout(ctx, d)
+	}
+	return c.Clock.WithTimeout(ctx, d)
+}
+
 // The claim route's pass runs on past the request that started it, under its handover window and
 // not the request's bound (runTakenRoleDrain): a pass the window ends while it is still copying
 // stores no copy after that, and its record stands as its last write left it. The holder's sweep
-// then goes on from there, and the new holder receives each message exactly once. The window here is
-// the claimHandoverWindow seam's, 2 s, where the deployed one is roleKeepHandoverWindow.
+// then goes on from there, and the new holder receives each message exactly once.
 func TestAClaimRoutePassCutByItsHandoverWindowLeavesTheRestToTheHoldersSweep(t *testing.T) {
-	// Not parallel: the pass's first copy must land inside its 2 s handover window.
 	rig := newCopiesRig(t)
-	const window = 2 * time.Second
-	var claimPass atomic.Bool
-	claimPass.Store(true)
+	window := clocktest.New(time.Now())
+	rig.deps.delivery.clock = servingHandoverClock{Clock: rig.deps.delivery.clk(), window: window}
 	var copies atomic.Int32
-	cut := make(chan struct{}, 1)
+	secondCopy := make(chan struct{})
+	resume := make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(resume) })
+	defer letGo()
 	setTakeoverFaults(t, rig.harness.config, takeoverFaultSet{
-		relayCopy:           copiesRelayCopyHeld(servingRole),
-		claimHandoverWindow: window,
-		beforeCopy: func(string, string, uint64) error {
-			if claimPass.Load() && copies.Add(1) == 2 {
-				time.Sleep(window + time.Second)
-				copiesSignal(cut)
+		relayCopy: copiesRelayCopyHeld(servingRole),
+		beforeCopy: func(role, _ string, _ uint64) error {
+			if role == servingRole && copies.Add(1) == 2 {
+				close(secondCopy)
+				select {
+				case <-resume:
+				case <-rig.ctx.Done():
+					return rig.ctx.Err()
+				}
 			}
 			return nil
 		},
 	})
 	taker, unread := startServingTakeover(t, rig, 3)
-	testwait.Receive(t, "the claim route's pass to reach its second copy", cut)
+	testwait.Receive(t, "the claim route's pass to reach its second copy", secondCopy)
+	window.AwaitArmedAt(t, "the claim route's handover deadline", window.Now().Add(roleKeepHandoverWindow))
+	window.Advance(roleKeepHandoverWindow)
+	letGo()
 	rig.awaitHandoverIdle(t, servingRole)
-	claimPass.Store(false)
 
 	t.Run("case: the claim route's pass stored no copy after its window ended", func(t *testing.T) {
 		if n := rig.keptCopiesOf(t, servingRole, unread[0]); n != 1 {

@@ -84,16 +84,16 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	}
 	w.end()
 	var refused []map[string]any
-	for deadline := time.Now().Add(laterStepWatchdog); ; time.Sleep(100 * time.Millisecond) {
+	if !testwait.Holds(laterStepWatchdog, 100*time.Millisecond, func() bool {
 		if refused = linesIn(logs.String(), roleLaneRefusedLine, map[string]any{"level": "ERROR"}); len(refused) > 0 {
-			break
+			return true
 		}
 		if held := clock.armed(); held != nil {
 			t.Fatalf("the role lane's step asked for a wait of %s at %s on its clock after the server admitted its nkey, want its connect to get in and the grant to refuse its subscription", held.wait, held.at)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("watchdog: the role lane's step logged no %q within %s of the server admitting its nkey:\n%s", roleLaneRefusedLine, laterStepWatchdog, logs.String())
-		}
+		return false
+	}) {
+		t.Fatalf("watchdog: the role lane's step logged no %q within %s of the server admitting its nkey:\n%s", roleLaneRefusedLine, laterStepWatchdog, logs.String())
 	}
 	t.Logf("the role lane's try failed after its connect got in: %v", refused[0])
 	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "starting" {

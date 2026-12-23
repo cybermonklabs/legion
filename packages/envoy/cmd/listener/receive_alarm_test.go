@@ -292,9 +292,12 @@ func TestAHolderThatCannotPrepareItsDurableAlarmsAndGivesTheLeaseUp(t *testing.T
 	if waited, _ := alarms[0]["waited_ms"].(float64); time.Duration(waited)*time.Millisecond < timing.alarmAfter {
 		t.Fatalf("pod-stuck alarmed after %v ms of failures, want the %s bound", alarms[0]["waited_ms"], timing.alarmAfter)
 	}
-	time.Sleep(time.Second)
-	if stuck.lease.Holding() || !standby.lease.Holding() {
-		t.Fatalf("after the give-up: pod-stuck holding %v, pod-b holding %v; want pod-b alone", stuck.lease.Holding(), standby.lease.Holding())
+	var stuckHolding, standbyHolding bool
+	if testwait.Holds(time.Second, testwait.Poll, func() bool {
+		stuckHolding, standbyHolding = stuck.lease.Holding(), standby.lease.Holding()
+		return stuckHolding || !standbyHolding
+	}) {
+		t.Fatalf("after the give-up: pod-stuck holding %v, pod-b holding %v; want pod-b alone", stuckHolding, standbyHolding)
 	}
 	if code, body := get(); code != http.StatusOK || body["status"] != "healthy" || body["role"] != "standby" || body["active_instance"] != "pod-b" {
 		t.Fatalf("pod-stuck's /healthz after the give-up = %d %v, want 200 healthy, a standby naming pod-b", code, body)
