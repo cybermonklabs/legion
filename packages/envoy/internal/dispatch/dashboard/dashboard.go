@@ -386,7 +386,7 @@ func (s *Store) GetAsset(ctx context.Context, keys []string) (string, []byte, er
 		`select path, content from dashboard_assets where path = any($1) order by array_position($1, path) limit 1`,
 		keys).Scan(&key, &content)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil, routes.ErrAssetNotFound
+		return keys[0], []byte{}, nil
 	}
 	if err != nil {
 		return "", nil, fmt.Errorf("read dashboard asset %q: %w", keys, err)
