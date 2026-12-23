@@ -219,9 +219,11 @@ theorem closeNoSender {merge : OpaqueMerge.State} {bad : Bool} {clock : Nat} {p 
   | (have shown := ‹(settledSender bad 21).offered _ = some ()›;
      simp [settledSender, replySettled, replyArrived, replyOffered, grantSettled, put] at shown)
 
-private theorem closeRefusalId {merge : OpaqueMerge.State} {clock req : Nat} {receipt : TimedFleet.RefusalDuty}
-    (found : (closeQuiet merge true clock).fleet.refusalDuties req = some receipt) : req = 2 := by
-  change (if req = 2 then some (⟨root, 1⟩ : TimedFleet.RefusalDuty) else none) = some receipt at found
+private theorem closeRefusalId {merge : OpaqueMerge.State} {clock : Nat}
+    {req : TimedFleet.RefusalAddress} {receipt : TimedFleet.RefusalDuty}
+    (found : (closeQuiet merge true clock).fleet.refusalDuties req = some receipt) :
+    req = .terminal 2 := by
+  change (if req = .terminal 2 then some (⟨root, 1⟩ : TimedFleet.RefusalDuty) else none) = some receipt at found
   split at found
   · assumption
   · cases found
