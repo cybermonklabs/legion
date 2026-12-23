@@ -27,16 +27,16 @@
 
 
 
-# Negative controls, each of which fails the check:
-# - an archive whose SHA-256 is not the one its SHA256SUMS line gives fails before anything
-#   extracts or runs it;
-# - a release without the generation commands fails the sequence's first command;
-# - a repeated advance that changes the object's bytes or its generation fails the comparisons of
-#   the unchanged object;
-# - a create with no condition overwrites the B object with C at generation 1, so the command
-#   prints 1 and fails the check that it printed 2, before the comparisons of the unchanged object;
-# - a create with empty conditions, which the Cloud Storage client refuses, exits 1 and fails the
-#   check that the command succeeded.
+
+
+
+
+
+
+
+
+
+
 
 
 

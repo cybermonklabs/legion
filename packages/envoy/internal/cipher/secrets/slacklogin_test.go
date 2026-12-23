@@ -80,7 +80,7 @@ func (fn slackTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 type slackTestSealer struct {
 	cipher.AEAD
 	wantAAD  string
-	failSeal atomic.Int32 // -1 refuses every seal
+	failSeal atomic.Int32
 	failOpen atomic.Bool
 }
 
@@ -249,8 +249,6 @@ func (f *slackFixture) setMarker(stale bool) {
 	}
 }
 
-// Install a different owner without sending a duplicate refresh request. The minter itself
-// stops the chain rather than taking over an expired claim.
 func (f *slackFixture) replaceClaim() (slackChainKey, string) {
 	f.t.Helper()
 	key := slackChainKey{f.req.Source, fixtureSlackDigest("xoxe-1-test")}

@@ -7,8 +7,6 @@ var (
 	dispatchTrailer = regexp.MustCompile(`(?im)^[ \t]*dispatch:[ \t]+(.*)$`)
 )
 
-// IssueKeys is the keys the title names and then the body, each once, in the order first seen.
-// It is empty, not nil, for no key.
 func IssueKeys(title, body string) []string {
 	keys := newKeySet()
 	keys.add(issueKey.FindAllString(title, -1))
@@ -16,8 +14,6 @@ func IssueKeys(title, body string) []string {
 	return keys.list
 }
 
-// TrailerKeys is the keys the body's `Dispatch:` trailer lines name, each once, in the order first
-// seen. It is empty, not nil, for no key.
 func TrailerKeys(body string) []string {
 	keys := newKeySet()
 	for _, trailer := range dispatchTrailer.FindAllStringSubmatch(body, -1) {

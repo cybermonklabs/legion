@@ -8,7 +8,6 @@ import (
 )
 
 func TestFindJJPinsStaysInsideTheRunfiles(t *testing.T) {
-	// Not parallel: it sets TEST_SRCDIR and changes the working directory.
 	top := t.TempDir()
 	write := func(path string) string {
 		t.Helper()

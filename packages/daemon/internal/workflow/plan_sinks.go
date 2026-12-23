@@ -92,15 +92,6 @@ func sinksCallOf(fact intake.Fact) (key, call, instruction string, ok bool) {
 	return key, call, instruction, key != ""
 }
 
-// HoldForSinks holds issue, as the record holds it in tx, for the unrecorded needs of its plan in
-// force at its generation (record.SinksHold, record.HoldPlanSinks), and answers the hold's
-// words (record.PlanSinksWords) and whether issue is so held. The issue is written where its rows
-// put it each time (writeIssue, whose one function derives the hold: derivedStanding), so rows that
-// moved past the hold leave it, and the write that first puts it in the hold begins it
-// (putStanding, sinksHoldBegan); an issue held already is answered as it stands. It is the hold's
-// check at the workflow core's load, which refuses to step such an issue (workflowcore's Load), at
-// the boot (holdSinksAtBoot) and at the first step (gateOpened). A version that leaves one such task
-// ends it (endSinksHold).
 func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, bool, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -138,10 +129,6 @@ func (e *Engine) sinksHoldBegan(ctx context.Context, tx pgx.Tx, prior, written r
 		Reason: string(record.HoldPlanSinks), Summary: record.PlanSinksNoticeWords(record.PlanSinksWords(prior.Key, stored, sinks))})
 }
 
-// RefusedForSinks logs, once its transaction commits, the one line of a completion of issue refused
-// PLAN_SINKS_HELD (planSinksRefusedLine), naming the issue and the version of the plan that holds
-// it: the workflow core's load of a completion's report calls it, and no other event, so the lines
-// count the refused calls.
 func (e *Engine) RefusedForSinks(ctx context.Context, issue record.Issue, version record.PlanVersion) {
 	e.logOnCommit(ctx, planSinksRefusedLine, "issue", issue.Key, "generation", issue.Generation, "version", version.Version)
 }
