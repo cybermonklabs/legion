@@ -602,5 +602,5 @@ func cutoverAwaitWithdrawal(t *testing.T, r *controllerInboundRig, observer cont
 	}); matched == nil {
 		t.Fatalf("published-tick: daemon acknowledged the report for %q without applying its typed withdrawal", stamped.key)
 	}
-	t.Logf("published-tick: daemon acknowledged report at stream sequence %d for original key %q", reportSeq, stamped.key)
+	t.Logf("published-tick: daemon acknowledged report at stream sequence %d and applied its typed withdrawal for original key %q", reportSeq, stamped.key)
 }

@@ -1,6 +1,8 @@
 package intake
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -182,10 +184,20 @@ func decodeMessage(subject, project string, repositories []ghrepo.Repository, li
 			return decodedMessage{}, fmt.Errorf("the listener report subject has envelope source %q", envelope.Source)
 		}
 		role := claim.ControllerToken(strings.ToLower(project))
-		sequence, deadLetter := strings.CutPrefix(envelope.DedupeKey, "envoy.dead-letter."+string(role)+".")
-		if seq, err := strconv.ParseUint(sequence, 10, 64); deadLetter && err == nil && seq != 0 {
-			if _, _, valid := record.ParseOutboxKey(envelope.SourceDedupeKey); valid {
-				fact = ControllerNoticeDeadLetter{Key: envelope.SourceDedupeKey}
+		key := envelope.SourceDedupeKey
+		if _, _, valid := record.ParseOutboxKey(key); valid {
+			dedupe := envelope.DedupeKey
+			if suffix, withdrawn := strings.CutPrefix(dedupe, "envoy.dead-letter.withdrawn."); withdrawn {
+				digest := sha256.Sum256([]byte(string(role) + "\x00" + key))
+				var encoded [sha256.Size * 2]byte
+				hex.Encode(encoded[:], digest[:])
+				if suffix == string(encoded[:]) {
+					fact = ControllerNoticeDeadLetter{Key: key}
+				}
+			} else if sequence, deadLetter := strings.CutPrefix(dedupe, "envoy.dead-letter."+string(role)+"."); deadLetter {
+				if seq, err := strconv.ParseUint(sequence, 10, 64); err == nil && seq != 0 {
+					fact = ControllerNoticeDeadLetter{Key: key}
+				}
 			}
 		}
 	case strings.HasPrefix(subject, subjectforms.IssueTopicPrefix):

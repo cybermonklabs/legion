@@ -334,6 +334,10 @@ func RootArchitectRecoveryPending(ctx context.Context, tx pgx.Tx, records record
 	if err != nil {
 		return false, err
 	}
+	if root.AwaitingPerson() {
+		return run.Claim.Tree == root.Tree && !run.Claim.SuspendedBy.Holds() &&
+			root.Hold == nil && !root.Lingers() && lifecycles[root.Key].OpenUnderWorkflow(), nil
+	}
 	gates, err := record.ReadTreeGates(ctx, tx, records, roots, steps)
 	if err != nil || !canRecheckArchitect(root, run, record.LineFacts{Lifecycles: lifecycles, Gates: gates}) {
 		return false, err
