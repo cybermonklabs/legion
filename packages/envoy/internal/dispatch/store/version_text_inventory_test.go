@@ -1,7 +1,3 @@
-// The inventory of the SQL objects that read a version's text: a read of the database's catalog for
-// each SQL function and trigger that names a text column of artifact_versions, or the table of the
-// versions' forms, artifact_version_forms.
-
 package store
 
 import (
@@ -13,10 +9,8 @@ import (
 	"testing"
 )
 
-// vector.
 var versionTextColumns = map[string]bool{"markdown": true, "search": true}
 
-// and its schema version. Every column of it describes a version's text.
 const versionFormsTable = "artifact_version_forms"
 
 var versionTextAccessorFunctions = map[string]string{
