@@ -17,3 +17,4 @@ import Engine.Proofs.R9A.AuthoredStart
 import Engine.Proofs.R9A.ReleaseGapGates
 import Engine.Proofs.R9A.AlternatingTimed
 import Engine.Proofs.R9A.SendEnable
+import Engine.Proofs.R9A.WorkerEnable

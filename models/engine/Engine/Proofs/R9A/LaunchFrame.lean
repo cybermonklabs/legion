@@ -111,6 +111,38 @@ theorem workerLaunchWrites (r : Runner Original) (n id : Nat) (key : EscalationK
       req.runEpoch = key.epoch ∧ work.worker = id :=
   workerFields (launchAt r n _ seen (.worker key id))
 
+private theorem actualWorkerWrite {s t : TimedFleet.State} {p key id}
+    (edge : TimedFleet.Step s p (.worker key id) t) :
+    s.starts id = none ∧ t.starts id = some ⟨key, .worker, s.now + s.startLimit⟩ ∧
+      t.fleet.engine.world.daemon.attempts id = some ⟨key, .worker, .pending⟩ := by
+  cases edge
+  refine ⟨by assumption, by simp [put], ?_⟩
+  cases ‹Fleet.Step _ _ (.engine (.workerIntent key id)) _›
+  cases ‹Engine.V7.Step _ _ (.workerIntent _ _) _›
+  simp [put]
+
+private theorem actualArchitectWrite {s t : TimedFleet.State} {p key id}
+    (edge : TimedFleet.Step s p (.start key id) t) :
+    s.starts id = none ∧ t.starts id = some ⟨key, .architect, s.now + s.startLimit⟩ ∧
+      t.fleet.engine.world.daemon.attempts id = some ⟨key, .architect, .pending⟩ := by
+  cases edge
+  refine ⟨by assumption, by simp [put], ?_⟩
+  cases ‹Fleet.Step _ _ (.engine (.retryArchitect key id)) _›
+  cases ‹Engine.V7.Step _ _ (.retryArchitect _ _) _›
+  simp [put]
+
+theorem workerLabelWritesExactTicket (r : Runner Original) (n id : Nat) (key : EscalationKey)
+    (seen : Seen r n (.worker key id)) :
+    StartWritten r n id ⟨key, .worker, (timed (r.state n)).now + (timed (r.state n)).startLimit⟩ :=
+  actualWorkerWrite (launchAt r n _ seen (.worker key id))
+
+theorem architectLabelWritesExactTicket (r : Runner Original) (n id : Nat) (key : EscalationKey)
+    (seen : Seen r n (.start key id)) :
+    StartWritten r n id ⟨key, .architect, (timed (r.state n)).now + (timed (r.state n)).startLimit⟩ :=
+  actualArchitectWrite (launchAt r n _ seen (.architect key id))
+
+#print axioms workerLabelWritesExactTicket
+#print axioms architectLabelWritesExactTicket
 #print axioms architectLaunchWrites
 #print axioms workerLaunchWrites
 
