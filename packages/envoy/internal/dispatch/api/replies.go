@@ -845,7 +845,7 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 	var rootScope, replyScope *string
 	if err := scanned.Scan(
 		&row.ThreadID, &row.Kind, &row.Ref,
-		&issueKey, &issueTitle, &project, &slug, &name,
+		&issueKey, &issueTitle, &row.IssueStatus, &project, &slug, &name,
 		&subject, &subjectEditedAt, &subjectDeletedAt, &subjectDeletedBy,
 		&replyID, &answerWrite, &author, &body, &replyDeletedAt, &replyDeletedBy, &row.Reply.CreatedAt,
 		&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,

@@ -7,6 +7,7 @@ import { listMyReplies } from "./api";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { expect, test } from "./test";
 import {
   collapsedParts,
@@ -205,7 +206,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
 
     // Below the pane's width the row opens in place of the list, in the same pane, and the drawer's
     // row is its own card; both read the same way.
-    await page.setViewportSize({ height: 900, width: 1024 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     await selectRow(page, id);
     body = inboxPane(page).locator("[data-inbox-thread-body]");

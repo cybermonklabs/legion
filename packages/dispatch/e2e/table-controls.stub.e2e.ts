@@ -63,10 +63,10 @@ import { assertNoSidewaysScroll, assertPageFits } from "./unclipped";
  *  with a first row and a narrowing that keeps it. */
 const test = stubbed(seedSurfaces);
 
-/** The share of the two columns the Inbox's reading pane takes, which is
- *  `DEFAULT_PANE_WIDTH` in `web/src/features/inbox/PaneDivider.tsx` - a file this change does
- *  not touch, so it is the share the pane has at the commit before it. */
-const PANE_SHARE = 0.6;
+/** The list's width beside the reading pane to begin with, `DEFAULT_LIST_WIDTH` in
+ *  `web/src/features/inbox/useInboxLayout.ts`; the pane takes the rest, at least `PANE_AT_LEAST`. */
+const LIST_WIDTH = 520;
+const PANE_AT_LEAST = 480;
 
 /** One part of a header line as the row reads it: what it is, and its box. */
 interface HeaderLinePart {
@@ -161,10 +161,6 @@ async function expectOneHeaderLine(
   spot.ran("the header line's search box shows its whole placeholder");
 }
 
-/** The page's header line: its `h1`, the search box, and the Done control, whose glyph is a part
- *  of its words. */
-const PAGE_HEADER_LINE = ['h1 "Inbox"', "search box", 'button "☑Done"'] as const;
-
 /** The drawer's header line: its title, the search box, and the Done control and its close button
  *  together in one part. */
 const DRAWER_HEADER_LINE = ['h2 "Inbox"', "search box", 'span "☑DoneClose"'] as const;
@@ -184,16 +180,36 @@ async function expectDrawerNotSideways(
   spot.ran("the drawer's bar does not scroll sideways");
 }
 
+/** The page's head from the split width: one control bar under the page's title, which a screen
+ *  reader alone reads, whose search box comes first and the Done control right after it. */
+async function expectPageHead(root: Locator, where: string, spot: CoverageSpot): Promise<void> {
+  const head = root.locator("[data-inbox-head]");
+  await expect(head, `${where}: the page draws no one head`).toHaveCount(1);
+  await expect(
+    head.locator('[data-control="control-row"]'),
+    `${where}: the head holds no one control bar`
+  ).toHaveCount(1);
+  const order = await head.evaluate((node) =>
+    [...node.querySelectorAll('[data-control="search-box"], [data-done-control]')].map((part) =>
+      part.matches("[data-done-control]") ? "Done" : "search box"
+    )
+  );
+  expect(order, `${where}: the head's search box and Done`).toEqual(["search box", "Done"]);
+  spot.ran("the page's head is one bar, its search box and Done first");
+}
+
 async function expectInboxHeaderLine(
   name: SurfaceName,
   surface: Surface,
   where: string,
   spot: CoverageSpot
 ): Promise<void> {
-  const drawer = name === "Inbox drawer";
-  const parts = drawer ? DRAWER_HEADER_LINE : PAGE_HEADER_LINE;
-  await expectOneHeaderLine(surface.root, where, parts, spot);
-  if (drawer) await expectDrawerNotSideways(surface.root, where, spot);
+  if (name !== "Inbox drawer") {
+    await expectPageHead(surface.root, where, spot);
+    return;
+  }
+  await expectOneHeaderLine(surface.root, where, DRAWER_HEADER_LINE, spot);
+  await expectDrawerNotSideways(surface.root, where, spot);
 }
 
 /** The height each size draws a control at from `md` up and at 1280 px and over, where
@@ -318,11 +334,11 @@ async function expectSingleControlRow(
   measured.push(`${where}: control row ${height}px`);
   expect(height, `${where}: the control row has no height`).toBeGreaterThan(0);
   plain.ran("the control row has a height");
-  // The Inbox and its drawer draw their search box in the header line, beside the title (R8),
-  // and the header line and the control row are the two places between the title and the
-  // first row that may draw a search box, a panel trigger or a chip. So there the line's box
-  // is the page's search box, and the strays are read from under the line.
-  const headed = INBOXES.includes(name) && !(phone && name === "Inbox");
+  // The drawer draws its search box in its header line, beside its title (R8), and the header
+  // line and the control row are the two places between the title and the first row that may
+  // draw a search box, a panel trigger or a chip. So there the line's box is the drawer's search
+  // box, and the strays are read from under the line. The page's head is its control bar.
+  const headed = name === "Inbox drawer";
   const line = surface.root.locator(HEADER_LINE);
   if (headed) {
     await expect(line, `${where}: not exactly one header line`).toHaveCount(1);
@@ -522,14 +538,14 @@ test("one search box and chip across the Inbox and the Board, one bar trigger ac
   const look = async (name: "Inbox" | "project Board" | "project List") => {
     const surface = await openSurface(page, name, scene);
     await surface.narrow();
+    // The controls are compared at rest: the pointer the narrowing's clicks left over the bar is
+    // moved off it, so no control is read in its hover look.
+    await page.mouse.move(0, 0);
     const row = controlRow(surface.root);
     return {
       chip: await drawnStyle(row, CONTROL.chip),
-      // The Inbox's search box stands in its header line, the Board's in its control row (R8).
-      search: await drawnStyle(
-        name === "Inbox" ? surface.root.locator(HEADER_LINE) : row,
-        CONTROL.searchBox
-      ),
+      // The search box stands in the control row of the Inbox page and the Board (R8).
+      search: await drawnStyle(row, CONTROL.searchBox),
       trigger: await drawnStyle(row, CONTROL.panelTrigger),
     };
   };
@@ -673,18 +689,22 @@ test("the Inbox is rows with their marks and no table, and opening one opens the
   // The list is the grid's first column, the divider its second and the pane its third. The
   // list's own box reaches 20 px left of its column into the page's inset, so that its rows'
   // checkboxes are not clipped (`Inbox.tsx`): the list's width is the column's, the grid's own
-  // first track.
-  const share = await pane.evaluate((node) => {
+  // first track. The pane takes the width the list leaves.
+  const widths = await pane.evaluate((node) => {
     const columns = node.closest<HTMLElement>("div.grid");
     const tracks = columns === null ? [] : getComputedStyle(columns).gridTemplateColumns.split(" ");
-    const paneWidth = node.getBoundingClientRect().width;
-    const listWidth = Number.parseFloat(tracks[0] ?? "0");
-    return { listWidth, paneWidth, share: paneWidth / (paneWidth + listWidth) };
+    return {
+      listWidth: Number.parseFloat(tracks[0] ?? "0"),
+      paneWidth: node.getBoundingClientRect().width,
+    };
   });
   expect(
-    share.share,
-    `the reading pane takes ${share.paneWidth}px beside a ${share.listWidth}px list, a share of ${share.share.toFixed(3)} rather than the ${PANE_SHARE} it has at the commit before this change`
-  ).toBeCloseTo(PANE_SHARE, 2);
+    Math.round(widths.listWidth),
+    `the list stands ${widths.listWidth}px wide beside a ${widths.paneWidth}px pane`
+  ).toBe(LIST_WIDTH);
+  expect(widths.paneWidth, "the pane's width beside the list").toBeGreaterThanOrEqual(
+    PANE_AT_LEAST
+  );
   await expect(surface.row, "the control row went with the reading pane").toHaveCount(1);
 });
 

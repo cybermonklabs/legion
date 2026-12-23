@@ -53,6 +53,7 @@ import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsL
 import { labelsControlName } from "../issue/IssueLabels";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
+import { blockedByRefusal } from "../issue/useIssueBlockedBy";
 import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin-context";
 import { issue as marginIssue, specArtifact } from "../margin/margin-fixture";
 import {
@@ -118,7 +119,6 @@ import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
 import { AppProviders, renderAtBrowserEntry } from "./slots/stage-fixtures";
 import { firstUsableIn, usableControl } from "./usable-control";
-import { blockedByRefusal } from "./useIssueBlockedBy";
 import { type IssueHeaderWrites, useIssueHeaderWrites } from "./useIssueHeaderWrites";
 import { appClient, focusPastStaleness, restoreWindowFocus } from "./window-focus-fixture";
 

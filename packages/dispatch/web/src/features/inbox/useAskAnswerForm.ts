@@ -436,13 +436,14 @@ export function useAskAnswerForm({
   // so the focus goes back to this card and to no other place of the request. The key is the
   // request's own, which the header of each document the request names reads too.
   const formRefusalKey = requestRefusalKey(ask.id);
-  const refusalSurface = useRefusalSurface();
+  const refusalSurface = useRefusalSurface("request");
   const takeRefusalFocus = useCallback(
     (root: Element | null) => takeFormRefusalFocus(formRefusalKey, refusalSurface, root),
     [formRefusalKey, refusalSurface]
   );
   const initialChangeConsumed = useRef(false);
   const submitGuard = useSubmitGuard();
+  const tooltips = useTooltips();
   // The ask's thread, as every view of it on the page reads it (`useAskThreadRead`).
   const threadQuery = useAskThreadRead({
     ask,
@@ -608,7 +609,8 @@ export function useAskAnswerForm({
     // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
     // it, since Dispatch dismisses the thread for its writer as it records the answer.
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
-    refreshesUnanswered: (press) => press.inboxSend,
+    // Both branches of onSuccess already refresh the reads a bodyless landing needs.
+    refreshesUnanswered: () => true,
     onPress: (press) => {
       if (!press.inboxSend) return;
       if (!changesAnswer(press)) inboxHost?.onAskSendStart(press, true);
@@ -672,13 +674,21 @@ export function useAskAnswerForm({
         }
       }
       if (!press.inboxSend) {
-        if (changed || updatedAsk === null) {
-          void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+        const threadRead =
+          changed || updatedAsk === null
+            ? queryClient.invalidateQueries(
+                { queryKey: ["ask-thread", press.ask.id] },
+                { cancelRefetch: false }
+              )
+            : undefined;
+        if (threadRead !== undefined) {
           void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
         }
         if (!changed) onAnswered?.(press.ask.id);
         invalidateOwnerReads(queryClient, press.ask);
-        return;
+        // The page cannot offer to send again while the committed answer's record is missing.
+        // A keyed write can already have started this read; keep it rather than restart it.
+        return updatedAsk === null && !tooltips ? threadRead : undefined;
       }
       const keys = ownerListKeys(press.ask);
       // An answer on an issue document can also change the decision block's stored content.
@@ -1060,9 +1070,8 @@ export function useAskAnswerForm({
   // This card's own answer to the ask while the card holds no answer of Dispatch's for it: one
   // that landed with none to give (`409 KEY_COMMITTED`), which the card reads the ask again for,
   // or one still out. The record a read draws in the form's place then is that answer's doing, as
-  // a hold through the answer counts it in an Inbox (`useHeldThroughAnswer`). The read can come
-  // before the write is done: a landing with no answer refreshes every read as it lands
-  // (`write-store.ts`), while the write still counts as out.
+  // a hold through the answer counts it in an Inbox (`useHeldThroughAnswer`). The thread read
+  // the form starts in `onSuccess` can supply that record while the write is still pending.
   const ownAnswer = !inInbox && justAnswered === null && mutation.variables?.ask.id === ask.id;
   const answerReadAgain = ownAnswer && mutation.isSuccess;
   const closedByReader = useRef(false);
@@ -1098,7 +1107,6 @@ export function useAskAnswerForm({
       if (askId === ask.id) setQuestionChoice(false);
     });
   });
-  const tooltips = useTooltips();
   // The form refuses itself from the press of an answer or a clarification until that write is
   // done with: while it is out, and inside `NoTooltips`, once it lands, until a read of the ask's
   // thread newer than the landing is drawn as well (`awaitingRead`). Until then the form on that

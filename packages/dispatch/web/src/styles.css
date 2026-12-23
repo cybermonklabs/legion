@@ -275,6 +275,13 @@ html[data-issue-page-drawn] {
   label:has(input[type="radio"]) {
     min-height: 44px;
   }
+
+  /* The hover card is one link wrapping its whole content (`refs/RefPreview.tsx`): it keeps its
+     block, so its heading, its pills and its body stack across the card rather than standing side
+     by side in columns. */
+  #ref-preview > a {
+    display: block;
+  }
 }
 
 /* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
@@ -304,11 +311,43 @@ html[data-issue-page-drawn] {
 }
 
 @media (any-pointer: coarse) {
+  /* Reserve the head's 44 px press widths horizontally without changing its painted height. */
+  [data-ask-card-head] :is([data-ask-more], [data-inbox-snooze]) {
+    min-width: 44px;
+  }
+
+  /* The reading strip ends just above the card. The head keeps a 44 px press target without
+     extending it into the strip. */
+  [data-testid="inbox-reading-view"]
+    [data-ask-card-head]
+    .ds-control:is(a, button, label, [role])::after {
+    top: -3px;
+    height: 44px;
+    transform: translateX(-50%);
+  }
+
   /* The first Inbox row's checkbox label reaches one pixel into the phone bar. */
   [data-inbox-phone-bar] {
     position: relative;
     /* design-allow layer: keep the bar above the neighboring checkbox's 1 px overlap. */
     z-index: 1;
+  }
+}
+
+/* Where the search gives way to chips, measure each string separately and leave a pixel of slack. */
+@layer components {
+  [data-row-search] > [data-row-search-floor] {
+    @apply mr-px self-start;
+  }
+
+  .inbox-phone-item {
+    @apply flex min-h-0 min-w-0 flex-1 flex-col;
+  }
+
+  /* The browser reads touch-action on the scroller that takes the pan, not on its wrapper. */
+  .inbox-phone-item [data-testid="inbox-pane-scroller"] {
+    overscroll-behavior-x: none;
+    touch-action: pan-y pinch-zoom;
   }
 }
 
@@ -404,7 +443,8 @@ html[data-issue-page-drawn] {
   }
 }
 
-/* On a phone the Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
+/* In its phone layout, below the split width (`INBOX_PHONE_VIEWPORT_QUERY`, the same pixels), the
+   Inbox page's short row opens on a press anywhere in it (`InboxRowShell`), and a
    thread row's title link on its line one, `[data-inbox-row-head]`, opens the same row in place
    (`ThreadTitle`'s `onOpen`). The row, its whole width and height, is then that link's target
    (WCAG 2.2's 2.5.8, an equivalent target), so the link takes none of the 44 px floor above and
@@ -412,7 +452,7 @@ html[data-issue-page-drawn] {
    whichever kind of row it is. The link keeps the floor's `inline-flex`, inside which
    `ThreadTitle` cuts its line. Its `[href]` keeps it above the floor's
    `a:not(.prose a):not(.dispatch-inline-link)`. */
-@media (max-width: 767px) and (any-pointer: coarse) {
+@media (width < 1024px) and (any-pointer: coarse) {
   [data-inbox-row-head] a[data-inbox-owner][href] {
     min-width: 0;
     min-height: 0;

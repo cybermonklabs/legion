@@ -5,6 +5,7 @@ import type { Locator, Page, TestInfo } from "@playwright/test";
 
 import { createAsk, createIssue, createProject } from "./api";
 import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
+import { settledState } from "./settled";
 
 export const session = {
   actor: { id: "e2e-inbox-drawer", kind: "session" as const },
@@ -24,6 +25,26 @@ export async function seedAsk(question: string): Promise<{ askId: string; issueK
 
 export function drawer(page: Page) {
   return page.getByRole("dialog", { name: "Inbox" });
+}
+
+/** Open one short row by its timestamp. An open card has no short-row header. */
+export async function openDrawerRow(page: Page, id: string): Promise<Locator> {
+  const row = drawer(page).locator(`[data-inbox-row="${id}"]`);
+  await row.waitFor({ state: "visible" });
+  const shortHead = row.locator(":scope > div > [data-inbox-row-head]");
+  const card = row
+    .locator("[data-ask-card], [data-answer-card], [data-inbox-thread-card]")
+    .filter({ visible: true })
+    .first();
+  const state = await settledState(`drawer row ${id}`, [
+    ["short", shortHead],
+    ["open", card],
+  ]);
+  if (state === "short") {
+    await shortHead.locator("time").click();
+    await shortHead.waitFor({ state: "detached" });
+  }
+  return row;
 }
 
 /**

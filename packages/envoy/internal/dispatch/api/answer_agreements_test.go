@@ -855,6 +855,13 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "DONE", "The rows the Done view draws", "A spec")
+	setIssuePriority(t, handler, issue.Key, 1)
+	moved := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{
+		"status": "in_progress",
+	}, "alice")
+	if moved.Code != http.StatusOK {
+		t.Fatalf("move the answer owner: status=%d body=%s", moved.Code, moved.Body.String())
+	}
 	proxy := mintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson, model.ScopeApprove})
 	browserAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
 	browserAnswer(t, handler, browserAsk, "alice", "Yes", nil)
@@ -900,7 +907,7 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2Response.Code, v2Response.Body.String())
 	}
 	v2 := recordedAnswersRead(t, v2Response)
-	for _, property := range []string{"event_id", "through_token", "waiting_on_person"} {
+	for _, property := range []string{"event_id", "through_token", "waiting_on_person", "issue_status", "priority", "resolved_priority", "priority_from"} {
 		if strings.Contains(string(v2), `"`+property+`"`) {
 			t.Fatalf("the recorded /api/v2 answers read carries %s, which only /api/v1 carries:\n%s", property, v2)
 		}

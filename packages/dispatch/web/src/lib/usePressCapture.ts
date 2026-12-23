@@ -16,15 +16,19 @@ export function usePressCapture(enabled = true) {
     }, 0);
   };
   return {
-    onClickCapture(event: MouseEvent<HTMLFormElement>) {
+    onClickCapture(event: MouseEvent<HTMLFormElement | HTMLFieldSetElement>) {
       if (event.defaultPrevented || !(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLButtonElement>(SUBMIT_BUTTON);
-      if (button?.form !== event.currentTarget) return;
+      const form =
+        event.currentTarget instanceof HTMLFormElement
+          ? event.currentTarget
+          : event.currentTarget.form;
+      if (button?.form !== form) return;
       // Enter can produce a click on the submit button. Keep the initiating key's timestamp.
       if (event.detail === 0 && (event.shiftKey || press.current?.type === "keydown")) return;
       remember(event.nativeEvent);
     },
-    onKeyDownCapture(event: KeyboardEvent<HTMLFormElement>) {
+    onKeyDownCapture(event: KeyboardEvent<HTMLFormElement | HTMLFieldSetElement>) {
       if (
         event.defaultPrevented ||
         event.key !== "Enter" ||
@@ -33,11 +37,15 @@ export function usePressCapture(enabled = true) {
       )
         return;
       const target = event.target;
+      const form =
+        event.currentTarget instanceof HTMLFormElement
+          ? event.currentTarget
+          : event.currentTarget.form;
       if (
         (target instanceof HTMLTextAreaElement ||
           target instanceof HTMLInputElement ||
           (target instanceof HTMLButtonElement && target.matches(SUBMIT_BUTTON))) &&
-        target.form === event.currentTarget
+        target.form === form
       ) {
         remember(event.nativeEvent);
       }

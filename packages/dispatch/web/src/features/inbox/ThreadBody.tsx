@@ -83,11 +83,12 @@ import { QuotableText } from "../threads/SelectedWordsBar";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
-import { AskCard } from "./AskCard";
+import { AskCard, type AskCardHead } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadDocument, threadOwner } from "./list-row";
+import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
+import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
@@ -685,6 +686,21 @@ function MessageThreadBody({
   );
 }
 
+/** Use the Reply row's issue marks in both the drawer and the reading pane. */
+export function replyAskIssueHead(
+  thread: MyReplyThreadRow
+): Pick<AskCardHead, "issue" | "priority"> {
+  if (thread.issue === undefined) return {};
+  return {
+    issue: { ...thread.issue, status: thread.issue_status, elementTiming: "inbox-content" },
+    priority: {
+      priority: thread.priority ?? null,
+      priority_from: thread.priority_from ?? null,
+      resolved_priority: thread.resolved_priority ?? null,
+    },
+  };
+}
+
 /** The thread of an ask: the ask's own card, which draws the question, its answer and its
  *  exchange, and answers or replies in place. The card draws the thread whole, so the mark
  *  watches the card itself rather than one message inside it: the newest write is in it, and
@@ -693,9 +709,11 @@ function MessageThreadBody({
  *  down: without it the card would fold by count alone and hide replies this mark then reads. */
 function AskThreadBody({
   artifactId,
+  head,
   thread,
 }: {
   artifactId: string | undefined;
+  head: AskCardHead | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   const issueKey = thread.issue?.key;
@@ -725,7 +743,13 @@ function AskThreadBody({
           this one's refusal. Its answer, question back, reply, decline and hand-on are the
           Inbox's, by ask, so the card drawn for an ask shows that ask's own. */}
       <AskCard
+        approvalState={
+          head === undefined ? undefined : (
+            <ApprovalLines gate={rowApprovalGate({ kind: "thread", thread })} />
+          )
+        }
         ask={read.data.ask}
+        head={head ?? replyAskIssueHead(thread)}
         initialThread={read.data}
         key={read.data.ask.id}
         owner={threadDocument(thread)}
@@ -896,6 +920,8 @@ function AgentThreadBody({
 function noReturn(): void {}
 
 export interface ThreadBodyProps {
+  /** Named card-head facts for an ask thread opened in the reading pane. */
+  askHead?: AskCardHead;
   /** Whether the thread scrolls its first unread message into view when it opens: the reading
    *  pane's own thread body and its fall-backs under **Oldest first**, never a thread drawn
    *  inside a document the pane has placed, and never a card. */
@@ -908,6 +934,7 @@ export interface ThreadBodyProps {
 
 /** A Reply or an Agent row's thread, whichever shape it is. */
 export function ThreadBody({
+  askHead,
   openAtFirstUnread = false,
   quote = false,
   thread,
@@ -932,7 +959,7 @@ export function ThreadBody({
       return <AgentThreadBody openAtFirstUnread={openAtFirstUnread} thread={row} />;
     }
     if (row.kind === "ask") {
-      return <AskThreadBody artifactId={artifactId} thread={row} />;
+      return <AskThreadBody artifactId={artifactId} head={askHead} thread={row} />;
     }
     const issueKey = row.issue?.key;
     if (row.kind === "message") {
@@ -962,7 +989,9 @@ export function ThreadBody({
   };
   return (
     <div
-      className={`border-t pt-2 ${borderDefault}`}
+      className={
+        row.kind === "ask" && askHead !== undefined ? "" : `border-t pt-2 ${borderDefault}`
+      }
       data-inbox-thread-body={thread.kind}
       data-testid={`inbox-thread-${thread.kind}`}
     >

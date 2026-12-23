@@ -14,6 +14,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+import { pressDrawerRow, shortRow } from "./inbox-page-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -116,9 +117,7 @@ test("picking an assignee inside the drawer lists that person there, writes noth
         name: "Filter by assignee",
       })
     );
-    // The popover is portalled onto the body, so it is reached from the screen, not the drawer,
-    // and from its own listbox: every open ask's card carries a people picker of its own (the
-    // hand-on control), whose options name the same people.
+    // The popover is portalled onto the body, so it is reached from the screen, not the drawer.
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(await within(listbox).findByRole("option", { name: /bob/ }));
 
@@ -146,19 +145,21 @@ test("Snooze inside the drawer folds the row into Snoozed, same as the Inbox pag
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
-    await within(dialog).findByText("Which approach?");
-
-    const row = within(dialog).getByTestId("ask-ask-a").closest<HTMLElement>("[data-inbox-row]");
-    if (row === null) throw new Error("ask-a row missing");
+    await pressDrawerRow(user, "ask-a", dialog);
+    const card = await within(dialog).findByTestId("ask-ask-a");
     await pickIn(
       user,
-      () => within(row).getByLabelText("Snooze CORE-1: Which approach?"),
+      () => within(card).getByLabelText("Snooze CORE-1: Which approach?"),
       "Tomorrow"
     );
 
-    await waitFor(() =>
-      expect(within(dialog).queryByText("Which approach?")).not.toBeInTheDocument()
-    );
+    await waitFor(() => {
+      expect(within(dialog).queryByText("Which approach?")).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: /^Snoozed \(1\)/ })).toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
+    });
     expect(snoozeAsk).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -186,12 +187,16 @@ test("Answering an ask inside the drawer submits and removes it from the list, s
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await pressDrawerRow(user, "ask-a", dialog);
     const card = await within(dialog).findByTestId("ask-ask-a");
     // "Ship" is a Markdown label (`MarkdownBody`), unnamed until the lazy Markdown engine loads.
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     await user.click(within(card).getByRole("button", { name: "Answer" }));
 
-    await waitFor(() => expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument();
+      expect(dialog.querySelector('[data-inbox-row="ask-a"]')).toBeNull();
+    });
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -210,10 +215,8 @@ test("Escape with a row focused backs out of the row first; only a second Escape
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     // The drawer is drawn at once, over the inbox's loading skeleton, so the row is waited for.
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
-    const row = (await within(dialog).findByTestId("ask-ask-a")).closest<HTMLElement>(
-      "[data-inbox-row]"
-    );
-    if (row === null) throw new Error("ask-a row missing");
+    await within(dialog).findByText("Which approach?");
+    const row = shortRow("ask-a");
     row.focus();
     expect(row).toHaveFocus();
 
@@ -233,7 +236,7 @@ test("Escape with a row focused backs out of the row first; only a second Escape
   }
 });
 
-test("at 1440 px the drawer is still today's Inbox: the card in the row, no reading pane", async () => {
+test("at 1440 px the drawer opens one card in its row, hides its mark, and draws no reading pane", async () => {
   const user = userEvent.setup();
   // A peek is a strip over the page it covers, so `Inbox pane={false}` holds at every width;
   // happy-dom answers `matchMedia` from the window, which is how a width is set here.
@@ -243,15 +246,35 @@ test("at 1440 px the drawer is still today's Inbox: the card in the row, no read
   };
   const was = window_.innerWidth;
   window_.happyDOM.setViewport({ width: 1440 });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([issueAsk()]);
-  const getAsk = mockAskReads([issueAsk()]);
+  const rows = [issueAsk(), issueAsk({ id: "ask-b", question: "What next?" })];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
   const view = renderDrawer();
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await within(dialog).findByText("Which approach?");
+    expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument();
+    expect(within(dialog).queryByTestId("ask-ask-b")).not.toBeInTheDocument();
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeInTheDocument();
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeInTheDocument();
+
+    await pressDrawerRow(user, "ask-a", dialog);
     const card = await within(dialog).findByTestId("ask-ask-a");
 
     expect(card.closest("[data-inbox-row]")?.getAttribute("data-inbox-row")).toBe("ask-a");
+    expect(within(shortRow("ask-a")).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeInTheDocument();
+
+    await pressDrawerRow(user, "ask-b", dialog);
+    expect(await within(shortRow("ask-b")).findByTestId("ask-ask-b")).toBeInTheDocument();
+    expect(within(dialog).queryByTestId("ask-ask-a")).not.toBeInTheDocument();
+    expect(within(shortRow("ask-a")).getByRole("checkbox")).toBeInTheDocument();
+    expect(within(shortRow("ask-b")).queryByRole("checkbox")).not.toBeInTheDocument();
+
+    await user.click(shortRow("ask-b"));
+    expect(within(dialog).queryByTestId("ask-ask-b")).not.toBeInTheDocument();
+    expect(within(shortRow("ask-b")).getByRole("checkbox")).toBeInTheDocument();
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
     expect(document.querySelector("[data-inbox-selected]")).toBeNull();
     // The address under the drawer is still the page's own.
@@ -289,6 +312,7 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    await pressDrawerRow(user, "ask-a", dialog);
     const card = await within(dialog).findByTestId("ask-ask-a");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");
@@ -349,6 +373,7 @@ test("in the drawer, a card's Decline dialog takes Escape before the list's way 
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    await pressDrawerRow(user, "ask-a", drawer);
     const card = await within(drawer).findByTestId("ask-ask-a");
     const ship = await within(card).findByRole("radio", { name: "Ship" });
 
@@ -399,6 +424,7 @@ test("in the drawer, n declines the question in hand, and with none in hand writ
   try {
     await user.click(screen.getByRole("button", { name: "Open inbox" }));
     const drawer = await screen.findByRole("dialog", { name: "Inbox" });
+    await pressDrawerRow(user, "ask-a", drawer);
     const card = await within(drawer).findByTestId("ask-ask-a");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("the card is drawn in no row");

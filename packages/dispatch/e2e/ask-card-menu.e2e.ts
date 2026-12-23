@@ -23,17 +23,17 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
-import { drawer, peekTrigger } from "./inbox-drawer";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxRow } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The ask card's one control and its keys (check a48f52d8): the card on each surface. The card
- * has one split button
- * - its action, a thin divider and a chevron - and no other button that opens its menu. The action
- * reads Ask back on an ask that offers options while none is picked, and Answer once one is or
- * where the ask offers none; the chevron opens the menu even while the action cannot be pressed.
+ * The ask card's split button and its keys (check a48f52d8) on each surface. The split button
+ * has an action, a thin divider and a chevron. The shared head has its own More menu. The
+ * split button's action reads Ask back when the ask offers options and none is picked, and
+ * Answer once one is picked or when the ask offers none. The chevron opens the split menu
+ * even while the action cannot be pressed.
  * A question's menu holds Rewrite, Ask back where the question offers no options, Hand this
  * question to…, Decline to answer and Define selected words, in that order, in three groups, each
  * with its key, and Define is greyed until words of the question are selected; an approval
@@ -74,13 +74,26 @@ function menu(page: Page): Locator {
 /** Every surface of the card: the six card surfaces and the issue page's two views. */
 const ALL_SURFACES: readonly Surface[] = [...SURFACES, ...ISSUE_PAGE_SURFACES];
 
-/** The card's one split button: its action and its chevron, and no other control that opens a
- *  menu. */
-async function expectOneSplitButton(card: Locator): Promise<void> {
-  await expect(card.locator('[data-control="split-button"]')).toHaveCount(1);
+/** Counts the answer split button separately from the shared card head's More menu. */
+async function expectOneSplitButton(card: Locator, hasSharedHead: boolean): Promise<void> {
+  const split = card.locator('[data-control="split-button"]');
+  await expect(split).toHaveCount(1);
   await expect(card.locator("[data-ask-action]")).toHaveCount(1);
   await expect(card.locator("[data-ask-menu-button]")).toHaveCount(1);
-  await expect(card.locator('[aria-haspopup="menu"]')).toHaveCount(1);
+  await expect(
+    split
+      .getByRole("button", { name: "More actions", exact: true })
+      .and(split.locator('[data-ask-menu-button][aria-haspopup="menu"]'))
+  ).toHaveCount(1);
+  if (hasSharedHead) {
+    await expect(
+      card
+        .locator("[data-ask-card-head]")
+        .getByRole("button", { name: /^More(?: for .+)?$/u })
+        .and(card.locator('[data-ask-more][aria-haspopup="menu"]'))
+    ).toHaveCount(1);
+  }
+  await expect(card.locator('[aria-haspopup="menu"]')).toHaveCount(hasSharedHead ? 2 : 1);
   await expect(card.getByRole("button", { name: /Decline/ })).toHaveCount(0);
   await expect(card).not.toContainText("Asked of");
 }
@@ -132,7 +145,10 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await setModelRules([rewriteRule(await keptRewrite(seeded.askId), { delayMs: 1_000 })]);
   const hand = await openSurface(page, surface, seeded);
   const { card } = hand;
-  await expectOneSplitButton(card);
+  await expectOneSplitButton(
+    card,
+    surface !== "decision block" && !ISSUE_PAGE_SURFACES.includes(surface)
+  );
   // The action - Ask back while no option is picked - cannot be pressed with an empty box, and
   // the chevron opens the menu all the same.
   await expect(card.locator("[data-ask-action]")).toBeDisabled();
@@ -148,14 +164,18 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expectMenu(page, card, GROUPS, false);
   await clearSelection(page);
 
-  // The urgency is the card's edge alone, but a decision block keeps the header the design
-  // draws, and the issue page's two views keep the word beside the kind.
+  // The decision shell owns its header. The upper stack owns Dashboard and Threads.
   if (surface === "decision block") {
+    await expect(hand.frame).toHaveAttribute("data-dispatch-ask-urgency", "high");
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
   } else {
-    await expect(card.getByText("High", { exact: true })).toHaveCount(0);
+    const urgency = hand.frame.locator("[data-ask-head-urgency]");
+    await expect(urgency).toHaveCount(1);
+    await expect(urgency).toHaveText("High");
+    await expect(urgency).toBeVisible();
+    await expect(urgency).toHaveAccessibleName("Urgency: High");
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   }
   // Whose turn it is, only where it is not the reader's: the reply thread's question waits on bob.
@@ -520,8 +540,8 @@ test("an approval request's chevron opens Hand this question to and Define, and 
   expect(id).not.toBe("");
   await setModelRules([defineRule("Approve", "Say whether the plan may go ahead.", [])]);
   // The Inbox's reading column, and the reading view below its width, draw an approval request's
-  // document and the head above it rather than a card; the drawer draws every row as its own
-  // card, which is where the request's split button is.
+  // document and the head above it rather than a card. Opening the request's drawer row
+  // draws the card with its split button.
   const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
   try {
     const page = await alice.newPage();
@@ -531,9 +551,10 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     });
     await page.goto("/agents");
     await peekTrigger(page).click();
-    const card = drawer(page).locator(`[data-inbox-row="${id}"] [data-ask-card="${id}"]`);
+    const row = await openDrawerRow(page, id);
+    const card = row.locator(`[data-ask-card="${id}"]`);
     await expect(card).toBeVisible();
-    await expectOneSplitButton(card);
+    await expectOneSplitButton(card, true);
     const grab = async () => {
       const option = card.locator("[data-ask-option]").first();
       await option.focus();

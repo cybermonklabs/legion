@@ -36,8 +36,8 @@ import {
 } from "./api";
 import { bodyOf } from "./bodies";
 import { documentEditor, needsYouCards, openSpecAndAwaitHeadingIds } from "./editor";
-import { drawer, peekTrigger } from "./inbox-drawer";
-import { askControls, inboxPane, inboxRow, selectRow } from "./inbox-pane";
+import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
+import { askControls, inboxPane, inboxRow, openCardHeadMore, selectRow } from "./inbox-pane";
 import {
   agentRowId,
   asSession,
@@ -46,6 +46,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { openIssueDetails } from "./issue-details";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
@@ -60,13 +61,12 @@ import { asUser } from "./users";
  * An approval request's own card, as the Inbox draws one.
  *
  * The Inbox page shows an approval as the document under review, in its reading column from
- * `READING_PANE_WIDTH` (INFRA-575) and in place of the list below it (INFRA-5200), neither of
- * which carries a card; the drawer is the Inbox that still keeps one (`pane={false}`) at every
- * width: it opens over whatever page is showing, so this navigates to one.
+ * `SPLIT_WIDTH` (INFRA-575) and in place of the list below it (INFRA-5200), neither of
+ * which carries a card. Open its row in the drawer over a page that has no Inbox list.
  */
 async function approvalCard(page: Page, askId: string): Promise<Locator> {
   await openDrawer(page);
-  return drawer(page).getByTestId(`ask-${askId}`);
+  return (await openDrawerRow(page, askId)).getByTestId(`ask-${askId}`);
 }
 
 const session = {
@@ -169,6 +169,8 @@ test("a spec's approval is a human review pinned to its version: requested by th
   }
 });
 
+// A reason past the server's bound shows the server's own words in the Request changes dialog.
+// The approval flow above checks the successful path end to end.
 test("a reason longer than the server takes shows the server's own refusal in the Request changes dialog", async ({
   browser,
 }) => {
@@ -234,7 +236,8 @@ test("Approve in today's issue header approves the primary document at a phone's
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const state = page.getByTestId("issue-state");
+    // The approval's actions stand in the sidebar's Review group (the design's 11.2, Review).
+    const state = (await openIssueDetails(page)).getByTestId("issue-review");
     await expect(state.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
     await state.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
@@ -470,7 +473,7 @@ test("an approval request stays in one Inbox card while its document version mov
       `Approve spec.md (version ${movedVersion})? Caps retries at three attempts.`
     );
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents · 1");
 
     const handedBack = withOpenedAsk(
       await requestApproval(artifactID, { summary: "Adds the rollback budget." }, session)
@@ -529,7 +532,7 @@ test("a human comment, revision, and hand-back return an approval card to Waitin
     // card in the Inbox is the reading column's document (INFRA-575), not a card in the list.
     await expect(inboxRow(page, requested.ask.id)).toHaveAttribute("data-inbox-section", "human");
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
@@ -587,7 +590,7 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       .map((event) => event.type);
     expect(askEvents).toEqual(["ask.opened", "ask.handed_back"]);
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
@@ -683,6 +686,7 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     );
     await answering.goto("/agents");
     await pressOnceTheShellListens(answering, "i");
+    await openDrawerRow(answering, requested.ask.id);
     const shown = drawer(answering)
       .locator('[data-inbox-section="agent"]')
       .getByTestId(`ask-${requested.ask.id}`);
@@ -701,7 +705,9 @@ test("an answer started before a hand-back that rewords nothing is saved, and th
     );
     await watching.goto("/agents");
     await pressOnceTheShellListens(watching, "i");
-    const handedBack = drawer(watching).getByTestId(`ask-${requested.ask.id}`);
+    const handedBack = (await openDrawerRow(watching, requested.ask.id)).getByTestId(
+      `ask-${requested.ask.id}`
+    );
     await expect(handedBack).toBeVisible();
     await expect(handedBack).not.toContainText("Edited");
 
@@ -1030,18 +1036,21 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
   try {
     const page = await alice.newPage();
 
-    // The Inbox row's own link for the request lands on the spec, approve control in view — not
-    // the Conversation turn `useItemLanding` fell through to before this fix. From 1280 px the
-    // reading column's head carries the selected question's owner link too (INFRA-575), and it
-    // names the same address; following the row's link is the row's click, not the list's
-    // selection, so the issue it opens stays open.
+    // The owner's link opens the request; the head's Open page opens the document itself.
     await page.goto("/");
-    const head = (await askControls(page, requested.ask.id)).locator("[data-inbox-owner]");
+    await askControls(page, requested.ask.id);
+    const head = (await openCardHeadMore(page)).getByRole("menuitem", { name: "Open page" });
+    await expect(head).toHaveAttribute("href", `/issues/${issue.key}/spec`);
     const owner = inboxRow(page, requested.ask.id).locator("[data-inbox-owner]");
-    await expect(owner).toHaveAttribute("href", (await head.getAttribute("href")) ?? "");
+    const askPath = `/issues/${issue.key}/asks/${requested.ask.id}`;
+    await expect(owner).toHaveAttribute("href", askPath);
     await owner.click();
     await expect(page).toHaveURL(specPath);
     await expect(page.getByRole("tab", { name: "Spec" })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+
+    await page.goto(askPath);
+    await expect(page).toHaveURL(specPath);
     await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
 
     // The drawer's card names the document and version it asks about, as a link; following it
@@ -1051,7 +1060,9 @@ test("an approval ask's Inbox row, drawer link and bare ask route land on the sp
     await page.locator("body").focus();
     await page.keyboard.press("i");
     await expect(drawer(page)).toBeVisible();
-    const drawerCard = drawer(page).getByTestId(`ask-${requested.ask.id}`);
+    const drawerCard = (await openDrawerRow(page, requested.ask.id)).getByTestId(
+      `ask-${requested.ask.id}`
+    );
     await expect(drawerCard).toBeVisible();
     const documentLink = drawerCard.getByRole("link", { name: "spec.md, version 1" });
     await expect(documentLink).toBeVisible();
@@ -1195,9 +1206,9 @@ function markOf(scope: Page | Locator, rowId: string): Locator {
   return scope.locator(`[data-inbox-row="${rowId}"] [data-inbox-approval]`);
 }
 
-/** The reading column's head. */
+/** The reading column holds the card and its approval lines. */
 function paneHead(page: Page): Locator {
-  return inboxPane(page).locator("header").first();
+  return inboxPane(page);
 }
 
 /** The head's gate lines, in their order. */
@@ -1494,15 +1505,8 @@ async function textUnderMark(page: Page, rowId: string): Promise<string[]> {
   });
 }
 
-/** Reads where each row's mark starts, and requires the marks drawn by one renderer to start at
- *  one x, within a pixel. A failure prints every row's x with the renderer that drew it. */
-async function expectMarksInOnePlace(page: Page, rows: readonly PlacedMark[]): Promise<void> {
-  const placed: (PlacedMark & { x: number })[] = [];
-  for (const row of rows) {
-    const box = await markOf(page, row.id).boundingBox();
-    expect(box, `${row.renderer} ${row.id}: its mark has a box`).not.toBeNull();
-    placed.push({ ...row, x: box?.x ?? Number.NaN });
-  }
+/** The marks sampled from any one renderer start at one x, within a pixel. */
+function expectMarksInOnePlace(placed: readonly (PlacedMark & { x: number })[]): void {
   const report = placed
     .map((row) => `  ${row.renderer} ${row.id} "${row.words}": x = ${row.x}`)
     .join("\n");
@@ -1528,8 +1532,8 @@ interface Box {
 const LINE_ITEMS = {
   copy: COPY_REF_SELECTOR,
   mark: "[data-inbox-approval]",
-  priority: "[data-inbox-priority]",
-  urgency: "[data-inbox-urgency]",
+  priority: "[data-inbox-priority], [data-ask-head-priority]",
+  urgency: "[data-inbox-urgency], [data-ask-head-urgency]",
 } as const;
 
 /** A box as a failure prints it, to a tenth of a pixel. */
@@ -1541,9 +1545,9 @@ function boxWords(box: Box): string {
 /** Reads the boxes of row `row`'s own items on the line its approval mark stands on and on the
  *  line its owner stands on - the mark, the priority tag, the urgency mark, the issue key and the
  *  copy-reference button - and requires that no two of them overlap by more than half a pixel
- *  each way and that each stands inside the row's box. The key is the span of the owner's link
- *  that reads it, since a thread row's owner link carries no marker of its own. The two lines are
- *  the band from the top of the mark or the key, whichever is higher, to the bottom of the lower:
+ *  each way and that each stands inside the row's box. The key comes from the shared head
+ *  or the short row's owner link. The two lines are the band from the top of the mark or the
+ *  key, whichever is higher, to the bottom of the lower:
  *  what a card draws under them stands on neither. A failure prints the row and every box. */
 async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> {
   // Every caller reads each row's mark words with a waiting `expect` before this, so the list has
@@ -1554,7 +1558,7 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
         const { bottom, left, right, top } = part.getBoundingClientRect();
         return { bottom, left, right, top };
       };
-      const keySpan = [...element.querySelectorAll("a > span")].find(
+      const keySpan = [...element.querySelectorAll("[data-ask-issue-key], a > span")].find(
         (span) => span.textContent?.trim() === key
       );
       const mark = element.querySelector(selectors.mark);
@@ -1708,19 +1712,31 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
   /** The list draws the eight rows and no other, each wearing its mark; the marks of one
    *  renderer start at one x; no mark covers any other text of its row; and no item of the
    *  mark's line or the owner's line draws over another or past its row. */
-  const expectMarksInPlace = async (page: Page, rows: readonly PlacedMark[]) => {
-    await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
+  const expectMarksInPlace = async (page: Page, rows: readonly PlacedMark[], open = false) => {
+    const scope = open ? drawer(page) : page;
+    await expect(scope.locator("[data-inbox-row]")).toHaveCount(rows.length);
+    const placed: (PlacedMark & { x: number })[] = [];
     for (const row of rows) {
-      await expect(markOf(page, row.id), `${row.renderer} ${row.id}`).toHaveText(row.words);
-    }
-    await expectMarksInOnePlace(page, rows);
-    for (const row of rows) {
+      if (open) {
+        const opened = await openDrawerRow(page, row.id);
+        const card =
+          row.renderer === "ask card"
+            ? opened.getByTestId(`ask-${row.id}`)
+            : opened.locator("[data-inbox-thread-card]");
+        await expect(card, `${row.renderer} ${row.id}`).toBeVisible();
+      }
+      const mark = markOf(scope, row.id);
+      await expect(mark, `${row.renderer} ${row.id}`).toHaveText(row.words);
+      const box = await mark.boundingBox();
+      expect(box, `${row.renderer} ${row.id}: its mark has a box`).not.toBeNull();
+      placed.push({ ...row, x: box?.x ?? Number.NaN });
       expect(
         await textUnderMark(page, row.id),
         `${row.renderer} ${row.id}: the text its mark covers`
       ).toEqual([]);
       await expectLineItemsApart(page, row);
     }
+    expectMarksInOnePlace(placed);
   };
 
   const alice = await asUser(browser, "alice");
@@ -1738,19 +1754,10 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
     // title.
     for (const row of roomy) await expectOwnerBesideMarks(page, row);
 
-    // Below its width: the two cards. The Inbox page lists short rows there too, so
-    // the cards are the drawer's, opened over a page that draws no Inbox list of its own.
+    // The drawer opens one card at a time. Sample each open card before opening the next one.
     await page.setViewportSize({ height: 768, width: 1024 });
     await openDrawer(page);
-    for (const row of cards) {
-      await expect(
-        row.renderer === "ask card"
-          ? page.getByTestId(`ask-${row.id}`)
-          : inboxRow(page, row.id).locator("[data-inbox-thread-card]"),
-        `${row.renderer} ${row.id}`
-      ).toBeVisible();
-    }
-    await expectMarksInPlace(page, cards);
+    await expectMarksInPlace(page, cards, true);
   } finally {
     await alice.close();
   }
@@ -1767,7 +1774,9 @@ async function expectMarkAndKeyInCard(scope: Page | Locator, rowId: string): Pro
     };
     return {
       card: across(row),
-      key: across(row.querySelector("[data-inbox-owner] > span")),
+      key: across(
+        row.querySelector("[data-ask-issue-key]") ?? row.querySelector("[data-inbox-owner] > span")
+      ),
       mark: across(row.querySelector("[data-inbox-approval]")),
     };
   });
@@ -1848,16 +1857,17 @@ test("the approval mark at phone width @phone @phone-only", async ({ browser }) 
     await expectMarkAndKeyInCard(page, wideAsk.id);
     await assertPageFits(page);
 
-    // The drawer draws each row as a card over another page, and each card wears the mark.
+    // Open each card in turn: the drawer keeps only one card open.
     await page.goto(`/issues/${issue.key}`);
     await peekTrigger(page).click();
     await expect(drawer(page)).toBeVisible();
-    await expect(drawer(page).getByTestId(`ask-${ask.id}`)).toBeVisible();
-    await expect(
-      drawer(page).locator(`[data-inbox-row="${row}"] [data-inbox-thread-card]`)
-    ).toBeVisible();
+    const askCard = await openDrawerRow(page, ask.id);
+    await expect(askCard.getByTestId(`ask-${ask.id}`)).toBeVisible();
     await expect(markOf(drawer(page), ask.id)).toHaveText("Approved v1");
+    const threadCard = await openDrawerRow(page, row);
+    await expect(threadCard.locator("[data-inbox-thread-card]")).toBeVisible();
     await expect(markOf(drawer(page), row)).toHaveText("Approved v1");
+    await openDrawerRow(page, wideAsk.id);
     await expect(markOf(drawer(page), wideAsk.id)).toHaveText(longMark);
     await expectMarkAndKeyInCard(drawer(page), wideAsk.id);
     await assertPageFits(page);

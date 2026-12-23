@@ -7,10 +7,9 @@
  *  it runs in every merge group whose change touches packages/dispatch, and the drift fails
  *  before the commit that causes it merges rather than hours later.
  *
- *  What it refuses, per entry: a path that matches no route of
- *  `packages/contracts/schemas/dispatch-openapi.json`, a method that route does not take, a
- *  status that operation does not declare, a JSON body that fails that status's schema, and a
- *  200 that answers a stored text without the display tree the contract declares beside it, or
+ *  What it refuses, per entry: an undeclared path, method or status in the versioned Dispatch
+ *  API contracts, a response body that fails its schema, and a 200 response answering stored
+ *  text without the display tree the contract declares beside it, or
  *  with a tree that holds nothing to draw. An event carries its trees in a map of its own, keyed
  *  by the path of the text each was read from rather than in a property beside that text, so a
  *  200 that answers a list of events is read a second way: every text an event's payload holds
@@ -77,6 +76,12 @@ const documentPath = fileURLToPath(
   new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url)
 );
 const document = JSON.parse(readFileSync(documentPath, "utf8")) as OpenApiDocument;
+const documentV2 = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
+    "utf8"
+  )
+) as OpenApiDocument;
 
 const recordings = recordingsDirectory();
 
@@ -86,10 +91,12 @@ const files = recordingsUnder(recordings);
 /** The document's routes with their segments, split once. `routeOf` runs for every entry of
  *  every recording - thousands over a hundred and fifty routes - and splitting the table inside
  *  it cost 424 ms of this test's run against 67 ms with the split hoisted. */
-const routeTable = Object.keys(document.paths).map((route) => ({
-  route,
-  segments: route.split("/"),
-}));
+const routeTable = [...Object.keys(document.paths), ...Object.keys(documentV2.paths)].map(
+  (route) => ({
+    route,
+    segments: route.split("/"),
+  })
+);
 
 /** The templated route of the document that `path` is an instance of, or undefined where none
  *  is. A route's `{name}` segment takes one path segment, which is what the Go route table
@@ -259,6 +266,17 @@ withTrees.addSchema({ $id: "trees", ...demandedDocument });
 
 const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
 ajv.addSchema({ $id: "dispatch", ...document });
+ajv.addSchema({ $id: "dispatch-v2", ...documentV2 });
+
+test("a recorded ask snooze read uses its versioned response schema", () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const route = routeOf(`/api/v2/me/marks/ask/${id}`);
+  expect(route).toBe("/api/v2/me/marks/{kind}/{id}");
+  if (route === undefined) throw new Error("The recorded ask mark has no contract");
+  const validate = ajv.getSchema(schemaPointer("dispatch-v2", route, "get", "200"));
+  expect(validate?.({ id, kind: "ask" })).toBe(true);
+  expect(validate?.({ id, kind: "ask", snoozed_until: 17 })).toBe(false);
+});
 
 /** The GitHub proxy's contract, which `contract_test.go` in its package holds to the proxy's own
  *  declarations, as the OpenAPI document is held to the route table. */
@@ -758,7 +776,8 @@ describe("every committed recording answers what the generated contract declares
           checkGithubRead(entry, url, where);
           continue;
         }
-        if (!url.pathname.startsWith("/api/v1/")) {
+        const isV2 = url.pathname.startsWith("/api/v2/");
+        if (!isV2 && !url.pathname.startsWith("/api/v1/")) {
           expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
           continue;
         }
@@ -766,7 +785,7 @@ describe("every committed recording answers what the generated contract declares
         expect(route, `${where}: no route of the generated contract takes this path`).toBeDefined();
         if (route === undefined) continue;
         const method = entry.request.method.toLowerCase();
-        const operation = document.paths[route]?.[method];
+        const operation = (isV2 ? documentV2 : document).paths[route]?.[method];
         expect(operation, `${where}: the route declares no such method`).toBeDefined();
         const status = String(entry.response.status);
         const declared = operation?.responses ?? {};
@@ -785,7 +804,7 @@ describe("every committed recording answers what the generated contract declares
         ) {
           continue;
         }
-        const pointer = schemaPointer("dispatch", route, method, code);
+        const pointer = schemaPointer(isV2 ? "dispatch-v2" : "dispatch", route, method, code);
         const validate = ajv.getSchema(pointer);
         expect(validate, `${where}: the contract holds no schema at ${pointer}`).toBeDefined();
         if (validate === undefined) continue;

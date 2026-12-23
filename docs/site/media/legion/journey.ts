@@ -306,6 +306,10 @@ export async function setStatus(issue: Tracked, status: string): Promise<void> {
  *  shows (`data-issue-status`), as the native select it replaced carried its value. */
 export const statusOf = (page: Page) => page.locator("[data-issue-status]");
 
+/** The sidebar row that names the agent holding the issue. */
+export const claimOf = (page: Page) =>
+  page.locator('[data-issue-sidebar] [data-sidebar-row="Claimed by"]');
+
 /** The reviewer approved, so on the default steps the issue is in accepting: the architect posts
  *  its acceptance of the reviewed head and signs off, and, the acceptance being the task's last
  *  step, the daemon moves the issue to retro. */

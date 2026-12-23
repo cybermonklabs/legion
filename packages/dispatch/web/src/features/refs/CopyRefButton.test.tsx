@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { CopyRefButton } from "./CopyRefButton";
@@ -44,6 +44,35 @@ test("CopyRefButton copies the dispatch:// reference of its route", async () => 
       view.unmount();
     }
   });
+});
+
+test("a reference copied from a hidden menu reports its result in the supplied status host", async () => {
+  const writeText = spyOn({ writeText: async () => undefined }, "writeText");
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    await withClipboard({ writeText }, async () => {
+      const view = render(
+        <div hidden>
+          <CopyRefButton route={{ key: "LEGION-162", kind: "issue" }} statusIn={host} />
+        </div>
+      );
+      try {
+        const button = view.container.querySelector("[data-copy-ref] button");
+        if (!(button instanceof HTMLButtonElement))
+          throw new Error("Copy reference button was not rendered");
+        act(() => button.click());
+        await waitFor(() =>
+          expect(host.querySelector('[data-copy-status="copied"]')?.textContent).toBe("Copied")
+        );
+        expect(writeText).toHaveBeenCalledWith("dispatch://LEGION-162");
+      } finally {
+        view.unmount();
+      }
+    });
+  } finally {
+    host.remove();
+  }
 });
 
 test("CopyRefButton with a primary copies it on click and the reference on a modifier click", async () => {
