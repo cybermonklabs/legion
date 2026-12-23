@@ -94,7 +94,7 @@ def queuedRecoveryPrefix (merge : OpaqueMerge.State) (arm : WorkArm) : Prefix ar
       change RuleRunner.NativeUrgency.permits Original (p.state n) (p.event n) at native
       cases pending : (p.state n).native.pendingInput with
       | none =>
-        cases arm <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, WorkArm.rules, Original, pending]))
+        cases arm <;> exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, pending]))
       | some incoming =>
         cases arm <;> cases incoming <;>
           simpa [RuleRunner.NativeUrgency.permits, RuleRunner.Rules.allowsNormal, WorkArm.rules, Original, pending] using native }
