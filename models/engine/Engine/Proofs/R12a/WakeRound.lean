@@ -4,7 +4,7 @@ namespace Engine.V7.Contracts.Proofs.R12a.PersonWaitTape
 
 open Engine.V6 TimedFleet RuleRunner FairContinuation
 
-private def policy (bad : Bool) : Rules := (answeredProfile bad).rules
+private abbrev policy (bad : Bool) : Rules := (answeredProfile bad).rules
 
 private def ticket (s : RuleRunner.State) : StartClock := ⟨key, .architect, s.fleet.now + s.fleet.startLimit⟩
 
@@ -248,14 +248,14 @@ private theorem nextNative (s : RuleRunner.State) (bad : Bool) (id : SessionId)
   let prepared : RuleRunner.State := { s with native := { s.native with limits := some {}, pendingRelease := none } }
   have same : prepared = s := by
     unfold prepared
-    rw [← cfg, ← quiet]
-    cases s <;> rfl
+    rw [← cfg, ← quiet] <;> cases s <;> rfl
   rw [← same]
   cases bad <;>
     simp [prepared, fixedNative, finishRound, gapWait, advance, StopContinuation.clockSample, repeatedWake, wakeLabel,
       expired, queued, queuedFleet, NativeState.captureFleet, NativeState.afterFleet,
       NativeDrain.State.afterFleet, NativeDuties.State.captureFleet, NativeDuties.State.captureFailedWorker,
-      NativeDuties.failedWorker, NativeState.captureWorkerEnd, put, ticket] <;> rfl
+      NativeDuties.failedWorker, NativeState.captureWorkerEnd, put, ticket] <;>
+      repeat' first | rfl | constructor
 
 private theorem restWorld (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     fixedWorld (rest merge bad n) = fixedWorld ((wakeRetryPrefix merge bad).state 18) := by
@@ -377,14 +377,25 @@ private theorem nextStamp (s : RuleRunner.State) (bad : Bool) (id other : Sessio
     simp only [postConfig, Option.isSome_some, ite_true, unchanged]
     exact launch
 
+private theorem launchHasNoOtherStamp (m : OpaqueMerge.State) (id : Nat) (other : id ≠ 3) :
+    ((grantLaunchState m 5).native.drain.rows 0).effects (.start, id) = none := by
+  let before := grantLaunchState m 4
+  let after := grantLaunchState m 5
+  have missing : NativeDrain.captureQueue before.native.drain before.fleet after.fleet (.start key 3)
+      0 (.start, id) = none := by
+    change (if decide (3 = id ∧ 0 = (0 : Nat) ∧ before.fleet.starts id = none) &&
+      (after.fleet.starts id).any (fun t => decide (t.key = key)) then _ else none) = none
+    simp [Ne.symm other]
+  change (NativeDrain.captureQueue before.native.drain before.fleet after.fleet (.start key 3) 0 (.start, id)).orElse
+    (fun _ => (before.native.drain.rows 0).effects (.start, id)) = none
+  rw [missing] <;> rfl
+
 private theorem futureStamp (merge : OpaqueMerge.State) (bad : Bool) (n id : Nat) (future : retryId n ≤ id) :
     ((rest merge bad n).native.drain.rows 0).effects (.start, id) = none := by
   induction n with
   | zero =>
     have different : id ≠ 3 := by change 4 ≤ id at future; omega
-    cases bad <;>
-      simpa [rest, wakeRetryPrefix, Nat.reduceLT, answeredPrefix, NativeDrain.State.afterFleet, put, different,
-        NativeDrain.captureQueue, NativeDrain.captureCommit] using (show (none : Option OpaqueModeDrain.Effect) = none from rfl)
+    cases bad <;> exact launchHasNoOtherStamp merge id different
   | succ n prior =>
     change 4 + (n + 1) ≤ id at future
     have different : retryId n ≠ id := by change 4 + n ≠ id; omega
@@ -557,8 +568,7 @@ private theorem queuedIssued (s : RuleRunner.State) (id q : Nat) (configured : s
   let prepared : RuleRunner.State := { s with native := { s.native with limits := some {} } }
   have same : prepared = s := by
     unfold prepared
-    rw [← configured]
-    cases s <;> rfl
+    rw [← configured] <;> cases s <;> rfl
   rw [← same]
   rfl
 
@@ -567,8 +577,7 @@ private theorem repeatedWakeDebt (s : RuleRunner.State) (cfg : s.native.limits =
   let prepared : RuleRunner.State := { s with native := { s.native with limits := some {} } }
   have same : prepared = s := by
     unfold prepared
-    rw [← cfg]
-    cases s <;> rfl
+    rw [← cfg] <;> cases s <;> rfl
   rw [← same]
   rfl
 
@@ -607,8 +616,7 @@ private theorem restOutside (merge : OpaqueMerge.State) (bad : Bool) (n : Nat) :
     let prepared : RuleRunner.State := { s with native := { s.native with limits := some {} } }
     have same : prepared = s := by
       unfold prepared
-      rw [← cfg]
-      cases s <;> rfl
+      rw [← cfg] <;> cases s <;> rfl
     rw [← same]
     change prepared.native.releasePending (retryId n) = none
     rw [same]
@@ -703,7 +711,7 @@ private theorem restWake (merge : OpaqueMerge.State) (n : Nat) :
     have blank : after.native.drain.control 0 = none := (queuedControl s (retryId n) 0).trans frame
     change (NativeDrain.world after.fleet).dispatch.issues 0 = some row at root
     refine ⟨row, root, rfl, rfl, ?_, ?_⟩
-    all_goals simp [NativeDrain.State.ledger, blank, root, NativeDrain.issueMode, row]
+    all_goals simp [key, NativeDrain.State.ledger, blank, root, NativeDrain.issueMode, row]
   have localMode := restLocal merge true n
   exact wakeEdge after localMode.1 localMode.2 (restConfigured merge true n) (restEmpty merge true n)
     stored yes ⟨3, ask, row, stored, yes, asked, root, rfl, Or.inl rfl⟩
@@ -981,7 +989,8 @@ private theorem answeredTailFrame (merge : OpaqueMerge.State) (n : Nat) :
     rcases phase with _ | _ | _ | _ | _ <;>
       first | exact control | exact (queuedControl r (retryId q) 0).trans control
   have active : (s.native.drain.ledger s.fleet 0).activeAt row ⟨0, .start, .a2, 0⟩ := by
-    simp [NativeDrain.State.ledger, NativeDrain.Ledger.activeAt, NativeDrain.issueMode, blank, root, row]
+    have rootAt : (NativeDrain.world s.fleet).dispatch.issues 0 = some row := root
+    simp [NativeDrain.State.ledger, NativeDrain.Ledger.activeAt, NativeDrain.issueMode, blank, rootAt, row]
   exact ⟨root, registered, noGap, active.2.1, row, root, rfl, rfl, active.2.1, active.2.2.1⟩
 
 private theorem answeredRunFrame (merge : OpaqueMerge.State) (n : Nat) (after : 14 ≤ n) :
@@ -1017,7 +1026,7 @@ theorem droppedWakeOutcome (merge : OpaqueMerge.State) :
   refine ⟨noIssueReplaced merge n late, ?_⟩
   intro seen
   obtain ⟨_, _, _, _, wait, _⟩ := (answeredRunFrame merge (n + 1) (by omega)).registration
-  exact Option.noConfusion (wait.symm.trans seen.2.2.1)
+  cases wait.symm.trans seen.2.2.1
 
 theorem selectedWakeOutcome (merge : OpaqueMerge.State) :
     ∃ n ≥ 14, WakeOn (wakeRetryRun merge false) n waitProbe :=
@@ -1044,7 +1053,7 @@ theorem wakeViolation (merge : OpaqueMerge.State) (b : Boundary) : ¬ r9B (wakeR
       cases impossible
     obtain ⟨n, late, took, _⟩ := wake available
     obtain ⟨_, _, _, _, still, _⟩ := (answeredRunFrame merge (n + 1) (by omega)).registration
-    exact Option.noConfusion (still.symm.trans took.2.2.2.1)
+    cases still.symm.trans took.2.2.2.1
 
 #print axioms droppedWakeOutcome
 #print axioms selectedWakeOutcome
