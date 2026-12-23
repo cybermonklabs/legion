@@ -193,7 +193,7 @@ func TestStartAtBranchMovesAnIssuePodsWorkingCopyToTheMovedBranchInEitherFormat(
 			if err != nil {
 				t.Fatalf("Prepare: %v", err)
 			}
-			if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
+			if want := (StartedAt{Moved: true, From: old, At: merged, Base: "main"}); started != want {
 				t.Fatalf("Prepare = %+v, want %+v", started, want)
 			}
 			if got := commitOf(t, working.Dir, "parents(@)"); got != merged {
