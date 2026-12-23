@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -14,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func newRuntimeCommand(stdout io.Writer) *cobra.Command {
@@ -53,22 +55,32 @@ func newRuntimeCommand(stdout io.Writer) *cobra.Command {
 			spec := runtime.SpawnSpec{Issue: work.IssueKey, Role: legionclaim.Role(work.Role), Session: runtime.SessionStart{
 				Issue: work.IssueKey, Role: work.Role, Mode: mode, RuntimeHandle: key,
 			}}
-			var checkout string
+			preparation := handle.SessionWork{Prompts: composer, Models: cfg.ListedModels()}
 			if work.Checkout != nil {
-				repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
+				spec.Repository, err = ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
 				if err != nil {
 					return err
 				}
-				location, err := workspace.Location(cfg.StateDir, repo, work.IssueKey)
-				if err != nil {
-					return err
-				}
-				if info, err := os.Stat(location.Clone); err == nil && info.IsDir() {
-					checkout = location.Clone
+				if work.Checkout.Base != nil {
+					git, err := exec.LookPath("git")
+					if err != nil {
+						return err
+					}
+					gh, err := exec.LookPath("gh")
+					if err != nil {
+						return err
+					}
+					preparation.ReadRole = handle.NewRoleReader(git, cfg.GitOrigin, nil,
+						func(ctx context.Context, _ ghrepo.Repository) (string, error) {
+							token, err := exec.CommandContext(ctx, gh, "auth", "token", "--hostname", "github.com").Output()
+							if err != nil {
+								return "", fmt.Errorf("read the caller's GitHub credential: %w", err)
+							}
+							return strings.TrimSpace(string(token)), nil
+						})
 				}
 			}
-			preparation := runtime.SessionWork{Prompts: composer, Models: cfg.ListedModels()}
-			if err := preparation.Compose(cmd.Context(), &spec, work, checkout); err != nil {
+			if err := preparation.Compose(cmd.Context(), &spec, work); err != nil {
 				return err
 			}
 			prompt, err := runtime.ComposePrompt(spec.Prompt)

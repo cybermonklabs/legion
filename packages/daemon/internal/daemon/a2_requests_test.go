@@ -39,19 +39,32 @@ func TestA2StartsOnlyRequestedSessions(t *testing.T) {
 	w, rt, fact := newEngineRequestFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	old := *fact
-	old.RunEpoch--
-	if err := w.applyA2SessionRequest(ctx, &old); err != nil {
-		t.Fatal(err)
-	}
-	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
-		t.Fatalf("an old-run request invoked %d launches", len(calls))
+	for _, drop := range []string{"run", "mode"} {
+		old := *fact
+		if drop == "run" {
+			old.RunEpoch--
+		} else {
+			old.ModeEpoch++
+		}
+		if err := w.applyA2SessionRequest(ctx, &old); err != nil {
+			t.Fatal(err)
+		}
+		if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
+			t.Fatalf("a mismatched-%s-epoch request invoked %d launches", drop, len(calls))
+		}
 	}
 	if err := w.applyA2SessionRequest(ctx, fact); err != nil {
 		t.Fatal(err)
 	}
 	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
 		t.Fatalf("the current request invoked %d launches, want one", len(calls))
+	}
+	const pass = `{"event_id":"dispatch-26","event_seq":26,"type":"work.report_recorded","issue_key":"TEST-215","project":"TEST","revision":11,"run_epoch":2,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"obligation_id":"00000000-0000-4000-8000-000000000012","request_id":"00000000-0000-4000-8000-000000000001","session_attempt":"00000000-0000-4000-8000-000000000013","outcome":"pass","work_round":1,"late":false}}`
+	if err := w.applyEngineMessage(ctx, []byte(pass)); err != nil {
+		t.Fatal(err)
+	}
+	if calls := rt.CallsOf("Spawn"); len(calls) != 1 {
+		t.Fatalf("an A2 pass with no successor request invoked %d total launches, want one", len(calls))
 	}
 }
 

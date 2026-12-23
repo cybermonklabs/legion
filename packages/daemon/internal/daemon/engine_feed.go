@@ -48,16 +48,7 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 			return fmt.Errorf("read engine feed: %w", err)
 		}
 		work, cancel := context.WithTimeout(ctx, 25*time.Second)
-		var event intake.EngineEvent
-		event, err = applyEngineFeedEvent(work, w.pool, w.dispatchProject, message.Data())
-		if err == nil {
-			switch fact := event.Value.(type) {
-			case *engineevent.WorkObligationOpenedEngine:
-				w.signalEngineWait()
-			case *engineevent.WorkSessionRequestedEngine:
-				err = w.applyA2SessionRequest(work, fact)
-			}
-		}
+		err = w.applyEngineMessage(work, message.Data())
 		cancel()
 		var deliveryErr error
 		if err != nil {
@@ -69,6 +60,20 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 		if deliveryErr != nil {
 			w.log.Warn("could not settle Dispatch engine delivery", "subject", message.Subject(), "error", deliveryErr)
 		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) applyEngineMessage(ctx context.Context, wire []byte) error {
+	event, err := applyEngineFeedEvent(ctx, w.pool, w.dispatchProject, wire)
+	if err != nil {
+		return err
+	}
+	switch fact := event.Value.(type) {
+	case *engineevent.WorkObligationOpenedEngine:
+		w.signalEngineWait()
+	case *engineevent.WorkSessionRequestedEngine:
+		return w.applyA2SessionRequest(ctx, fact)
 	}
 	return nil
 }

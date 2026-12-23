@@ -5581,11 +5581,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			err = m.reviewRefusal(starting, err)
 		}
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
+		if errors.Is(err, runtime.ErrStaleHandle) {
+			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
+		}
 		if errors.Is(err, runtime.ErrRoleUnavailable) && m.deps.RecordEngineEnd != nil {
-			if endErr := m.deps.RecordEngineEnd(ctx, m.current(), "failed", "role_unavailable"); endErr != nil {
-				return errors.Join(err, endErr)
-			}
-			return m.failLaunch(ctx, err, err.Error())
+			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "role_unavailable"))
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
 			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
@@ -7284,6 +7284,10 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 // ended all hold it as a far side's error text is kept (storetext.FarSideError). The line that
 // met that error logs it whole (launchTries' "launch failed", logFarSideError).
 func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) error {
+	return m.failWithEngineCause(ctx, cause, why, "")
+}
+
+func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, why, engineCause string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
 	after := m.letGo(ctx, endFailed(why))
@@ -7301,9 +7305,11 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 		"promptRetires", m.claim.Budgets.PromptRetires)
 	m.awaitRecord(after)
 	if m.deps.RecordEngineEnd != nil {
-		engineCause := "process_lost"
-		if cause == CauseNeverRegistered || cause == CauseLaunchRefused {
-			engineCause = "start_timeout"
+		if engineCause == "" {
+			engineCause = "process_lost"
+			if cause == CauseNeverRegistered || cause == CauseLaunchRefused {
+				engineCause = "start_timeout"
+			}
 		}
 		if err := m.deps.RecordEngineEnd(ctx, m.current(), "failed", engineCause); err != nil {
 			return errors.Join(err, m.durableWrite(ctx, StateFailed, m.persist))

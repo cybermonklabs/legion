@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -18,11 +19,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
@@ -34,27 +34,8 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	f := newFakeServerRuntime(t, nil, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	spec := f.spec(t, claim.RoleImplementer)
 	spec.Session = runtime.SessionStart{Issue: spec.Issue, Role: string(spec.Role), Mode: "a2", RunEpoch: 1, ModeEpoch: 1, RequestID: requestID, RuntimeHandle: runtimeHandle}
-	location, err := workspace.Location(f.stateDir, spec.Repository, spec.Issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo := fixturegit.Isolated(t, t.TempDir())
-	repo.Run(f.stateDir, fixturegit.InitWorkTree(location.Clone, "main")...)
-	roleFile := ".legion/roles/implementer.md"
-	rolePath := filepath.Join(location.Clone, roleFile)
-	if err := os.MkdirAll(filepath.Dir(rolePath), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	const baseText = "Role guidance only at the pinned base."
-	const laterText = "Role guidance from the issue's changed commit."
-	for _, text := range []string{baseText, laterText} {
-		if err := os.WriteFile(rolePath, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		repo.Run(location.Clone, "git", "add", roleFile)
-		repo.Run(location.Clone, "git", "commit", "--quiet", "-m", text)
-	}
-	base := repo.Run(location.Clone, "git", "rev-parse", "HEAD^")
+	const base = "1111111111111111111111111111111111111111"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/runtime-handles/"+runtimeHandle || r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
 			t.Error("runtime did not present its own credential and proof at the handle route")
@@ -84,10 +65,18 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.sessionWork = runtime.SessionWork{Prompts: composer, Resolver: handle.New(server.URL, path)}
+	f.sessionWork = handle.SessionWork{
+		Prompts: composer, Resolver: handle.New(server.URL, path), Models: []string{"configured"},
+		ReadRole: func(_ context.Context, repo ghrepo.Repository, ref, role string) (string, error) {
+			if repo.String() != "acme/widgets" || ref != base || role != "implementer" {
+				t.Errorf("overlay resolved from %s %q %q, want the handle's checkout and role", repo, ref, role)
+			}
+			return "---\ntype: implementation\nmodel: configured\n---\n" + baseText, nil
+		},
+	}
 	stale := spec
 	stale.Session.RunEpoch++
-	if _, err := f.Spawn(t.Context(), stale); !errors.Is(err, handle.ErrStale) {
+	if _, err := f.Spawn(t.Context(), stale); !errors.Is(err, runtime.ErrStaleHandle) {
 		t.Fatalf("stale launch returned %v; want stale_handle", err)
 	}
 	if len(f.argvs) != 0 {
@@ -103,7 +92,7 @@ func TestLaunchPromptCarriesHandleBrief(t *testing.T) {
 	if !strings.Contains(string(body), brief) || strings.Contains(string(body), token) {
 		t.Fatal("the system prompt must contain the brief and no runtime credential")
 	}
-	if !strings.Contains(string(body), baseText) || strings.Contains(string(body), laterText) {
+	if !strings.Contains(string(body), baseText) {
 		t.Fatal("the system prompt must use the pinned base's overlay, not the working copy's")
 	}
 	if strings.Contains(strings.Join(f.pairs(t), "\n"), token) {

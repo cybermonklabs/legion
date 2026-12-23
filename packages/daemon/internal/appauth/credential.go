@@ -38,26 +38,26 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 	mint := mintAs(source, served, renames, installed, left, log)
 	names := leaseRoleNames(source)
 	return func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, leaseRole, err := apps.lease(ctx, issue, role, names)
+		app, leaseRole, readOnly, err := apps.lease(ctx, issue, role, nil, names)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo)
+		return mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo, readOnly)
 	}
 }
 
 // appMint builds a role's bundle as the App selected for its issue.
-type appMint func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
+type appMint func(ctx context.Context, app AppRole, issue string, role claim.Role, repo ghrepo.Repository, readOnly bool) (ghconfig.Bundle, error)
 
 // mintAs reads the App's installations and builds the role's bundle.
 func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, log *slog.Logger) appMint {
-	return func(ctx context.Context, app AppRole, _ string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return func(ctx context.Context, app AppRole, _ string, role claim.Role, repo ghrepo.Repository, readOnly bool) (ghconfig.Bundle, error) {
 		layout, err := installedLayout(ctx, source, app, role, served, renames, installed, repo)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mintBundle(ctx, source, app, role, role == claim.RoleRetro, layout.dflt, layout, left, log)
+		return mintBundle(ctx, source, app, role, readOnly, layout.dflt, layout, left, log)
 	}
 }
 
@@ -109,7 +109,7 @@ func BundlesOf(credential RoleCredential) func() *Bundles { return BundlesOver(c
 
 // BundlesOver makes walk-local memos over credential.
 func BundlesOver(credential RoleCredential, apps RoleApps) func() *Bundles {
-	return memosOver(func(ctx context.Context, _ AppRole, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+	return memosOver(func(ctx context.Context, _ AppRole, issue string, role claim.Role, repo ghrepo.Repository, _ bool) (ghconfig.Bundle, error) {
 		return credential(ctx, issue, role, repo)
 	}, apps)
 }
@@ -140,15 +140,24 @@ type bundleKey struct {
 
 // Bundle builds or reuses the credential for a role and its issue's repository.
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, leaseRole, err := b.apps.lease(ctx, issue, role, b.names)
+	return b.bundle(ctx, issue, role, repo, nil)
+}
+
+// BundleForDefinition uses the runtime handle's role definition without reading a legacy plan.
+func (b *Bundles) BundleForDefinition(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, definition Planned) (ghconfig.Bundle, error) {
+	return b.bundle(ctx, issue, role, repo, &definition)
+}
+
+func (b *Bundles) bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, definition *Planned) (ghconfig.Bundle, error) {
+	app, leaseRole, readOnly, err := b.apps.lease(ctx, issue, role, definition, b.names)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
-	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String()), readOnly: role == claim.RoleRetro}
+	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String()), readOnly: readOnly}
 	if built, held := b.built[key]; held {
 		return built, nil
 	}
-	built, err := b.mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo)
+	built, err := b.mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo, readOnly)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}

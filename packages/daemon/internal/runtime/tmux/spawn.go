@@ -17,12 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -645,30 +647,23 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // has its registration released. The pane is told the broker variables in place of
 // DISPATCH_TOKEN_FILE, and its registration is kept written from then on (keepPaneSession).
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
-		return runtime.Locator{}, err
-	}
-	var workDir string
+	var definition *appauth.Planned
 	if spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != "" {
 		work, err := r.sessionWork.Resolve(ctx, &spec)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-		workDir, err = r.workspaceDir(spec)
-		if err != nil {
+		definition = &appauth.Planned{}
+		if work.RoleDefinition != nil {
+			definition.Defines, definition.Type = true, plan.Type(work.RoleDefinition.Type)
+			spec.PlanRole = true
+		}
+		if err := r.sessionWork.Compose(ctx, &spec, work); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
-		var clone string
-		if work.Checkout != nil && work.Checkout.Base != nil {
-			location, err := workspace.Location(r.stateDir, spec.Repository, spec.Issue)
-			if err != nil {
-				return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-			}
-			clone = location.Clone
-		}
-		if err := r.sessionWork.Compose(ctx, &spec, work, clone); err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		}
+	}
+	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
+		return runtime.Locator{}, err
 	}
 	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
@@ -685,11 +680,9 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 	}
-	if workDir == "" {
-		workDir, err = r.workspaceDir(spec)
-		if err != nil {
-			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
-		}
+	workDir, err := r.workspaceDir(spec)
+	if err != nil {
+		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
@@ -717,7 +710,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
 	// launch would wait out; only the writes into the claim's directories wait for the refusal.
-	credential, err := r.mintGitHubCredential(ctx, spec)
+	credential, err := r.mintGitHubCredential(ctx, spec, definition)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -816,7 +809,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		DispatchBroker: broker,
 	}, files)
-	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), definition)
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
@@ -853,7 +846,7 @@ type launchGitHubCredential struct {
 //
 // It writes nothing: a mint is a network call, made before the launch lock, and the claim's
 // directories are written only after the refusal (writeGitHubCredential).
-func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec) (launchGitHubCredential, error) {
+func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec, definition *appauth.Planned) (launchGitHubCredential, error) {
 	if r.newGitHubBundles == nil {
 		return launchGitHubCredential{}, nil
 	}
@@ -861,6 +854,8 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	var err error
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
+	} else if definition != nil {
+		bundle, err = r.newGitHubBundles().BundleForDefinition(ctx, spec.Issue, spec.Role, spec.Repository, *definition)
 	} else {
 		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, spec.Role, spec.Repository)
 	}
@@ -909,7 +904,7 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 // for none), and ghDefault, the bundle's default owner, whose directory is the pane's
 // GH_CONFIG_DIR ("" for a pane holding no gh files) — before the lock is released, so the next
 // spawn on the issue can share its window and no orphan sweep mistakes it for one.
-func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string) (runtime.Locator, error) {
+func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string, definition *appauth.Planned) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
 	if err != nil {
@@ -942,7 +937,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
 		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
 	}
-	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
+	r.trackWithDefinition(loc, key, spec.Repository, ghDefault, spec.Role, definition)
 	return loc, nil
 }
 

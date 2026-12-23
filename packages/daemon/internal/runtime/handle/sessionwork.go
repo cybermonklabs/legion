@@ -1,12 +1,10 @@
-package runtime
+package handle
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -14,40 +12,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
-	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-var ErrRoleUnavailable = errors.New("role_unavailable")
-var ErrStaleHandle = handle.ErrStale
-
 type SessionWork struct {
-	Resolver *handle.Resolver
+	Resolver *Resolver
 	Prompts  *prompts.Composer
 	Models   []string
+	ReadRole RoleReader
 }
 
-func (s SessionWork) Resolve(ctx context.Context, spec *SpawnSpec) (handle.Work, error) {
+func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
 	if spec.Session.RuntimeHandle == "" {
-		return handle.Work{}, nil
+		return Work{}, nil
 	}
 	if s.Resolver == nil {
-		return handle.Work{}, errors.New("set dispatch.runtime_token_file for runtime handle reads")
+		return Work{}, errors.New("set dispatch.runtime_token_file for runtime handle reads")
 	}
 	work, err := s.Resolver.Resolve(ctx, spec.Session)
 	if err != nil {
-		return handle.Work{}, err
+		return Work{}, err
 	}
 	if work.Checkout != nil {
 		repo, err := ghrepo.Parse("runtime checkout repository", work.Checkout.Repo)
 		if err != nil {
-			return handle.Work{}, fmt.Errorf("read runtime checkout: %w", err)
+			return Work{}, fmt.Errorf("read runtime checkout: %w", err)
 		}
 		spec.Repository = repo
 	}
 	return work, nil
 }
 
-func (s SessionWork) Compose(ctx context.Context, spec *SpawnSpec, work handle.Work, workspace string) error {
+func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work Work) error {
 	start := spec.Session
 	if start.Mode != "a2" && start.RuntimeHandle == "" {
 		return nil
@@ -58,11 +54,17 @@ func (s SessionWork) Compose(ctx context.Context, spec *SpawnSpec, work handle.W
 		role = claim.Role(start.Role)
 	}
 	var overlay prompts.RepositoryRole
-	if work.Checkout != nil && work.Checkout.Base != nil && workspace != "" {
-		var err error
-		overlay, err = roleAtBase(ctx, workspace, *work.Checkout.Base, string(role))
+	if work.Checkout != nil && work.Checkout.Base != nil {
+		if s.ReadRole == nil {
+			return fmt.Errorf("%w: no configured role overlay reader", runtime.ErrRoleUnavailable)
+		}
+		text, err := s.ReadRole(ctx, spec.Repository, *work.Checkout.Base, string(role))
 		if err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrRoleUnavailable, role, err)
+			return fmt.Errorf("%w: %s: %v", runtime.ErrRoleUnavailable, role, err)
+		}
+		overlay, err = prompts.ParseRepositoryRole(text)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %v", runtime.ErrRoleUnavailable, role, err)
 		}
 	}
 	model := overlay.Model
@@ -82,7 +84,7 @@ func (s SessionWork) Compose(ctx context.Context, spec *SpawnSpec, work handle.W
 	}
 	if model != "" {
 		if !slices.Contains(s.Models, model) {
-			return fmt.Errorf("%w: the requested model is not listed for %s", ErrRoleUnavailable, role)
+			return fmt.Errorf("%w: the requested model is not listed for %s", runtime.ErrRoleUnavailable, role)
 		}
 		spec.Model = model
 	}
@@ -101,12 +103,12 @@ func (s SessionWork) Compose(ctx context.Context, spec *SpawnSpec, work handle.W
 		case "planning":
 			role = claim.RolePlanner
 		default:
-			return fmt.Errorf("%w: unknown type for %s", ErrRoleUnavailable, role)
+			return fmt.Errorf("%w: unknown type for %s", runtime.ErrRoleUnavailable, role)
 		}
 	}
 	parts, err := compose(role, claim.IsTreeRoot(spec.Issue, spec.Tree))
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrRoleUnavailable, err)
+		return fmt.Errorf("%w: %v", runtime.ErrRoleUnavailable, err)
 	}
 	spec.Prompt.RolePromptPaths = parts.RolePromptPaths
 	spec.Prompt.RepositoryRole = overlay.Text
@@ -114,37 +116,7 @@ func (s SessionWork) Compose(ctx context.Context, spec *SpawnSpec, work handle.W
 	return nil
 }
 
-func roleAtBase(ctx context.Context, workspace, base, role string) (prompts.RepositoryRole, error) {
-	if base == "" {
-		return prompts.RepositoryRole{}, nil
-	}
-	ref := base
-	if _, err := hex.DecodeString(base); err != nil || len(base) != 40 && len(base) != 64 {
-		ref = "refs/remotes/origin/" + strings.TrimPrefix(base, "refs/heads/")
-	}
-	git := func(args ...string) ([]byte, error) {
-		command := exec.CommandContext(ctx, "git", args...)
-		command.Dir = workspace
-		return command.Output()
-	}
-	commit, err := git("rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
-	if err != nil {
-		return prompts.RepositoryRole{}, fmt.Errorf("read checkout base %q: %w", base, err)
-	}
-	id := strings.TrimSpace(string(commit))
-	path := ".legion/roles/" + role + ".md"
-	match, err := git("ls-tree", "--full-tree", "--name-only", id, "--", path)
-	if err != nil || len(match) == 0 {
-		return prompts.RepositoryRole{}, err
-	}
-	body, err := git("show", id+":"+path)
-	if err != nil {
-		return prompts.RepositoryRole{}, err
-	}
-	return prompts.ParseRepositoryRole(string(body))
-}
-
-func workInstructions(work handle.Work) string {
+func workInstructions(work Work) string {
 	if work.RuntimeHandle == "" {
 		return ""
 	}

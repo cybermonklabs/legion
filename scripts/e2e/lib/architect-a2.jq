@@ -43,8 +43,13 @@ $record[0] as $work
     (for_request($reports; $request)) as $credited |
     ($credited | length) == 1 and $credited[0].payload.late == false and
     $request.current_attempt != null and $credited[0].payload.session_attempt == $request.current_attempt and
-    any($work.session_facts[]; .request_id == $request.request_id and .session_attempt == $request.current_attempt and .state == "running"));
+    (for_request($starts; $request) | length) == 1 and
+    ([$work.session_facts[] | select(.request_id == $request.request_id and .state == "running") |
+      .session_attempt] == [$request.current_attempt]));
     "report identity or running handshake does not match the request")
+| require([$live_state[0].engineAttempts[] | select(.requestId == $implementer[0].request_id and .state == "running") |
+    .attemptId] == [$implementer[0].current_attempt];
+    "legion state did not show exactly one running implementer attempt")
 | require(any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains("e1-implementer-base-overlay")));
     "the implementer did not receive the checkout base's role overlay")
 | require(any($waits[0][]; . as $w | .declared_event_seq < $implementation[0].event_seq and

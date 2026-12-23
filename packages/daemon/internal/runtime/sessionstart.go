@@ -1,12 +1,6 @@
 package runtime
 
-import (
-	"strconv"
-
-	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
-)
-
-type SessionStart = handle.Start
+import "strconv"
 
 const (
 	IssueModeVariable      = "LEGION_ISSUE_MODE"

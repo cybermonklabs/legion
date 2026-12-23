@@ -105,14 +105,29 @@ architect_a2_records() { :; }
 architect_a2_events() { :; }
 dispatch_human() {
   test "$1" = GET
-  test "$2" = 'issues/RIG-1/events?after=0&limit=200'
-  cat "$run_dir/architect-page-fixture.json"
+  case "$2" in
+    'issues/RIG-1/events?after=0&limit=200') cat "$run_dir/architect-page-fixture.json" ;;
+    'issues/RIG-1/events?after=200&limit=200') cat "$run_dir/architect-next-page.json" ;;
+    *) exit 2 ;;
+  esac
 }
 architect_a2_check_still_pending`;
+  const fullPage = Array.from({ length: 200 }, (_, index) => ({
+    type: "unrelated",
+    seq: index + 1,
+  }));
+  writeFileSync(
+    join(runDir, "architect-next-page.json"),
+    JSON.stringify([
+      { ...merge, seq: 201 },
+      { ...after, seq: 202 },
+    ])
+  );
   for (const [page, status] of [
     [[before, merge], 1],
     [[before, merge, refusal(60, ["delivery", "after_merge"])], 1],
     [[before, merge, after], 0],
+    [fullPage, 0],
   ] as const) {
     writeFileSync(join(runDir, "architect-page-fixture.json"), JSON.stringify(page));
     const result = Bun.spawnSync(["bash", "-c", script], {

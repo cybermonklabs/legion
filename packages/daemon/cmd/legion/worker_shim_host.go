@@ -323,7 +323,14 @@ func (s *hostSession) run(ctx context.Context, asked paneuser.Request) error {
 	}
 	cmd := exec.CommandContext(ctx, wanted.Argv[0], wanted.Argv[1:]...)
 	cmd.Dir = wanted.Dir
-	cmd.Env = environmentWith(wanted.Env)
+	if wanted.CleanEnv {
+		cmd.Env = make([]string, 0, len(wanted.Env))
+		for name, value := range wanted.Env {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	} else {
+		cmd.Env = environmentWith(wanted.Env)
+	}
 	output := &keptOutput{room: paneuser.LineBound + 1}
 	stdout, stderr := &keptStream{of: output}, &keptStream{of: output}
 	cmd.Stdout, cmd.Stderr = stdout, stderr

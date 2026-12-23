@@ -128,6 +128,22 @@ func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	return ok && slices.Contains(claimFiles, file)
 }
 
+// SessionStart identifies a launch without passing work content or a credential.
+type SessionStart struct {
+	Issue, Role, RequestID, AttemptID, SessionID string
+	RunEpoch                                     int64
+	Mode                                         string
+	ModeEpoch                                    int64
+	RuntimeHandle                                string
+	Architect                                    bool
+	AgentKey                                     string
+}
+
+var (
+	ErrRoleUnavailable = errors.New("role_unavailable")
+	ErrStaleHandle     = errors.New("stale_handle")
+)
+
 // ValidateSpawnSpec is the refusal every runtime makes before anything touches its disk, its
 // server, or its cluster: a spec it could not honour exactly. runtimeOwned is the runtime's own
 // set of the variables it sets in the agent's environment itself — each runtime ties it by a test
@@ -149,7 +165,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	} else if err := validateClaimShape(spec, refuse); err != nil {
 		return err
 	}
-	if len(spec.Prompt.RolePromptPaths) == 0 && spec.Session.Mode != "a2" && spec.Session.RuntimeHandle == "" {
+	if len(spec.Prompt.RolePromptPaths) == 0 {
 		return refuse("no role prompt")
 	}
 	for _, instruction := range spec.Prompt.VariantInstructions {

@@ -39,7 +39,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var _ runtime.Runtime = (*Runtime)(nil)
@@ -65,8 +68,13 @@ type Options struct {
 	Project string
 	// StateDir is the daemon's state directory: the secrets, the claims' gh bundles and the
 	// workspaces live under it.
-	StateDir    string
-	SessionWork runtime.SessionWork
+	StateDir         string
+	RuntimeTokenFile string
+	PromptComposer   *prompts.Composer
+	ListedModels     []string
+	OverlayGit       string
+	OverlayOrigin    workspace.GitOrigin
+	OverlayReadToken func(context.Context, ghrepo.Repository) (string, error)
 	// StreamAddress is the worker stream listener's address, `unix://<path>` or `tcp://host:port`,
 	// passed to every pane's shim as `--connect`.
 	StreamAddress string
@@ -230,7 +238,7 @@ type Options struct {
 type Runtime struct {
 	socket           string
 	stateDir         string
-	sessionWork      runtime.SessionWork
+	sessionWork      handle.SessionWork
 	streamAddress    string
 	daemonURL        string
 	envoyURL         string
@@ -348,6 +356,7 @@ type trackedProcess struct {
 	ghRepo            ghrepo.Repository
 	ghDefault         string
 	role              claim.Role
+	definition        *appauth.Planned
 	paneUserConfirmed bool
 }
 
@@ -454,10 +463,18 @@ func New(opts Options) (*Runtime, error) {
 		}
 	}
 	markers, agents := agentMarkers(opts.Launchers)
+	var overlayHost paneuser.Switch
+	if opts.PaneUser != nil {
+		overlayHost = opts.PaneUser.Switch()
+	}
 	r := &Runtime{
-		socket:                  "legion-" + opts.Project,
-		stateDir:                opts.StateDir,
-		sessionWork:             opts.SessionWork,
+		socket:   "legion-" + opts.Project,
+		stateDir: opts.StateDir,
+		sessionWork: handle.SessionWork{
+			Resolver: handle.New(opts.DispatchURL, opts.RuntimeTokenFile),
+			Prompts:  opts.PromptComposer, Models: opts.ListedModels,
+			ReadRole: handle.NewRoleReader(opts.OverlayGit, opts.OverlayOrigin, overlayHost, opts.OverlayReadToken),
+		},
 		streamAddress:           opts.StreamAddress,
 		daemonURL:               opts.DaemonURL,
 		envoyURL:                opts.EnvoyURL,
