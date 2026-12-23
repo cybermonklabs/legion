@@ -5601,8 +5601,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "stale_handle"))
 		}
 		if errors.Is(err, runtime.ErrCheckoutMismatch) && m.deps.RecordEngineEnd != nil {
-			m.chargeLaunch(runtime.OutcomeLaunchFailed)
-			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "checkout_mismatch"))
+			return errors.Join(err, m.failCheckout(ctx, err.Error()))
 		}
 		if errors.Is(err, runtime.ErrRoleUnavailable) && m.deps.RecordEngineEnd != nil {
 			return errors.Join(err, m.failWithEngineCause(ctx, CauseLaunchRefused, err.Error(), "role_unavailable"))
@@ -7305,6 +7304,12 @@ func (m *Machine) fail(ctx context.Context, cause FailureCause, why string) erro
 	return m.failWithEngineCause(ctx, cause, why, "")
 }
 
+func (m *Machine) failCheckout(ctx context.Context, detail string) error {
+	m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(detail), m.deps.Clock.Now()
+	m.chargeLaunch(runtime.OutcomeLaunchFailed)
+	return m.failWithEngineCause(ctx, CauseLaunchRefused, detail, "checkout_mismatch")
+}
+
 func (m *Machine) failWithEngineCause(ctx context.Context, cause FailureCause, why, engineCause string) error {
 	why = storetext.FarSideError(why)
 	loc := cloneLocator(m.claim.Locator)
@@ -7776,6 +7781,9 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		// an end from outside the pod, a displacement and a death alike (a death is already its
 		// own charge).
 		m.disarm(TimerTurn)
+		if observation.CheckoutMismatch && m.claim.State == StateLaunching && m.deps.RecordEngineEnd != nil {
+			return m.failCheckout(ctx, observation.Detail)
+		}
 		// The daemon's own replacement of a pod is no fault of the process (Displaced). An end
 		// something outside the pod made is read in one place, here, and goes to the one site
 		// that decides it (endedFromOutside), which continues the claim in its own session

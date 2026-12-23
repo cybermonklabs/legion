@@ -185,7 +185,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   Sessions in the same copy can run at the same time.
   The runtime prepares a separate copy at the named revision over the same object store.
   In the shared copy, a review or test can read the request's pinned revision without moving the checkout.
-  The runtime reports `checkout_mismatch` if the named commit cannot be reached from the requested ref.
+  If the requested commit is not reachable from the ref, the runtime reports `checkout_mismatch` without starting the agent, including when a Sandbox pod is already running.
 
 - The runtime removes task and session copies before it removes the issue's shared copy.
   With a pane user, the bounded helper removes the copies as that user.
