@@ -116,6 +116,9 @@ type startupState struct {
 
 	appCtx *routes.AppContext
 
+	outboxPublisher *outbox.Outbox
+	outboxStopped   <-chan struct{}
+
 	listenerHub *pglisten.Hub
 	wakes       startupWakes
 	registered  atomic.Pointer[processes.Registration]
