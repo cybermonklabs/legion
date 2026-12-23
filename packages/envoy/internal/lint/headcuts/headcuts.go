@@ -51,7 +51,7 @@ var Exempt = map[string]string{
 	"api/results_ci.go ciAnswerOfSelection":             "the selection's own words on a CI read it could not decide (read_failed), naming the suites the listener's record lacks, cut as ciUnreadDetail cuts its own",
 	"api/results_ci.go ciMapUnreadDetail":               "the server's own words on a read of the CI checks maps it could not make, quoting the store's error, cut as ciUnreadDetail cuts its own",
 	"api/results_ci.go ciObserved":                      "a CI run's output, a check result's observed text drawn as the characters it is",
-	"api/results_ci.go ciUnreadDetail":                  "the server's own words on a CI read it could not make, quoting GitHub's error",
+	"api/results_ci.go deriveCIResults":                 "the server's own words on a legacy CI read it could not make, quoting GitHub's error as plain diagnostic text",
 	"api/status_change.go claimedSessionName":           "a session id a request's body named, which the comment Dispatch signs quotes as an inline code span, so every reader draws it as its characters and reads no reference in it",
 	"docs/edits.go boundedReadBack":                     "a document edit's read-back, the edits route's written field: the markdown the writer just wrote, which the dispatch command prints back to that writer as its characters and no page draws",
 	"embed/embed.go boundBatch":                         "the input of an embedding, which no person reads",

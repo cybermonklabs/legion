@@ -47,13 +47,16 @@ var Tables = []string{"ci_check_runs", "ci_check_suites", "ci_commit_statuses", 
 // keeps the record; the intake's own files in package delivery keep its position, its gaps and its
 // pending held claims; the purge command writes the gaps a purge makes.
 var Writers = map[string][]string{
-	"cmd/dispatch/ci_purge.go":                           {"ci_event_gaps"},
-	"internal/dispatch/cievents/apply.go":                {"ci_event_held", "ci_event_parked", "ci_event_positions"},
-	"internal/dispatch/cievents/handlers.go":             {"ci_event_parked", "ci_event_projections"},
-	"internal/dispatch/cievents/jobs.go":                 {"ci_workflow_jobs"},
-	"internal/dispatch/cievents/lanestart.go":            {"ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds"},
-	"internal/dispatch/cievents/record.go":               {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
-	"internal/dispatch/cievents/runs.go":                 {"ci_check_runs"},
+	"cmd/dispatch/ci_purge.go":                {"ci_event_gaps"},
+	"internal/dispatch/cievents/apply.go":     {"ci_event_held", "ci_event_parked", "ci_event_positions"},
+	"internal/dispatch/cievents/handlers.go":  {"ci_event_parked", "ci_event_projections"},
+	"internal/dispatch/cievents/jobs.go":      {"ci_workflow_jobs"},
+	"internal/dispatch/cievents/lanestart.go": {"ci_lane_controls", "ci_lane_covers", "ci_lane_head_holds"},
+	"internal/dispatch/cievents/record.go":    {"ci_check_runs", "ci_check_suites", "ci_commit_statuses", "ci_workflow_runs"},
+	"internal/dispatch/cievents/runs.go":      {"ci_check_runs"},
+	// The operator's serve/legacy command and completed backfill record serving state
+	// on the current activation; neither writes CI facts or changes the intake position.
+	"internal/dispatch/cievents/serving.go":              {"ci_lane_controls"},
 	"internal/dispatch/cievents/statuses.go":             {"ci_commit_statuses"},
 	"internal/dispatch/cievents/suites.go":               {"ci_check_suites"},
 	"internal/dispatch/cievents/workflow_runs.go":        {"ci_workflow_runs"},

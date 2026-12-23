@@ -91,11 +91,11 @@ const windowReplayHorizon = 72 * time.Hour
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
-	pool   *store.Pool
-	github *githubapp.Client
-	ci     cievents.Reader
+	pool     *store.Pool
+	github   *githubapp.Client
+	ci       cievents.Reader
 	legacyCI CIRecords
-	repos  []string
+	repos    []string
 	// every is the repositories whose window judges every open pull request that is not a draft
 	// (WithEveryPullRequest), each as repos names it.
 	every  []string
@@ -871,15 +871,21 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	// The checks of a head that is no open pull request's head are kept only as long as a late
 	// push could still make it one.
 	stage = "prune checks"
-	for _, table := range []string{"pull_request_window_checks", "pull_request_event_window_checks"} {
-		if _, err := r.pool.Exec(ctx, `
-			delete from `+table+` c
-			where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-				and not exists (select 1 from pull_request_heads h
-					where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
-			full, queue.started, windowReplayHorizon); err != nil {
-			return err
-		}
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_checks c
+		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+			and not exists (select 1 from pull_request_heads h
+				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		full, queue.started, windowReplayHorizon); err != nil {
+		return err
+	}
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_event_window_checks c
+		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+			and not exists (select 1 from pull_request_heads h
+				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		full, queue.started, windowReplayHorizon); err != nil {
+		return err
 	}
 	readAt := queue.started
 	// The base moves only if no push event moved it since the pass began.
@@ -2398,7 +2404,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 type windowChecksRow struct {
 	found   bool
 	version *int64
-	legacy bool
+	legacy  bool
 }
 
 func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string, event ...bool) (windowChecksRow, error) {
@@ -2467,9 +2473,16 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 		if !unchanged {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `
-			update `+held.table()+` set unread = true
-			where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head); err != nil {
+		if held.legacy {
+			_, err = tx.Exec(ctx, `
+				update pull_request_window_checks set unread = true
+				where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head)
+		} else {
+			_, err = tx.Exec(ctx, `
+				update pull_request_event_window_checks set unread = true
+				where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head)
+		}
+		if err != nil {
 			return err
 		}
 	} else {
