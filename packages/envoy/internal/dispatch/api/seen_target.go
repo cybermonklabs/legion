@@ -21,8 +21,8 @@ import (
 // names to what its caller sees, the rule withinSeenDocument holds a document to: one its caller
 // does not see answers exactly as one that does not exist - the status, every byte of the body and
 // every header - and a write to it changes nothing. Whether the caller sees it is the access
-// package's rule of that row. A standalone conversation ask read checks the parties tied to the
-// file's session; it does not require access to the file itself. The request reaches the
+// package's rule of that row. When the path names a stored conversation ask, it checks the
+// file's session parties without requiring access to the file. The request reaches the
 // route's layers and handler marked with what its path names (seenTargetOf), and every read of it
 // by that name answers as a name no row has (hidesID, hidesIssue). So every refusal before that read,
 // of the credential, the body or the input, is the one a missing name gets, and the 404 is the
@@ -80,9 +80,8 @@ func viewerSeesEveryRow(viewer model.Viewer) bool {
 
 // Keep each statement in a named variable so the module's static guards read its text.
 var (
-	// seenAskStatement is whether the viewer sees the ask $1 names, and no row for an id no ask has.
-	seenAskStatement     = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
-	seenAskReadStatement = `select case when ` + access.OpenClause("$2") + ` then ` +
+	seenAskStatement             = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from public.asks a where a.id = $1`
+	seenConversationAskStatement = `select case when ` + access.OpenClause("$2") + ` then ` +
 		inboxsql.InboxAskVisibleByLookup("$2") + ` else coalesce((
 			select ` + access.ConversationAskPartyClause("file.session_id", "$2") + `
 			from public.artifacts file
@@ -102,23 +101,24 @@ var (
 // holds, and for a path value Postgres reads as no id (unaddressed).
 type seenResolver func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (found, sees bool, err error)
 
-// seenAsk reads whether viewer sees the ask r's path {id} names (readAskSeen).
+// seenAsk reads whether the viewer sees the ask named by the route.
 func seenAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	return readAskSeen(ctx, q, r.PathValue("id"), viewer)
 }
 
-func seenAskRead(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
+// seenConversationAsk is for reads and the viewer's own marks, not writes of the ask.
+func seenConversationAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	id := r.PathValue("id")
-	return scanSeen(q.QueryRow(ctx, seenAskReadStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
+	return scanSeen(q.QueryRow(ctx, seenConversationAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 
 // seenMarkedAsk reads whether viewer sees the ask a mark's path names, as an ask or as its thread
-// (seenAsk, which finds no comment and no message), and finds nothing for a mark of any other kind.
+// and finds nothing for a mark of any other kind.
 func seenMarkedAsk(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 	if kind := r.PathValue("kind"); kind != "ask" && kind != "thread" {
 		return false, false, nil
 	}
-	return seenAsk(ctx, q, r, viewer)
+	return seenConversationAsk(ctx, q, r, viewer)
 }
 
 // seenIssue reads whether viewer sees the issue r's path {key} names (seenIssueStatement).
@@ -126,8 +126,6 @@ func seenIssue(ctx context.Context, q queryer, r *http.Request, viewer model.Vie
 	return scanSeen(q.QueryRow(ctx, seenIssueStatement, r.PathValue("key"), access.VisibilityArgument(viewer)), "the issue "+r.PathValue("key"))
 }
 
-// readAskSeen reads whether viewer sees the ask id names (seenAskStatement): found is false for an
-// id no ask has and for one Postgres reads as no uuid.
 func readAskSeen(ctx context.Context, q queryer, id string, viewer model.Viewer) (bool, bool, error) {
 	return scanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
@@ -158,9 +156,11 @@ func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenRes
 	switch {
 	case route.Method == http.MethodPost && strings.HasSuffix(route.Pattern, "/issues/{key}/comments"):
 		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
-	case route.Method == http.MethodGet && (route.Pattern == "/api/v1/asks/{id}" || route.Pattern == "/api/v2/asks/{id}"):
-		return seenAskRead, markedByID(handler, missingAskAnswer(route))
-	case route.IDs != nil && route.IDs.Kind == "ask", holdsSegments(route.Pattern, "/me/threads/{id}"):
+	case route.Method == http.MethodGet && (route.Pattern == "/api/v1/asks/{id}" ||
+		route.Pattern == "/api/v2/asks/{id}" || route.Pattern == "/api/v1/asks/{id}/followers"),
+		route.Method == http.MethodPut && holdsSegments(route.Pattern, "/me/threads/{id}"):
+		return seenConversationAsk, markedByID(handler, missingAskAnswer(route))
+	case route.IDs != nil && route.IDs.Kind == "ask":
 		return seenAsk, markedByID(handler, missingAskAnswer(route))
 	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return seenMarkedAsk, markedByID(handler, missingAskAnswer(route))

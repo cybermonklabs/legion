@@ -5,9 +5,7 @@
 // each whose path names an ask by its id is in the walk without any list naming it: among them a
 // reply in the ask's thread and a comment on its issue, which answer as for an issue that does not
 // exist. So are the writes that name the ask in their body: Define of its words, the caller's
-// batch of marks on it and its thread, and the Inbox's dismissal of its thread. One row reads an
-// ask on a file of an agent's conversation, which no project owns, by a caller the access rule of
-// an ask (access.ItemOwnerClause) holds it from: that conversation's party, its session, reads it.
+// batch of marks on it and its thread, and the Inbox's dismissal of its thread.
 package api
 
 import (
@@ -38,9 +36,8 @@ const (
 // {event} for its answer's event and {soon} for a time half a minute ahead of the request. What the
 // ask holds before its project turns private is what the request needs to change or read
 // something: a person's answer (answered), the follower session (followed), the caller's snooze
-// (snoozed), or the caller's reply in its thread (replied). An ask on a file of an agent's
-// conversation (onFile), which no project owns, stands on no issue: its own session reads it, and
-// the unlisted person does not (access.ItemOwnerClause, by the conversation's party, that session).
+// (snoozed), or the caller's reply in its thread (replied). A stored conversation-file ask
+// (onFile) has no issue or project.
 // A row by its short id (short) names the ask by its first 8 hex digits, which the prefix layer
 // resolves before the route runs, against a missing ask's first 8; a twin row's ask shares those 8
 // with a second ask of the same conversation, so a caller who sees both is answered that the
@@ -351,13 +348,10 @@ func namesAskByPath(route apiRoute) bool {
 // with a body its route takes, so the control, the same request by the person the access list
 // names for an ask of its own, is taken, but where the route refuses that kind of credential for
 // any ask: for a scope it lacks, before anything is read (refusedForScope), or as askCaller.refuses
-// lists. The ask on a conversation's file (askWrite.onFile) answers the unlisted person as a missing
-// one too, and its control is the same read by that conversation's own session, which is taken. By
-// its short id (askWrite.short), which the prefix layer resolves before the route runs, each ask
-// answers as a short id no ask has; one the file's ask shares with a second ask (askWrite.twin)
-// answers so too, where the conversation's own session is answered that it names two. Every route
-// that names an ask or its issue by its path (namesAskByPath) has a request in askWrites, so a
-// route added later is walked.
+// lists. The full-ID followers read of a conversation-file ask admits full members.
+// The short-ID rows still use reference visibility; the file's own session is their control,
+// which sees both asks in the twin case.
+// Every route that names an ask or its issue by its path has a request in askWrites.
 func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
@@ -430,7 +424,11 @@ func TestARequestForAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T) {
 		}
 		t.Logf("ROW %s | (a) missing: %d %s | (b) private: %d %s | (b) writes: %s", name,
 			missing.Code, strings.TrimSpace(missing.Body.String()), hidden.Code, strings.TrimSpace(hidden.Body.String()), written)
-		if differences := answerDifferences(hidden, missing, private); len(differences) > 0 {
+		if c.write.onFile && !c.write.short {
+			if hidden.Code != http.StatusOK {
+				t.Errorf("%s: got %d %s, want 200", name, hidden.Code, hidden.Body.String())
+			}
+		} else if differences := answerDifferences(hidden, missing, private); len(differences) > 0 {
 			t.Errorf("%s: the private project's ask %s", name, strings.Join(differences, "; "))
 		}
 		if differences := answerDifferences(hiddenAgain, missingAgain, private); hiddenKey != "" && len(differences) > 0 {

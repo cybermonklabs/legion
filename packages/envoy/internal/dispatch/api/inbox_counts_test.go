@@ -494,15 +494,16 @@ func seedStoredConversationAsk(t *testing.T, database *store.Store, session, ask
 
 func TestStoredConversationAskByID(t *testing.T) {
 	t.Parallel()
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRigOn(t, testServerOptions{})
+	handler, database, deps := rig.handler, rig.database, rig.deps
 	createTestProject(t, handler, countsPrivateProject)
 	createTestProject(t, handler, countsPublicProject)
 	makeInboxFixtureProjectPrivate(t, database, deps)
 	seedMember(t, database, deps, "bob", "full", "")
-	seedMember(t, database, deps, "recipient@example.com", "restricted", countsPublicProject)
+	seedMember(t, database, deps, "bystander@example.com", "restricted", countsPublicProject)
 	seedMember(t, database, deps, "session-owner@example.com", "restricted", countsPublicProject)
 	const session = "session-conversation-ask-read"
-	askID, artifactID := seedStoredConversationAsk(t, database, session, "recipient@example.com")
+	askID, artifactID := seedStoredConversationAsk(t, database, session, "bystander@example.com")
 	seedExec(t, database, "tie the session to the limited member",
 		`insert into session_owners (session_id, login) values ($1, $2)`, session, "session-owner@example.com")
 
@@ -512,7 +513,7 @@ func TestStoredConversationAskByID(t *testing.T) {
 	}{
 		{"full_member", "bob", http.StatusOK},
 		{"limited_session_owner", "session-owner@example.com", http.StatusOK},
-		{"limited_recipient_is_not_a_party", "recipient@example.com", http.StatusNotFound},
+		{"limited_nonparty", "bystander@example.com", http.StatusNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, version := range []string{"v1", "v2"} {
@@ -547,12 +548,7 @@ func TestStoredConversationAskByID(t *testing.T) {
 			}
 		})
 	}
-	t.Run("full_member_cannot_answer_or_read_the_file", func(t *testing.T) {
-		answer := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
-			map[string]any{"text": "Use Friday.", "expected_edited_at": nil}, "bob")
-		if answer.Code != http.StatusNotFound {
-			t.Errorf("answering the ask: got %d %s, want 404", answer.Code, answer.Body.String())
-		}
+	t.Run("full_member_cannot_read_the_file", func(t *testing.T) {
 		for _, version := range []string{"v1", "v2"} {
 			path := "/api/" + version + "/artifacts/" + artifactID
 			file := dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
@@ -564,7 +560,7 @@ func TestStoredConversationAskByID(t *testing.T) {
 
 	checkInbox := func(t *testing.T) {
 		for _, path := range []string{"/api/v1/inbox", "/api/v2/me/inbox?waiting_on=anyone"} {
-			limited := dispatchRequest(t, handler, http.MethodGet, path, nil, "recipient@example.com")
+			limited := dispatchRequest(t, handler, http.MethodGet, path, nil, "bystander@example.com")
 			if limited.Code != http.StatusForbidden && (limited.Code != http.StatusOK || strings.Contains(limited.Body.String(), askID)) {
 				t.Errorf("limited non-party GET %s: got %d %s, want 403 or a list without %s",
 					path, limited.Code, limited.Body.String(), askID)
@@ -575,12 +571,104 @@ func TestStoredConversationAskByID(t *testing.T) {
 			}
 		}
 	}
+	askMark := "/api/v2/me/marks/ask/" + askID
+	threadMark := "/api/v2/me/marks/thread/" + askID
+	readThread := "/api/v1/me/threads/" + askID + "/read"
+	readThrough := map[string]any{"read_through": databaseNow(t, database.Pool).UTC().Format(time.RFC3339Nano)}
+	snooze := "/api/v1/me/asks/" + askID + "/snooze"
+	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	checkThreadMarks := func(t *testing.T) {
+		requireTaken(t, "read the ask mark", dispatchRequest(t, handler, http.MethodGet, askMark, nil, "bob"), http.StatusOK)
+		requireTaken(t, "read the thread mark", dispatchRequest(t, handler, http.MethodGet, threadMark, nil, "bob"), http.StatusOK)
+		requireTaken(t, "mark the thread read through v2", dispatchRequest(t, handler, http.MethodPatch, threadMark, readThrough, "bob"), http.StatusOK)
+		requireTaken(t, "mark the thread read through v1", dispatchRequest(t, handler, http.MethodPut, readThread, readThrough, "bob"), http.StatusNoContent)
+		requireTaken(t, "unsnooze through the per-item ask mark", dispatchRequest(t, handler, http.MethodPatch,
+			askMark, map[string]any{"snoozed_until": nil}, "bob"), http.StatusOK)
+		refused := dispatchRequest(t, handler, http.MethodPut, snooze, map[string]any{"snoozed_until": until}, "bob")
+		if !answersCode(t, refused, apicode.NotFound) || refused.Code != http.StatusNotFound {
+			t.Errorf("snooze without a project: got %d %s, want 404 NOT_FOUND", refused.Code, refused.Body.String())
+		}
+		var stored bool
+		if err := database.Pool.QueryRow(t.Context(),
+			`select exists (select 1 from user_threads where login = 'bob' and thread_id = $1)`, askID).Scan(&stored); err != nil {
+			t.Fatalf("check the projectless thread's mark: %v", err)
+		}
+		if stored {
+			t.Error("the projectless thread unexpectedly stores a mark")
+		}
+	}
+
 	t.Run("Inbox_with_a_private_project", checkInbox)
 	accessWrite(t, database, "make "+countsPrivateProject+" public", func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, countsPrivateProject, model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	t.Run("Inbox_without_a_private_project", checkInbox)
+	t.Run("thread_marks_without_a_private_project", checkThreadMarks)
+	makeInboxFixtureProjectPrivate(t, database, deps)
+
+	askV1 := "/api/v1/asks/" + askID
+	askV2 := "/api/v2/asks/" + askID
+	t.Run("limited_nonparty_cannot_act", func(t *testing.T) {
+		for _, tc := range []struct {
+			method, path string
+			body         map[string]any
+			status       int
+		}{
+			{http.MethodGet, askV1 + "/followers", nil, http.StatusNotFound},
+			{http.MethodPatch, askV1, map[string]any{"question": "Different words?"}, http.StatusNotFound},
+			{http.MethodPatch, askV2, map[string]any{"question": "Different words?"}, http.StatusNotFound},
+			{http.MethodPut, askV1 + "/asked-of", map[string]any{"asked_of": "bob"}, http.StatusNotFound},
+			{http.MethodPost, askV1 + "/answer", map[string]any{"text": "Use Friday.", "expected_edited_at": nil}, http.StatusNotFound},
+			{http.MethodPut, askV2 + "/state", map[string]any{"state": "answered", "text": "Use Friday.", "expected_edited_at": nil}, http.StatusNotFound},
+			// The Inbox snooze route refuses every limited member, even for a missing ID.
+			{http.MethodPut, snooze, map[string]any{"snoozed_until": until}, http.StatusForbidden},
+			{http.MethodDelete, snooze, nil, http.StatusForbidden},
+			{http.MethodGet, askMark, nil, http.StatusForbidden},
+			{http.MethodGet, threadMark, nil, http.StatusForbidden},
+			{http.MethodPatch, threadMark, readThrough, http.StatusForbidden},
+			{http.MethodPut, readThread, readThrough, http.StatusForbidden},
+		} {
+			response := dispatchRequest(t, handler, tc.method, tc.path, tc.body, "bystander@example.com")
+			if response.Code != tc.status {
+				t.Errorf("%s %s: got %d %s, want %d", tc.method, tc.path, response.Code, response.Body.String(), tc.status)
+			}
+			missing := dispatchRequest(t, handler, tc.method, strings.Replace(tc.path, askID, missingAsk, 1), tc.body, "bystander@example.com")
+			if differences := answerDifferences(response, missing, strings.NewReplacer(missingAsk, askID)); len(differences) != 0 {
+				t.Errorf("%s %s differs from a missing ask: %s", tc.method, tc.path, strings.Join(differences, "; "))
+			}
+		}
+	})
+	t.Run("full_member_reads_followers", func(t *testing.T) {
+		response := dispatchRequest(t, handler, http.MethodGet, askV1+"/followers", nil, "bob")
+		requireTaken(t, "read followers", response, http.StatusOK)
+	})
+	t.Run("full_member_still_cannot_answer", func(t *testing.T) {
+		response := dispatchRequest(t, handler, http.MethodPost, askV1+"/answer",
+			map[string]any{"text": "Use Friday.", "expected_edited_at": nil}, "bob")
+		requireTaken(t, "answer without an artifact-event route", response, http.StatusNotFound)
+	})
+	t.Run("thread_marks_with_a_private_project", checkThreadMarks)
+	t.Run("limited_session_credentials", func(t *testing.T) {
+		caller := newBrokerCaller(t)
+		for _, tc := range []struct {
+			name, session string
+			want          int
+		}{
+			{"unrelated", "different-limited-session", http.StatusNotFound},
+			{"file_session", session, http.StatusOK},
+		} {
+			token := liveNamedToken(caller.jkt)
+			token.Session = tc.session
+			token.Person = "bystander@example.com"
+			token.Projects = []string{countsPublicProject}
+			rig.broker.Says(tc.name, token)
+			for _, path := range []string{askV1, askV2 + "?include=thread", askV1 + "/followers"} {
+				response := rig.serve(caller.presenting(t, http.MethodGet, path, tc.name, nil))
+				requireTaken(t, tc.name+" credential GET "+path, response, tc.want)
+			}
+		}
+	})
 }
 
 func checkConversationAskInUnifiedInbox(t *testing.T, handler http.Handler, login string, wantIDs []string, wantCount int) {

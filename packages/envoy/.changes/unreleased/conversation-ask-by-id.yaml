@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Full members can reopen stored asks on conversation files in the Inbox even when a project is private.
+  Full members can reopen stored asks on conversation files and read their followers even when a project is private.
   Limited members can open these asks if Dispatch recorded them as the person the file's session acts for.
 time: 2026-12-23T00:53:03Z
 custom:
