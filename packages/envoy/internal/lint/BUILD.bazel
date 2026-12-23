@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/internal/lint/changekindarms",
         "//packages/envoy/internal/lint/changekinds",
         "//packages/envoy/internal/lint/changelocktakers",
+        "//packages/envoy/internal/lint/cirecordwriters",
         "//packages/envoy/internal/lint/codeliterals",
         "//packages/envoy/internal/lint/codesites",
         "//packages/envoy/internal/lint/copylockorder",

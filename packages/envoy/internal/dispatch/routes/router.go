@@ -271,6 +271,7 @@ type AppContextOptions struct {
 	// GoingFrozenSearch is the card's frozen seeding search, a test process's alone. See
 	// api.Deps.GoingFrozenSearch.
 	GoingFrozenSearch *api.GoingFrozenSearch
+	GoingRunEvents    *api.GoingRunEventSignal
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -428,6 +429,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
 		DefineBound:              opts.DefineBound,
 		GoingFrozenSearch:        opts.GoingFrozenSearch,
+		GoingRunEvents:           opts.GoingRunEvents,
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
@@ -1621,6 +1623,11 @@ func routeRefusalForm(req *http.Request) apirefusal.Form {
 		return apirefusal.V2Problem
 	}
 	return apirefusal.V1
+}
+
+// RefuseWhileStarting answers an application request before the server opens its routes.
+func RefuseWhileStarting(w http.ResponseWriter, req *http.Request) {
+	apirefusal.Write(w, req, routeRefusalForm(req), apicode.NotReady, "Dispatch is not ready to serve requests")
 }
 
 // apiV1DeprecatedAt dates the Deprecation header of every /api/v1 answer (RFC 9745; R3.1 of

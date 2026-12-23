@@ -163,7 +163,8 @@ var refusedAnswerHeaders = []string{
 // refuse answers 500 INTERNAL, as writeHandlerError answers a failure it does not know, in place
 // of the answer, whose status has not gone out. The writer then drops every byte the handler
 // writes (refused). It calls the server's own writer, so that the 500 does not pass through this
-// writer's own decision, in the form its request's refusals take.
+// writer's own decision, in the form its request's refusals take: every /api/v1 route of kind
+// answers, and the one /api/v2 row of that kind, GET /api/v2/me/inbox (v2AsOf).
 func (a *pastAnswer) refuse() {
 	a.mu.Lock()
 	a.refused = true

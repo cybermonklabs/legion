@@ -47,11 +47,12 @@ const (
 // where a code is spelled is reported at that file's package clause, and one whose file is gone
 // fails TestEveryAllowedFileIsAFileOfTheModule, so the list holds no word that has left the code.
 var allowed = map[string]map[string]string{
+	"api/going_grant.go": {
+		"TOKEN_EXPIRED": "a reason a run's grant no longer names its person, one of the reasons a run stops with, and no refusal of Dispatch's",
+		"TOKEN_REVOKED": "a reason a run's grant no longer names its person, one of the reasons a run stops with, and no refusal of Dispatch's",
+	},
 	"delivery/window_reconcile.go": {
 		"NOT_FOUND": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
-	},
-	"githubapp/deliveries.go": {
-		"RATE_LIMITED": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
 	},
 	"githubapp/file_at.go": {
 		"NOT_FOUND": "the type of an entry of a GitHub GraphQL answer's errors, GitHub's own word and no refusal of Dispatch's",
