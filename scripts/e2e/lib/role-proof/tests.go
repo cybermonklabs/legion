@@ -122,23 +122,6 @@ type testEntry struct {
 	LogicUnresolved    []string `json:"logic_unresolved"`
 }
 
-// testInventory reads the selected tests: every test of each test binary that links a package
-// with a Go file the range adds, changes or deletes, in each module of the head tree and each
-// build its test files declare. A changed _test.go file is in its own directory's test binary
-// alone, and a changed file whose build constraint is ignore alone is read by no build and
-// changes no package. Each directory whose tests the module can read has its logic status read
-// from the default build, as the base reads it. Each module's selected directories are listed and
-// type-checked in the default build, with the directory of each changed file the head holds, and
-// again in each build that brings in test files the default build leaves out, whose tests alone
-// that build inventories. Such a build lists each directory with a file it brings in whose test
-// binary links a changed package in the default build or in any such build, and each other
-// directory with such a file that linkable names and where a test file of another build sets a
-// tag it does not, whose extension only that listing's type check finds. A directory whose test
-// files need test files of their package that their build leaves out moves to the build extend
-// finds, where inventoryExtended selects it by that build's own links too and inventories its
-// tests. For each test it walks what the test reaches and records what reaches real NATS, a
-// socket, testing/synctest, clocktest.Fake and a call that does not resolve, and the boundary and
-// clock evidence judgeTests judges.
 func (r *runner) testInventory(changes []change) []testEntry {
 	r.altered = map[string]map[string]bool{}
 	r.alteredSpecs, r.alteredLits = map[string]map[string]bool{}, map[string]map[string]bool{}
@@ -196,7 +179,6 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		changedRoots[mod][dir] = importPathOf(mod, dir)
 	}
 	fileBuilds := r.testFileBuilds()
-	linkable := r.linkable()
 	var entries []testEntry
 	for _, mod := range r.tree.modules {
 		builds := slices.SortedFunc(maps.Keys(fileBuilds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) })
@@ -208,18 +190,6 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			var picked map[string]string
 			picked, excluded[build] = r.linking(mod, build, "rdeps", "./...")
 			maps.Copy(selected, picked)
-		}
-		read := maps.Clone(roots)
-		maps.Copy(read, selected)
-		for _, dirs := range fileBuilds[mod] {
-			for dir := range dirs {
-				if linkable[dir] {
-					read[dir] = importPathOf(mod, dir)
-				}
-			}
-		}
-		if len(read) > 0 {
-			r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(read))), read)
 		}
 		if len(roots) > 0 {
 			l := r.list(mod, goBuild{}, "deps", slices.Sorted(maps.Values(roots)))
@@ -233,7 +203,7 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			dirRoots := map[string]string{}
 			only := map[string]bool{}
 			for dir, files := range fileBuilds[mod][build] {
-				if _, ok := selected[dir]; !ok && !(linkable[dir] && extensible(fileBuilds[mod], build, dir)) {
+				if _, ok := selected[dir]; !ok && !extensible(fileBuilds[mod], build, dir) {
 					continue
 				}
 				dirRoots[dir] = importPathOf(mod, dir)
@@ -288,10 +258,6 @@ type testFile struct {
 	file            *ast.File
 }
 
-// inventoryOf type-checks the test packages of each root of a listing, the package with its own
-// _test.go files and the external test package, and inventories the tests their _test.go files
-// declare, one test binary at a time: every one, or with only set, those of the files it names.
-// An unlisted listing has nothing to read beyond the finding that says why.
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool) []testEntry {
 	if l.unlisted {
 		return nil
@@ -301,9 +267,25 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 		rootIDs[importPath] = true
 	}
 	l.reportErrors(rootIDs)
-	for _, dir := range slices.Sorted(maps.Keys(roots)) {
+	logicRoots := map[string]string{}
+	for dir, importPath := range roots {
+		if r.wanted != nil || len(r.changedLinks(l, l.pkgs[importPath+".test"])) > 0 {
+			logicRoots[dir] = importPath
+		}
+	}
+	missing := map[string]string{}
+	for dir, importPath := range logicRoots {
+		if _, ok := r.logic[dir]; !ok {
+			missing[dir] = importPath
+		}
+	}
+	if len(missing) > 0 {
+		logs := strings.Replace(l.logs, "go-list-deps-", "go-list-logic-", 1)
+		r.readLogicPackages(r.logicListing(l.mod, slices.Sorted(maps.Values(missing)), logs), missing)
+	}
+	for _, dir := range slices.Sorted(maps.Keys(logicRoots)) {
 		if info := r.logic[dir]; info.problem != "" {
-			l.incomplete("%s: its default-build logic status cannot be read: %s", roots[dir], info.problem)
+			l.incomplete("%s: its default-build logic status cannot be read: %s", logicRoots[dir], info.problem)
 		}
 	}
 	started := time.Now()
@@ -639,9 +621,9 @@ type logicInfo struct {
 	problem  string
 }
 
-func (r *runner) logicListing(mod module, importPaths []string) *listing {
+func (r *runner) logicListing(mod module, importPaths []string, logs string) *listing {
 	started := time.Now()
-	l := &listing{r: r, mod: mod, logs: goBuild{}.logPrefix("logic"), pkgs: map[string]*listedPkg{}}
+	l := &listing{r: r, mod: mod, logs: logs, pkgs: map[string]*listedPkg{}}
 	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Dir,Standard,GoFiles,CgoFiles,Imports,Error,DepsErrors,Incomplete"}, importPaths...)
 	stdout, exit := r.runLogged(mod, l.logs, []string{r.goWork(mod)}, "go", args)
 	if exit != 0 {
@@ -657,11 +639,6 @@ func (r *runner) logicListing(mod module, importPaths []string) *listing {
 	return l
 }
 
-// readLogicPackages applies the boundary row's definition to each root of a listing of the
-// default build: a logic package has a non-test Go file that build compiles, and its non-test
-// build reaches no github.com/nats-io/... package, by its own import or through the repository's
-// packages it imports, transitively. The head and the base read every root from the default
-// build, so a directory whose non-test files only a tag brings in is no logic package at either.
 func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 	streamProblem := l.problem
 	problemOf := func(importPath string, pkg *listedPkg) string {
@@ -756,9 +733,6 @@ func (r *runner) readLogicPackages(l *listing, roots map[string]string) {
 		}
 		if info.problem != "" {
 			info.problem = strings.Join(strings.Fields(strings.ReplaceAll(info.problem, r.headTree, r.treeMark)), " ")
-			if streamProblem == "" {
-				l.incomplete("the default-build logic status of %s cannot be read: %s", importPath, info.problem)
-			}
 		}
 		r.logic[dir] = info
 	}

@@ -253,10 +253,8 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	files := map[testKey]string{}
 	dirs := map[string]string{}
 	rows := map[string][]string{}
-	wheres := map[string]string{}
 	for _, rec := range r.records {
 		files[rec.key], dirs[rec.bin] = rec.file, rec.dir
-		wheres[rec.key.unit()], wheres[rec.bin] = r.whereOf(rec), r.whereOf(rec)
 		for _, g := range rec.groups {
 			rows[rec.key.unit()] = append(rows[rec.key.unit()], g.row)
 			rows[rec.bin] = append(rows[rec.bin], g.row)
@@ -279,6 +277,17 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 		return nil, false
 	}
 	b.tree = tree
+	wheres := map[string]struct{ head, base string }{}
+	for _, rec := range r.records {
+		dir, ok := b.dirOfImport(rec.pkg)
+		if !ok || !b.isDir(dir) {
+			continue
+		}
+		if mod, ok := b.moduleOf(dir); ok {
+			where := struct{ head, base string }{r.whereOf(rec), buildWhere(mod, rec.key.build)}
+			wheres[rec.key.unit()], wheres[rec.bin] = where, where
+		}
+	}
 	r.recordBaseModules(b)
 	if len(b.wanted) == 0 {
 		r.progress("base: every test's and binary's base evidence is in %s", cache)
@@ -325,11 +334,11 @@ func (r *runner) basePass() (map[string]map[string][]string, bool) {
 	}
 	failedUnit := map[string]bool{}
 	for _, unit := range slices.Sorted(maps.Keys(wheres)) {
-		if problem := b.failed[wheres[unit]]; problem != "" && b.wanted[unit] {
+		if problem := b.failed[wheres[unit].base]; problem != "" {
 			failedUnit[unit] = true
 			delete(held, unit)
 			for _, row := range slices.Compact(slices.Sorted(slices.Values(rows[unit]))) {
-				r.finding(row, "every head finding of %s fails, since its base cannot be read: %s", wheres[unit], problem)
+				r.finding(row, "every head finding of %s fails, since its base cannot be read: %s", wheres[unit].head, problem)
 			}
 		}
 	}
@@ -532,7 +541,7 @@ func (r *runner) namedInventory(tests []testKey, bins map[string]binRef) {
 		add(bin.importPath, bin.build)
 	}
 	for _, mod := range slices.SortedFunc(maps.Keys(roots), func(a, b module) int { return strings.Compare(a.dir, b.dir) }) {
-		r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(roots[mod]))), roots[mod])
+		r.readLogicPackages(r.logicListing(mod, slices.Sorted(maps.Values(roots[mod])), goBuild{}.logPrefix("logic")), roots[mod])
 		for _, build := range slices.SortedFunc(maps.Keys(builds[mod]), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) }) {
 			r.inventoryOf(r.list(mod, build, "deps", slices.Sorted(maps.Values(builds[mod][build]))), builds[mod][build], nil)
 		}

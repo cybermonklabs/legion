@@ -3,15 +3,11 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"maps"
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -48,126 +44,6 @@ func extensible(builds map[goBuild]map[string][]string, build goBuild, dir strin
 		}
 	}
 	return false
-}
-
-// Local replacements can give repository directories import prefixes that no module declares.
-func (r *runner) linkable() map[string]bool {
-	pkgImports, testImports := map[string]map[string]bool{}, map[string]map[string]bool{}
-	reaches, out := maps.Clone(r.changedPkgs), maps.Clone(r.changedTests)
-	modules, resolved := r.linkableModules()
-	for _, file := range r.tree.sources {
-		dir := path.Dir(file)
-		mod, ok := r.moduleOf(dir)
-		if path.Ext(file) != ".go" || !ok || goToolSkips(mod, file) {
-			continue
-		}
-		if !resolved {
-			out[dir] = true
-			continue
-		}
-		test := strings.HasSuffix(file, "_test.go")
-		parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join(r.headTree, filepath.FromSlash(file)), nil, parser.ImportsOnly)
-		switch {
-		case err != nil && test:
-			out[dir] = true
-			continue
-		case err != nil:
-			reaches[dir] = true
-			continue
-		}
-		imports := pkgImports
-		if test {
-			imports = testImports
-		}
-		if imports[dir] == nil {
-			imports[dir] = map[string]bool{}
-		}
-		for _, spec := range parsed.Imports {
-			importPath, err := strconv.Unquote(spec.Path.Value)
-			if err != nil {
-				continue
-			}
-			for _, m := range modules {
-				if rest, ok := strings.CutPrefix(importPath, m.path); ok && m.path != "" && (rest == "" || rest[0] == '/') {
-					imports[dir][path.Join(m.dir, rest)] = true
-				}
-			}
-		}
-	}
-	importers := map[string][]string{}
-	for dir, targets := range pkgImports {
-		for target := range targets {
-			importers[target] = append(importers[target], dir)
-		}
-	}
-	queue := slices.Collect(maps.Keys(reaches))
-	for len(queue) > 0 {
-		dir := queue[0]
-		queue = queue[1:]
-		for _, importer := range importers[dir] {
-			if !reaches[importer] {
-				reaches[importer] = true
-				queue = append(queue, importer)
-			}
-		}
-	}
-	maps.Copy(out, reaches)
-	for dir, targets := range testImports {
-		for target := range targets {
-			if reaches[target] {
-				out[dir] = true
-				break
-			}
-		}
-	}
-	return out
-}
-
-func (r *runner) linkableModules() ([]module, bool) {
-	modules := slices.Clone(r.tree.modules)
-	read := func(stdout []byte, exit int, base string) bool {
-		var edited struct {
-			Replace []struct {
-				Old, New struct{ Path, Version string }
-			}
-		}
-		if exit != 0 || json.Unmarshal(stdout, &edited) != nil {
-			return false
-		}
-		for _, replace := range edited.Replace {
-			if replace.Old.Path == "" || replace.New.Path == "" {
-				return false
-			}
-			if replace.New.Version != "" {
-				continue
-			}
-			dir := replace.New.Path
-			if !filepath.IsAbs(dir) {
-				dir = filepath.Join(base, dir)
-			}
-			rel, err := filepath.Rel(r.headTree, dir)
-			if err != nil {
-				return false
-			}
-			if rel != ".." && !strings.HasPrefix(rel, "../") {
-				modules = append(modules, module{dir: filepath.ToSlash(rel), path: replace.Old.Path})
-			}
-		}
-		return true
-	}
-	for _, mod := range r.tree.modules {
-		stdout, exit := r.runLogged(mod, "go-mod-links-", []string{r.goWork(mod)}, "go", []string{"mod", "edit", "-json"})
-		if !read(stdout, exit, filepath.Join(r.headTree, filepath.FromSlash(mod.dir))) {
-			return nil, false
-		}
-	}
-	if r.tree.hasWork {
-		stdout, exit := r.runLogged(module{dir: "."}, "go-work-links-", nil, "go", []string{"work", "edit", "-json", filepath.Join(r.headTree, "go.work")})
-		if !read(stdout, exit, r.headTree) {
-			return nil, false
-		}
-	}
-	return modules, true
 }
 
 // goToolSkips reports whether a go command skips a file of a module of the tree: one in a
