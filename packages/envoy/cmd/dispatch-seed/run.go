@@ -76,8 +76,12 @@ type seedRun struct {
 	// version it read and this build's rule (docs.TaskProgressRule), so the server's reconciliation
 	// counts no seeded issue again (docs.RecordTaskProgress), and one without it with the
 	// statement of the releases before it, which writes the three count columns alone, at the
-	// document's latest version (writeDocument, recordTaskProgressBeforeRules).
-	searchItems, excerptFreshness, excerptOwed, taskProgressRules bool
+	// document's latest version (writeDocument, recordTaskProgressBeforeRules). taskProgressOwed is
+	// whether it carries task_progress_owed (20261222175304), read the same way: the issue inserts'
+	// trigger owes each issue the seed writes before its spec, so the settle step deletes each
+	// owed row whose issue's count is current, and refuses a data set that leaves one owed
+	// (settleOwedWork, checkNoOwedWork).
+	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
 
 	// issueOwed is whether the schema carries embeddings_issue_owed (20261209213003), read with the
 	// three above: on such a schema a version of an issue's spec can owe the issue its embedding
@@ -176,6 +180,9 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
+		return err
+	}
+	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
 		return err
 	}
 

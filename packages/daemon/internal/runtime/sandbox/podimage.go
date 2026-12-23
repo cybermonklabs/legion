@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -246,4 +247,21 @@ func (r *Runtime) IssuePod(issue string) (string, bool) {
 		return "", true
 	}
 	return string(pod.UID), true
+}
+
+// VirtualWorkspaceOf reads the workspace kind from the pod that owns loc's process.
+func (r *Runtime) VirtualWorkspaceOf(loc runtime.Locator) (bool, error) {
+	if loc.Sandbox == nil || loc.Sandbox.Namespace != r.namespace || loc.Sandbox.Container != runtime.IssuePodContainer {
+		return false, fmt.Errorf("locator does not name an issue pod in %s", r.namespace)
+	}
+	place := loc.Sandbox
+	owner, err := r.storedObject(place.Name)
+	if err != nil || owner == nil {
+		return false, fmt.Errorf("read sandbox %s for workspace kind: %v", place.Name, err)
+	}
+	pod := r.storedPod(place.Name)
+	if !ownedBy(pod, owner.GetUID()) || string(pod.UID) != place.PodUID {
+		return false, fmt.Errorf("pod %s with uid %s is not the live pod of %s", place.Name, place.PodUID, place.Name)
+	}
+	return pod.Labels[labelWorkspace] == workspaceVirtual, nil
 }

@@ -14,7 +14,7 @@ import (
 
 // issueSearchOwedInterval is how often the owed issue search worker looks for due rows: a second,
 // so a spec version reaches the keyword readers of its issue within about two seconds, a tick and
-// the batch after it, as a write reaches search_items (searchItemsWorkerInterval).
+// the batch after it, as a write reaches search_items (searchItemsWorkerGap).
 const issueSearchOwedInterval = time.Second
 
 // RunIssueSearchOwedWorker writes, every issueSearchOwedInterval and at once again while a batch

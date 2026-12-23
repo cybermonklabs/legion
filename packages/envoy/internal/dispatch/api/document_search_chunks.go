@@ -14,7 +14,7 @@ import (
 
 // documentSearchBuildInterval is how often the document search build loop looks for an owed
 // document while none is due: a second, so a save reaches the keyword readers about a second after
-// its commit plus its build's units, as a write reaches search_items (searchItemsWorkerInterval).
+// its commit plus its build's units, as a write reaches search_items (searchItemsWorkerGap).
 const documentSearchBuildInterval = time.Second
 
 // RunDocumentSearchBuilds makes, one unit at a time (store.BuildOwedDocumentSearch), the build of

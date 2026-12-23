@@ -1787,6 +1787,18 @@ func queryWithin(ctx context.Context, tx pgx.Tx, left string, read func(pgx.Rows
 // (embeddingProjectKeysFilled). So it meets no serialization failure. Its scan holds the read's plan
 // settings after its own (searchParameters.readScan), made in this same Exec. A search at a cut
 // runs one statement and keeps the default isolation.
+//
+// Each read reads what its caller sees on the transaction this runs it in, before any row
+// (snapshotViewerOf), and binds that read wherever its statements bind a viewer: runKeywordSearch,
+// runMeaningSearch, relatedMeaningSearch and relatedOtherProjects. Of the present, the read is the
+// transaction's own snapshot, so the rows are held to the grants of the snapshot they are read in:
+// a project the caller lost after the sight gate's read, which judged the request before its body
+// was read, answers no row of it, whenever the row was written. At a cut the read is a statement
+// of this transaction too, bound to the cut as every statement here is (asof.Bind), and still reads
+// present grants: VisibleProjectsSQL names public.projects by its schema, which no shadow replaces,
+// and the other access tables it reads have no shadow (asof's shadows). A search at a cut so holds
+// its historical rows to its caller's access now, as it always has, read on the search's own
+// transaction.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration, read searchRead) error {
 	settings := searchScanSettings(scan, bound)
 	_, atCut := asof.CutFrom(ctx)
@@ -3879,6 +3891,12 @@ func (s *server) runKeywordPass(ctx context.Context, parameters searchParameters
 	var response displaymodel.SearchResponse
 	broadened := false
 	err := s.beginKeywordRead(ctx, parameters, bound, func(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+		// The statement binds the grants of this transaction (beginSearchScan says why), not the read
+		// its caller made before it opened.
+		var err error
+		if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+			return searchEndedAt(err, bound)
+		}
 		arguments := searchQueryArguments(ctx, parameters)
 		if read.read != nil {
 			step := searchTraceOf(ctx).startRead(read.step)
@@ -3970,13 +3988,18 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	degraded := ""
 	broadened := false
 	err := s.beginMeaningRead(ctx, parameters, bound, func(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+		// Every statement here binds the grants of this transaction (beginSearchScan says why), not
+		// the read its caller made before it opened.
+		var err error
+		if ctx, parameters.viewer, err = snapshotViewerOf(ctx, tx); err != nil {
+			return searchEndedAt(err, bound)
+		}
 		var statement, shape string
 		if parameters.versions != nil {
 			// The flag is read only where it can change the statement, a search naming one project,
 			// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
 			filled := false
 			if parameters.project != "" {
-				var err error
 				if filled, err = s.embeddingProjectKeysFilled(ctx, tx); err != nil {
 					return searchEndedAt(err, bound)
 				}

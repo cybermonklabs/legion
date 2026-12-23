@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -129,6 +131,14 @@ func (s *server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// The texts of a create's 409 PROJECT_EXISTS: a key a project holds, and a key no project held for
+// which a delivery-rank setting is stored (createProjectFrom answers each before reading the
+// default assignee, and again from the inserts' unique checks).
+const (
+	projectKeyHeldText  = "a project with this key already exists"
+	rankSettingHeldText = "a delivery-rank setting is already stored for this key, which no project held"
+)
+
 // createProjectFrom creates the project input names, the work POST /api/v1/projects and POST
 // /api/v2/projects both do once each has read its body. It returns the project as created and
 // true, and each route writes its own answer of it; where the create fails it has written the
@@ -168,37 +178,40 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	// actingPerson is deliberately not called for it: it refuses a caller holding no `person`
 	// scope (server.go), and this route is scopeDeployment (its route file) — the deployment's
 	// own token creates projects, and that token holds no scope at all. Such a caller acts for
-	// nobody, so it must name the person itself, which is the refusal below. Whichever step
-	// answers, the login is held to somebody who has signed in, as PUT
-	// /api/v1/projects/{key}/default-assignee holds one: a typo never becomes a stored default,
-	// and neither does the owner a broker-issued token names, which the broker decides rather
-	// than the people table. A login the call names is quoted back in its refusal
-	// (allowedLogin); the person the credential acts for is not (allowedActingPerson), since that
-	// is the request's own identity rather than anything the caller typed.
-	named := strings.TrimSpace(input.DefaultAssignee)
-	person, acts := actorPerson(actor)
-	var projectDefault string
-	var err error
-	switch {
-	case named != "":
-		projectDefault, err = s.allowedLogin(r.Context(), named)
-	case acts && person != "":
-		projectDefault, err = s.allowedActingPerson(r.Context(), person)
-	default:
-		writeError(w, r, apicode.InvalidProject,
-			"default_assignee is required: this credential acts for no person, so the call must name "+
-				"the person a project's unowned work lands on")
-		return createdProject{}, false
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return createdProject{}, false
+	// nobody, so it must name the person itself, which is the refusal below.
+	candidate := strings.TrimSpace(input.DefaultAssignee)
+	if candidate == "" {
+		person, acts := actorPerson(actor)
+		if !acts || person == "" {
+			writeError(w, r, apicode.InvalidProject,
+				"default_assignee is required: this credential acts for no person, so the call must name "+
+					"the person a project's unowned work lands on")
+			return createdProject{}, false
+		}
+		candidate = person
 	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
+	// What the create's answers tell of its default assignee, whose member kind GET /members gives an
+	// administrator alone: a taken key is answered 409 before the default is read, whoever it names,
+	// so that 409 tells nothing of it. On a free key the create writes the project for a full member
+	// and answers anyone else one 400 below, whose message names nobody, so the 400 alone does not
+	// tell a restricted member from a login nobody has signed in with. It does not hide the kind of a
+	// person GET /api/v1/users lists, which is everyone who has signed in: for them the 400 means
+	// restricted, as the owner transfer's refusal does. A key taken between this read and the inserts
+	// is still 409, from their unique checks.
+	//
+	// The default assignee becomes the project's owner (the insert trigger
+	// projects_owner_from_default), so whichever step named it, it is held to the rule every write
+	// that names an owner holds: a full member who has signed in (access.OwnerAllowed). A typo never
+	// becomes a stored default, nor does the owner a broker-issued token names, which the broker
+	// decides rather than the people table. OwnerAllowed reads their people row for share until the
+	// create commits, so a change of their kind to restricted waits for the create and then reads the
+	// project they own (access.SetMemberKind).
+	//
 	// The project's row of project_rank_orders is inserted in the create's transaction, so a create
 	// whose row fails leaves no project and no event. The row names only the key; of this
 	// release's reads, only the delivery-rank cutover's check (deliveryRankCutoverMade) takes it,
@@ -213,6 +226,27 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	var created createdProject
 	var event model.Event
 	err = pool.RunHolding(r.Context(), pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
+		var projectHeld, settingHeld bool
+		if err := tx.QueryRow(r.Context(), `
+			select exists(select 1 from projects where key = $1),
+				exists(select 1 from project_rank_orders where project_key = $1)
+		`, input.Key).Scan(&projectHeld, &settingHeld); err != nil {
+			return err
+		}
+		switch {
+		case projectHeld:
+			return errorf(apicode.ProjectExists, projectKeyHeldText)
+		case settingHeld:
+			return errorf(apicode.ProjectExists, rankSettingHeldText)
+		}
+		projectDefault, err := access.OwnerAllowed(r.Context(), tx, candidate)
+		if errors.Is(err, access.ErrOwnerNotAllowed) {
+			return errorf(apicode.AssigneeNotAllowed,
+				"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
+		}
+		if err != nil {
+			return err
+		}
 		var visibility string
 		if err := tx.QueryRow(r.Context(), `
 			insert into projects (key, name, default_assignee) values ($1, $2, $3)
@@ -220,7 +254,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		`, input.Key, input.Name, projectDefault).Scan(
 			&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility); err != nil {
 			if isUniqueViolation(err) {
-				return errorf(apicode.ProjectExists, "a project with this key already exists")
+				return errorf(apicode.ProjectExists, projectKeyHeldText)
 			}
 			return err
 		}
@@ -229,7 +263,7 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 			return err
 		}
 		if stored.RowsAffected() == 0 {
-			return errorf(apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
+			return errorf(apicode.ProjectExists, rankSettingHeldText)
 		}
 		// project.created's row carries the project's visibility after the create, which Legion's
 		// event store reads (model.ProjectCreatedPayload); the answer carries none, as a project

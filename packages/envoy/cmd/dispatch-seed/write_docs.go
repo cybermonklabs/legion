@@ -80,15 +80,16 @@ type indexedVersion struct {
 	markdown string
 	blocks   []model.ArtifactBlock
 	// tree is the tree markdown was rendered from (renderVersion), which the latest version's
-	// task count and the document's history read.
+	// history reads (documentHistory).
 	tree *pmdoc.Node
 }
 
 // drawnDocument is a document's title and its indexed versions, oldest first: the latest, and
 // for expert-press at most two historical versions before it (firstIndexedVersion).
 type drawnDocument struct {
-	title   string
-	indexed []indexedVersion
+	title      string
+	indexed    []indexedVersion
+	latestTree *pmdoc.Node
 }
 
 // latest is the document's latest version, which drawDocument always indexes.
@@ -125,6 +126,9 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 			r.tableRow = rendered.tableRow
 			drawn.indexed = append(drawn.indexed, indexedVersion{number, rendered.markdown, rendered.blocks, rendered.tree})
 			markdown, schemaVersion = rendered.markdown, rendered.since
+			if record != nil && document.Primary && number == document.Versions {
+				drawn.latestTree = rendered.tree
+			}
 		case record != nil && r.form.HasTextForm():
 			tree, err := pmdoc.ParseRendering(markdown)
 			if err != nil {
@@ -288,13 +292,12 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// schema the database carries: on one with issue_task_progress_rules (taskProgressRules), the
 	// server's own, which stamps it, so the server's reconciliation counts no seeded issue again;
 	// on an older one, the statement of the releases before that table
-	// (recordTaskProgressBeforeRules). Either counts the tree the latest version's markdown was
-	// rendered from (renderVersion), so nothing here reads that markdown again.
+	// (recordTaskProgressBeforeRules). Both count the tree the seed rendered the version from.
 	if document.Primary {
 		if r.taskProgressRules {
-			err = docs.RecordTaskProgress(ctx, tx, document.ID, latest.tree)
+			err = docs.RecordTaskProgress(ctx, tx, document.ID, drawn.latestTree)
 		} else {
-			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, latest.tree)
+			err = recordTaskProgressBeforeRules(ctx, tx, document.ID, document.Versions, drawn.latestTree)
 		}
 		if err != nil {
 			return fmt.Errorf("record task progress: %w", err)
@@ -305,12 +308,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 
 // recordTaskProgressBeforeRules records the task count of the primary document artifactID at
 // version, its latest, for a database another commit migrated without issue_task_progress_rules
-// (--no-migrate, seedRun.taskProgressRules): the count docs.RecordTaskProgress takes of tree, the
-// one the version was rendered from (pmdoc.CountTasks), written to the three count columns alone,
-// since the stamp that writer adds names a table that schema does not carry and a statement
-// naming it fails whole. The releases of that schema read no stamp, so the count it
-// writes is current to them; a release that carries the table counts it again once it migrates
-// the database, as it counts every count an earlier build wrote.
+// (--no-migrate, seedRun.taskProgressRules): the same count docs.RecordTaskProgress takes, written
+// to the three count columns alone. The older schema has no stamp table, so naming it would fail.
+// The older release trusts the count; a release with the stamp table counts it again on migration.
 func recordTaskProgressBeforeRules(ctx context.Context, tx pgx.Tx, artifactID string, version int, tree *pmdoc.Node) error {
 	progress := pmdoc.CountTasks(tree)
 	_, err := tx.Exec(ctx, `

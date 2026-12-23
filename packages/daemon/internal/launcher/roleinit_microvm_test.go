@@ -65,7 +65,8 @@ type microVMPlan struct {
 // over, the paths a role's namespace replaces with the kind of each (the inventory), the
 // directory both roles and the stage share to say when each is ready (the /proc case), in a
 // state row, what its shim does and whether the session process it leaves ignores SIGTERM
-// (microVMRow), and in the dumpable case whether it makes itself not dumpable.
+// (microVMRow), in the dumpable case whether it makes itself not dumpable, and in the admin case
+// the run directory the stage serves vwsd's sockets in.
 type microVMAgentPlan struct {
 	Case        string
 	Label       string
@@ -77,6 +78,7 @@ type microVMAgentPlan struct {
 	Shim        string
 	IgnoreTerm  bool
 	NotDumpable bool
+	Run         string
 	Deadline    time.Time
 }
 
@@ -500,6 +502,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.state()
 	case "dumpable":
 		return s.dumpable()
+	case "admin":
+		return s.admin()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
@@ -852,6 +856,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = leaveRoleState(plan, say)
 	case "dumpable":
 		err = standAsAgentOfItsCommand(t, plan, say)
+	case "admin":
+		err = reachVWSSockets(plan, say)
 	default:
 		err = fmt.Errorf("no agent case %q", plan.Case)
 	}

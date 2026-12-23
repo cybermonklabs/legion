@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -86,16 +85,20 @@ const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at 
 
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
-const stagingSelect = `select now(), s.repo, s.id, s.group_id,
+const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  coalesce(s.half_of, '00000000-0000-0000-0000-000000000000'::uuid), s.base_sha, s.members,
- coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried, s.first_failure,
+ coalesce(s.sha,''), coalesce(s.tree,''), s.commits, s.retried,
  coalesce(s.verdict,''), s.halves, s.started_at, coalesce(s.started_mode,''), s.ended_at, coalesce(s.ended_mode,''), ` + stagingPassedAtSQL + `, s.refs_deleted_at, s.consumed_halves,
  coalesce((select jsonb_agg(jsonb_build_object('N',p.n,'Ref',p.ref,'Reason',p.reason,
- 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'Retry',p.retry) order by p.n)
+ 'IntendedAt',p.intended_at,'SentAt',p.sent_at,'CompletedAt',p.completed_at,'Run',coalesce(p.run,0),'HasRetry',p.retry <> '[]'::jsonb`
+const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
  (select work,count(*) as n from merge_bot_staging_cancels where repo=s.repo and staging=s.id group by work)c),'{}'::jsonb)
  from merge_bot_stagings s `
+
+const stagingSelect = stagingSelectPrefix + stagingSelectSuffix
+const stagingHistorySelect = stagingSelectPrefix + `,'Retry',p.retry` + stagingSelectSuffix
 
 type stagingRead struct {
 	staging mergebot.Staging
@@ -104,15 +107,11 @@ type stagingRead struct {
 
 func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	var r stagingRead
-	var first *mergebot.FailureContext
 	var ended, tested, deleted *time.Time
 	var members []memberRow
 	s := &r.staging
-	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &first, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
+	err := row.Scan(&r.now, &s.Repo, &s.ID, &s.Group, &s.HalfOf, &s.BaseSHA, &members, &s.SHA, &s.Tree, &s.Commits, &s.Retried, &s.Verdict, &s.Halves, &s.StartedAt, &s.StartedMode, &ended, &s.EndedMode, &tested, &deleted, &s.ConsumedHalves, &s.Pushes, &s.Cancels)
 	s.Members = membersOf(members)
-	if first != nil {
-		s.FirstFailure = *first
-	}
 	if ended != nil {
 		s.EndedAt = *ended
 	}
@@ -124,8 +123,8 @@ func scanStaging(row pgx.CollectableRow) (stagingRead, error) {
 	}
 	return r, err
 }
-func (s *Store) stagings(ctx context.Context, where string, args ...any) ([]stagingRead, error) {
-	rows, err := s.pool.Query(ctx, stagingSelect+where, args...)
+func (s *Store) stagings(ctx context.Context, query string, args ...any) ([]stagingRead, error) {
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -134,16 +133,16 @@ func (s *Store) stagings(ctx context.Context, where string, args ...any) ([]stag
 
 // oneStaging is the first staging where names, if any.
 func (s *Store) oneStaging(ctx context.Context, where string, args ...any) (stagingRead, bool, error) {
-	rows, err := s.stagings(ctx, where, args...)
+	rows, err := s.stagings(ctx, stagingSelect+where, args...)
 	if err != nil || len(rows) == 0 {
 		return stagingRead{}, false, err
 	}
 	return rows[0], true, nil
 }
 
-// stagingList is the stagings where names, without their read times.
-func (s *Store) stagingList(ctx context.Context, where string, args ...any) ([]mergebot.Staging, error) {
-	rows, err := s.stagings(ctx, where, args...)
+// stagingList collects the query's stagings without their read times.
+func (s *Store) stagingList(ctx context.Context, query string, args ...any) ([]mergebot.Staging, error) {
+	rows, err := s.stagings(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +154,7 @@ func (s *Store) stagingList(ctx context.Context, where string, args ...any) ([]m
 }
 func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
-	return s.stagingList(ctx, `where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
+	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
 // StartStaging starts staging where the repository has no staging in flight, and where it is a
@@ -259,35 +258,16 @@ func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after
 			return false, errors.New("staging push has another number or ref")
 		}
 		var sha *string
-		var retried []string
-		if err := tx.QueryRow(ctx, `select sha,retried from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha, &retried); err != nil {
+		if err := tx.QueryRow(ctx, `select sha from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&sha); err != nil {
 			return false, err
 		}
 		if sha == nil {
 			return false, nil
 		}
-		if push.Reason == mergebot.PushRetry {
-			if len(push.Retry) == 0 {
-				return false, errors.New("retry push has no pairs")
-			}
-			for _, pair := range push.Retry {
-				if slices.Contains(retried, pair.Target) {
-					return false, nil
-				}
-			}
-			for _, pair := range push.Retry {
-				if !slices.Contains(retried, pair.Target) {
-					retried = append(retried, pair.Target)
-				}
-			}
-			if _, err := tx.Exec(ctx, `update merge_bot_stagings set retried=$3 where repo=$1 and id=$2`, repo, id, retried); err != nil {
-				return false, err
-			}
+		if push.Reason == mergebot.PushRetry || push.HasRetry {
+			return false, errors.New("the merge bot does not start keyed retries")
 		}
-		if push.Retry == nil {
-			push.Retry = []mergebot.RetryPair{}
-		}
-		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason,retry) values($1,$2,$3,$4,$5,$6) on conflict do nothing`, repo, id, push.N, push.Ref, push.Reason, push.Retry)
+		tag, err := tx.Exec(ctx, `insert into merge_bot_staging_pushes(repo,staging,n,ref,reason) values($1,$2,$3,$4,$5) on conflict do nothing`, repo, id, push.N, push.Ref, push.Reason)
 		return tag.RowsAffected() == 1, err
 	})
 }
@@ -365,7 +345,7 @@ func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebo
 	return r.staging, found, err
 }
 func (s *Store) StagingRefsToDelete(ctx context.Context, repo string, keep time.Duration) ([]mergebot.Staging, error) {
-	return s.stagingList(ctx, `where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())
+	return s.stagingList(ctx, stagingSelect+`where s.repo=$1 and s.ended_at < now()-$2::bigint*interval '1 microsecond' and s.refs_deleted_at is null order by s.ended_at,s.id limit 20`, repo, keep.Microseconds())
 }
 
 // RecordStagingRefsDeleted stamps an ended staging's refs deleted, holding its row from its
@@ -401,15 +381,4 @@ func stagingClaimKey(repo string) store.AdvisoryKey {
 		Unlock:  `select pg_advisory_unlock(hashtext('merge_bot_staging_claims:' || $1))`,
 		Args:    []any{repo},
 	}
-}
-func (s *Store) RecordFirstFailure(ctx context.Context, repo string, id uuid.UUID, run int64, attempt int, started time.Time) (mergebot.FailureContext, error) {
-	var failure mergebot.FailureContext
-	if run <= 0 || attempt < 1 || started.IsZero() {
-		return failure, errors.New("first failure has no run, attempt or GitHub start")
-	}
-	_, err := s.transition(ctx, repo, id, -1, 0, func(tx pgx.Tx) (bool, error) {
-		err := tx.QueryRow(ctx, `update merge_bot_stagings set first_failure=coalesce(first_failure,$3::jsonb) where repo=$1 and id=$2 returning first_failure`, repo, id, mergebot.FailureContext{Run: run, Attempt: attempt, StartedAt: started}).Scan(&failure)
-		return err == nil, err
-	})
-	return failure, err
 }

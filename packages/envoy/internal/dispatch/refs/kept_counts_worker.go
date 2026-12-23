@@ -27,10 +27,15 @@ import (
 // stay for the next unit. After each unit it waits as long as the unit took, so it holds at most
 // half of one connection, as the comment lists' warm-up does. It stores nothing while the storage
 // identity is empty or the triggers are not this build's, says so once, and then runs a unit only
-// after keptCountRetry. Every transaction it opens, its idle poll's among them, runs under
-// keptCountBounds, so none outlasts the 5 s every transaction of the server keeps: a unit one of
-// them ends rolls back, its work is left for a later unit, and the worker runs that unit after
-// keptCountRetry.
+// after keptCountRetry. Every transaction it opens begins with keptCountBegin, and its idle poll
+// runs under keptCountBounds, so none outlasts the 5 s every transaction of the server
+// keeps or holds a migration's concurrent index build, which waits for every older snapshot, for
+// long: a unit its bounds end rolls back, the pending rows and marks it read stay for a later unit,
+// and a batch of asks to fill, taken off the list before its unit began, waits for the next read of
+// that list. From the first unit a bound ends, each unit counts one ask (countBatchSize), and a
+// recount that cannot count its one ask within the bounds leaves it marked and goes on with the
+// marked asks after it (recountAfter), so an ask that cannot be counted within the bounds holds
+// back no other.
 type KeptCounts struct {
 	Pool *store.Pool
 	// Clock is the clock its waits run on; nil is clock.Real().
@@ -48,11 +53,11 @@ type KeptCounts struct {
 	warned    bool
 	// unstored is the last unit's: it stored nothing, since the storage was not trusted.
 	unstored bool
-	// countTransactionSettings lets a test arm a short PostgreSQL timer at transaction entry.
-	countTransactionSettings string
-	// Isolate counts after a timeout so one large ask cannot roll back other asks' counts.
+	// singleCount is set once a count ended at a bound: a unit's asks roll back together, so from
+	// then on each unit counts one ask, and an ask that cannot be counted rolls back no other.
 	singleCount bool
-	// Leave a timed-out ask marked, but resume the sweep after it.
+	// recountAfter is the marked ask whose one-ask recount last ended at a bound; recounts take the
+	// marked asks after it until none is left, then start from the first again.
 	recountAfter string
 }
 
@@ -65,7 +70,9 @@ const (
 	// build counts the ask again: the builds of a roll run at once, and each would otherwise
 	// count again every ask the other had just counted.
 	keptCountRoll = 10 * time.Minute
-	// keptCountRetry is the minimum rest after a failed unit or untrusted storage.
+	// keptCountRetry is the least wait after a unit that failed for any reason but another
+	// transaction's commit, which waits as long as it took where that is longer, and the wait after
+	// one that stored nothing because the storage was not trusted.
 	keptCountRetry = 5 * time.Second
 	// keptCountPoll is how often an idle worker reads whether a pending row or a mark stands
 	// (keptCountOwedSQL): a second, as the document search build loop looks for an owed build, so a
@@ -73,19 +80,39 @@ const (
 	// send no notification, whose commit-time lock every notifying commit of the database queues on.
 	keptCountPoll = time.Second
 	// keptCountStatementBound is the statement_timeout of each statement of the worker's
-	// transactions, and keptCountTransactionBound their transaction_timeout, the bounds the meaning
-	// vector repair's batches keep. Measured cold at production's size, on a disk of 0.74 ms a read,
-	// an expansion of 1,000 pending rows took up to 1.04 s, and a count of ten asks with up to 59
-	// links each up to 1.59 s.
+	// transactions, and keptCountTransactionBound their transaction_timeout. A migration's
+	// concurrent index build waits for every snapshot older than it, up to its 5-minute
+	// lock_timeout, so a unit must end far sooner whatever holds it. A healthy unit takes far less
+	// than the bounds: in production each of the worker's two statements of one ask, the reader
+	// keys and the count, took at most 34.8 ms, and all 46 of 23 asks 183.8 ms. The statement bound
+	// is the lower, so a statement held on a lock in the unit's first second ends with an error of
+	// its own, which keeps the connection; past that, the transaction bound ends the unit and
+	// closes its connection.
 	keptCountStatementBound   = 3500 * time.Millisecond
 	keptCountTransactionBound = 4500 * time.Millisecond
 )
 
-// keptCountBounds is the first statement of each of the worker's transactions: it ends the
-// transaction at keptCountTransactionBound ($1, in milliseconds), whatever holds it, a statement or
-// its client stalled between two, and each later statement at keptCountStatementBound ($2).
-// transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a session default
-// armed at the begin when a positive value replaces it, and arms one anew only from 0.
+// keptCountBegin is the begin of each of the worker's transactions: REPEATABLE READ, ended at
+// keptCountTransactionBound whatever holds it, a statement or its client stalled between two, each
+// statement ended at keptCountStatementBound, and marked as the worker's. Every statement after
+// BEGIN is a SET, which takes no snapshot, so the transaction's snapshot, taken by its first
+// statement that reads, stands only once every bound is armed: a SELECT of set_config would take
+// it at its own parse, before its calls run. It is one message with no arguments, which pgx sends
+// as one simple query. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer
+// a session default armed at the begin when a positive value replaces it, and arms one anew only
+// from 0.
+var keptCountBegin = `begin isolation level repeatable read; set local transaction_timeout = 0; ` +
+	`set local transaction_timeout = ` + strconv.FormatInt(keptCountTransactionBound.Milliseconds(), 10) + `; ` +
+	`set local statement_timeout = ` + strconv.FormatInt(keptCountStatementBound.Milliseconds(), 10) + `; ` +
+	`set local dispatch.backlink_counts_worker = on`
+
+// keptCountBounds is the first statement of the idle poll's batch (wait): it ends the implicit
+// transaction the batch runs in at keptCountTransactionBound ($1, in milliseconds), whatever holds
+// it, and its later statement at keptCountStatementBound ($2). The poll's read takes its snapshot
+// after these bounds hold, in a statement of its own, so the snapshot this statement takes at its
+// parse ends with it. transaction_timeout is set to 0 first: PostgreSQL leaves running the timer a
+// session default armed at the begin when a positive value replaces it, and arms one anew only
+// from 0.
 const keptCountBounds = `select set_config('transaction_timeout', '0', true), set_config('transaction_timeout', $1, true),
 	set_config('statement_timeout', $2, true)`
 
@@ -118,9 +145,10 @@ func (w *KeptCounts) trustedStorage(ctx context.Context, q store.Queryer) (strin
 }
 
 // Run runs the worker until ctx ends: a unit at once, then the next one when the last has waited
-// as long as it took; once no unit has work it waits (wait) until a pending row or a mark stands,
-// or until the next read of what is left to fill, or, after a unit that stored nothing because the
-// storage was not trusted, for keptCountRetry.
+// as long as it took, or, after a unit that failed, keptCountRetry where that is longer; once no
+// unit has work it waits (wait) until a pending row or a mark stands, or until the next read of
+// what is left to fill, or, after a unit that stored nothing because the storage was not trusted,
+// for keptCountRetry.
 func (w *KeptCounts) Run(ctx context.Context) {
 	clk := w.clock()
 	for ctx.Err() == nil {
@@ -224,23 +252,10 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens one of the worker's transactions under keptCountBounds, as the worker that may change
-// the count's own tables. A test's countTransactionSettings stands in for those bounds, so it arms
-// a timer of its own from none.
+// begin opens one of the worker's transactions (keptCountBegin), as the worker that may change the
+// count's own tables.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
-	if err != nil {
-		return nil, err
-	}
-	bounds, arguments := keptCountBounds+`, set_config('dispatch.backlink_counts_worker', 'on', true)`, keptCountBoundArguments
-	if w.countTransactionSettings != "" {
-		bounds, arguments = w.countTransactionSettings, nil
-	}
-	if _, err := tx.Exec(ctx, bounds, arguments...); err != nil {
-		_ = tx.Rollback(ctx)
-		return nil, err
-	}
-	return tx, nil
+	return w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: keptCountBegin})
 }
 
 // expand turns up to keptCountFillList pending rows into marks of the asks each reaches in the
@@ -296,7 +311,8 @@ func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
 	return true, tx.Commit(ctx)
 }
 
-// recount counts again up to keptCountBatch marked asks no other process is counting.
+// recount counts again up to countBatchSize marked asks after recountAfter that no other process
+// is counting.
 func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	tx, err := w.begin(ctx)
 	if err != nil {
@@ -327,7 +343,7 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
-// fillNext counts up to keptCountBatch asks that have no count under this build's definition and
+// fillNext counts up to countBatchSize asks that have no count under this build's definition and
 // the current storage, from the list one read of them gave (readFill), the newest first. With none
 // left it reads that list again after keptCountRoll.
 func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
@@ -372,6 +388,8 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	return err == nil, err
 }
 
+// countBatchSize is the most asks one unit counts: keptCountBatch, or one once a count ended at a
+// bound (singleCount).
 func (w *KeptCounts) countBatchSize() int {
 	if w.singleCount {
 		return 1
@@ -379,6 +397,7 @@ func (w *KeptCounts) countBatchSize() int {
 	return keptCountBatch
 }
 
+// finishCount counts asks in tx and commits it, and sets singleCount where a bound ended either.
 func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) (err error) {
 	if len(asks) != 0 {
 		err = w.count(ctx, tx, asks)
@@ -392,6 +411,9 @@ func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) 
 	return err
 }
 
+// keptCountTimedOut says whether err is the end of a unit at one of keptCountBegin's bounds: its
+// transaction_timeout (25P04) or its statement_timeout (57014, which a cancel by request also
+// raises, so its message tells the two apart).
 func keptCountTimedOut(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && (pgErr.Code == "25P04" ||
@@ -520,13 +542,25 @@ func keptAskCountAs(ctx context.Context, q store.Queryer, statement, ask string,
 // of an arm names as its source, at the ask or at a part of it, whatever else the arm asks of the
 // row. Each arm gates a row on its one source's visibility, so the count of a reader is the first
 // part plus what that reader's author key adds and what its credential key adds.
+//
+// Every arm reads its table by an index on the target, and each source is looked up in graph_nodes
+// by its key, so one ask's read costs its links, not the tables' size, and stays within the unit's
+// bounds. The graph_tuples arm says to_kind <> 'value', always true of a target, since that proves
+// the predicate of graph_tuples_as_of_in, the one index on the target whose predicate the arm can
+// prove: the planner proves no partial index's predicate from the targets' kinds, and without it
+// scans the whole table. Its test of from_kind is in byte order, written on the literal, so that no
+// index keys it, as currentRelationsFrom's is: under statistics that read block tuples as rare a
+// plan could otherwise key graph_tuples_as_of_out on the kind and read every block tuple. The
+// lateral lookup's offset 0 keeps the sources the outer side: a planner that estimates few nodes
+// reserved for their author would otherwise read the sources once for each such node.
 var keptCountKeysSQL = func() string {
 	sources := []string{
 		`select case r.from_kind when 'lens_block' then 'block' else r.from_kind end,
 			case r.from_kind when 'artifact' then (select a.ref_key from artifacts a where a.id::text = r.from_id) else r.from_id end
 			from targets t join refs r on r.to_kind = t.to_kind and r.to_id = t.to_id`,
 		`select 'block', b.from_node from targets t join block_refs b on b.to_kind = t.to_kind and b.to_id = t.to_id`,
-		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id and g.from_kind = 'block'`,
+		`select 'block', g.from_id from targets t join graph_tuples g on g.to_kind = t.to_kind and g.to_id = t.to_id
+			and g.from_kind = 'block' collate "C" and g.to_kind <> 'value'`,
 	}
 	for _, kind := range itemKinds {
 		tables, _ := kind.tables()
@@ -540,11 +574,13 @@ var keptCountKeysSQL = func() string {
 		), sources (kind, id) as (
 			` + strings.Join(sources, "\n\t\t\tunion all\n\t\t\t") + `
 		)
-		select distinct keyed.key from (
+		select distinct keyed.key from sources s
+		cross join lateral (
 			select case when n.kind = any($2) then 'c' || (` + graphstore.CredentialKeySQL("n.made_by") + `)::text
 				else 'a' || (` + graphstore.AuthorKeySQL("n.made_by") + `)::text end as key
-			from sources s join graph_nodes n on n.kind = s.kind and n.id = s.id
-			where n.visibility = '` + graphstore.VisibilityAuthor + `'
+			from graph_nodes n
+			where n.kind = s.kind and n.id = s.id and n.visibility = '` + graphstore.VisibilityAuthor + `'
+			offset 0
 		) keyed
 		where keyed.key is not null
 		order by 1`

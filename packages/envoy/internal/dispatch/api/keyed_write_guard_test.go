@@ -145,6 +145,9 @@ func sqlFunctionBodyOf(rest string) (string, error) {
 // the latest migration to define that overload leaves it, writes a row - a write statement of its
 // own, or a call of another such function - read from the migrations under root. A call names a
 // function, never one of its overloads, so a name writes when any of its overloads does.
+// A baseline defines no function of its own: it creates again, as pg_dump writes it, each function
+// the files it covers left, so it is not read, and the last file that defines a function stays the
+// one that does.
 func writingFunctions(root string) ([]string, error) {
 	paths, err := filepath.Glob(filepath.Join(root, "internal", "dispatch", "store", "migrations", "*.up.sql"))
 	if err != nil {
@@ -159,6 +162,9 @@ func writingFunctions(root string) ([]string, error) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, err
+		}
+		if pgmigrate.IsBaselineText(string(data)) {
+			continue
 		}
 		if err := readSQLFunctions(string(data), bodies); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
