@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/web/src/api/query-refresh.ts b/packages/dispatch/web/src/api/query-refresh.ts
-index e617803d912e8..c3e91758ff6e6 100644
+index 79e6f16b79489..420c974b8d530 100644
 --- a/packages/dispatch/web/src/api/query-refresh.ts
 +++ b/packages/dispatch/web/src/api/query-refresh.ts
-@@ -315,7 +315,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
+@@ -630,7 +630,13 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
            Math.max(0, started + MIN_REFETCH_INTERVAL_MS - Date.now())
          );
    if (wait > 0) {
@@ -16,4 +16,4 @@ index e617803d912e8..c3e91758ff6e6 100644
 +    );
      return;
    }
-   forgive(state, hash);
+   void query.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
