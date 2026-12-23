@@ -1,6 +1,7 @@
 import Engine.RuleRunner
 import Engine.SilentDeliveryControl
 import Engine.ReadyRecoveryControl
+import Engine.WorkerAuthoringControl
 
 namespace Engine.V7.RuleRunner.TimingControls
 

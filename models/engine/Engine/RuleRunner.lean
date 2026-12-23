@@ -44,7 +44,7 @@ def currentWorkerAuthorization (drain : NativeDrain.State) (f : TimedFleet.State
   ∃ req work, w.dispatch.work key.issue req = some work ∧ req.runEpoch = key.epoch ∧ work.worker = id ∧
     ∃ row decisionId decision, w.dispatch.issues key.issue = some row ∧
       w.agents.decisions decisionId = some decision ∧
-      decision.key = key ∧ decision.request = req ∧ decision.work = work ∧
+      decision.key = key ∧ decision.modeEpoch = row.modeEpoch ∧ decision.request = req ∧ decision.work = work ∧
       w.dispatch.decided decisionId = some work ∧
       rows.effects (.workDecision, decisionId) = some ⟨decisionId, .workDecision, .a2, row.modeEpoch⟩ ∧
       rows.receipts (.workDecision, decisionId) = some row.modeEpoch
