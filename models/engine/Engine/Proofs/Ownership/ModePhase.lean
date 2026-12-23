@@ -233,6 +233,21 @@ private theorem runPhaseMove (r : Runner Original) (n i : Nat)
       by simpa only [Runner.policy, ite_self] using exactMove.1
     exact localPhaseMove actual configured i
 
+theorem activeStampStepWithoutConclusion (r : Runner Original) (n i : Nat) (x y : Issue)
+    (configured : (r.state n).native.limits = some limits)
+    (before : (world (r.state n)).dispatch.issues i = some x)
+    (after : (world (r.state (n+1))).dispatch.issues i = some y)
+    (active : ((r.state (n+1)).native.drain.ledger (timed (r.state (n+1))) i).phase = .active mode)
+    (notConcluded : ∀ generation, ¬ Concludes (r.state n) (r.event n) i generation) :
+    x.modeEpoch = y.modeEpoch ∧ x.stepless = y.stepless := by
+  rcases runPhaseMove r n i configured with stable | ⟨old, target, draining⟩ | ⟨generation, ended⟩
+  · exact stable.1 x y before after
+  · rw [active] at draining
+    cases draining
+  · exact (notConcluded generation ended).elim
+
+#print axioms activeStampStepWithoutConclusion
+
 theorem noControlStampStep (r : Runner Original) (n i : Nat) (x y : Issue)
     (configured : (r.state n).native.limits = some limits)
     (uncontrolled : (r.state (n+1)).native.drain.control i = none)

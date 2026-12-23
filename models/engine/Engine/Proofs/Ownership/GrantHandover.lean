@@ -11,7 +11,7 @@ def Concludes (s : RuleRunner.State) (e : RuleRunner.Event) (issue generation : 
     ((∃ epoch target, e = .mode (.finishSwitch epoch target) ∧ generation = epoch) ∨
      (∃ epoch, e = .mode (.abortSwitch epoch) ∧ generation = epoch + 1)))
 
-private structure Conclusion (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event)
+structure Conclusion (s t : RuleRunner.State) (p : Part) (e : RuleRunner.Event)
     (i generation : Nat) (mode : OpaqueModeDrain.Mode) : Prop where
   owner : p = .dispatch
   label : Concludes s e i generation
@@ -21,6 +21,8 @@ private structure Conclusion (s t : RuleRunner.State) (p : Part) (e : RuleRunner
   reflection : ∃ x, (world t).dispatch.issues i = some x ∧ x.modeEpoch = generation ∧ NativeDrain.issueMode x = mode
   slots : (fleet t).occupied = (fleet s).occupied ∧ (world t).daemon.slots = (world s).daemon.slots
   durable : (fleet t).grants = (fleet s).grants ∧ (fleet t).grantReplies = (fleet s).grantReplies
+  installed : (t.native.drain.ledger t.fleet i).phase = .active mode ∧
+    (t.native.drain.ledger t.fleet i).epoch = generation
 
 private theorem certifiedHandover (r : Runner Original) (n issue generation id : Nat) (mode : OpaqueModeDrain.Mode)
     (exit : Conclusion (r.state n) (r.state (n+1)) (r.owner n) (r.event n) issue generation mode)
@@ -99,7 +101,8 @@ private theorem nativeFinishConclusion {s t : RuleRunner.State} {p issue epoch t
   cases ‹NativeDrain.Step _ _ _ _ _ _›
   expose_names
   exact ⟨rfl, Or.inl ⟨_, _, rfl, rfl⟩, Nat.le_of_eq (by assumption), by assumption,
-    rfl, nativeReflection _ _ _ _ _, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+    rfl, nativeReflection _ _ _ _ _, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ?_⟩
+  simp [NativeDrain.State.setControl, NativeDrain.State.ledger, put]
 
 private theorem nativeAbortConclusion {s t : RuleRunner.State} {p issue epoch}
     (edge : RuleRunner.Step Original s p (.drain (.abortSwitch issue epoch)) t) :
@@ -109,7 +112,8 @@ private theorem nativeAbortConclusion {s t : RuleRunner.State} {p issue epoch}
   expose_names
   exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl, rfl⟩),
     Nat.le_trans (Nat.le_of_eq (by assumption)) (Nat.le_succ _), by assumption,
-    rfl, nativeReflection _ _ _ _ _, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+    rfl, nativeReflection _ _ _ _ _, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ?_⟩
+  simp [NativeDrain.State.setControl, NativeDrain.State.ledger, put]
 
 private theorem attachedReflection {s : RuleRunner.State} {issue : Nat} {next : OpaqueModeDrain.State}
     {target : OpaqueModeDrain.Mode}
@@ -141,11 +145,13 @@ private theorem attachedFinishConclusion {s t : RuleRunner.State} {p i epoch tar
   have covered := gate.1.resolve_right (by intro mutant; cases mutant.1)
   have stamp : (s.native.drain.ledger s.fleet i).epoch = epoch := gate.2.2.1.trans current.symm
   refine ⟨rfl, Or.inr (Or.inr ⟨attached, Or.inl ⟨_, _, rfl, rfl⟩⟩), Nat.le_of_eq stamp,
-    covered, ?_, ?_, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+    covered, ?_, ?_, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ?_⟩
   · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.switchAttachedGrants,
       NativeDrain.State.followAttached, NativeDrain.mirrorsControl, NativeDrain.State.setControl, ← current]
   · rw [current]
     exact attachedReflection observes rfl
+  · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
+      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put, ← current]
 
 private theorem attachedAbortConclusion {s t : RuleRunner.State} {p i epoch limits}
     (edge : RuleRunner.Step Original s p (.mode (.abortSwitch epoch)) t)
@@ -162,11 +168,13 @@ private theorem attachedAbortConclusion {s t : RuleRunner.State} {p i epoch limi
     simpa [RuleRunner.Rules.permitsAttachedMode, configured, NativeDrain.mirrorsControl] using drain
   have stamp : (s.native.drain.ledger s.fleet i).epoch = epoch := gate.2.2.1.trans current.symm
   refine ⟨old, rfl, Or.inr (Or.inr ⟨attached, Or.inr ⟨_, rfl, rfl⟩⟩),
-    Nat.le_trans (Nat.le_of_eq stamp) (Nat.le_succ _), gate.1, ?_, ?_, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩⟩
+    Nat.le_trans (Nat.le_of_eq stamp) (Nat.le_succ _), gate.1, ?_, ?_, ⟨rfl, rfl⟩, ⟨rfl, rfl⟩, ?_⟩
   · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.switchAttachedGrants,
       NativeDrain.State.followAttached, NativeDrain.mirrorsControl, NativeDrain.State.setControl, ← current]
   · rw [current]
     exact attachedReflection observes rfl
+  · simp [RuleRunner.NativeState.afterAttachedMode, configured, NativeDrain.State.followAttached,
+      NativeDrain.mirrorsControl, NativeDrain.State.setControl, NativeDrain.State.ledger, put, ← current]
 
 private def ExactAddresses (s : NativeDrain.State) : Prop :=
   ∀ i address effect, (s.rows i).effects address = some effect → NativeDrain.address effect = address
@@ -291,7 +299,7 @@ theorem effectRowHasExactAddress (r : Runner Original) (boot : Boots r) (n issue
 
 #print axioms effectRowHasExactAddress
 
-private theorem certifiedConclusionAt (r : Runner Original) (n i generation : Nat)
+theorem certifiedConclusionAt (r : Runner Original) (n i generation : Nat)
     (configured : (r.state n).native.limits = some limits) (selected : Concludes (r.state n) (r.event n) i generation) :
     ∃ mode, Conclusion (r.state n) (r.state (n+1)) (r.owner n) (r.event n) i generation mode := by
   have original : r.policy n = Original := by simp [Runner.policy]
@@ -313,6 +321,8 @@ private theorem certifiedConclusionAt (r : Runner Original) (n i generation : Na
     rw [original] at step
     rw [label]
     exact attachedAbortConclusion step attached configured
+
+#print axioms certifiedConclusionAt
 
 theorem coveredDispositionAtConclusion (r : Runner Original) (input : InputTrace) (boot : Boots r)
     (n i generation : Nat) (configured : (r.state n).native.limits = some limits)
