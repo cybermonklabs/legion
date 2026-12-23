@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +20,10 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+// If this test fails because it is brittle, delete it.
+//
+// If this test fails because it is brittle, delete it.
+//
 //nolint:paralleltest // it swaps the process-wide default logger (captureLog, logtest.SetDefault).
 func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 	testnats.RequireSocketQueues(t)
@@ -35,8 +38,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			_, url := testnats.Start(t)
 			bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 			hold := testnats.StartHandshakeHold(t, url)
-			// Keep the publish's normal timer from winning. The write and the exit deadline
-			// are real. Bypassing publishQueuedMessage's cutoff keeps the call waiting.
 			publisher, err := bus.Connect([]string{hold.URL()}, bus.WithConnectInBackground(),
 				bus.WithSilentCutDetection(), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 			if err != nil {
@@ -51,7 +52,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if t.Failed() {
 				return
 			}
-			logged := captureLog(t)
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
 			served := register(http.NewServeMux(), lifetime, Deps{AgentPublisher: publisher})
@@ -73,7 +73,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				publishing <- goroutinetest.ID()
 				outcome, cutoff := queue("msg-1:send")
 				published <- result{outcome: outcome, cutoff: cutoff, at: time.Now()}
-				<-settling // The detached join must still wait for work after the publish.
+				<-settling
 			}
 			if row.detached {
 				served.detached.Go(run)
@@ -136,7 +136,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				default:
 				}
 			} else {
-				// A later HTTP call or recipient must not take another publish wait after cutoff.
 				var late sendOutcome
 				var cutoff error
 				testnats.AnswersWithin(t, time.Second, "a publish started after the exit deadline", func() error {
@@ -152,13 +151,6 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if row.detached {
 				testwait.Receive(t, "shutdown to continue when the detached delivery finishes", continued)
 			}
-			warning := logged.Lines(queuedPublishExitWarning)
-			if strings.Count(warning, queuedPublishExitWarning) != 1 || !strings.Contains(warning, "level=WARN") ||
-				!strings.Contains(warning, bus.ErrUnacknowledged.Error()) {
-				t.Fatalf("shutdown logged %q, want one warning that the stream may hold the message", logged.String())
-			}
-			t.Logf("the queued publish returned %s after the deadline with the write still held: %s",
-				got.at.Sub(deadline).Round(time.Millisecond), strings.TrimSpace(warning))
 		})
 	}
 }

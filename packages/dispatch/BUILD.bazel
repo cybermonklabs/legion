@@ -2,7 +2,7 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "b
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "step_test")
 load("//bazel/tools:defs.bzl", "tool_step_test")
-load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_LAYOUT_SECONDS", "BROWSER_STUB_SECONDS")
+load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_GROUPS")
 load(":browser-legs.bzl", "browser_legs")
 load(":e2e/browser-reads.bzl", "E2E_READS")
 load(":e2e/browser-step-specs.bzl", "E2E_CLOCK_SPECS", "E2E_LAYOUT_SPECS", "E2E_OTHER_STEP_SPECS")
@@ -10,7 +10,6 @@ load(":e2e/import-closure.bzl", "e2e_import_closure")
 load(":e2e/population.bzl", "FULL_STUB_PROJECTS")
 load(":e2e/visual-runtime.bzl", "visual_runtime")
 load(":web-test-shards.bzl", "web_test_shards")
-load(":web_build.bzl", "dispatch_web_build")
 
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
@@ -32,6 +31,7 @@ _LANE_DATA = glob(
         "blob-report/**",
         "e2e/playwright-report/**",
         "e2e/test-results/**",
+        "legacy-web-dist.tgz",
         "web/dist/**",
     ],
 ) + _LANE_LABELS
@@ -309,13 +309,6 @@ bun_build(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-dispatch_web_build(
-    name = "legacy_web_dist",
-    testonly = True,
-    commit = "03f954138111f057bddf7dec881eeadbc4a57966",
-    remote = "https://github.com/cybermonklabs/legion.git",
-)
-
 filegroup(
     name = "build_inputs",
     srcs = _BUILD_DATA,
@@ -328,10 +321,13 @@ _E2E_UNREAD = [
     "*.md",
     "**/*.bzl",
     "BUILD.bazel",
+    "e2e/playwright.merge.config.cjs",
     "e2e/planted-faults/**",
     "e2e/tools/browser-cover/**",
     "e2e/tools/reference/**",
     "e2e/tools/replay/**",
+    "e2e/verified-github-shard-weights.json",
+    "legacy-web-dist.tgz",
 ]
 
 filegroup(
@@ -374,8 +370,10 @@ filegroup(
             ".tsbuild/**",
             "e2e/**/*.e2e.ts",
             "e2e/**/*.spec.ts",
+            "e2e/playwright.merge.config.cjs",
             "e2e/playwright-report/**",
             "e2e/shard-weights.json",
+            "e2e/verified-github-shard-weights.json",
             "e2e/test-results/**",
             "e2e/tools/browser-cover/**",
             "e2e/tools/replay/**",
@@ -453,14 +451,6 @@ _BUILT_DATA = [
     "//packages/envoy:dispatch_e2e_binaries",
 ]
 
-_FULL_BUILT = _BUILT_OPTIONS + [
-    "--legacy-web-build",
-    "$(rlocationpath :legacy_web_dist)",
-    "--",
-]
-
-_FULL_BUILT_DATA = _BUILT_DATA + [":legacy_web_dist"]
-
 _VERIFIED_GITHUB_BUILT_DATA = _BUILT_DATA + ["//packages/envoy:dispatch_e2e_verified_github_binaries"]
 
 _RUN_IDENTITY = "../../.github/scripts/dispatch-browser-run-identity.sh"
@@ -489,12 +479,10 @@ _STUB_BROWSER_SPECS = [
     if spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
-_STUB_LAYOUT_SPEC = "e2e/layout-rule.stub.e2e.ts"
-
 _REAL_BROWSER_SPECS = [
     spec
     for spec in _ALL_BROWSER_SPECS
-    if spec not in _STUB_BROWSER_SPECS and spec not in BROWSER_SPLIT_SPECS
+    if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
 _REAL_GROUP_OF = {
@@ -503,11 +491,17 @@ _REAL_GROUP_OF = {
     for spec in group["specs"]
 }
 
+_STUB_GROUP_OF = {
+    spec: index
+    for index, group in enumerate(BROWSER_STUB_GROUPS)
+    for spec in group["specs"]
+}
+
 _BROWSER_GROUPS = [
     {
-        "id": "real_%d" % (11 + index),
+        "id": "real_%d" % (1001 + index),
         "mode": "real",
-        "number": 11 + index,
+        "number": 1001 + index,
         "seconds": group["seconds"],
         "specs": [
             spec
@@ -522,42 +516,36 @@ _BROWSER_GROUPS = [
     for index, group in enumerate(BROWSER_REAL_GROUPS)
 ] + [
     {
-        "id": "stub",
+        "id": "stub_%d" % (3001 + index),
         "mode": "stub",
-        "number": 101,
-        "seconds": BROWSER_STUB_SECONDS,
-        "specs": [spec for spec in _STUB_BROWSER_SPECS if spec != _STUB_LAYOUT_SPEC],
+        "number": 3001 + index,
+        "seconds": group["seconds"],
+        "specs": [
+            spec
+            for spec in _STUB_BROWSER_SPECS
+            if _STUB_GROUP_OF.get(
+                spec,
+                hash(spec) % len(BROWSER_STUB_GROUPS),
+            ) == index
+        ],
         "split": None,
-    },
-    {
-        "id": "stub_layout",
-        "mode": "stub",
-        "number": 102,
-        "seconds": BROWSER_STUB_LAYOUT_SECONDS,
-        "specs": [spec for spec in _STUB_BROWSER_SPECS if spec == _STUB_LAYOUT_SPEC],
-        "split": None,
-    },
+    }
+    for index, group in enumerate(BROWSER_STUB_GROUPS)
 ] + [
     {
-        "id": "split_%d" % (201 + index),
-        "mode": "stub" if part[0].endswith(".stub.e2e.ts") else "real",
-        "number": 201 + index,
-        "seconds": BROWSER_SPLIT_SPECS[part[0]]["seconds"] // BROWSER_SPLIT_SPECS[part[0]]["parts"],
-        "specs": [part[0]],
+        "id": "split_%d" % number,
+        "mode": "stub" if spec.endswith(".stub.e2e.ts") else "real",
+        "number": number,
+        "seconds": BROWSER_SPLIT_SPECS[spec]["seconds"] // len(BROWSER_SPLIT_SPECS[spec]["shards"]),
+        "specs": [spec],
         "split": "%d/%d" % (
-            part[1],
-            BROWSER_SPLIT_SPECS[part[0]]["parts"],
+            index + 1,
+            len(BROWSER_SPLIT_SPECS[spec]["shards"]),
         ),
     }
-    for index, part in enumerate([
-        (spec, number)
-        for spec in sorted(BROWSER_SPLIT_SPECS)
-        if spec in _ALL_BROWSER_SPECS
-        for number in range(
-            1,
-            BROWSER_SPLIT_SPECS[spec]["parts"] + 1,
-        )
-    ])
+    for spec in sorted(BROWSER_SPLIT_SPECS)
+    if spec in _ALL_BROWSER_SPECS
+    for index, number in enumerate(BROWSER_SPLIT_SPECS[spec]["shards"])
 ]
 
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
@@ -647,7 +635,7 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
         command = [
             _RUN_IDENTITY,
             "e2e/run-browser-shard.sh",
-        ] + (_FULL_BUILT if group["mode"] == "real" else []) + [
+        ] + (_BUILT if group["mode"] == "real" else []) + [
             "../../.github/scripts/dispatch-browser-shard-suite.sh",
             "--target",
             str(group["number"]),
@@ -672,13 +660,14 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
                 allow_empty = True,
             ) if group["mode"] == "stub" else []
         ) + (
-            (_FULL_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+            (_BUILT_DATA + _REAL_BROWSER_DATA) if group["mode"] == "real" else [":web_dist"]
+        ) + (
+            ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ),
         env = {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
         } | ({
             "BUN_RUNNER_RUNFILE_ONLY_BINARIES": "$(rlocationpath //packages/envoy:dispatch_e2e_binaries)",
-            "BUN_RUNNER_RUNFILE_ONLY_LEGACY_WEB_DIST": "$(rlocationpath :legacy_web_dist)",
         } if group["mode"] == "real" else {}) | (
             _WITNESS_SERVER_ENV if "e2e/concurrent-witness.e2e.ts" in group["specs"] else {}
         ),
@@ -951,7 +940,6 @@ tool_step_test(
 # keep in their bazel-bep artifact. Every merge group runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
-    timeout = "long",
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -970,6 +958,7 @@ bun_script_test(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-line-snippets.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/verified-github-shard-weights.json",
         ":e2e_harness_data",
     ],
     directory = "packages/dispatch",
@@ -1287,6 +1276,9 @@ exports_files(
 
 # keep
 exports_files(
-    ["e2e/visual-run.sh"],
+    [
+        "e2e/playwright.merge.config.cjs",
+        "e2e/visual-run.sh",
+    ],
     visibility = ["//.github/scripts:__pkg__"],
 )

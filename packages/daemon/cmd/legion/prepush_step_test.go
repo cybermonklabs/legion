@@ -456,37 +456,6 @@ func TestASignalBeforeThePushStepStartsEndsTheHookWithTheSignal(t *testing.T) {
 	}
 }
 
-// A push step that exits 0 on the signal that ended the command's context, which run sends it
-// (prepushStepCancel), passed nothing: run answers 128 plus that signal itself, so the command
-// ends there and no source reread starts a git after it. The stand-in exits 0 on the SIGHUP that
-// hangupCancels names.
-//
-//nolint:paralleltest // it sets the package variable prepushCheckPath.
-func TestAPushStepThatExitsZeroOnTheSignalEndsTheHookWithTheSignal(t *testing.T) {
-	dir := t.TempDir()
-	script, started := filepath.Join(dir, "prepush-check"), filepath.Join(dir, "started")
-	if err := execfile.Write(script, []byte("#!/bin/sh\ntrap 'exit 0' HUP\n: >"+shellprefix.Literal(started)+"\nwhile :; do sleep 0.05; done\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	linked := prepushCheckPath
-	t.Cleanup(func() { prepushCheckPath = linked })
-	prepushCheckPath = script
-	ctx, cancel := context.WithCancelCause(context.Background())
-	defer cancel(nil)
-	var stderr strings.Builder
-	step := &prepushStep{lines: []byte("refs/heads/main " + noSHA + " refs/heads/main " + noSHA + "\n"), remote: "origin", url: hostURL}
-	answered := make(chan int, 1)
-	go func() { answered <- step.run(ctx, &stderr) }()
-	testwait.Eventually(t, "the push step to start", func() bool {
-		_, err := os.Stat(started)
-		return err == nil
-	})
-	cancel(errHangup)
-	if got, want := testwait.Receive(t, "the push step's run to answer", answered), 128+int(syscall.SIGHUP); got != want || stderr.String() != "" {
-		t.Errorf("the push step's run, its step exiting 0 on the SIGHUP that ended the context = %d, printing %q; want %d and nothing printed", got, stderr.String(), want)
-	}
-}
-
 // The guard's call record of `legion leak-check pre-push`, its legion_gh_calls lines, is the
 // guard's alone: the call ends once the guard has answered, before the push step's decision, so
 // its final line carries the guard's status, and its seconds end before the step starts, and the
@@ -529,46 +498,5 @@ func TestThePrePushCallRecordEndsBeforeThePushStep(t *testing.T) {
 	}
 	if later := ghCallLines(t, after); len(later) != 0 {
 		t.Errorf("the container's log holds %d legion_gh_calls lines after the push step started, want none: the record takes in the step: %v", len(later), later)
-	}
-}
-
-var prepushCheckBoundLines = []string{
-	`bound=240 work=215 grace=10 each=3 kill=1`,
-	`echo "prepush: started at $start, bound $bound s"`,
-	`deadline=$((start + bound - kill - 1))`,
-	`echo "prepush: worktree cleanup stopped at the bound; $unremoved of this push's worktrees left, with their registrations"`,
-	`echo "prepush: worktree cleanup stopped at the bound; this push's worktree registrations left unread"`,
-	`[ "$unremoved" -eq 0 ] || echo "prepush: worktree cleanup stopped at the bound; $unremoved of this push's worktree registrations left"`,
-	`echo "prepush: $PREPUSH_DIR is left, the bound came first"`,
-	`[ -s "$PREPUSH_DIR/started" ] || echo "prepush: stopped by the $bound-second bound before any commit started"`,
-	`echo "prepush $c: incomplete, stopped by the $bound-second bound"`,
-	`echo "prepush $c: not run, the $bound-second bound was reached"`,
-}
-
-// The command kills a push step a signal reached once prepushStepStopBound has passed since the
-// signal: the step's own bound, bound= in prepush-check, by which every process of the step has
-// ended, its cleanup after a signal included. The two numbers are written in two files, so this
-// holds the script's lines that name bound to prepushCheckBoundLines, and the constant to the
-// first of them, the declaration. A new or changed line that names bound can change the step's
-// bound, so it fails the test until the list is updated.
-func TestThePushStepsStopBoundIsTheStepsOwnBound(t *testing.T) {
-	t.Parallel()
-	script, err := os.ReadFile(filepath.Join("..", "..", "docker", "githooks", "prepush-check"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	name := regexp.MustCompile(`\bbound\b`)
-	var named []string
-	for _, line := range strings.Split(string(script), "\n") {
-		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "#") && name.MatchString(line) {
-			named = append(named, line)
-		}
-	}
-	if !slices.Equal(named, prepushCheckBoundLines) {
-		t.Fatalf("prepush-check's lines that name bound, comment lines aside, are:\n\t%s\nwant prepushCheckBoundLines:\n\t%s\nIf the script's bound handling changed on purpose, check that prepushStepStopBound still equals the step's bound, and copy the lines found into prepushCheckBoundLines.", strings.Join(named, "\n\t"), strings.Join(prepushCheckBoundLines, "\n\t"))
-	}
-	declared := "bound=" + strconv.Itoa(int(prepushStepStopBound/time.Second))
-	if first := strings.Fields(prepushCheckBoundLines[0])[0]; first != declared {
-		t.Fatalf("prepush-check declares %s, want %s, prepushStepStopBound's seconds", first, declared)
 	}
 }

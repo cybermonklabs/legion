@@ -55,7 +55,10 @@ filegroup(
         "matrix-leg.sh",
         "//packages/envoy/internal/mergestate:formal_model_go_srcs",
     ],
-    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
+    ],
 )
 
 with_tools_test(
