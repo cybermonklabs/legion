@@ -30,6 +30,8 @@
 # - for the C compiler: the declared compiler builds and runs a C program;
 # - for the strace recorder: the declared recorder captures an executable that it runs;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
+# - for clustered_hub: each program is a runfile that prints the release its input pins, and the
+#   NATS server, the fork's 2.15.4 that no row pins, prints the release its label names;
 # - for shfmt, which no PATH holds: LEGION_TEST_SHFMT is a runfile that prints its row's release
 #   and prints a script's syntax tree with `--to-json -ln bash`, as scripts/e2e/lib/source-scan.ts
 #   reads it;
@@ -271,6 +273,35 @@ case $tool in
       [ -z "$changed" ] || fail "the tree has changes its commit does not hold: $changed"
     fi
     echo "tools.test.sh $tool: the tree holds the $(printf '%s\n' "$want" | wc -l) declared files as real files, and checkout.sh runs there"
+    ;;
+  clustered_hub)
+    [ "$#" -eq 4 ] || fail "want the Helm and exporter rows and the reloader's go.mod"
+    for variable in CLUSTERED_HUB_HELM CLUSTERED_HUB_NATS_SERVER CLUSTERED_HUB_EXPORTER CLUSTERED_HUB_RELOADER; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    read -r _ exporter _ <"$runfiles/$3" || fail "cannot read the row file $3"
+    reloader=$(sed -n 's|^[[:space:]]*github\.com/nats-io/nack v\([^[:space:]]*\).*|\1|p' "$runfiles/$4")
+    [ -n "$reloader" ] || fail "$4 pins no github.com/nats-io/nack"
+    prints "v$release" "$CLUSTERED_HUB_HELM" version --short
+    # //bazel/tools:nats_server_2_15_4, as TESTNATS_SERVER_2_15_4 of nats_servers.
+    prints "v2.15.4" "$CLUSTERED_HUB_NATS_SERVER" --version
+    prints "$exporter" "$CLUSTERED_HUB_EXPORTER" -version
+    prints "$reloader" "$CLUSTERED_HUB_RELOADER" -version
+    ;;
+  model_tools)
+    [ "$#" -eq 5 ] || fail "want the Quint, evaluator, Apalache and Temurin rows"
+    for variable in QUINT QUINT_HOME JAVA_HOME QUINT_ROW QUINT_EVALUATOR_ROW APALACHE_ROW; do
+      case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
+    done
+    names QUINT quint
+    read -r _ evaluator _ <"$runfiles/$3" || fail "cannot read the evaluator row $3"
+    read -r _ apalache _ <"$runfiles/$4" || fail "cannot read the Apalache row $4"
+    read -r _ java _ <"$runfiles/$5" || fail "cannot read the Temurin row $5"
+    prints "$release" quint --version
+    [ -x "$QUINT_HOME/rust-evaluator-v$evaluator/quint_evaluator" ] || fail "missing the declared evaluator"
+    [ -f "$QUINT_HOME/apalache-dist-$apalache/apalache/lib/apalache.jar" ] || fail "missing the declared Apalache jar"
+    [ -x "$QUINT_HOME/apalache-dist-$apalache/apalache/bin/apalache-mc" ] || fail "missing the declared Apalache launcher"
+    prints "$java" "$JAVA_HOME/bin/java" -version
     ;;
   go)
     go_link=$(declared go) || exit 1

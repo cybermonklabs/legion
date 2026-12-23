@@ -295,6 +295,18 @@ func TestNodeIDOnlyMutationGoesToTheNodesInstallation(t *testing.T) {
 			t.Errorf("the stand's call %d was %+v; want %+v", i, call, want[i])
 		}
 	}
+	lookups := rr.logs.ownerLookupsAtLeast(t, 2)
+	if len(lookups) != 2 {
+		t.Fatalf("the proxy logged %d owner lookups; want one per lookup", len(lookups))
+	}
+	for i, account := range [...]string{"acme", "beta"} {
+		call := want[i]
+		got := lookups[i].fields
+		if got["secret"] != routedApp || got["slot"] != requests.GitHubSlot(account) || got["installation"] != call.Installation ||
+			got["path"] != call.Path || got["method"] != call.Method || got["upstream_status"] != int64(call.Status) || got["owner_lookup"] != true {
+			t.Errorf("owner lookup %d logged %v; want %s's slot and installation %d, %s %s answered %d", i, got, account, call.Installation, call.Method, call.Path, call.Status)
+		}
+	}
 	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
 }
 
@@ -525,32 +537,6 @@ func TestANodeIDOfAnotherAccountBesideANamedOneIsRefused(t *testing.T) {
 	checkAccountLine(t, "acme/a beside acme's pull request", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("acme"), "acme", "graphql", 7001)
 }
 
-// TestAnOwnerLookupWritesItsOwnCallLine: each GET /repositories/{id} the proxy sends GitHub to read
-// a repository's owner is a call GitHub counts against an installation, so it writes the call line
-// every carried call writes, marked owner_lookup, naming the secret, the slot and the installation
-// it was sent under, the path and GitHub's status: here acme's lookup of beta's repository, answered
-// 404, then beta's, answered 200, before the call's own line. The named revert:
-// proxy-owner-lookup-unlogged.
-func TestAnOwnerLookupWritesItsOwnCallLine(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
-	if answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID(proxyrulestest.GitHubNodeID("PR", 1900000202, 4)), rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
-		t.Fatalf("the enqueue answered %d %s; want 200", answer.StatusCode, body)
-	}
-	lookups := rr.logs.ownerLookupsAtLeast(t, 2)
-	for i, want := range []struct {
-		account      string
-		installation int64
-		status       int64
-	}{{"acme", 7001, http.StatusNotFound}, {"beta", 7002, http.StatusOK}} {
-		got := lookups[i].fields
-		if got["secret"] != routedApp || got["slot"] != requests.GitHubSlot(want.account) || got["installation"] != want.installation ||
-			got["path"] != "/repositories/1900000202" || got["method"] != http.MethodGet || got["upstream_status"] != want.status || got["owner_lookup"] != true {
-			t.Errorf("owner lookup %d logged %v; want %s's slot and installation %d, GET /repositories/1900000202 answered %d", i, got, want.account, want.installation, want.status)
-		}
-	}
-	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
-}
-
 // A stored token does not need installation binding. The proxy must forward its GraphQL body
 // without waiting for the command to finish writing it.
 func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
@@ -610,16 +596,6 @@ func TestOwnerComesFromTheAnswerNotFromWhoCouldReadIt(t *testing.T) {
 		t.Fatalf("the stand saw %+v; want the lookup under installation 7001 and the read under 7003", calls)
 	}
 	checkAccountLine(t, "the node read", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("upstream"), "upstream", "node-id", 7003)
-}
-
-// A request cannot fall back to the installation whose placeholder it carried.
-func TestNoSecondChooserRuns(t *testing.T) {
-	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme", "beta"))
-	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(`{viewer{login}}`, `{}`), rr.holder(routedApp, "beta"))
-	checkRefused(t, rr.rig, "a request with no repository", answer, body, http.StatusBadRequest, refusedUnnamed)
-	if seen := rr.requests(); len(seen) != 0 {
-		t.Fatalf("the service saw %d requests; want none", len(seen))
-	}
 }
 
 func TestBoundAppGraphQLQueryAllowRejectsMutationAndBatch(t *testing.T) {

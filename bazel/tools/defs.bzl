@@ -50,6 +50,14 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    # Declares the same publisher and install, but leaves publication to the test that uses it.
+    "bun_checkout_lazy": struct(
+        files = {
+            "LEGION_LAZY_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
+            "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
+        },
+        data = ["//:bun_install_inputs"],
+    ),
     # A test's Go subprocess runs cgo with this compiler and its own headers and runtime.
     "cc": struct(
         files = {
@@ -61,6 +69,13 @@ TOOLS = {
     ),
     "changie": struct(path = ["//bazel/tools:changie"]),
     "claude": struct(path = ["//bazel/tools:claude"], files = {"LEGION_TEST_CLAUDE": "//bazel/tools:claude"}),
+    # The programs the clustered NATS hub live tests start, each from its Bazel runfile.
+    "clustered_hub": struct(files = {
+        "CLUSTERED_HUB_EXPORTER": "//bazel/tools:prometheus_nats_exporter",
+        "CLUSTERED_HUB_HELM": "//bazel/tools:helm",
+        "CLUSTERED_HUB_NATS_SERVER": "//bazel/tools:nats_server_2_15_4",
+        "CLUSTERED_HUB_RELOADER": "//bazel/tools:nats_server_config_reloader",
+    }),
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
@@ -68,6 +83,7 @@ TOOLS = {
     # test hands docker itself.
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
+    "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
     # The gh the worker image ships, pinned by its Dockerfile's ARG GH_TOOL and ARG GH_SHA256
     # (.github/ci-tools.yaml's gh row), which the stand-in GitHub's tests and the answer proof run:
     # on PATH and in LEGION_TEST_GH, the variable those tests read it from (testbin.GH).
@@ -150,10 +166,26 @@ TOOLS = {
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
     ),
-    # quint on PATH, and QUINT_HOME, where Quint and modelreplay find its pinned evaluator at
-    # rust-evaluator-v<version>/quint_evaluator, so Quint downloads nothing.
+    # The formal model runner also needs Apalache and Java. It takes their versions from the rows.
+    "model_tools": struct(
+        path = ["//bazel/tools:quint"],
+        files = {
+            "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
+            "QUINT": "//bazel/tools:quint",
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_HOME": "//bazel/tools:model_quint_home",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
+        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
+        data = ["//bazel/tools:temurin_jre_files"],
+    ),
+    # Quint and its evaluator, with their version rows declared as runfiles.
     "quint": struct(
         path = ["//bazel/tools:quint"],
+        files = {
+            "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
+            "QUINT_ROW": "//bazel/tools:quint_row",
+        },
         dirs = {"QUINT_HOME": "//bazel/tools:quint_home"},
         data = ["//bazel/tools:quint_evaluator"],
     ),
@@ -185,6 +217,7 @@ TOOLS = {
     # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
     # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"

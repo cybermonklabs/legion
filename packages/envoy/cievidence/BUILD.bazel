@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "cievidence_test",
+    size = "medium",
     srcs = [
         "conclusion_table_test.go",
         "conclusion_test.go",
@@ -35,12 +36,7 @@ go_test(
         "-test.skip",
         anchored(CONCLUSION_TABLE),
     ],  # keep
-    data = [
-        # TestTheNamesAreTheSpecs reads internal/bus's name of the CI store (stream.go), and
-        # TestTheEvidenceCheckCarriesEveryFieldResultsCIReads ciRun of results_ci.go.
-        "//packages/envoy/internal/bus:go_files",  # keep
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-    ],
+    data = ["testdata/github-conclusions.json"],
     embed = [":cievidence"],
 )
 

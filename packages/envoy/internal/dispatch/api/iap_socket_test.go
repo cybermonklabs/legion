@@ -58,7 +58,7 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
+		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
 		People:   peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
@@ -197,7 +197,7 @@ var iapChanges = []iapChange{
 		rotated := oidctest.New(t)
 		rotated.Publish(oidctest.NewES256Key(t, iap.signing.KeyID()))
 		changed := iap.identity
-		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys"), iap.clock)
+		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys", oidc.WithWaitArm(testwait.BoundArm(t))), iap.clock)
 		return changed
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {
@@ -230,6 +230,12 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 			rig := newLiveSocketRig(t, testServerOptions{
 				store: database, credentialCheck: check, identity: switched, clock: fake, liveSocketClock: clocktest.Held(),
 			}, nil)
+			// A withdrawn key's verifier reads its key set first at the socket's check, and the
+			// test's arm lets that read run to the test's give-up (testwait.BoundArm), past oidc's
+			// fetch bound. The server's own bound on a check (defaultSocketCheckBound, on the real
+			// clock) would end a slow read first and close the socket for a reopen, so this bound
+			// runs to the test binary's deadline, past the give-up (runLeft).
+			rig.served.socketCheckBound = runLeft(t)
 			expiring := iap.expiring(t, time.Second)
 			socket := rig.dialBuild(t, "dev", expiring)
 			judged.Set(iap.pastExpiry(t, expiring))
@@ -263,6 +269,9 @@ type iapDocumentRig struct {
 	database   *store.Store
 	artifactID string
 	check      time.Duration
+	// served is the server register mounted, whose socketCheckBound a row sets before it opens a
+	// socket.
+	served *server
 }
 
 // servedDocuments records the first document socket's request context as the document service
@@ -340,8 +349,8 @@ func newIAPDocumentRig(t *testing.T, check time.Duration, clk, judged clock.Cloc
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := Register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { testwait.Returns(t, "the server's background work to end", background.Wait) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	testcleanup.Add(t, rig.server.Close)
@@ -431,6 +440,10 @@ func TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *tes
 			opened := fake.Now()
 			judged := clocktest.New(time.Now())
 			rig := newIAPDocumentRig(t, check, fake, judged)
+			// As in TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong, the socket's
+			// check reads the withdrawn key's set, which the arm lets wait past the server's own
+			// bound on a check; at that bound the document socket would close with its reopen code.
+			rig.served.socketCheckBound = runLeft(t)
 			expiring := rig.iap.expiring(t, 2*time.Second)
 			peer := rig.openDocument(t, expiring)
 			judged.Set(rig.iap.pastExpiry(t, expiring))
