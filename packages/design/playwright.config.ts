@@ -32,6 +32,7 @@ const webkit = process.env["DESIGN_CONSUMER_WEBKIT"];
 export default defineConfig({
   testDir: "consumer",
   testMatch: "*.e2e.ts",
+  fullyParallel: true,
   forbidOnly: true,
   outputDir: `${out}-results`,
   reporter: "list",
