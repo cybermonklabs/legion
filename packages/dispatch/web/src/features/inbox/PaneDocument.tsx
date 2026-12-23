@@ -357,7 +357,7 @@ function useDocumentAtBlock({
           keepTheirTurn(
             turn,
             column,
-            mark === null ? undefined : { content: drawn, selector: mark }
+            undefined
           );
         } else if (headingId === undefined || heading !== null) {
           if (heading === null) {
@@ -474,7 +474,7 @@ function useDocumentAtBlock({
       keepTheirTurn(
         turn,
         column,
-        mark !== null && drawn !== null && writes() ? { content: drawn, selector: mark } : undefined
+        undefined
       );
     },
     [mark, writes]
