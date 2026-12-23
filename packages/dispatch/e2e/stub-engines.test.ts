@@ -177,16 +177,16 @@ test("the package's stub command selects every stub project and never starts the
   );
 });
 
-test("a real-stack declaration on a stub spec names all six stub projects", () => {
+test("a real-stack declaration on a stub spec names all five stub projects", () => {
   expect(stackDeclaration(specs[0], "/** @stack real needs a server */")).toEqual({
     fault: expect.stringMatching(
-      /@stack real.*projects \(stub, stub-phone, stub-layout, stub-webkit, stub-webkit-iphone, stub-firefox\)/
+      /@stack real.*projects \(stub, stub-phone, stub-webkit, stub-webkit-iphone, stub-firefox\)/
     ),
   });
 });
 
 test("each twin records and replays its own rows, in a directory named for it", () => {
-  for (const project of ["stub-layout", ...engineProjects]) {
+  for (const project of engineProjects) {
     expect(recordingFor({ file: specs[0], project, title: "a row @webkit" }, ".har")).toBe(
       `${project}/stub-engines/a-row-webkit.har`
     );

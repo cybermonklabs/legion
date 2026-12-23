@@ -1,32 +1,5 @@
 //go:build ignore
 
-// Command join joins a split that split.go wrote back into the shared file: the joiner of a
-// file_split map whose splitter is split.go, run with the same table and -local, and built, as
-// split.go is, with common.go (tools/moves/README.md, "A Go file split").
-//
-// Usage: go run join.go common.go -local <module path prefix> <table> <shared path>
-//
-// It reads the split on standard input as split.go writes it, each path and each content followed
-// by a NUL byte: one <path> <content> pair for each part, and last the skeleton at the shared path.
-// It writes, each followed by a NUL byte, the shared file, then, for each part in the order it
-// read them, one <path> <start line> pair for each run of the part, in ascending line order, where
-// the start line is the 1-based line of the shared file at which the run begins.
-//
-// A part file is "package <name>", the skeleton's package, a blank line, its canonical import
-// declaration and a blank line where it imports any, and then its runs: it cuts them at the
-// declarations the table names as the part's starts, each run beginning at its start's doc
-// comment, and drops each run's trailing blank lines. It does not see the shared file's order, so
-// it reads the table's: two starts that follow each other in the part are one run unless a start
-// of another part or of "-", which the split holds, comes between their lines in the table. A
-// parenthesized var or const declaration of the part with no doc comment, of the kind of a block
-// that one of the part's //carry:part lines is inside, is a run on its own: its specs go back
-// between that line's parentheses. The k-th run of a part takes the place of the skeleton's k-th
-// "//carry:part <part file name>" line, and the joined file is formatted with go/format, so each
-// block's alignment is gofmt's. The shared file's import declaration is the canonical one of the
-// skeleton's imports and every part's, each line once.
-//
-// It fails a split that it cannot join back exactly, naming each problem on standard error and
-// exiting 1.
 package main
 
 import (

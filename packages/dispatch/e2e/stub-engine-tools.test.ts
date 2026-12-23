@@ -32,7 +32,7 @@ function withScratch(run: (root: string) => void) {
 test("the nightly comparison names unrecorded engines and still fails on Chromium drift", () => {
   withScratch((fresh) => {
     const files = recordingsUnder(committedRecordings).filter((name) =>
-      /^(stub|stub-phone|stub-layout)\//.test(name)
+      /^(stub|stub-phone)\//.test(name)
     );
     expect(files.length).toBeGreaterThan(0);
     for (const name of files) {

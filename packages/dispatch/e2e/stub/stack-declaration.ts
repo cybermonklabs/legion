@@ -1,18 +1,3 @@
-/** The one reader of a spec file's `@stack` declaration: whether its rows run stubbed or on the
- *  real stack, and why (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
- *
- *  A declaration is a JSDoc tag, the last part of the `/**` comment that starts at the file's
- *  first byte: `@stack real` and the server behaviour its rows need, or `@stack stub` and why a
- *  recording or a builder can answer them. Its text runs to the end of the comment. Drop each
- *  line's leading `*`, join the lines, and replace runs of whitespace with one space.
- *  Doc text may stand before the tag.
- *
- *  The `.stub.e2e.ts` suffix is what routes a file to the stubbed layer's projects
- *  (`stubProjectNames`, e2e/configurations.ts), so the reader refuses a choice the name does not
- *  agree with, and a file cannot run in one layer while it declares the other.
- *
- *  `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON,
- *  each file named from `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,7 +7,6 @@ import { sourceFiles } from "../source-files";
 type StackChoice = "real" | "stub";
 export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
-/** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. */
 export function stackDeclaration(
   file: string,
   source: string
@@ -76,7 +60,6 @@ export function stackDeclaration(
   return { choice, text };
 }
 
-/** Read every spec's declaration, keyed by path relative to directory, or report all faults. */
 export function stackDeclarations(directory: string): Record<string, StackDeclaration> {
   const files = sourceFiles(directory, {
     directory: (name) =>

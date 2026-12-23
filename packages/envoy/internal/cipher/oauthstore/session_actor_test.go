@@ -11,17 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 )
 
-// The principals the acting machine's tests claim names for, spelled as google.Principal and
-// exchange.PersonPrincipal spell them: the machine a person signs in on, a machine of another
-// account, and a second person of the deployment beside personPrincipal.
 const (
 	boxMachinePrincipal   = "google:example-box@example-project.iam.gserviceaccount.com"
 	otherMachinePrincipal = "google:example-other@example-project.iam.gserviceaccount.com"
 	strangerPrincipal     = "person:mallory@example.com"
 )
 
-// refusedNaming fails t unless err is the refusal of session naming holder, and fixed where the
-// configuration holds the name.
 func refusedNaming(t *testing.T, err error, session, holder string, fixed bool) {
 	t.Helper()
 	var refused *oauthstore.SessionHeldError
@@ -33,10 +28,6 @@ func refusedNaming(t *testing.T, err error, session, holder string, fixed bool) 
 	}
 }
 
-// TestACloneKeepsTheActingMachine: the library clones a request's session before it stores and
-// answers it, so a clone carries the acting machine's principal beside the principal itself, or
-// the claim made from it would be the ordinary one, and the deadline its admission holds every
-// token to, or a token minted from the clone would outlive it.
 func TestACloneKeepsTheActingMachine(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(time.Minute).UTC()
@@ -48,9 +39,6 @@ func TestACloneKeepsTheActingMachine(t *testing.T) {
 	}
 }
 
-// TestAnAdmittedSessionsTokenEndsByItsDeadline: an access token's expiry asked past AdmittedUntil
-// is held to it, one asked before it stands, and a refresh token's or a session without the
-// deadline is untouched.
 func TestAnAdmittedSessionsTokenEndsByItsDeadline(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
@@ -78,13 +66,6 @@ func TestAnAdmittedSessionsTokenEndsByItsDeadline(t *testing.T) {
 	}
 }
 
-// TestAPersonOnTheMachineIsAdmittedUnderItsNameAndTheMachineKeepsIt: a session that traded as its
-// machine before its person signed in on that machine keeps writing under its name once it trades
-// as the person. The person's claim, carrying the machine as its actor, is admitted under the live
-// name the machine holds, takes nothing and leaves the machine holding it, its hold carried to
-// SessionRetention past the person's token so the name outlives what was minted under it. Every
-// person signed in on a machine of that account is admitted the same way, so none of them can
-// exclude another or the machine, and the machine's own claim of its name goes on passing.
 func TestAPersonOnTheMachineIsAdmittedUnderItsNameAndTheMachineKeepsIt(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)
@@ -117,14 +98,6 @@ func TestAPersonOnTheMachineIsAdmittedUnderItsNameAndTheMachineKeepsIt(t *testin
 	}
 }
 
-// TestAnActingMachineAdmitsOnlyUnderItsOwnLiveName: the acting machine admits a person under one
-// kind of name alone, a live name that machine holds as an ordinary claim. A person signed in on
-// the machine is refused a name another machine's account holds, a pod's account holds or another
-// person holds; a name the configuration fixes for the machine, held with no expiry; and a name
-// this replica's configuration fixes for an entry, though the machine holds it as an ordinary
-// claim. A claim with no actor, as an enrollment's is (BindSession), is refused the machine's name
-// too. Each refusal names the holder and whether the configuration holds the name, and leaves the
-// row as it was.
 func TestAnActingMachineAdmitsOnlyUnderItsOwnLiveName(t *testing.T) {
 	ctx := context.Background()
 	s, pool := newStore(t)

@@ -31,9 +31,7 @@ stand before the tag:
 
 The name still routes the file: a `*.stub.e2e.ts` file runs in the `stub` and `stub-phone`
 projects, and in their twins in WebKit and Firefox (`stub-webkit`, `stub-webkit-iphone`,
-`stub-firefox`) for the rows those select, or in `stub-layout` for `layout-rule.stub.e2e.ts`,
-whose layout rows run one at a time (`e2e/README.md`, "The Playwright configuration"), and
-declares `@stack stub`; every other spec file, each `*.multiprocess.e2e.ts` file among them,
+`stub-firefox`) for the rows those select. Each declares `@stack stub`; every other spec file
 declares `@stack real`.
 `e2e/stub/stack-declaration.ts` is the one reader of the tag.
 The row map's generation reads every spec file's declaration before it lists a row, and refuses a
@@ -75,7 +73,7 @@ the stubbed layer alone" to the rest of the run; set by hand it tells `globalSet
 stack at all, for the whole run and real-stack projects included, which then find no server to
 address.
 
-The nightly job re-records `stub`, `stub-phone` and `stub-layout`. Replace only those project
+The nightly job re-records `stub` and `stub-phone`. Replace only those project
 directories with the matching directories from its `dispatch-browser-recordings-<attempt>`
 artifact. Do not copy over them: a copy keeps recordings that no row writes. Keep the Firefox and
 WebKit directories in place; use `bun run e2e:stub:record` to refresh their recordings.

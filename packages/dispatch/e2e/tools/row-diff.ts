@@ -1,40 +1,3 @@
-/** `bun e2e/tools/row-diff.ts --base <report.json> --head <report.json> [--row-map <row-map.md>]
- *  [--base-commit <sha>]`:
- *  no browser row is lost between two runs of the suite.
- *
- *  - `--base`: the merged Playwright JSON report of the run before the change (`bunx playwright
- *    merge-reports --reporter=json`), often of other targets than the head's: rows are named by
- *    `e2e/tools/row-identity.ts`, which names no target.
- *  - `--head`: the merged report of the run at the head.
- *  - `--row-map`: a row map `bun e2e/tools/row-map.ts` already printed. Without it the tool runs
- *    `bun e2e/tools/row-map.ts` in this checkout, which lists the suite with Playwright, and reads
- *    the map's first table, the rows that moved to the stubbed layer.
- *
- *  Run it from `packages/dispatch`, in the checkout of the head, since `e2e/row-moves.ts` and the
- *  row map are read from that checkout.
- *
- *  It fails on two things, each named under its own heading:
- *
- *  - a base row the head does not run, with no entry in `e2e/row-moves.ts`. A row the base ran
- *    must run at the head, not only be listed: a row the head skips is as lost as one it dropped.
- *    A row the base only listed as skipped need only be listed. An entry that moves a row to the
- *    stubbed layer passes only where the head runs its new row.
- *  - a moved row that still has a real-stack result at the head: a row `e2e/row-moves.ts` moves
- *    or deletes, or a row of the row map's moved table, that the head ran in a project that is
- *    not a stubbed one (`stubProjects`, e2e/configurations.ts).
- *
- *  A key of `e2e/row-moves.ts` is read as the row identity it names, so a hand-written key that
- *  lost the space after an empty case matches its row; a key that is no identity exits 2. A key
- *  the change adds (one that `e2e/row-moves.ts` at `--base-commit`, by default this checkout's
- *  merge base with origin/main, lacks) must name a row of the base report, or the tool exits 2:
- *  such a key moved nothing; `--base-row-moves <file>` names the base's file instead, for a run
- *  with no git history, and with no key at the head no base is read. A key that neither report
- *  holds is named on stderr. A move to a DOM or a Go test counts as moved without this tool
- *  looking for that test.
- *
- *  Exit 0 when neither holds; 1 when one does, naming each row; 2 when a report or the row map
- *  could not be read, or read as empty, which prints UNKNOWN and what could not be read: a diff
- *  over nothing would otherwise pass. */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -59,9 +22,7 @@ const usage =
   "  --base-row-moves  that file itself, for a run with no git history";
 
 export interface MovedTableRow {
-  /** From `packages/dispatch`: `e2e/x.stub.e2e.ts`. */
   readonly spec: string;
-  /** The title path, its titles joined as an identity joins them. */
   readonly title: string;
 }
 
@@ -73,26 +34,20 @@ export interface Finding {
 export interface RowDiff {
   readonly baseRows: number;
   readonly headRows: number;
-  /** Base rows the head runs (or lists, for a row the base only listed). */
   readonly kept: number;
-  /** Base rows the head does not run whose entry moves them, and whose new row is found. */
   readonly moved: number;
   readonly deleted: number;
   readonly lost: readonly Finding[];
   readonly stillReal: readonly Finding[];
-  /** Keys of `e2e/row-moves.ts` that name no row of either report: a typo, or a move older than
-   *  both runs. Named, not failed: an old move stays in the file for the still-real check. */
   readonly unmatchedMoves: readonly string[];
 }
 
-/** The rows of the row map's first table, "The rows that moved": its file and row columns. */
 export function movedTableOf(rowMap: string): readonly MovedTableRow[] {
   const lines = rowMap.split("\n");
   const start = lines.findIndex((line) => line.startsWith("## The rows that moved"));
   if (start < 0) return [];
   const end = lines.findIndex((line, index) => index > start && line.startsWith("## "));
   const rows: MovedTableRow[] = [];
-  // Past the header and its `| --- |` line; row-map.ts writes a cell's own bar as `\|`.
   for (const line of lines
     .slice(start + 1, end < 0 ? undefined : end)
     .filter((l) => l.startsWith("|"))
@@ -122,10 +77,6 @@ const whereMoved: Record<RowMove["kind"], string> = {
   stub: "moves it to the stubbed layer",
 };
 
-/** `e2e/row-moves.ts`'s entries keyed and pointing by the identity a report gives each row: a
- *  hand-written key often loses the space after an empty case, and such a key would match no row,
- *  so its row would pass the still-real check unread. A key that is no identity, or two keys of
- *  one row, are refused. */
 function normalMoves(moves: Readonly<Record<string, RowMove>>): Map<string, RowMove> {
   const normal = new Map<string, RowMove>();
   for (const [key, move] of Object.entries(moves)) {
@@ -153,9 +104,6 @@ export function diffRows(input: {
   readonly base: readonly ReportRow[];
   readonly head: readonly ReportRow[];
   readonly moves: Readonly<Record<string, RowMove>>;
-  /** `e2e/row-moves.ts` at the base commit: a key the change adds must name a base row, so a key
-   *  that lost part of its title is refused; a key carried over from the base may name a row
-   *  older than both runs. Without it no key is checked so. */
   readonly baseMoves?: Readonly<Record<string, RowMove>>;
   readonly movedTable: readonly MovedTableRow[];
   readonly stubProjects: Readonly<Record<string, Pick<StubProject, "takes">>>;
@@ -249,8 +197,6 @@ export function diffRows(input: {
   };
 }
 
-/** A report's rows, or UNKNOWN and exit 2 naming the report: a missing file, a body that is not a
- *  report, and a report of no row all leave nothing to diff. */
 function rowsOf(which: "base" | "head", path: string): readonly ReportRow[] {
   let rows: readonly ReportRow[];
   try {
@@ -323,15 +269,10 @@ function readArguments(): {
   }
 }
 
-/** The `rowMoves` of a row-moves file at `path`, which exists only at run time, so no static
- *  import can name it. */
 async function movesIn(path: string): Promise<Readonly<Record<string, RowMove>>> {
   return (await import(resolve(path))).rowMoves;
 }
 
-/** `e2e/row-moves.ts` as the base commit has it (default: this checkout's merge base with
- *  origin/main), so the keys the change adds can be told from the ones it carries over; none
- *  where the base holds no such file. */
 async function baseRowMoves(
   commit: string | undefined
 ): Promise<Readonly<Record<string, RowMove>>> {
@@ -378,7 +319,6 @@ if (import.meta.main) {
   try {
     diff = diffRows({
       base,
-      // With no key at the head the change adds none, so the base's file is not needed.
       baseMoves:
         Object.keys(rowMoves).length === 0
           ? {}

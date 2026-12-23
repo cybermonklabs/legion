@@ -51,10 +51,6 @@ func init() {
 	})
 }
 
-// withoutBlockedCycles is state whose `admission.blocked` names no `cycle`, the one key
-// blockedCycleAndMergeReadContract added to a row. A state whose rows name none is returned as it
-// is, with no copy made; otherwise the rows are copied before the key is cleared, so the state the
-// source answered is left as it was for the next caller.
 func withoutBlockedCycles(state State) (State, bool) {
 	if !slices.ContainsFunc(state.Admission.Blocked, func(row BlockedIssue) bool { return row.Cycle != "" }) {
 		return state, false

@@ -1,23 +1,3 @@
-/** `bun e2e/tools/compare-recordings.ts <fresh>`: compare the Chromium stub projects' recordings
- *  with a fresh set from the nightly job. The job does not record Firefox or WebKit.
- *
- *  The re-record job of `.github/workflows/dispatch-browser-nightly.yaml` runs it. That job
- *  points the record mode at an empty directory of its own
- *  (`DISPATCH_E2E_STUB_RECORDINGS`, `e2e/stub/recordings.ts`) rather than letting it write over
- *  the committed set, so this can see a recording the tree holds that no row writes any more -
- *  which it could not when the fresh set was the committed set.
- *
- *  What it compares is the status of each route, and only that: `statusDrift`
- *  (`e2e/stub/recording.ts`) is the whole of the judgement and its header says why.
- *
- *  Three findings, and each exits 1:
- *
- *  - a route whose status changed, named with both answers;
- *  - a recording the tree holds that the fresh run wrote nothing for, which is a row that no
- *    longer runs or no longer reads what it read;
- *  - a recording the fresh run wrote that the tree does not hold, which is a row whose
- *    recording was never committed.
- */
 import { readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -35,14 +15,6 @@ if (fresh === undefined) {
   process.exit(2);
 }
 
-/** One directory, however it is spelled. The guard below is defeated by any spelling that is
- *  not the committed set's own absolute path - a relative one, a trailing slash, a `..`, a
- *  symlink - and the relative one is what a person types, because every command of this
- *  package is written from the package root and the tool's own failure message names
- *  `packages/dispatch/e2e/__recordings__`. `realpathSync` answers for a directory that exists,
- *  which both sides of a real self-comparison are; a `fresh` that does not exist resolves
- *  against the working directory instead, and the refusal below it reports that it holds no
- *  recording. */
 function directoryIdentity(path: string): string {
   const absolute = resolve(path);
   try {
@@ -53,10 +25,6 @@ function directoryIdentity(path: string): string {
   }
 }
 
-// The committed set is this checkout's, read through the one definition of that layout. The
-// fresh set is the caller's directory, and it must not be the same one: a recording compared
-// with itself can never differ, which is how the vanished-recording finding below went
-// unreachable until a review read it.
 if (directoryIdentity(fresh) === directoryIdentity(committedRecordings)) {
   console.error(
     `${fresh} is the committed set itself, so every comparison would be a recording against ` +
