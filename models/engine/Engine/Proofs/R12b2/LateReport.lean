@@ -132,9 +132,6 @@ private theorem originalRefuses (merge : OpaqueMerge.State) :
       case reportAcceptance =>
         have empty : (NativeDrain.world t).dispatch.recordedReports id = none := rfl
         simp [NativeDrain.captureCommit, answerLabel, empty] at no
-      case workDecision =>
-        have requested : s.fleet.fleet.workRequests 12 = some delivery := rfl
-        simp [NativeDrain.captureCommit, answerLabel, requested, delivery] at no
   exact .fleet _ (.native actual) (by intro i h; cases h) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ drain
 
 private theorem lateAccepted (merge : OpaqueMerge.State) :
