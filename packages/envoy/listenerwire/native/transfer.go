@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // A session's transfer key, <sid> in the envoy_transfers bucket, which only the move tool writes,
@@ -154,7 +156,7 @@ func TransferTopicKey(sid, transferID, topic string) (string, error) {
 // $KV.envoy_transfers.t.<tkey>.<topic>, 151 bytes.
 func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
 	key, err := TransferTopicKey(sid, transferID, topic)
-	return keySubject(TransfersBucket, key, err)
+	return keySubject(subjectspec.TransfersBucket, key, err)
 }
 
 // DecodeTransferTopic reads the value of a transfer's topic key of topic: the followed subject,

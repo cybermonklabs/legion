@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // wide is n bytes of a character JSON writes as two, the most a bounded text field's JSON holds.
@@ -15,7 +16,7 @@ func wide(n int) string {
 
 // longestSessionID is a session id at NativeSessionIDMaxBytes, whose characters JSON writes as they
 // are.
-var longestSessionID = strings.Repeat("s", native.NativeSessionIDMaxBytes)
+var longestSessionID = strings.Repeat("s", subjectspec.NativeSessionIDMaxBytes)
 
 // capabilityWord is the i-th capability word of PresenceCapabilityMaxBytes characters.
 func capabilityWord(i int) string {

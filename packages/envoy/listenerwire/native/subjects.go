@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // The subject builders of the native families, the twins of packages/contracts'
@@ -32,13 +34,13 @@ func ValidSubjectToken(token string) bool {
 // [-/_=.a-zA-Z0-9]; the id is one token of those keys and of every subject here, so it holds no
 // '.'.
 func ValidNativeSessionID(sid string) bool {
-	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= subjectspec.NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
 
 // ValidLegacySessionID reports whether sid is a session id of the legacy path, which <sid>.legacy
 // names: at most LegacySessionIDMaxBytes bytes of sessionIDPattern, the bound read first.
 func ValidLegacySessionID(sid string) bool {
-	return len(sid) <= LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= subjectspec.LegacySessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }
 
 // checkNativeSessionID refuses sid unless it is a session id of the native path.
@@ -91,7 +93,7 @@ func bounded(subject string) (string, error) {
 
 // SessionMailboxSubject is a session context's mailbox in ENVOY_MAILBOXES.
 func SessionMailboxSubject(sid, ctx string) (string, error) {
-	return underContext(SessionMailboxPrefix, sid, ctx)
+	return underContext(subjectspec.SessionMailboxPrefix, sid, ctx)
 }
 
 // underRole is prefix followed by project and role, the two tokens a role's subjects end in, neither
@@ -110,12 +112,12 @@ func underRole(prefix, project, role string) (string, error) {
 // RoleMailboxSubject is a role's mailbox in ENVOY_MAILBOXES, under its project as a token of its
 // own.
 func RoleMailboxSubject(project, role string) (string, error) {
-	return underRole(RoleMailboxPrefix, project, role)
+	return underRole(subjectspec.RoleMailboxPrefix, project, role)
 }
 
 // SessionLiveSubject is the live subject a session context's copies are republished to.
 func SessionLiveSubject(sid, ctx string) (string, error) {
-	return underContext(SessionLivePrefix, sid, ctx)
+	return underContext(subjectspec.SessionLivePrefix, sid, ctx)
 }
 
 // repositoryToken is one part of a repository as an authority record's key holds it: the GitHub
@@ -152,20 +154,20 @@ func RepositoryAuthoritySubject(owner, repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return bounded(AuthorityRecordPrefix + ownerToken + "." + repoToken)
+	return bounded(subjectspec.AuthorityRecordPrefix + ownerToken + "." + repoToken)
 }
 
 // ContextSubject is a session context's head subject, notifications.envoy.context.<sid>.<ctx>,
 // where the source of envoy_context_records stores each value of the context's head key: exactly as
 // long as the head key's subject (ContextHeadKeySubject), since both prefixes are 28 bytes.
 func ContextSubject(sid, ctx string) (string, error) {
-	return underContext(ContextPrefix, sid, ctx)
+	return underContext(subjectspec.ContextPrefix, sid, ctx)
 }
 
 // RetirementRequestSubject is a fan-out partition owner's request to retire a context of
 // partition, notifications.envoy.retire.<partition>.
 func RetirementRequestSubject(partition uint64) string {
-	return RetirePrefix + strconv.FormatUint(partition, 10)
+	return subjectspec.RetirePrefix + strconv.FormatUint(partition, 10)
 }
 
 // SessionServiceSubject is a session context's catch-up request,
@@ -174,7 +176,7 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 	if !catchupVerbPattern.MatchString(verb) {
 		return "", fmt.Errorf("native: %q is not a catch-up verb", verb)
 	}
-	subject, err := underContext(CatchupPrefix+verb+".session.", sid, ctx)
+	subject, err := underContext(subjectspec.CatchupPrefix+verb+".session.", sid, ctx)
 	if err != nil {
 		return "", err
 	}
@@ -186,27 +188,27 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 // catchup for a session caller, of the context that sends it, which may be any context of the
 // session whose scope sees the role's project.
 func RoleCatchupSubject(sid, ctx string) (string, error) {
-	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
+	return underContext(subjectspec.RoleServicePrefix+"catchup.session.", sid, ctx)
 }
 
 // SessionReplyPrefix is the reply prefix of a session context's requests.
 func SessionReplyPrefix(sid, ctx string) (string, error) {
-	return underContext(SessionInboxPrefix, sid, ctx)
+	return underContext(subjectspec.SessionInboxPrefix, sid, ctx)
 }
 
 // CopyFenceSubject is the copy fence of fan-out partition on the source stream.
 func CopyFenceSubject(partition uint64) string {
-	return CopyFencePrefix + strconv.FormatUint(partition, 10)
+	return subjectspec.CopyFencePrefix + strconv.FormatUint(partition, 10)
 }
 
 // MailboxFenceSubject is the mailbox stream's fence of fan-out partition.
 func MailboxFenceSubject(partition uint64) string {
-	return MailboxFencePrefix + strconv.FormatUint(partition, 10)
+	return subjectspec.MailboxFencePrefix + strconv.FormatUint(partition, 10)
 }
 
 // DeadLetterSubject is a session context's dead letters.
 func DeadLetterSubject(sid, ctx string) (string, error) {
-	return underContext(DeadLetterPrefix, sid, ctx)
+	return underContext(subjectspec.DeadLetterPrefix, sid, ctx)
 }
 
 // RoleDeadLetterSubject is a role's dead letters, notifications.envoy.deadletter.r.<project>.<role>,
@@ -216,7 +218,7 @@ func DeadLetterSubject(sid, ctx string) (string, error) {
 // prefix is as long as RoleMailboxPrefix, so a role whose mailbox subject fits has a dead-letter
 // subject that fits.
 func RoleDeadLetterSubject(project, role string) (string, error) {
-	return underRole(RoleDeadLetterPrefix, project, role)
+	return underRole(subjectspec.RoleDeadLetterPrefix, project, role)
 }
 
 // keySubject is the subject of key in bucket, $KV.<bucket>.<key>, the one subject a write of the
@@ -231,28 +233,28 @@ func keySubject(bucket, key string, err error) (string, error) {
 // TransferKeySubject is the subject of a session's transfer key, sid in the envoy_transfers bucket.
 func TransferKeySubject(sid string) (string, error) {
 	key, err := TransferKey(sid)
-	return keySubject(TransfersBucket, key, err)
+	return keySubject(subjectspec.TransfersBucket, key, err)
 }
 
 // PresenceKeySubject is the subject of a client instance's presence key in the envoy_presence
 // bucket (PresenceKey): the missing-instance key's for an empty clientInstanceID.
 func PresenceKeySubject(sid, clientInstanceID string) (string, error) {
 	key, err := PresenceKey(sid, clientInstanceID)
-	return keySubject(PresenceBucket, key, err)
+	return keySubject(subjectspec.PresenceBucket, key, err)
 }
 
 // LegacyPositionKeySubject is the subject of a session's legacy position key, <sid>.legacy in the
 // envoy_session_positions bucket (LegacyPositionKey).
 func LegacyPositionKeySubject(sid string) (string, error) {
 	key, err := LegacyPositionKey(sid)
-	return keySubject(PositionsBucket, key, err)
+	return keySubject(subjectspec.PositionsBucket, key, err)
 }
 
 // NativePositionKeySubject is the subject of a native context's position key, n.<pkey> in the
 // envoy_session_positions bucket (NativePositionKey): 94 bytes, whatever the session id's length.
 func NativePositionKeySubject(sid, ctx string) (string, error) {
 	key, err := NativePositionKey(sid, ctx)
-	return keySubject(PositionsBucket, key, err)
+	return keySubject(subjectspec.PositionsBucket, key, err)
 }
 
 // NativePositionDirectGetSubject is the direct get a session reads its own native position by,
@@ -263,7 +265,7 @@ func NativePositionDirectGetSubject(sid, ctx string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return jetStreamDirectGetPrefix + kvStreamPrefix + PositionsBucket + "." + subject, nil
+	return jetStreamDirectGetPrefix + kvStreamPrefix + subjectspec.PositionsBucket + "." + subject, nil
 }
 
 // PredecessorProgressKeySubject is the subject of a predecessor-progress key, p.<pred> in the
@@ -271,7 +273,7 @@ func NativePositionDirectGetSubject(sid, ctx string) (string, error) {
 // lengths.
 func PredecessorProgressKeySubject(sid, ctx, predecessor string) (string, error) {
 	key, err := PredecessorProgressKey(sid, ctx, predecessor)
-	return keySubject(PositionsBucket, key, err)
+	return keySubject(subjectspec.PositionsBucket, key, err)
 }
 
 // legionToken refuses token unless it is a Legion project token.
@@ -288,7 +290,7 @@ func DaemonReadSubject(token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return CatchupPrefix + "read.daemon." + token, nil
+	return subjectspec.CatchupPrefix + "read.daemon." + token, nil
 }
 
 // DaemonReplyPrefix is the reply prefix of a Legion daemon's requests, under its project token.
@@ -297,7 +299,7 @@ func DaemonReplyPrefix(token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return DaemonInboxPrefix + token, nil
+	return subjectspec.DaemonInboxPrefix + token, nil
 }
 
 // Families is every native family of the source and mailbox streams, each as the pattern naming
@@ -305,17 +307,17 @@ func DaemonReplyPrefix(token string) (string, error) {
 // answering no project (the bus census holds it to this list). Each call returns a fresh slice.
 func Families() []string {
 	return []string{
-		SessionMailboxPrefix + ">",
-		RoleMailboxPrefix + ">",
-		MailboxFencePrefix + ">",
-		ContextPrefix + ">",
-		AuthorityRecordPrefix + ">",
-		AuthorityPassSubject,
-		AuthorityIndexSubject,
-		CopyFencePrefix + ">",
-		DeadLetterPrefix + ">",
-		AgentInputCutSubject,
-		CatchupVisibilitySubject,
-		RetirePrefix + ">",
+		subjectspec.SessionMailboxPrefix + ">",
+		subjectspec.RoleMailboxPrefix + ">",
+		subjectspec.MailboxFencePrefix + ">",
+		subjectspec.ContextPrefix + ">",
+		subjectspec.AuthorityRecordPrefix + ">",
+		subjectspec.AuthorityPassSubject,
+		subjectspec.AuthorityIndexSubject,
+		subjectspec.CopyFencePrefix + ">",
+		subjectspec.DeadLetterPrefix + ">",
+		subjectspec.AgentInputCutSubject,
+		subjectspec.CatchupVisibilitySubject,
+		subjectspec.RetirePrefix + ">",
 	}
 }

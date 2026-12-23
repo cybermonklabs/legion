@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // The keys of a session context's records in the envoy_context_records bucket, and of the session's
@@ -146,38 +148,38 @@ func ContextStagedKey(sid, ctx, change string, part uint64) (string, error) {
 // since both prefixes are 28 bytes.
 func ContextHeadKeySubject(sid, ctx string) (string, error) {
 	key, err := ContextHeadKey(sid, ctx)
-	return keySubject(ContextRecordsBucket, key, err)
+	return keySubject(subjectspec.ContextRecordsBucket, key, err)
 }
 
 // ContextSlotKeySubject is the subject of a session's slot key, $KV.envoy_context_records.s.<sid>.
 func ContextSlotKeySubject(sid string) (string, error) {
 	key, err := ContextSlotKey(sid)
-	return keySubject(ContextRecordsBucket, key, err)
+	return keySubject(subjectspec.ContextRecordsBucket, key, err)
 }
 
 // ContextReadFenceKeySubject is the subject of a session's read-fence key,
 // $KV.envoy_context_records.r.<sid>.
 func ContextReadFenceKeySubject(sid string) (string, error) {
 	key, err := ContextReadFenceKey(sid)
-	return keySubject(ContextRecordsBucket, key, err)
+	return keySubject(subjectspec.ContextRecordsBucket, key, err)
 }
 
 // ContextTopicKeySubject is the subject of a topic text's key (ContextTopicKey), 161 bytes.
 func ContextTopicKeySubject(sid, ctx, topic string) (string, error) {
 	key, err := ContextTopicKey(sid, ctx, topic)
-	return keySubject(ContextRecordsBucket, key, err)
+	return keySubject(subjectspec.ContextRecordsBucket, key, err)
 }
 
 // ContextAuthorityKeySubject is the subject of an authority part's key (ContextAuthorityKey).
 func ContextAuthorityKeySubject(sid, ctx string, part uint64) (string, error) {
 	key, err := ContextAuthorityKey(sid, ctx, part)
-	return keySubject(ContextRecordsBucket, key, err)
+	return keySubject(subjectspec.ContextRecordsBucket, key, err)
 }
 
 // ContextStagedKeySubject is the subject of a staged authority part's key (ContextStagedKey).
 func ContextStagedKeySubject(sid, ctx, change string, part uint64) (string, error) {
 	key, err := ContextStagedKey(sid, ctx, change, part)
-	return keySubject(ContextRecordsBucket, key, err)
+	return keySubject(subjectspec.ContextRecordsBucket, key, err)
 }
 
 // contextChange reads a form's change id.

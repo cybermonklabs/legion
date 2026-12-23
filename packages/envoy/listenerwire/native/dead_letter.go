@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // deadLetterKeys are the fields of every dead-letter record, and holderKeys the holder pair that a
@@ -45,7 +47,7 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 		}
 		// RoleDeadLetterSubject holds the recipient to the role mailbox's grammar, and its prefix is as
 		// long as RoleMailboxPrefix, so the recipient's mailbox subject needs no rule of its own here.
-		if d.Identity.MailboxSubject != RoleMailboxPrefix+d.Recipient.Project+"."+d.Recipient.Role {
+		if d.Identity.MailboxSubject != subjectspec.RoleMailboxPrefix+d.Recipient.Project+"."+d.Recipient.Role {
 			r.fail("role identity does not name its recipient's mailbox")
 		}
 		d.DeadLetterHolder = &DeadLetterHolder{
@@ -76,7 +78,7 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 	if reason.has("case") {
 		d.Reason.Case = reason.word("case", agentInputRefusalCases)
 	}
-	if (d.Reason.Kind == AgentInputRefused) != (d.Reason.Case != "") {
+	if (d.Reason.Kind == subjectspec.AgentInputRefused) != (d.Reason.Case != "") {
 		r.fail("agent_input_refused requires its case, and other reasons carry none")
 	}
 	routing := r.object("sender_routing", r.fields["sender_routing"])

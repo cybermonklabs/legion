@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 	"github.com/sjawhar/envoy/positions"
 )
 
@@ -188,7 +189,7 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
-	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PositionsBucket, Replicas: 3})
+	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: subjectspec.PositionsBucket, Replicas: 3})
 	ctx := testnats.Context(t)
 	legacyJS, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
@@ -197,7 +198,7 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 	// get, which a copy behind the leader may answer.
 	last := func(t *testing.T, key string) *natsgo.RawStreamMsg {
 		t.Helper()
-		message, err := legacyJS.GetLastMsg("KV_"+native.PositionsBucket, "$KV."+native.PositionsBucket+"."+key, natsgo.Context(ctx))
+		message, err := legacyJS.GetLastMsg("KV_"+subjectspec.PositionsBucket, "$KV."+subjectspec.PositionsBucket+"."+key, natsgo.Context(ctx))
 		require.NoError(t, err, "the bucket holds no message under %s", key)
 		return message
 	}

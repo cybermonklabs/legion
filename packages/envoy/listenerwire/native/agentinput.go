@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // The daemon's agent-input family, notifications.legion.<token>.input.v1.<sid>.<kind>, and the
@@ -45,7 +47,7 @@ func AgentInputSubject(token, sid, kind string) (string, error) {
 	if !slices.Contains(agentInputKinds, kind) {
 		return "", fmt.Errorf("native: %q is not an agent-input kind", kind)
 	}
-	return legionTopicPrefix + token + "." + AgentInputSegment + "." + AgentInputVersion + "." + sid + "." + kind, nil
+	return legionTopicPrefix + token + "." + subjectspec.AgentInputSegment + "." + subjectspec.AgentInputVersion + "." + sid + "." + kind, nil
 }
 
 // ParseAgentInputSubject reads subject against the agent-input family. A subject under the
@@ -56,43 +58,43 @@ func AgentInputSubject(token, sid, kind string) (string, error) {
 // outside the family, notifications.legion.infra.state among them.
 func ParseAgentInputSubject(subject string) AgentInputParse {
 	if !strings.HasPrefix(subject, legionTopicPrefix) {
-		return AgentInputParse{Class: AgentInputOutside}
+		return AgentInputParse{Class: subjectspec.AgentInputOutside}
 	}
 	// The prefix is two tokens, which hold no dot, so the split's first two are its own.
 	tokens := strings.Split(subject, ".")
-	if len(tokens) < 5 || tokens[3] != AgentInputSegment {
-		return AgentInputParse{Class: AgentInputOutside}
+	if len(tokens) < 5 || tokens[3] != subjectspec.AgentInputSegment {
+		return AgentInputParse{Class: subjectspec.AgentInputOutside}
 	}
 	malformed := func(reason string) AgentInputParse {
-		return AgentInputParse{Class: AgentInputMalformed, Reason: reason}
+		return AgentInputParse{Class: subjectspec.AgentInputMalformed, Reason: reason}
 	}
 	token := tokens[2]
 	switch token {
 	case "":
-		return malformed(AgentInputMalformedEmptyToken)
+		return malformed(subjectspec.AgentInputMalformedEmptyToken)
 	case "*", ">":
-		return malformed(AgentInputMalformedWildcardToken)
+		return malformed(subjectspec.AgentInputMalformedWildcardToken)
 	case noProject:
-		return malformed(AgentInputMalformedProjectLessToken)
+		return malformed(subjectspec.AgentInputMalformedProjectLessToken)
 	}
 	project, ok := legionTokenProject(token)
 	if !ok {
-		return malformed(AgentInputMalformedTokenNamesNoProject)
+		return malformed(subjectspec.AgentInputMalformedTokenNamesNoProject)
 	}
 	rest := tokens[4:]
 	if len(rest) != 3 {
-		return malformed(AgentInputMalformedTokenCount)
+		return malformed(subjectspec.AgentInputMalformedTokenCount)
 	}
 	version, session, kind := rest[0], rest[1], rest[2]
 	switch {
-	case version != AgentInputVersion:
-		return malformed(AgentInputMalformedUnsupportedVersion)
+	case version != subjectspec.AgentInputVersion:
+		return malformed(subjectspec.AgentInputMalformedUnsupportedVersion)
 	case !ValidNativeSessionID(session):
-		return malformed(AgentInputMalformedInvalidSession)
+		return malformed(subjectspec.AgentInputMalformedInvalidSession)
 	case !slices.Contains(agentInputKinds, kind):
-		return malformed(AgentInputMalformedUnknownKind)
+		return malformed(subjectspec.AgentInputMalformedUnknownKind)
 	}
-	return AgentInputParse{Class: AgentInputInFamily, Input: AgentInput{
+	return AgentInputParse{Class: subjectspec.AgentInputInFamily, Input: AgentInput{
 		Token: token, Project: project, Session: session, Kind: kind, Version: version,
 	}}
 }
@@ -113,7 +115,7 @@ type AgentInputRefusal struct {
 }
 
 func (r *AgentInputRefusal) Error() string {
-	return AgentInputRefused + ": " + r.Case
+	return subjectspec.AgentInputRefused + ": " + r.Case
 }
 
 // ReadOrigin is the origin of one accepted copy, read from the mailbox subject its frame names,
@@ -128,19 +130,19 @@ func ReadOrigin(mailboxSubject, originSubject, originProject, session string) (O
 		return Origin{}, &AgentInputRefusal{Case: refusal}
 	}
 	switch {
-	case parsed.Class == AgentInputOutside:
+	case parsed.Class == subjectspec.AgentInputOutside:
 		return Origin{Subject: originSubject, Project: originProject}, nil
-	case strings.HasPrefix(mailboxSubject, RoleMailboxPrefix):
-		return refused(AgentInputRefusalRoleMailbox)
-	case parsed.Class == AgentInputMalformed:
-		if parsed.Reason == AgentInputMalformedUnsupportedVersion || parsed.Reason == AgentInputMalformedUnknownKind {
-			return refused(AgentInputRefusalUnsupportedVersionOrKind)
+	case strings.HasPrefix(mailboxSubject, subjectspec.RoleMailboxPrefix):
+		return refused(subjectspec.AgentInputRefusalRoleMailbox)
+	case parsed.Class == subjectspec.AgentInputMalformed:
+		if parsed.Reason == subjectspec.AgentInputMalformedUnsupportedVersion || parsed.Reason == subjectspec.AgentInputMalformedUnknownKind {
+			return refused(subjectspec.AgentInputRefusalUnsupportedVersionOrKind)
 		}
-		return refused(AgentInputRefusalMalformed)
+		return refused(subjectspec.AgentInputRefusalMalformed)
 	case parsed.Input.Session != session:
-		return refused(AgentInputRefusalOtherSession)
+		return refused(subjectspec.AgentInputRefusalOtherSession)
 	case parsed.Input.Project != originProject:
-		return refused(AgentInputRefusalProjectMismatch)
+		return refused(subjectspec.AgentInputRefusalProjectMismatch)
 	}
 	input := parsed.Input
 	return Origin{Subject: originSubject, Project: originProject, AgentInput: &input}, nil

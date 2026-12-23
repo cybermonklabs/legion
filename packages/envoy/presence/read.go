@@ -15,13 +15,14 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // presenceStream is the stream behind the presence bucket, and keyPrefix the subject prefix of its
 // keys.
 const (
-	presenceStream = "KV_" + native.PresenceBucket
-	keyPrefix      = "$KV." + native.PresenceBucket + "."
+	presenceStream = "KV_" + subjectspec.PresenceBucket
+	keyPrefix      = "$KV." + subjectspec.PresenceBucket + "."
 )
 
 // kvOperationHeader is the header nats.go marks a KV delete or purge marker with (nats.go v1.55.0

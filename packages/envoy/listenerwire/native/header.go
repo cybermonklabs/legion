@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // HeaderField is one header line: a name and one value.
@@ -260,7 +262,7 @@ func mailboxKindOf(subject string) string {
 	if _, _, ok := parseSessionMailbox(subject); ok {
 		return MailboxKindSession
 	}
-	rest, found := strings.CutPrefix(subject, RoleMailboxPrefix)
+	rest, found := strings.CutPrefix(subject, subjectspec.RoleMailboxPrefix)
 	if !found || len(subject) > SubjectMaxBytes {
 		return ""
 	}

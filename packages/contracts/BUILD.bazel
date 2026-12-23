@@ -15,6 +15,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
+    "//packages/envoy/listenerwire/native/subjectspec:reads_contracts",
 ]
 
 # These outputs are regenerated from declared sources, not read from the checkout.

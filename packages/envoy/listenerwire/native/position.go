@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // A session's positions in the envoy_session_positions bucket: the legacy path's under
@@ -150,12 +152,12 @@ func (p NativePosition) Key() (string, error) {
 // KeySubject is the subject of p's key (NativePositionKeySubject), read from its mailbox subject.
 func (p NativePosition) KeySubject() (string, error) {
 	key, err := p.Key()
-	return keySubject(PositionsBucket, key, err)
+	return keySubject(subjectspec.PositionsBucket, key, err)
 }
 
 // parseSessionMailbox reads the session and context a session context's mailbox subject names.
 func parseSessionMailbox(subject string) (sid, ctx string, ok bool) {
-	rest, found := strings.CutPrefix(subject, SessionMailboxPrefix)
+	rest, found := strings.CutPrefix(subject, subjectspec.SessionMailboxPrefix)
 	if !found {
 		return "", "", false
 	}

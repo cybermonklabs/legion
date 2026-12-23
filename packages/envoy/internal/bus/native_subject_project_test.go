@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 func TestEveryNativeEnvoyFamilyHasASubjectProjectRow(t *testing.T) {
@@ -65,9 +66,9 @@ func TestContextRecordFamiliesAnswerNoProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	familyOf := map[string]string{
-		head:                                native.ContextPrefix + ">",
-		native.ContextSyncSubject:           native.ContextPrefix + ">",
-		native.RetirementRequestSubject(17): native.RetirePrefix + ">",
+		head:                                subjectspec.ContextPrefix + ">",
+		subjectspec.ContextSyncSubject:      subjectspec.ContextPrefix + ">",
+		native.RetirementRequestSubject(17): subjectspec.RetirePrefix + ">",
 	}
 	families := native.Families()
 	rows := contracts.SubjectProjectFamilies()
@@ -93,11 +94,11 @@ func TestContextRecordFamiliesAnswerNoProject(t *testing.T) {
 // and the native path never matches it against a follow.
 func TestTheAgentInputFamilyIsAPrivateStreamSubject(t *testing.T) {
 	t.Parallel()
-	instruction, err := native.AgentInputSubject("infra", "ses_a", native.AgentInputInstruction)
+	instruction, err := native.AgentInputSubject("infra", "ses_a", subjectspec.AgentInputInstruction)
 	if err != nil {
 		t.Fatal(err)
 	}
-	control, err := native.AgentInputSubject("infra", "ses_a", native.AgentInputControl)
+	control, err := native.AgentInputSubject("infra", "ses_a", subjectspec.AgentInputControl)
 	if err != nil {
 		t.Fatal(err)
 	}

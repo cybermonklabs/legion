@@ -254,7 +254,10 @@ import {
 } from "./gen-go-dispatch-frame";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
-import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
+import {
+  renderEnvoyNativeSubjectGrammarGo,
+  renderEnvoyNativeSubjectsGo,
+} from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
 import { goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
@@ -2202,8 +2205,16 @@ const outputs = [
     language: "go",
   },
   {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/listenerwire/native/subjectspec/subjects_generated.go"
+    ),
     rendered: renderEnvoyNativeSubjectsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/subject_grammar_generated.go"),
+    rendered: renderEnvoyNativeSubjectGrammarGo(),
     language: "go",
   },
   {

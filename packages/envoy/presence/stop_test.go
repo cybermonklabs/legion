@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -40,11 +41,11 @@ import (
 //     responders" is refused when a stream info then shows the bucket's stream gone, and an outage
 //     when it shows the stream standing, as one electing a leader answers no publish either.
 func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
-	read := natsgrant.KVRead(native.PresenceBucket)
+	read := natsgrant.KVRead(subjectspec.PresenceBucket)
 	daemonSeed, daemonKey := testnats.User(t)
 	readOnlySeed, readOnlyKey := testnats.User(t)
 	r := startRig(t,
-		testnats.StaticUser{NKey: daemonKey, Publish: append(slices.Clone(read), "$KV."+native.PresenceBucket+".>"), Subscribe: inbox},
+		testnats.StaticUser{NKey: daemonKey, Publish: append(slices.Clone(read), "$KV."+subjectspec.PresenceBucket+".>"), Subscribe: inbox},
 		testnats.StaticUser{NKey: readOnlyKey, Publish: read, Subscribe: inbox},
 	)
 	ctx := testnats.Context(t)
@@ -174,7 +175,7 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		key, err := native.PresenceKey(sid, first.record(t).ClientInstanceID)
 		require.NoError(t, err)
 		stop := conditions(t, first, entry, time.Now())
-		err = refusedRequest(t, errs, `Publish to "$KV.`+native.PresenceBucket+"."+key+`"`, func(ctx context.Context) error {
+		err = refusedRequest(t, errs, `Publish to "$KV.`+subjectspec.PresenceBucket+"."+key+`"`, func(ctx context.Context) error {
 			_, err := presence.StopIf(ctx, readOnly, sid, stop)
 			return err
 		})

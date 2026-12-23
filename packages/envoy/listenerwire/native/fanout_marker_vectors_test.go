@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // fanoutMarkerInput is a vector's builder input, each sequence a decimal string and "" for none, so
@@ -353,7 +354,7 @@ func TestRegistrationMarkerIDVectors(t *testing.T) {
 // bounds too.
 func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	t.Parallel()
-	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
+	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", subjectspec.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // readVectors reads packages/contracts/fixtures/envoy-native/<name>.json into v: the vectors the
@@ -140,10 +141,10 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"daemonReadSubject":              oneText(native.DaemonReadSubject),
 	"daemonReplyPrefix":              oneText(native.DaemonReplyPrefix),
 	"agentSubject":                   twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
-	"authorityPassSubject":           func([]any) (string, error) { return native.AuthorityPassSubject, nil },
-	"authorityIndexSubject":          func([]any) (string, error) { return native.AuthorityIndexSubject, nil },
-	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
-	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
+	"authorityPassSubject":           func([]any) (string, error) { return subjectspec.AuthorityPassSubject, nil },
+	"authorityIndexSubject":          func([]any) (string, error) { return subjectspec.AuthorityIndexSubject, nil },
+	"agentInputCutSubject":           func([]any) (string, error) { return subjectspec.AgentInputCutSubject, nil },
+	"catchupVisibilitySubject":       func([]any) (string, error) { return subjectspec.CatchupVisibilitySubject, nil },
 }
 
 // sessionIDBuilders are the builders that take a session id, each in the session_id_bound
@@ -248,11 +249,11 @@ func TestNativeSubjectVectors(t *testing.T) {
 		}
 		project, repo, ok := contracts.SubjectProject(row.Want)
 		switch {
-		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+native.TransfersBucket+"."):
+		case strings.HasPrefix(row.Want, "notifications.envoy."), strings.HasPrefix(row.Want, "$KV."+subjectspec.TransfersBucket+"."):
 			if project != contracts.NoProject || !ok {
 				t.Errorf("SubjectProject(%q) = %q, %t; want no project", row.Want, project, ok)
 			}
-		case strings.HasPrefix(row.Want, "$KV."+native.PresenceBucket+"."), strings.HasPrefix(row.Want, "$KV."+native.PositionsBucket+"."):
+		case strings.HasPrefix(row.Want, "$KV."+subjectspec.PresenceBucket+"."), strings.HasPrefix(row.Want, "$KV."+subjectspec.PositionsBucket+"."):
 			// Only the transfer keys have a row; a row for these buckets fails here.
 			if project != "" || repo != "" || ok {
 				t.Errorf("SubjectProject(%q) = %q, %q, %t; want no row", row.Want, project, repo, ok)
@@ -283,12 +284,12 @@ func TestNativeSubjectVectors(t *testing.T) {
 	}
 
 	bound := vectors.Bound
-	exported := []int{native.NativeSessionIDMaxBytes, native.LegacySessionIDMaxBytes, native.NatsMaxControlLineBytes, native.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits, native.NatsSubscriptionIDMaxDigits}
+	exported := []int{subjectspec.NativeSessionIDMaxBytes, subjectspec.LegacySessionIDMaxBytes, native.NatsMaxControlLineBytes, subjectspec.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits, native.NatsSubscriptionIDMaxDigits}
 	if shared := []int{bound.NativeMaxBytes, bound.LegacyMaxBytes, bound.ControlLineMaxBytes, bound.ReplySuffixMaxBytes, bound.SizeFieldMaxDigits, bound.SubscriptionIDMaxDigits}; !slices.Equal(exported, shared) {
 		t.Errorf("NativeSessionIDMaxBytes, LegacySessionIDMaxBytes, NatsMaxControlLineBytes, NativeReplySuffixMaxBytes, NatsSizeFieldMaxDigits, NatsSubscriptionIDMaxDigits = %v; want the shared %v", exported, shared)
 	}
-	if native.NativeReplySuffixMaxBytes != 66 || native.NatsMaxControlLineBytes != 4096 {
-		t.Errorf("NativeReplySuffixMaxBytes, NatsMaxControlLineBytes = %d, %d; want 66, 4096", native.NativeReplySuffixMaxBytes, native.NatsMaxControlLineBytes)
+	if subjectspec.NativeReplySuffixMaxBytes != 66 || native.NatsMaxControlLineBytes != 4096 {
+		t.Errorf("NativeReplySuffixMaxBytes, NatsMaxControlLineBytes = %d, %d; want 66, 4096", subjectspec.NativeReplySuffixMaxBytes, native.NatsMaxControlLineBytes)
 	}
 	named := map[string]bool{}
 	for _, row := range append(slices.Clone(bound.Native), bound.Legacy...) {
@@ -298,7 +299,7 @@ func TestNativeSubjectVectors(t *testing.T) {
 		t.Errorf("the session_id_bound cases name %q, want every builder that takes a session id, %q", got, sessionIDBuilders)
 	}
 	for _, row := range bound.Native {
-		for _, bytes := range []int{native.LegacySessionIDMaxBytes + 1, native.NativeSessionIDMaxBytes} {
+		for _, bytes := range []int{subjectspec.LegacySessionIDMaxBytes + 1, subjectspec.NativeSessionIDMaxBytes} {
 			got, err := row.at(bound.Fill, bytes)
 			if err != nil || len(got) > native.SubjectMaxBytes {
 				t.Errorf("%s at a %d-byte session id = %d bytes, %v; want at most %d", row.Fn, bytes, len(got), err, native.SubjectMaxBytes)
@@ -308,17 +309,17 @@ func TestNativeSubjectVectors(t *testing.T) {
 			}
 		}
 		if row.Refuses == nil || *row.Refuses {
-			if got, err := row.at(bound.Fill, native.NativeSessionIDMaxBytes+1); err == nil {
+			if got, err := row.at(bound.Fill, subjectspec.NativeSessionIDMaxBytes+1); err == nil {
 				t.Errorf("%s at a session id a byte past the native bound = %d bytes, want a refusal", row.Fn, len(got))
 			}
 		}
 	}
 	for _, row := range bound.Legacy {
-		got, err := row.at(bound.Fill, native.LegacySessionIDMaxBytes)
-		if row.Want == nil || err != nil || got != strings.ReplaceAll(*row.Want, "{sid}", strings.Repeat(bound.Fill, native.LegacySessionIDMaxBytes)) {
+		got, err := row.at(bound.Fill, subjectspec.LegacySessionIDMaxBytes)
+		if row.Want == nil || err != nil || got != strings.ReplaceAll(*row.Want, "{sid}", strings.Repeat(bound.Fill, subjectspec.LegacySessionIDMaxBytes)) {
 			t.Errorf("%s at the legacy bound = %q, %v", row.Fn, got, err)
 		}
-		if got, err := row.at(bound.Fill, native.LegacySessionIDMaxBytes+1); err == nil {
+		if got, err := row.at(bound.Fill, subjectspec.LegacySessionIDMaxBytes+1); err == nil {
 			t.Errorf("%s a byte past the legacy bound = %q, want a refusal", row.Fn, got)
 		}
 	}
@@ -369,9 +370,9 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 			want = append(want, token)
 		}
 		subject, err := subjectBuilders[row.Fn](row.Args)
-		rest, under := strings.CutPrefix(subject, native.DeadLetterPrefix)
+		rest, under := strings.CutPrefix(subject, subjectspec.DeadLetterPrefix)
 		if got := strings.Split(rest, "."); err != nil || !under || !slices.Equal(got, want) {
-			t.Errorf("%s(%v) = %q, %v; want the tokens %q after %s", row.Fn, row.Args, subject, err, want, native.DeadLetterPrefix)
+			t.Errorf("%s(%v) = %q, %v; want the tokens %q after %s", row.Fn, row.Args, subject, err, want, subjectspec.DeadLetterPrefix)
 		}
 		if project, repo, ok := contracts.SubjectProject(subject); project != contracts.NoProject || repo != "" || !ok {
 			t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", subject, project, repo, ok)
@@ -379,12 +380,12 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 	}
 	var rows []string
 	for _, family := range contracts.SubjectProjectFamilies() {
-		if strings.HasPrefix(family, native.DeadLetterPrefix) {
+		if strings.HasPrefix(family, subjectspec.DeadLetterPrefix) {
 			rows = append(rows, family)
 		}
 	}
-	if want := []string{native.DeadLetterPrefix + ">"}; !slices.Equal(rows, want) {
-		t.Errorf("the SubjectProject rows under %s are %q, want the one %q", native.DeadLetterPrefix, rows, want)
+	if want := []string{subjectspec.DeadLetterPrefix + ">"}; !slices.Equal(rows, want) {
+		t.Errorf("the SubjectProject rows under %s are %q, want the one %q", subjectspec.DeadLetterPrefix, rows, want)
 	}
 
 	longest := slices.IndexFunc(roles, func(row builderVector) bool { return len(row.Want) == native.SubjectMaxBytes })
@@ -409,14 +410,14 @@ func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
 // own that contracts.SubjectProject names as it is and reads as no project.
 func TestCatchupVisibilitySubjectVectors(t *testing.T) {
 	t.Parallel()
-	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.catchup.visibility", native.CatchupVisibilitySubject)
+	literalFamilyVectors(t, "catchupVisibilitySubject", "notifications.envoy.catchup.visibility", subjectspec.CatchupVisibilitySubject)
 }
 
 // The authority index subject is one literal subject with no token after it, a family of its own
 // that contracts.SubjectProject names as it is and reads as no project, as the pass subject is.
 func TestAuthorityIndexSubjectVectors(t *testing.T) {
 	t.Parallel()
-	literalFamilyVectors(t, "authorityIndexSubject", "notifications.envoy.authority.index", native.AuthorityIndexSubject)
+	literalFamilyVectors(t, "authorityIndexSubject", "notifications.envoy.authority.index", subjectspec.AuthorityIndexSubject)
 }
 
 // literalFamilyVectors holds the one shared vector of builder fn to want, the subject constant to
@@ -471,10 +472,10 @@ const boundContext = "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6e
 // TypeScript twin.
 func sentAt(t *testing.T, bound sessionIDBound, bytes int, suffix, size, subscriptionID string) []sentLine {
 	t.Helper()
-	at := min(bytes, native.NativeSessionIDMaxBytes)
-	atBound := strings.Repeat(bound.Fill, native.NativeSessionIDMaxBytes)
+	at := min(bytes, subjectspec.NativeSessionIDMaxBytes)
+	atBound := strings.Repeat(bound.Fill, subjectspec.NativeSessionIDMaxBytes)
 	withSID := func(built string) string {
-		if bytes <= native.NativeSessionIDMaxBytes {
+		if bytes <= subjectspec.NativeSessionIDMaxBytes {
 			return built
 		}
 		return strings.Replace(built, atBound, strings.Repeat(bound.Fill, bytes), 1)
@@ -530,17 +531,17 @@ func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 	suffix := "." + strings.Repeat("a", 32) + "." + strings.Repeat("b", 32)
 	size := "999999999"
 	subscriptionID := strconv.FormatInt(math.MaxInt64, 10)
-	if len(suffix) != native.NativeReplySuffixMaxBytes || len(size) != native.NatsSizeFieldMaxDigits || len(subscriptionID) != native.NatsSubscriptionIDMaxDigits {
+	if len(suffix) != subjectspec.NativeReplySuffixMaxBytes || len(size) != native.NatsSizeFieldMaxDigits || len(subscriptionID) != native.NatsSubscriptionIDMaxDigits {
 		t.Errorf("the native reply suffix, the largest size field and the largest subscription id are %d, %d and %d bytes; want NativeReplySuffixMaxBytes %d, NatsSizeFieldMaxDigits %d and NatsSubscriptionIDMaxDigits %d",
-			len(suffix), len(size), len(subscriptionID), native.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits, native.NatsSubscriptionIDMaxDigits)
+			len(suffix), len(size), len(subscriptionID), subjectspec.NativeReplySuffixMaxBytes, native.NatsSizeFieldMaxDigits, native.NatsSubscriptionIDMaxDigits)
 	}
 	prefix, err := native.SessionReplyPrefix(bound.Fill, boundContext)
 	if err != nil {
 		t.Fatal(err)
 	}
 	goReply := (&natsgo.Conn{Opts: natsgo.Options{InboxPrefix: prefix}}).NewRespInbox()
-	if !strings.HasPrefix(goReply, prefix+".") || len(goReply)-len(prefix) > native.NativeReplySuffixMaxBytes {
-		t.Errorf("nats.go's request reply under %q is %q, a suffix of %d bytes; want one of at most NativeReplySuffixMaxBytes %d", prefix, goReply, len(goReply)-len(prefix), native.NativeReplySuffixMaxBytes)
+	if !strings.HasPrefix(goReply, prefix+".") || len(goReply)-len(prefix) > subjectspec.NativeReplySuffixMaxBytes {
+		t.Errorf("nats.go's request reply under %q is %q, a suffix of %d bytes; want one of at most NativeReplySuffixMaxBytes %d", prefix, goReply, len(goReply)-len(prefix), subjectspec.NativeReplySuffixMaxBytes)
 	}
 
 	one := sentAt(t, bound, 1, suffix, size, subscriptionID)
@@ -553,12 +554,12 @@ func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 			}
 		}
 	}
-	if derived != native.NativeSessionIDMaxBytes || derived != bound.NativeMaxBytes {
+	if derived != subjectspec.NativeSessionIDMaxBytes || derived != bound.NativeMaxBytes {
 		t.Errorf("the largest session id for which every subject fits %d bytes and every whole line %d is %d; want NativeSessionIDMaxBytes %d and the shared %d",
-			native.SubjectMaxBytes, native.NatsMaxControlLineBytes, derived, native.NativeSessionIDMaxBytes, bound.NativeMaxBytes)
+			native.SubjectMaxBytes, native.NatsMaxControlLineBytes, derived, subjectspec.NativeSessionIDMaxBytes, bound.NativeMaxBytes)
 	}
-	if native.NativeSessionIDMaxBytes >= 3926 || native.NativeSessionIDMaxBytes < native.LegacySessionIDMaxBytes+1 {
-		t.Errorf("NativeSessionIDMaxBytes = %d; want below 3926 and at least %d", native.NativeSessionIDMaxBytes, native.LegacySessionIDMaxBytes+1)
+	if subjectspec.NativeSessionIDMaxBytes >= 3926 || subjectspec.NativeSessionIDMaxBytes < subjectspec.LegacySessionIDMaxBytes+1 {
+		t.Errorf("NativeSessionIDMaxBytes = %d; want below 3926 and at least %d", subjectspec.NativeSessionIDMaxBytes, subjectspec.LegacySessionIDMaxBytes+1)
 	}
 
 	presencePut := ""
@@ -567,7 +568,7 @@ func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 			presencePut = "HPUB of " + row.Fn + "(" + strings.Join(row.Args, ", ") + ")"
 		}
 	}
-	atTheBound := sentAt(t, bound, native.NativeSessionIDMaxBytes, suffix, size, subscriptionID)
+	atTheBound := sentAt(t, bound, subjectspec.NativeSessionIDMaxBytes, suffix, size, subscriptionID)
 	if !slices.ContainsFunc(atTheBound, func(line sentLine) bool { return presencePut != "" && line.name == presencePut }) {
 		t.Errorf("no presence put's request line on the presence key of a %d-byte instance id", native.PresenceClientInstanceIDMaxBytes)
 	}
@@ -580,18 +581,18 @@ func TestNativeSessionIDBoundFitsEveryLine(t *testing.T) {
 		if row.Refuses != nil && !*row.Refuses {
 			continue
 		}
-		if got, err := row.at(bound.Fill, native.NativeSessionIDMaxBytes+1); err == nil {
+		if got, err := row.at(bound.Fill, subjectspec.NativeSessionIDMaxBytes+1); err == nil {
 			t.Errorf("%s at a session id a byte past the bound = %d bytes, want a refusal", row.Fn, len(got))
 		}
 	}
 	broken := 0
-	for _, line := range sentAt(t, bound, native.NativeSessionIDMaxBytes+1, suffix, size, subscriptionID) {
+	for _, line := range sentAt(t, bound, subjectspec.NativeSessionIDMaxBytes+1, suffix, size, subscriptionID) {
 		if len(line.text) > line.limit {
 			broken++
 		}
 	}
 	if broken == 0 {
-		t.Errorf("one byte past NativeSessionIDMaxBytes %d every subject and every whole line still fits its limit; the bound is not the largest that fits", native.NativeSessionIDMaxBytes)
+		t.Errorf("one byte past NativeSessionIDMaxBytes %d every subject and every whole line still fits its limit; the bound is not the largest that fits", subjectspec.NativeSessionIDMaxBytes)
 	}
 }
 

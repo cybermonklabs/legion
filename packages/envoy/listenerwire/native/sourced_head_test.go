@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // storedMessage is a stream's stored message as $JS.API.STREAM.MSG.GET answers it, its header block
@@ -66,23 +67,23 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: native.ContextRecordsBucket})
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: subjectspec.ContextRecordsBucket})
 	const notifications = "ENVOY_NOTIFICATIONS"
 	testnats.CreateStreamOn(t, conn, natsgo.StreamConfig{
 		Name:       notifications,
 		MaxMsgSize: native.NotificationsSourceLimitMinBytes,
 		Sources: []*natsgo.StreamSource{{
-			Name: "KV_" + native.ContextRecordsBucket,
+			Name: "KV_" + subjectspec.ContextRecordsBucket,
 			SubjectTransforms: []natsgo.SubjectTransformConfig{
-				{Source: "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
-				{Source: native.ContextSyncKeySubject, Destination: native.ContextSyncSubject},
+				{Source: "$KV." + subjectspec.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*", Destination: subjectspec.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}"},
+				{Source: native.ContextSyncKeySubject, Destination: subjectspec.ContextSyncSubject},
 			},
 		}},
 	})
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	ctx := testnats.Context(t)
-	kv, err := js.KeyValue(ctx, native.ContextRecordsBucket)
+	kv, err := js.KeyValue(ctx, subjectspec.ContextRecordsBucket)
 	require.NoError(t, err)
 	slotKey, err := native.ContextSlotKey(longestSessionID)
 	require.NoError(t, err)
@@ -119,7 +120,7 @@ func TestTheLargestSourcedHeadFitsTheSourceLimit(t *testing.T) {
 	message := stored.Message
 	require.Equal(t, headSubject, message.Subject, "the sourced head's subject")
 	require.True(t, bytes.Equal(head, message.Data), "the sourced head's body is the %d-byte value written, not %d bytes", len(head), len(message.Data))
-	source := "Nats-Stream-Source: KV_" + native.ContextRecordsBucket + " " + strconv.FormatUint(revision, 10) + " "
+	source := "Nats-Stream-Source: KV_" + subjectspec.ContextRecordsBucket + " " + strconv.FormatUint(revision, 10) + " "
 	require.Contains(t, string(message.Header), source, "the sourced head's Nats-Stream-Source names the bucket's stream and the value's revision")
 	require.Contains(t, string(message.Header), headKeySubject, "the sourced head's Nats-Stream-Source names its origin subject")
 	if len(message.Header) > limit.HeaderBlockBytes || len(message.Header)+len(message.Data) > native.NotificationsSourceLimitMinBytes {

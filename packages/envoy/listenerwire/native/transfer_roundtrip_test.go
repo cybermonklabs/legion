@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // Each shared transfer vector, encoded through the Go type, is put under its key in an
@@ -28,11 +29,11 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
-	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.TransfersBucket, Replicas: 3})
+	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: subjectspec.TransfersBucket, Replicas: 3})
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	ctx := testnats.Context(t)
-	kv, err := js.KeyValue(ctx, native.TransfersBucket)
+	kv, err := js.KeyValue(ctx, subjectspec.TransfersBucket)
 	require.NoError(t, err)
 	// roundTrip puts value under key and returns the entry the bucket holds there once every copy
 	// stores it.
@@ -40,7 +41,7 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 		t.Helper()
 		revision, err := kv.Put(ctx, key, value)
 		require.NoError(t, err)
-		cluster.AwaitStreamStored(t, "$G", "KV_"+native.TransfersBucket, 3, revision)
+		cluster.AwaitStreamStored(t, "$G", "KV_"+subjectspec.TransfersBucket, 3, revision)
 		entry, err := kv.Get(ctx, key)
 		require.NoError(t, err)
 		require.Equal(t, revision, entry.Revision(), "the entry under %s", key)

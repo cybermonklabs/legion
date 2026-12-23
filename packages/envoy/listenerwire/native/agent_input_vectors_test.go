@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 type agentInputVector struct {
@@ -71,7 +72,7 @@ func TestAgentInputSubjectVectors(t *testing.T) {
 	}
 	for _, row := range vectors.Parse {
 		want := native.AgentInputParse{Class: row.Class, Reason: row.Reason}
-		if row.Class == native.AgentInputInFamily {
+		if row.Class == subjectspec.AgentInputInFamily {
 			want.Input = row.Input.input()
 			if project, _, _ := contracts.SubjectProject(row.Subject); project != row.Input.Project {
 				t.Errorf("SubjectProject(%q) = %q, want the family's project %q from the legion row", row.Subject, project, row.Input.Project)
@@ -86,7 +87,7 @@ func TestAgentInputSubjectVectors(t *testing.T) {
 		if row.Refused != "" {
 			var refusal *native.AgentInputRefusal
 			if !errors.As(err, &refusal) || refusal.Case != row.Refused {
-				t.Errorf("%s: ReadOrigin = %+v, %v; want the refusal %s: %s", row.Name, origin, err, native.AgentInputRefused, row.Refused)
+				t.Errorf("%s: ReadOrigin = %+v, %v; want the refusal %s: %s", row.Name, origin, err, subjectspec.AgentInputRefused, row.Refused)
 			}
 			continue
 		}

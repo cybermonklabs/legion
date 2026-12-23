@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // transferStateVector is a valid transfer state: its key, the identities whose digests it names,
@@ -159,7 +160,7 @@ func largestTransfer(t *testing.T) native.Transfer {
 	return native.Transfer{
 		State:        native.TransferCommitted,
 		TransferID:   strings.Repeat("f", 32),
-		SessionID:    strings.Repeat("s", native.NativeSessionIDMaxBytes),
+		SessionID:    strings.Repeat("s", subjectspec.NativeSessionIDMaxBytes),
 		SourceStream: strings.Repeat("f", 64),
 		Profile:      native.TransferProfile{Name: native.TransferProfileNative, Version: strings.Repeat("f", 64)},
 		Commit: &native.TransferCommit{
@@ -210,7 +211,7 @@ func TestTransferVectors(t *testing.T) {
 			t.Errorf("%s: TransferKey(%q) = %q, %v; want %q", row.Name, row.SID, key, err, row.Key)
 		}
 		subject, err := native.TransferKeySubject(row.SID)
-		if want := "$KV." + native.TransfersBucket + "." + row.Key; err != nil || subject != want {
+		if want := "$KV." + subjectspec.TransfersBucket + "." + row.Key; err != nil || subject != want {
 			t.Errorf("%s: TransferKeySubject(%q) = %q, %v; want %q", row.Name, row.SID, subject, err, want)
 		}
 		if project, _, ok := contracts.SubjectProject(subject); project != contracts.NoProject || !ok {
@@ -340,7 +341,7 @@ func TestTransferTopicKeyVectors(t *testing.T) {
 	if len(distinct) != len(tkeys) {
 		t.Errorf("%d transfers have %d tkeys", len(tkeys), len(distinct))
 	}
-	for _, want := range []int{1, native.LegacySessionIDMaxBytes + 1, native.NativeSessionIDMaxBytes} {
+	for _, want := range []int{1, subjectspec.LegacySessionIDMaxBytes + 1, subjectspec.NativeSessionIDMaxBytes} {
 		if !sessionBytes[want] {
 			t.Errorf("the topic key vectors hold no session id of %d bytes", want)
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -48,14 +49,14 @@ import (
 //   - against the stand-in, a read whose stream info goes unanswered is an outage though the same
 //     connection draws a permissions violation of another request of the bucket's stream.
 func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
-	read := natsgrant.KVRead(native.PresenceBucket)
+	read := natsgrant.KVRead(subjectspec.PresenceBucket)
 	infoOnly := slices.DeleteFunc(slices.Clone(read), func(entry string) bool { return strings.Contains(entry, ".STREAM.MSG.GET.") })
 	readerSeed, readerKey := testnats.User(t)
 	stopperSeed, stopperKey := testnats.User(t)
 	infoOnlySeed, infoOnlyKey := testnats.User(t)
 	r := startRig(t,
 		testnats.StaticUser{NKey: readerKey, Publish: read, Subscribe: inbox},
-		testnats.StaticUser{NKey: stopperKey, Publish: append(slices.Clone(read), "$KV."+native.PresenceBucket+".>"), Subscribe: inbox},
+		testnats.StaticUser{NKey: stopperKey, Publish: append(slices.Clone(read), "$KV."+subjectspec.PresenceBucket+".>"), Subscribe: inbox},
 		testnats.StaticUser{NKey: infoOnlyKey, Publish: infoOnly, Subscribe: inbox},
 	)
 	ctx := testnats.Context(t)
@@ -99,7 +100,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("a session id at the native session-id bound reads its entry, and one a byte past it is refused", func(t *testing.T) {
-		sid := "ses_" + strings.Repeat("b", native.NativeSessionIDMaxBytes-len("ses_"))
+		sid := "ses_" + strings.Repeat("b", subjectspec.NativeSessionIDMaxBytes-len("ses_"))
 		first, _, _ := instanceVectors(t)
 		record := first.record(t)
 		record.SessionID = sid
@@ -156,7 +157,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		firstKey, err := native.PresenceKey(sid, first.record(t).ClientInstanceID)
 		require.NoError(t, err)
 		_, err = r.js.PublishMsg(ctx, &natsgo.Msg{
-			Subject: "$KV." + native.PresenceBucket + "." + firstKey,
+			Subject: "$KV." + subjectspec.PresenceBucket + "." + firstKey,
 			Header:  natsgo.Header{jetstream.MarkerReasonHeader: []string{"MaxAge"}},
 		})
 		require.NoError(t, err)
@@ -334,7 +335,7 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, s.api.FlushWithContext(ctx))
 		first, _, _ := instanceVectors(t)
-		directGet := "$JS.API.DIRECT.GET." + presenceStream + ".$KV." + native.PresenceBucket + "." + first.Key
+		directGet := "$JS.API.DIRECT.GET." + presenceStream + ".$KV." + subjectspec.PresenceBucket + "." + first.Key
 		err = refusedRequest(t, s.errs, `Publish to "`+directGet+`"`, func(ctx context.Context) error {
 			go func() {
 				select {
@@ -370,10 +371,10 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	})
 
 	t.Run("the grant puts and deletes no key", func(t *testing.T) {
-		kv, err := reader.KeyValue(ctx, native.PresenceBucket)
+		kv, err := reader.KeyValue(ctx, subjectspec.PresenceBucket)
 		require.NoError(t, err)
 		first, _, _ := instanceVectors(t)
-		subject := `Publish to "$KV.` + native.PresenceBucket + "." + first.Key + `"`
+		subject := `Publish to "$KV.` + subjectspec.PresenceBucket + "." + first.Key + `"`
 		err = refusedRequest(t, errs, subject, func(ctx context.Context) error {
 			_, err := kv.Put(ctx, first.Key, []byte(first.Value))
 			return err
@@ -390,13 +391,13 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	t.Run("control: a grant of the stream info alone has its read refused", func(t *testing.T) {
 		require.Len(t, infoOnly, len(read)-1, "KVRead holds one stream message get")
 		js, infoOnlyErrs := r.connect(t, infoOnlySeed)
-		err := refusedRequest(t, infoOnlyErrs, `Publish to "$JS.API.STREAM.MSG.GET.KV_`+native.PresenceBucket+`"`, func(ctx context.Context) error {
+		err := refusedRequest(t, infoOnlyErrs, `Publish to "$JS.API.STREAM.MSG.GET.KV_`+subjectspec.PresenceBucket+`"`, func(ctx context.Context) error {
 			_, err := presence.ReadSession(ctx, js, "ses_a")
 			return err
 		})
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
-		require.Contains(t, err.Error(), `Publish to "$JS.API.STREAM.MSG.GET.KV_`+native.PresenceBucket+`"`)
+		require.Contains(t, err.Error(), `Publish to "$JS.API.STREAM.MSG.GET.KV_`+subjectspec.PresenceBucket+`"`)
 	})
 
 	t.Run("a read on a closed connection is an outage", func(t *testing.T) {

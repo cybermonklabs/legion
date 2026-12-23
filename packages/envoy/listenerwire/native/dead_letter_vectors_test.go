@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 func TestDeadLetterVectors(t *testing.T) {
@@ -218,14 +219,14 @@ func TestDeadLetterGrantPatternsRefuseTheOtherForm(t *testing.T) {
 		return conn, violations
 	}
 	watcher, _ := connect("watcher", watcherSeed)
-	seen, err := watcher.SubscribeSync(native.DeadLetterPrefix + ">")
+	seen, err := watcher.SubscribeSync(subjectspec.DeadLetterPrefix + ">")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := watcher.FlushWithContext(ctx); err != nil {
 		t.Fatalf("flush the watcher's subscription: %v", err)
 	}
-	marker := native.DeadLetterPrefix + "marker"
+	marker := subjectspec.DeadLetterPrefix + "marker"
 
 	for _, c := range []struct {
 		user, seed, subject string

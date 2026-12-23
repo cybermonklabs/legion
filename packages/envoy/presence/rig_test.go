@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 )
@@ -31,7 +32,7 @@ import (
 var inbox = []string{natsgo.InboxPrefix + ">"}
 
 // presenceStream is the stream behind the presence bucket.
-const presenceStream = "KV_" + native.PresenceBucket
+const presenceStream = "KV_" + subjectspec.PresenceBucket
 
 // subjectsPerPage is the most subjects one page of a stream info answers, which the server linked
 // here sets on every page whatever the request asks.
@@ -62,10 +63,10 @@ func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	cluster := testnats.StartClusterConfig(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
-	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket, Replicas: 3})
+	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: subjectspec.PresenceBucket, Replicas: 3})
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
-	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
+	kv, err := js.KeyValue(testnats.Context(t), subjectspec.PresenceBucket)
 	require.NoError(t, err)
 	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
 }
@@ -89,7 +90,7 @@ func (r *rig) deleteMarkers(t *testing.T, n int, key func(int) string) {
 	for start := 0; start < n; start += markerBatch {
 		futures := make([]jetstream.PubAckFuture, 0, markerBatch)
 		for i := start; i < min(start+markerBatch, n); i++ {
-			marker := &natsgo.Msg{Subject: "$KV." + native.PresenceBucket + "." + key(i), Header: natsgo.Header{"KV-Operation": []string{"DEL"}}}
+			marker := &natsgo.Msg{Subject: "$KV." + subjectspec.PresenceBucket + "." + key(i), Header: natsgo.Header{"KV-Operation": []string{"DEL"}}}
 			future, err := r.js.PublishMsgAsync(marker)
 			require.NoError(t, err)
 			futures = append(futures, future)
@@ -167,7 +168,7 @@ func startStandIn(t *testing.T) *standIn {
 	t.Helper()
 	_, apiKey := testnats.User(t)
 	clientSeed, clientKey := testnats.User(t)
-	daemon := append(slices.Clone(natsgrant.KVRead(native.PresenceBucket)), "$KV."+native.PresenceBucket+".>")
+	daemon := append(slices.Clone(natsgrant.KVRead(subjectspec.PresenceBucket)), "$KV."+subjectspec.PresenceBucket+".>")
 	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: apiKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: clientKey, Publish: daemon, Subscribe: inbox},
@@ -236,7 +237,7 @@ func infoPage(total, offset, limit int, leader string, keys ...string) string {
 func infoPageIn(state streamState, total, offset, limit int, leader string, keys ...string) string {
 	subjects := make(map[string]uint64, len(keys))
 	for _, key := range keys {
-		subjects["$KV."+native.PresenceBucket+"."+key] = 1
+		subjects["$KV."+subjectspec.PresenceBucket+"."+key] = 1
 	}
 	page, _ := json.Marshal(map[string]any{
 		"type":    "io.nats.jetstream.api.v1.stream_info_response",

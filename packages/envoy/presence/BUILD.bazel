@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/listenerwire/native/subjectspec",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -39,6 +40,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/listenerwire/native/subjectspec",
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

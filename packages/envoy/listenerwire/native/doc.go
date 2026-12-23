@@ -9,12 +9,12 @@
 // sender reader, message-id fallback, and the encoded maxima, least source limit and stage budgets
 // the provisioning sizes stores by.
 //
-// Each word, prefix and bound these share with TypeScript has its one source in
-// packages/contracts (src/envoy-native-*.ts), which scripts/gen-go.ts writes into this package's
-// *_generated.go files, and the shared vectors under packages/contracts/fixtures/envoy-native/
-// hold both languages to the same bytes.
+// The generated subject vocabulary shared with the notification project reader is in
+// listenerwire/native/subjectspec. This package's other generated words and bounds also come from
+// packages/contracts (src/envoy-native-*.ts). The shared vectors in fixtures/envoy-native hold
+// Go and TypeScript to the same bytes.
 //
-// The package imports the standard library alone, no NATS client and no internal package of the
-// Envoy module, so that Dispatch, the Legion daemon, the client libraries and every Envoy service
-// can link it without linking each other.
+// This package depends only on the standard library and subjectspec, not on a NATS client or an
+// internal Envoy package, so Dispatch, the Legion daemon, the client libraries and other Envoy
+// services can link it without linking each other.
 package native

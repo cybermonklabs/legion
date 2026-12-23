@@ -5,7 +5,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // The readers of a message name's project, and of the two forms of the names the rename moves:
@@ -179,19 +179,19 @@ func init() {
 		// transfer keys, which are no notification topic: each names no project, so every reader
 		// that serves a session refuses them. A role mailbox holds its project as a token of its
 		// own, but no session reads that subject.
-		{family: native.SessionMailboxPrefix + ">", read: noProject},
-		{family: native.RoleMailboxPrefix + ">", read: noProject},
-		{family: native.MailboxFencePrefix + ">", read: noProject},
-		{family: native.ContextPrefix + ">", read: noProject},
-		{family: native.AuthorityRecordPrefix + ">", read: noProject},
-		{family: native.AuthorityPassSubject, read: noProject},
-		{family: native.AuthorityIndexSubject, read: noProject},
-		{family: native.CopyFencePrefix + ">", read: noProject},
-		{family: native.DeadLetterPrefix + ">", read: noProject},
-		{family: native.AgentInputCutSubject, read: noProject},
-		{family: native.CatchupVisibilitySubject, read: noProject},
-		{family: native.RetirePrefix + ">", read: noProject},
-		{family: "$KV." + native.TransfersBucket + ".>", read: noProject},
+		{family: subjectspec.SessionMailboxPrefix + ">", read: noProject},
+		{family: subjectspec.RoleMailboxPrefix + ">", read: noProject},
+		{family: subjectspec.MailboxFencePrefix + ">", read: noProject},
+		{family: subjectspec.ContextPrefix + ">", read: noProject},
+		{family: subjectspec.AuthorityRecordPrefix + ">", read: noProject},
+		{family: subjectspec.AuthorityPassSubject, read: noProject},
+		{family: subjectspec.AuthorityIndexSubject, read: noProject},
+		{family: subjectspec.CopyFencePrefix + ">", read: noProject},
+		{family: subjectspec.DeadLetterPrefix + ">", read: noProject},
+		{family: subjectspec.AgentInputCutSubject, read: noProject},
+		{family: subjectspec.CatchupVisibilitySubject, read: noProject},
+		{family: subjectspec.RetirePrefix + ">", read: noProject},
+		{family: "$KV." + subjectspec.TransfersBucket + ".>", read: noProject},
 	}
 }
 

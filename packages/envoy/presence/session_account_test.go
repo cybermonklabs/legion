@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -30,8 +31,8 @@ func sessionPublish(t *testing.T) []string {
 	position, err := native.NativePositionKeySubject("ses_a", sessionContext)
 	require.NoError(t, err)
 	return []string{
-		"$KV." + native.PresenceBucket + ".ses_a.*",
-		"$KV." + native.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
+		"$KV." + subjectspec.PresenceBucket + ".ses_a.*",
+		"$KV." + subjectspec.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
 		position,
 	}
 }
@@ -43,7 +44,7 @@ func sessionPublish(t *testing.T) []string {
 // SESSION has no JetStream, imports exactly those two services, and holds one user, session's,
 // who may publish to publish and subscribe to nats.go's reply inboxes alone.
 func sessionAccountsConfig(adminKey, sessionKey string, publish []string) string {
-	services := []string{"$KV." + native.PresenceBucket + ".>", "$KV." + native.PositionsBucket + ".>"}
+	services := []string{"$KV." + subjectspec.PresenceBucket + ".>", "$KV." + subjectspec.PositionsBucket + ".>"}
 	quoted := make([]string, len(publish))
 	for i, subject := range publish {
 		quoted[i] = fmt.Sprintf("%q", subject)
@@ -86,7 +87,7 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish(t)), nil, true)
 	store := testnats.Connect(t, url)
 	t.Cleanup(store.Close)
-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
+	for _, bucket := range []string{subjectspec.PresenceBucket, subjectspec.PositionsBucket} {
 		testnats.CreateKeyValueOn(t, store, &natsgo.KeyValueConfig{Bucket: bucket})
 	}
 	js, err := jetstream.New(store, testnats.RequestTimeout(t))
@@ -138,7 +139,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 					return err
 				})
 				require.NoError(t, err)
-				message := s.last(t, native.PresenceBucket, v.Key)
+				message := s.last(t, subjectspec.PresenceBucket, v.Key)
 				require.Equal(t, revision, message.Sequence, "the revision the write answered")
 				require.Equal(t, v.Value, string(message.Data), "the bytes stored under %s", v.Key)
 				stored, err := native.DecodePresence(message.Data)
@@ -157,14 +158,14 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		record := v.record(t)
 		held, err := presence.Write(ctx, s.store, "ses_b", record)
 		require.NoError(t, err, "the admin's write of ses_b's presence")
-		err = refusedRequest(t, s.errs, `Publish to "$KV.`+native.PresenceBucket+"."+v.Key+`"`, func(ctx context.Context) error {
+		err = refusedRequest(t, s.errs, `Publish to "$KV.`+subjectspec.PresenceBucket+"."+v.Key+`"`, func(ctx context.Context) error {
 			_, err := presence.Write(ctx, s.session, "ses_b", record)
 			return err
 		})
 		var refused *presence.Refused
 		require.ErrorAs(t, err, &refused)
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
-		message := s.last(t, native.PresenceBucket, v.Key)
+		message := s.last(t, subjectspec.PresenceBucket, v.Key)
 		require.Equal(t, held, message.Sequence, "the refused write changed ses_b's key")
 		require.Equal(t, v.Value, string(message.Data))
 	})
@@ -183,14 +184,14 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 		require.ErrorIs(t, err, natsgo.ErrPermissionViolation, "the refusal is the server's permissions violation")
 		require.ErrorIs(t, err, context.DeadlineExceeded, "the write ended at a bound of its own")
 		violation := testwait.Receive(t, "the server's permissions violation of the refused write", s.errs)
-		require.Contains(t, violation.Error(), `Publish to "$KV.`+native.PresenceBucket+"."+v.Key+`"`)
+		require.Contains(t, violation.Error(), `Publish to "$KV.`+subjectspec.PresenceBucket+"."+v.Key+`"`)
 	})
 
 	t.Run("a bucket handle cannot open in the session account", func(t *testing.T) {
 		js, err := jetstream.New(s.session, testnats.RequestTimeout(t))
 		require.NoError(t, err)
-		err = refusedRequest(t, s.errs, `Publish to "$JS.API.STREAM.INFO.KV_`+native.PresenceBucket+`"`, func(ctx context.Context) error {
-			_, err := js.KeyValue(ctx, native.PresenceBucket)
+		err = refusedRequest(t, s.errs, `Publish to "$JS.API.STREAM.INFO.KV_`+subjectspec.PresenceBucket+`"`, func(ctx context.Context) error {
+			_, err := js.KeyValue(ctx, subjectspec.PresenceBucket)
 			return err
 		})
 		require.Error(t, err)
@@ -209,7 +210,7 @@ func TestPresenceWriteFromTheSessionAccount(t *testing.T) {
 func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
-	stream, err := s.js.Stream(ctx, "KV_"+native.PresenceBucket)
+	stream, err := s.js.Stream(ctx, "KV_"+subjectspec.PresenceBucket)
 	require.NoError(t, err)
 	vectors := sessionVectors(t, "ses_a")
 	require.NotEmpty(t, vectors)
@@ -232,7 +233,7 @@ func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 		if len(revisions) == 0 || revision > revisions[len(revisions)-1] {
 			message, err := stream.GetMsg(ctx, revision)
 			require.NoError(t, err, "the message at revision %d", revision)
-			require.Equal(t, "$KV."+native.PresenceBucket+"."+v.Key, message.Subject)
+			require.Equal(t, "$KV."+subjectspec.PresenceBucket+"."+v.Key, message.Subject)
 			carried = append(carried, message.Header.Values(natsgo.MsgIdHdr)...)
 		}
 		revisions = append(revisions, revision)
@@ -240,7 +241,7 @@ func TestPresenceWriteCarriesNoPublicationID(t *testing.T) {
 	for i := 1; i < len(revisions); i++ {
 		require.Greater(t, revisions[i], revisions[i-1], "write %d's revision", i+1)
 	}
-	last := s.last(t, native.PresenceBucket, v.Key)
+	last := s.last(t, subjectspec.PresenceBucket, v.Key)
 	require.Equal(t, revisions[2], last.Sequence, "the key's last message")
 	encoded, err := native.EncodePresence(a)
 	require.NoError(t, err)

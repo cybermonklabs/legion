@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 func nativePositionFields(p native.NativePosition) map[string]any {
@@ -149,7 +150,7 @@ func TestNativePositionKeyVectors(t *testing.T) {
 		lengths[len(row.SID)] = true
 		keys[key] = true
 	}
-	for _, length := range []int{1, 254, native.NativeSessionIDMaxBytes} {
+	for _, length := range []int{1, 254, subjectspec.NativeSessionIDMaxBytes} {
 		if !lengths[length] {
 			t.Errorf("no native key vector of a %d-byte session id", length)
 		}
@@ -177,7 +178,7 @@ func TestNativePositionKeyVectors(t *testing.T) {
 		}
 	}
 	for _, row := range vectors.Legacy {
-		if subject, err := native.LegacyPositionKeySubject(row.SID); err != nil || subject != "$KV."+native.PositionsBucket+"."+row.Key {
+		if subject, err := native.LegacyPositionKeySubject(row.SID); err != nil || subject != "$KV."+subjectspec.PositionsBucket+"."+row.Key {
 			t.Errorf("%s: LegacyPositionKeySubject(%q) = %q, %v; want the subject of %q", row.Name, row.SID, subject, err, row.Key)
 		}
 	}
@@ -310,7 +311,7 @@ func TestPredecessorProgressKeyVectors(t *testing.T) {
 		pairs[[2]int{len(row.SID), len(row.Predecessor)}] = true
 		keyOf[row.Name] = key
 	}
-	sizes := []int{1, 254, native.NativeSessionIDMaxBytes}
+	sizes := []int{1, 254, subjectspec.NativeSessionIDMaxBytes}
 	for _, successor := range sizes {
 		for _, predecessor := range sizes {
 			if !pairs[[2]int{successor, predecessor}] {

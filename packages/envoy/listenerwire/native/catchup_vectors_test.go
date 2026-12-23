@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 type predecessorSeqVector struct {
@@ -376,13 +377,13 @@ func inheritedReadPageCountsItsNext(t *testing.T) {
 		return native.PredecessorSeq{Session: prefix + strings.Repeat("x", length-len(prefix)), LastSeq: 1}
 	}
 	var covered []native.PredecessorSeq
-	for size(append(slices.Clip(covered), entry(len(covered), native.NativeSessionIDMaxBytes)), "") <= budget {
-		covered = append(covered, entry(len(covered), native.NativeSessionIDMaxBytes))
+	for size(append(slices.Clip(covered), entry(len(covered), subjectspec.NativeSessionIDMaxBytes)), "") <= budget {
+		covered = append(covered, entry(len(covered), subjectspec.NativeSessionIDMaxBytes))
 	}
 	last := entry(len(covered), 16)
 	last = entry(len(covered), 16+int(budget-size(append(slices.Clip(covered), last), "")))
 	covered = append(covered, last)
-	next := entry(len(covered), native.NativeSessionIDMaxBytes)
+	next := entry(len(covered), subjectspec.NativeSessionIDMaxBytes)
 	if size(covered, "") != budget || size(covered, next.Session) <= budget {
 		t.Fatalf("covered answer is %d bytes without next and %d with it, want %d and more", size(covered, ""), size(covered, next.Session), budget)
 	}
@@ -669,7 +670,7 @@ func TestRoleCatchupPageBoundVectors(t *testing.T) {
 // the largest context cap the contracts admit as at every other, and it is within that cap's
 // service frame bound. RoleServiceFrameMaxBytes is that frame with its wire overhead.
 func TestTheLargestRoleServiceFrame(t *testing.T) {
-	mailbox, err := native.RoleMailboxSubject("INFRA", strings.Repeat("r", native.SubjectMaxBytes-len(native.RoleMailboxPrefix+"INFRA.")))
+	mailbox, err := native.RoleMailboxSubject("INFRA", strings.Repeat("r", native.SubjectMaxBytes-len(subjectspec.RoleMailboxPrefix+"INFRA.")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -690,7 +691,7 @@ func TestTheLargestRoleServiceFrame(t *testing.T) {
 		Kind:             native.FrameKindRole,
 		Stored:           native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64), Headers: stored.Map()},
 		ReadStreamID:     strings.Repeat("s", native.StreamIDMaxBytes),
-		Holder:           strings.Repeat("h", native.NativeSessionIDMaxBytes),
+		Holder:           strings.Repeat("h", subjectspec.NativeSessionIDMaxBytes),
 		HolderGeneration: math.MaxUint64,
 		HolderEpoch:      math.MaxUint64,
 	})
@@ -793,8 +794,8 @@ func inheritedReadPageOneBytePastTheBudget(t *testing.T) {
 		return native.PredecessorSeq{Session: prefix + strings.Repeat("x", length-len(prefix)), LastSeq: 1}
 	}
 	var chain []native.PredecessorSeq
-	for size(append(slices.Clip(chain), entry(len(chain), native.NativeSessionIDMaxBytes))) <= budget+1 {
-		chain = append(chain, entry(len(chain), native.NativeSessionIDMaxBytes))
+	for size(append(slices.Clip(chain), entry(len(chain), subjectspec.NativeSessionIDMaxBytes))) <= budget+1 {
+		chain = append(chain, entry(len(chain), subjectspec.NativeSessionIDMaxBytes))
 	}
 	last := entry(len(chain), 16)
 	last = entry(len(chain), 16+int(budget+1-size(append(slices.Clip(chain), last))))

@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 type contextPartKey struct {
@@ -202,7 +203,7 @@ func partIndex(part float64) (uint64, bool) {
 // contextSubjectBuilders are the Go twins of the subject builders the vectors name.
 var contextSubjectBuilders = map[string]func(args []any) (string, error){
 	"contextSubject":     twoTexts(native.ContextSubject),
-	"contextSyncSubject": func([]any) (string, error) { return native.ContextSyncSubject, nil },
+	"contextSyncSubject": func([]any) (string, error) { return subjectspec.ContextSyncSubject, nil },
 	"retirementRequestSubject": func(args []any) (string, error) {
 		p, err := partition(args)
 		return native.RetirementRequestSubject(p), err
@@ -282,7 +283,7 @@ func TestContextRecordKeyVectors(t *testing.T) {
 		ckeys[row.Ckey] = row.Name
 		sessionBytes = append(sessionBytes, len(row.SID))
 	}
-	for _, want := range []int{1, 254, native.NativeSessionIDMaxBytes} {
+	for _, want := range []int{1, 254, subjectspec.NativeSessionIDMaxBytes} {
 		if !slices.Contains(sessionBytes, want) {
 			t.Errorf("the key vectors hold no session id of %d bytes", want)
 		}
@@ -308,7 +309,7 @@ func TestContextRecordKeyVectors(t *testing.T) {
 	}
 	pastTheBound := false
 	for _, row := range vectors.KeyRefused {
-		pastTheBound = pastTheBound || len(row.SID) == native.NativeSessionIDMaxBytes+1
+		pastTheBound = pastTheBound || len(row.SID) == subjectspec.NativeSessionIDMaxBytes+1
 		for name, build := range keyBuilders(row.SID, row.Ctx) {
 			if got, err := build(); err == nil {
 				t.Errorf("%s: %s = %q, want a refusal", row.Name, name, got)
@@ -382,7 +383,7 @@ func TestContextRecordKeyVectors(t *testing.T) {
 			t.Errorf("%s(%v) = %q, want a refusal", row.Fn, row.Args, got)
 		}
 	}
-	if !slices.Contains(subjects, native.ContextSyncSubject) || !slices.ContainsFunc(subjects, func(s string) bool { return strings.HasPrefix(s, native.RetirePrefix) }) {
+	if !slices.Contains(subjects, subjectspec.ContextSyncSubject) || !slices.ContainsFunc(subjects, func(s string) bool { return strings.HasPrefix(s, subjectspec.RetirePrefix) }) {
 		t.Errorf("the subject vectors %q hold no sync subject or no retirement-request subject", subjects)
 	}
 	for _, row := range vectors.Keys {
@@ -463,7 +464,7 @@ func TestContextSlotAndFenceKeyVectors(t *testing.T) {
 		}
 		sessionBytes = append(sessionBytes, len(row.SID))
 	}
-	for _, want := range []int{1, 254, native.NativeSessionIDMaxBytes} {
+	for _, want := range []int{1, 254, subjectspec.NativeSessionIDMaxBytes} {
 		if !slices.Contains(sessionBytes, want) {
 			t.Errorf("the session key vectors hold no session id of %d bytes", want)
 		}
@@ -471,7 +472,7 @@ func TestContextSlotAndFenceKeyVectors(t *testing.T) {
 
 	pastTheBound := false
 	for _, row := range vectors.SessionKeyRefused {
-		pastTheBound = pastTheBound || len(row.SID) == native.NativeSessionIDMaxBytes+1
+		pastTheBound = pastTheBound || len(row.SID) == subjectspec.NativeSessionIDMaxBytes+1
 		for name, build := range map[string]func(string) (string, error){
 			"ContextSlotKey":             native.ContextSlotKey,
 			"ContextSlotKeySubject":      native.ContextSlotKeySubject,

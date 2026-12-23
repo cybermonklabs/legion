@@ -45,7 +45,8 @@ const generated = [
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
-  resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/subjectspec/subjects_generated.go"),
+  resolve(import.meta.dir, "../../envoy/listenerwire/native/subject_grammar_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
   resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
 ];

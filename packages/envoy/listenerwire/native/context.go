@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 // ContextID is the id of a session's authorization context: lowercase hexadecimal SHA-256 of the
@@ -26,7 +28,7 @@ func ContextID(sid, scope string, readOnly bool, projects []string) (string, err
 	}
 	unique := slices.Compact(slices.Sorted(slices.Values(projects)))
 	text := []byte{'['}
-	text = appendJSONString(text, ContextDomain)
+	text = appendJSONString(text, subjectspec.ContextDomain)
 	text = append(text, ',')
 	text = appendJSONString(text, sid)
 	text = append(text, ',')

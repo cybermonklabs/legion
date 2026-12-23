@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 )
 
 type frameRefusal struct {
@@ -590,7 +591,7 @@ func TestWithheldGapItemVectors(t *testing.T) {
 		}
 	}
 
-	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", native.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
+	mailbox, err := native.SessionMailboxSubject(strings.Repeat("s", subjectspec.NativeSessionIDMaxBytes), strings.Repeat("f", 64))
 	if err != nil {
 		t.Fatal(err)
 	}

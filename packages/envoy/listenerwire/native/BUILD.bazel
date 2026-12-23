@@ -25,12 +25,13 @@ go_library(
         "records.go",
         "records_generated.go",
         "sizes.go",
+        "subject_grammar_generated.go",
         "subjects.go",
-        "subjects_generated.go",
         "transfer.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/listenerwire/native/subjectspec"],
 )
 
 go_test(
@@ -77,6 +78,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native/subjectspec",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
@@ -102,7 +104,7 @@ filegroup(
         "envelope_generated.go",
         "frames_generated.go",
         "records_generated.go",
-        "subjects_generated.go",
+        "subject_grammar_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )

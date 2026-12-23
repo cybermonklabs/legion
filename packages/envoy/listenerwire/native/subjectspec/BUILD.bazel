@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "subjectspec",
+    srcs = ["subjects_generated.go"],
+    importpath = "github.com/sjawhar/envoy/listenerwire/native/subjectspec",
+    visibility = ["//visibility:public"],
+)
+
+# gen-go.ts --check and the Bun tests read the generated vocabulary at its package path.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = ["subjects_generated.go"],
+    visibility = ["//packages/contracts:__pkg__"],
+)

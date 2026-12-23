@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/listenerwire/native/subjectspec"
 	"github.com/sjawhar/envoy/positions"
 )
 
@@ -30,12 +31,12 @@ var otherContexts = []string{strings.Repeat("0f", 32), strings.Repeat("1e", 32),
 func sessionPublish(t *testing.T) []string {
 	t.Helper()
 	grant := []string{
-		"$KV." + native.PresenceBucket + ".ses_a.*",
-		"$KV." + native.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
+		"$KV." + subjectspec.PresenceBucket + ".ses_a.*",
+		"$KV." + subjectspec.PositionsBucket + ".ses_a." + native.LegacyPositionToken,
 	}
 	for _, v := range positionVectors(t).Native {
 		if v.SID == "ses_a" {
-			grant = append(grant, "$KV."+native.PositionsBucket+"."+v.Key)
+			grant = append(grant, "$KV."+subjectspec.PositionsBucket+"."+v.Key)
 		}
 	}
 	for _, contextID := range otherContexts {
@@ -53,7 +54,7 @@ func sessionPublish(t *testing.T) []string {
 // SESSION has no JetStream, imports exactly those two services, and holds one user, session's,
 // who may publish to publish and subscribe to nats.go's reply inboxes alone.
 func sessionAccountsConfig(adminKey, sessionKey string, publish []string) string {
-	services := []string{"$KV." + native.PresenceBucket + ".>", "$KV." + native.PositionsBucket + ".>"}
+	services := []string{"$KV." + subjectspec.PresenceBucket + ".>", "$KV." + subjectspec.PositionsBucket + ".>"}
 	quoted := make([]string, len(publish))
 	for i, subject := range publish {
 		quoted[i] = fmt.Sprintf("%q", subject)
@@ -96,7 +97,7 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 	_, url := testnats.StartConfig(t, sessionAccountsConfig(adminKey, sessionKey, sessionPublish(t)), nil, true)
 	store := testnats.Connect(t, url)
 	t.Cleanup(store.Close)
-	for _, bucket := range []string{native.PresenceBucket, native.PositionsBucket} {
+	for _, bucket := range []string{subjectspec.PresenceBucket, subjectspec.PositionsBucket} {
 		testnats.CreateKeyValueOn(t, store, &natsgo.KeyValueConfig{Bucket: bucket})
 	}
 	js, err := jetstream.New(store, testnats.RequestTimeout(t))
@@ -117,9 +118,9 @@ func startSessionAccounts(t *testing.T) *sessionAccounts {
 func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg {
 	t.Helper()
 	ctx := testnats.Context(t)
-	stream, err := s.js.Stream(ctx, "KV_"+native.PositionsBucket)
+	stream, err := s.js.Stream(ctx, "KV_"+subjectspec.PositionsBucket)
 	require.NoError(t, err)
-	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+native.PositionsBucket+"."+key)
+	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+subjectspec.PositionsBucket+"."+key)
 	require.NoError(t, err, "the positions bucket holds no message under %s", key)
 	return message
 }
@@ -129,9 +130,9 @@ func (s *sessionAccounts) last(t *testing.T, key string) *jetstream.RawStreamMsg
 func (s *sessionAccounts) revision(t *testing.T, key string) uint64 {
 	t.Helper()
 	ctx := testnats.Context(t)
-	stream, err := s.js.Stream(ctx, "KV_"+native.PositionsBucket)
+	stream, err := s.js.Stream(ctx, "KV_"+subjectspec.PositionsBucket)
 	require.NoError(t, err)
-	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+native.PositionsBucket+"."+key)
+	message, err := stream.GetLastMsgForSubject(ctx, "$KV."+subjectspec.PositionsBucket+"."+key)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
 		return 0
 	}
@@ -333,7 +334,7 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		v, position := legacyOf(t, "ses_b")
 		held, err := positions.UpdateLegacy(ctx, s.store, "ses_b", position, s.revision(t, v.Key))
 		require.NoError(t, err, "the admin's write of ses_b's legacy position")
-		err = refusedRequest(t, s.errs, `Publish to "$KV.`+native.PositionsBucket+"."+v.Key+`"`, func(ctx context.Context) error {
+		err = refusedRequest(t, s.errs, `Publish to "$KV.`+subjectspec.PositionsBucket+"."+v.Key+`"`, func(ctx context.Context) error {
 			_, err := positions.UpdateLegacy(ctx, s.session, "ses_b", position, held)
 			return err
 		})
@@ -356,7 +357,7 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 		require.NoError(t, err)
 		otherHeld, err := positions.UpdateNative(ctx, s.store, otherPosition, s.revision(t, other.Key))
 		require.NoError(t, err, "the admin's write of ses_b's native position")
-		err = refusedRequest(t, s.errs, `Publish to "$KV.`+native.PositionsBucket+"."+other.Key+`"`, func(ctx context.Context) error {
+		err = refusedRequest(t, s.errs, `Publish to "$KV.`+subjectspec.PositionsBucket+"."+other.Key+`"`, func(ctx context.Context) error {
 			_, err := positions.UpdateNative(ctx, s.session, otherPosition, otherHeld)
 			return err
 		})
@@ -368,8 +369,8 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	t.Run("a bucket handle cannot open in the session account", func(t *testing.T) {
 		js, err := jetstream.New(s.session, testnats.RequestTimeout(t))
 		require.NoError(t, err)
-		err = refusedRequest(t, s.errs, `Publish to "$JS.API.STREAM.INFO.KV_`+native.PositionsBucket+`"`, func(ctx context.Context) error {
-			_, err := js.KeyValue(ctx, native.PositionsBucket)
+		err = refusedRequest(t, s.errs, `Publish to "$JS.API.STREAM.INFO.KV_`+subjectspec.PositionsBucket+`"`, func(ctx context.Context) error {
+			_, err := js.KeyValue(ctx, subjectspec.PositionsBucket)
 			return err
 		})
 		require.Error(t, err)
@@ -451,7 +452,7 @@ func TestPositionWriteCarriesNoPublicationID(t *testing.T) {
 	vectors := positionVectors(t)
 	s := startSessionAccounts(t)
 	ctx := testnats.Context(t)
-	stream, err := s.js.Stream(ctx, "KV_"+native.PositionsBucket)
+	stream, err := s.js.Stream(ctx, "KV_"+subjectspec.PositionsBucket)
 	require.NoError(t, err)
 	// writes are the revisions the writes under one key answered and the Nats-Msg-Id values of the
 	// messages they stored.
@@ -466,7 +467,7 @@ func TestPositionWriteCarriesNoPublicationID(t *testing.T) {
 		if len(w.revisions) == 0 || revision > w.revisions[len(w.revisions)-1] {
 			message, err := stream.GetMsg(ctx, revision)
 			require.NoError(t, err, "the message at revision %d", revision)
-			require.Equal(t, "$KV."+native.PositionsBucket+"."+key, message.Subject)
+			require.Equal(t, "$KV."+subjectspec.PositionsBucket+"."+key, message.Subject)
 			w.carried = append(w.carried, message.Header.Values(natsgo.MsgIdHdr)...)
 		}
 		w.revisions = append(w.revisions, revision)
