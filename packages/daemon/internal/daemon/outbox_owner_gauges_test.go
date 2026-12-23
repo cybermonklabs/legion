@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -132,6 +134,65 @@ func outboxSample(t *testing.T, r *outbox, name string) float64 {
 	}
 	t.Fatalf("no %s sample: %s", name, response.Body.String())
 	return 0
+}
+
+func TestTheOutboxAgeFaultLeavesBothSamplesUnchanged(t *testing.T) {
+	t.Parallel()
+	r, now, _ := outboxGaugeFixture(t)
+	const stamp = "owner_loop_last_run_timestamp_seconds"
+	const age = "owner_outbox_oldest_overdue_seconds"
+	const failures = "legion_outbox_overdue_age_read_failures_total"
+	*now = now.Add(time.Minute)
+	assertOutboxAge(t, r, 60)
+	lastRun := outboxSample(t, r, stamp)
+	if got := outboxSample(t, r, failures); got != 0 {
+		t.Fatalf("initial age read failures = %g, want 0", got)
+	}
+
+	r.ownerFaults = filepath.Join(t.TempDir(), "faults")
+	if err := os.WriteFile(r.ownerFaults, []byte("fail-outbox-age\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		*now = now.Add(time.Minute)
+		if r.sweep(t.Context()) {
+			t.Fatal("the enabled age fault still allowed the sweep to complete")
+		}
+		if got := outboxSample(t, r, failures); got != float64(i+1) {
+			t.Errorf("age read failures after sweep %d = %g", i+1, got)
+		}
+		if got := outboxSample(t, r, stamp); got != lastRun {
+			t.Errorf("age fault moved the last-run timestamp from %g to %g", lastRun, got)
+		}
+		if got := outboxSample(t, r, age); got != 60 {
+			t.Errorf("age fault changed the overdue age from 60 to %g", got)
+		}
+	}
+
+	if err := os.WriteFile(r.ownerFaults, []byte("block-outbox\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.refreshPause = func(context.Context) error {
+		t.Error("the blocked sweep reached the pause read")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if r.sweep(ctx) {
+		t.Error("the blocked sweep completed")
+	}
+	if got := outboxSample(t, r, failures); got != 2 {
+		t.Errorf("blocked sweep moved the age read failures counter from 2 to %g", got)
+	}
+	r.refreshPause = nil
+
+	if err := os.Remove(r.ownerFaults); err != nil {
+		t.Fatal(err)
+	}
+	assertOutboxAge(t, r, 180)
+	if got := outboxSample(t, r, stamp); got != lastRun+120 {
+		t.Errorf("recovered sweep last run = %g, want %g", got, lastRun+120)
+	}
 }
 
 func TestTheOutboxGaugeAdvancesOnlyAfterASweepWhoseReadsAnswered(t *testing.T) {
@@ -300,6 +361,118 @@ func TestAReplacedStartKeepsItsFirstFailure(t *testing.T) {
 		t.Errorf("rewritten start first failure = %v, want %v", firstFailure, failedAt)
 	}
 	assertOutboxAge(t, r, 5)
+}
+
+func TestAReplacedStartKeepsItsPauseReleaseClock(t *testing.T) {
+	t.Parallel()
+	r, now, id := outboxGaugeFixture(t)
+	if _, err := r.pool.Exec(t.Context(), `update outbox set kind = 'supervise',
+		payload = '{"op":"start","role":"implementer","phase":"implementing","task":"old"}' where id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	firstFailure := *now
+	r.settle(t.Context(), claimGaugeRow(t, r, id, *now), errors.New("effect failed"))
+	pauseAndResumeGaugeRow(t, r, now, id, time.Hour)
+	releasedAt := *now
+	*now = now.Add(20 * time.Second)
+	assertOutboxAge(t, r, 20)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.EnqueueStart(ctx, tx, record.OutboxRow{
+			Issue: "LEGION-208", NextAt: *now,
+			Payload: []byte(`{"op":"start","role":"implementer","phase":"implementing","task":"new"}`),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var replacement int64
+	var failure time.Time
+	if err := r.pool.QueryRow(t.Context(), `select id, failing_since from outbox
+		where issue = 'LEGION-208' and payload->>'task' = 'new'`).Scan(&replacement, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if replacement == id || !failure.Equal(firstFailure) {
+		t.Fatalf("expected a rewritten row with its original first failure, got id=%d first failure=%v", replacement, failure)
+	}
+	assertOutboxAge(t, r, 20)
+	var ageFloor time.Time
+	var wakeMarkerAbsent bool
+	if err := r.pool.QueryRow(t.Context(), `select hold_released_at, held_by_pause is null from outbox where id = $1`, replacement).
+		Scan(&ageFloor, &wakeMarkerAbsent); err != nil {
+		t.Fatal(err)
+	}
+	if !ageFloor.Equal(releasedAt) || !wakeMarkerAbsent {
+		t.Fatalf("replacement floor = %v, want %v; wake marker absent = %t", ageFloor, releasedAt, wakeMarkerAbsent)
+	}
+}
+
+func boundStartGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {
+	t.Helper()
+	r, now, id := slotStartGaugeFixture(t)
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `update outbox set next_at = $2,
+			payload = '{"op":"start","role":"merger","phase":"merging","task":"merge","needsSlot":true}' where id = $1`, id, now.Add(-time.Hour)); err != nil {
+			return err
+		}
+		return r.records.BindSlot(ctx, tx, "LEGION-208", record.SlotBinding{
+			Tree: "LEGION-208", Generation: 1, Task: "merge", PullRequest: 1, ReviewEntry: 1, Head: "head", ApprovedAt: *now, Owed: true,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return r, now, id
+}
+
+func clearBoundStartAt(t *testing.T, r *outbox) time.Time {
+	t.Helper()
+	var clearedAt time.Time
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.ClearSlotBinding(ctx, tx, "LEGION-208"); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select now()`).Scan(&clearedAt)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return clearedAt
+}
+
+func TestAStartUnmaskedByBindingClearAgesFromThatRelease(t *testing.T) {
+	t.Parallel()
+	r, now, id := boundStartGaugeFixture(t)
+	assertOutboxAge(t, r, 0)
+	*now = clearBoundStartAt(t, r)
+	var waitsForSlot bool
+	if err := r.pool.QueryRow(t.Context(), `select payload ? 'needsSlot' from outbox where id = $1`, id).Scan(&waitsForSlot); err != nil {
+		t.Fatal(err)
+	}
+	if waitsForSlot {
+		t.Fatal("clearing the approval did not unmask the start")
+	}
+	assertOutboxAge(t, r, 0)
+	*now = now.Add(20 * time.Second)
+	assertOutboxAge(t, r, 20)
+}
+
+func TestTheHoldReleaseFloorDoesNotReorderDueRows(t *testing.T) {
+	t.Parallel()
+	r, now, first := boundStartGaugeFixture(t)
+	var second int64
+	if err := r.pool.QueryRow(t.Context(), `insert into outbox(kind, issue, payload, next_at, attempts, last_error)
+		values('wait_due', 'LEGION-209', '{"id":"second"}', $1, 0, '') returning id`, now.Add(-time.Minute)).Scan(&second); err != nil {
+		t.Fatal(err)
+	}
+	*now = clearBoundStartAt(t, r)
+	var rows []record.OutboxRow
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		rows, err = r.records.DueRows(ctx, tx, r.dispatchProject, "", nil, *now)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID != first || rows[1].ID != second {
+		t.Fatalf("due rows = %v; want slot-released row %d before row %d", rows, first, second)
+	}
 }
 
 func slotStartGaugeFixture(t *testing.T) (*outbox, *time.Time, int64) {

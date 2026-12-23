@@ -45,8 +45,12 @@ func TestTheListenerServesOnlyMetrics(t *testing.T) {
 		}
 		return string(body)
 	}
-	if body := scrape("/metrics", http.StatusOK); strings.Contains(body, `{owner=`) {
-		t.Fatalf("scrape reported a loop before it ran: %s", body)
+	before := scrape("/metrics", http.StatusOK)
+	if strings.Contains(before, "owner_loop_last_run_timestamp_seconds{") || strings.Contains(before, "owner_outbox_oldest_overdue_seconds{") {
+		t.Fatalf("scrape reported a loop before it ran: %s", before)
+	}
+	if !strings.Contains(before, "legion_outbox_overdue_age_read_failures_total{owner=\"legion-test\",deployment=\"test-daemon\"} 0\n") {
+		t.Fatalf("scrape did not report zero read failures at startup: %s", before)
 	}
 	Ran("resume")
 	Ran("timer")

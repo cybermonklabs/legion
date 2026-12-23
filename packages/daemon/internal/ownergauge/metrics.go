@@ -28,6 +28,7 @@ type Gauges struct {
 	resume, timer                   time.Time
 	outbox                          time.Time
 	overdue                         float64
+	ageReadFailures                 uint64
 }
 
 func New(actors bool, project, deployment string) *Gauges {
@@ -83,6 +84,13 @@ func (g *Gauges) OutboxRan(at time.Time, seconds float64) {
 	g.outbox, g.overdue = at, seconds
 }
 
+// OutboxAgeReadFailed records a failed overdue read without changing either gauge.
+func (g *Gauges) OutboxAgeReadFailed() {
+	g.mu.Lock()
+	g.ageReadFailures++
+	g.mu.Unlock()
+}
+
 var labelEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
 
 func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -97,6 +105,7 @@ func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Lock()
 	resume, timer, outbox, overdue := g.resume, g.timer, g.outbox, g.overdue
+	ageReadFailures := g.ageReadFailures
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = fmt.Fprintln(w, "# TYPE owner_loop_last_run_timestamp_seconds gauge")
@@ -112,4 +121,7 @@ func (g *Gauges) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !outbox.IsZero() {
 		_, _ = fmt.Fprintf(w, "owner_outbox_oldest_overdue_seconds{owner=\"%s\",deployment=\"%s\"} %g\n", g.escapedOwner, g.escapedDeployment, overdue)
 	}
+	_, _ = fmt.Fprintln(w, "# TYPE legion_outbox_overdue_age_read_failures_total counter")
+	_, _ = fmt.Fprintf(w, "legion_outbox_overdue_age_read_failures_total{owner=\"%s\",deployment=\"%s\"} %d\n",
+		g.escapedOwner, g.escapedDeployment, ageReadFailures)
 }

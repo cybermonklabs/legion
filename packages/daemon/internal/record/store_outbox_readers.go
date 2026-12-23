@@ -417,7 +417,7 @@ var lifecycleSlotStartSQL = builtSQL(`outbox.kind = ` + sqlText(string(OutboxKin
 var lifecycleOverdueSinceSQL = builtSQL(`case
 	when ` + lifecycleSlotStartSQL + ` and current_slot.issue is null
 		and (outbox.lease_until is null or outbox.lease_until <= $2) then null
-	else greatest(coalesce(outbox.failing_since, outbox.next_at), held_pause.ended_at,
+	else greatest(coalesce(outbox.failing_since, outbox.next_at), outbox.hold_released_at, held_pause.ended_at,
 		case when outbox.lease_until > $2
 			then coalesce(outbox.lease_slot_admitted_at, current_slot.admitted_at)
 			else current_slot.admitted_at end) end`)

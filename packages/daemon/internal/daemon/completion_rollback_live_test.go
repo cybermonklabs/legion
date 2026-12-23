@@ -949,6 +949,7 @@ func (r *lateCompletionLive) rollbackPreserved(migration migrations.Migration, b
 		case strings.HasSuffix(migration.Name, "_outbox_failing_since.up.sql"):
 			delete(row, "failing_since")
 			delete(row, "lease_slot_admitted_at")
+			delete(row, "hold_released_at")
 		case strings.HasSuffix(migration.Name, "_outbox_project.up.sql"):
 			delete(row, "project")
 		case strings.HasSuffix(migration.Name, "_step_runs.up.sql"):

@@ -314,9 +314,10 @@ const phaseStartRow = `kind = 'supervise'
 // written.
 //
 // The replacement keeps the old row's attempts, due time, last error and first failure time.
-// A row backing off still ages from its first failure while it carries the later task. Its wait
-// for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
-// does not: the insert names no such column, so the row written holds none, whichever role it
+// A row backing off still ages from its first failure while it carries the later task. The release
+// time for the overdue gauge also rides over, but the pause's wake marker does not.
+// The wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes) does not:
+// the insert names no such column, so the row written holds none, whichever role it
 // starts. That wait was the replaced start's, and whether the new start waits is its own next
 // try's to record. Its last error may still be the text of that wait, which no reader decides on
 // (pods.StartWaitsForPodSQL tests the column), so it reads as waiting nowhere until a try of it
@@ -387,7 +388,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and (lease_until is null or lease_until <= $3)
 				order by created_at, id limit 1)
 				and (lease_until is null or lease_until <= $3)
-			returning attempts, next_at, last_error, failing_since, created_at, payload),
+			returning attempts, next_at, last_error, failing_since, hold_released_at, created_at, payload),
 		stopped as (
 			insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
 			select 'supervise', $1,
@@ -406,7 +407,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					and claims.token = case when owed.payload ? 'claim' then owed.payload->>'claim'
 						else 'legion-' || claims.project || '-' || lower(claims.issue) || '-' || (owed.payload->>'role') end
 					and claims.state = $7 and claims.suspended_by = $8))
-		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until, failing_since)
+		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
+			failing_since, hold_released_at)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
@@ -422,7 +424,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 					'obligationGeneration', owed.payload->'obligationGeneration'))
 				else '{}'::jsonb end,
 			coalesce(owed.attempts, $4), coalesce(owed.next_at, $3), coalesce(owed.last_error, $5),
-			coalesce(owed.created_at, now()), '', null, owed.failing_since
+			coalesce(owed.created_at, now()), '', null, owed.failing_since, owed.hold_released_at
 		from (values (1)) as caller(one) left join owed on true`,
 		row.Issue, string(row.Payload), row.NextAt, row.Attempts, row.LastError, joinRoles,
 		string(supervise.StateSuspended), string(supervise.SuspendedByProjectRelease), string(claim.RoleArchitect)); err != nil {

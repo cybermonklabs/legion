@@ -256,11 +256,18 @@ func (r *outbox) wakeUnfinished(ctx context.Context, readOverdue bool) (float64,
 		var err error
 		lanes, err = r.records.UnfinishedLanes(ctx, tx, r.dispatchProject)
 		if err == nil && readOverdue {
-			overdue, ageErr = record.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+			if r.ownerFaults != "" && r.hasOwnerFault("fail-outbox-age", "") {
+				_, ageErr = tx.Exec(ctx, `select 1/0`)
+			} else {
+				overdue, ageErr = record.OldestOverdueLifecycle(ctx, tx, r.dispatchProject, r.now().UTC())
+			}
 			return ageErr
 		}
 		return err
 	}); err != nil {
+		if ageErr != nil {
+			r.ownerMetrics.OutboxAgeReadFailed()
+		}
 		if ctx.Err() != nil {
 			return 0, false
 		}

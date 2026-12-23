@@ -51,7 +51,8 @@ func (s *Postgres) ClearSlotBinding(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // clearSlotBindings ends the bindings selected by key or tree. Only issues whose binding ends
-// lose the slot mark on their queued past-review starts, in the same statement.
+// lose the slot mark on their queued past-review starts, in the same statement. The overdue
+// gauge keeps the existing grant time, or the unmark time if the start was still in line.
 func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) error {
 	var cleared bool
 	err := tx.QueryRow(ctx, `with cleared as (
@@ -60,7 +61,10 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 			slot_binding_at = null, slot_binding_owed = null
 		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
 	), unmarked as (
-		update outbox set payload = payload - 'needsSlot'
+		update outbox set payload = payload - 'needsSlot',
+			hold_released_at = case when lease_until > now() then hold_released_at
+				else greatest(hold_released_at,
+					coalesce((select slots.admitted_at from slots where slots.issue = outbox.issue), now())) end
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
