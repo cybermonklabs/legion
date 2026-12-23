@@ -105,6 +105,7 @@ func claimWithEveryFieldSet(t *testing.T) supervise.Claim {
 		WorkRevision:   9, WorkRevisionOp: "operation",
 		WorkAdvance:      supervise.WorkAdvance{Base: 9, IDs: []string{"pending"}},
 		CompletionWrite:  supervise.PhaseCompletion{Session: "ses_implementer_500", Generation: 2, Phase: phase.Implementing, Entry: 6, Revision: 9},
+		RetirementMark:   1,
 		Handshake:        supervise.EntryHandshake{Entry: 7, Generation: 3, QueuedAt: queuedAt, ConfirmedAt: openedAt},
 		ServingCheckLook: supervise.CheckLook{Look: 2, OpenedAt: openedAt},
 		ServingRetroRun:  3,
