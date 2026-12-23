@@ -138,6 +138,31 @@ theorem stableWorkOrRefusalDelivers (r : Runner Original) (input : InputTrace)
 
 #print axioms stableWorkOrRefusalDelivers
 
+/-- At an actual departure, any read during the uninterrupted accountable
+interval is already a delivery outcome. Otherwise the original duty is
+still open at the very next cut, where the same debt has a successor. -/
+theorem accountableDepartureKeepsDebt {rules : Rules} {r : Runner rules} {b : Boundary}
+    {n m : Nat} {key : EscalationKey} {duty : DutyId} {attempt : SessionId}
+    (later : n ≤ m)
+    (reader : (world (r.state m)).currentArchitect key attempt)
+    (gone : ¬ (world (r.state (m + 1))).currentArchitect key attempt)
+    (accountable : ∀ h, n ≤ h → h ≤ m → ActiveDeliveryReader (r.state h) key attempt)
+    (clock : DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty)
+    (replacement : ArchitectOwed (r.state (m + 1)) key ∨
+      (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
+      ∃ ask, CurrentWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
+        (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty) :
+    DeliveryOutcome r b n key duty ∨ DepartedDuty r b n key duty attempt := by
+  by_cases outcome : DeliveryOutcome r b n key duty
+  · exact Or.inl outcome
+  have staysOpen (h : Nat) (after : n ≤ h) : DutyOpen (r.state h) key duty :=
+    Classical.byContradiction fun closed => outcome (Or.inr ⟨h, after, Or.inr (Or.inr closed)⟩)
+  refine Or.inr ⟨m, later, reader, gone, ?_, staysOpen (m + 1) (by omega), clock, replacement⟩
+  intro h after before read
+  exact outcome (Or.inr ⟨h, after, Or.inl ⟨attempt, staysOpen h after, read, accountable h after before⟩⟩)
+
+#print axioms accountableDepartureKeepsDebt
+
 #print axioms deliveryOrFirstReaderCut
 
 end Engine.V7.Contracts.Proofs.R9ADelivery

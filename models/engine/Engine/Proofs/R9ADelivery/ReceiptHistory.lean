@@ -48,7 +48,7 @@ private theorem intakeFrame {s next : NativeDuties.State} {f t : TimedFleet.Stat
       rw [recorded]
       simp [put, same]
   | ignore => exact Or.inl rfl
-  | drop _ _ _ _ _ fault _ => cases fault
+  | drop => contradiction
 
 private theorem readsAtComposedEdge {s t : RuleRunner.State} {p event}
     (edge : RuleRunner.Step Original s p event t) : ReadFrame s t event := by
@@ -64,7 +64,6 @@ private theorem readsAtComposedEdge {s t : RuleRunner.State} {p event}
   case acceptReady => exact unchanged (captureKeepsReads _ _ _ _)
   case recoverReady => exact unchanged (captureKeepsReads _ _ _ _)
   case eligibility => exact unchanged (captureKeepsReads _ _ _ _)
-  case queueExpired => exact unchanged (failedWorkerKeepsReads _ _ _ _ .queueExpiry)
   case dutyInput =>
     intro duty id
     rcases intakeFrame (‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _›) duty id with same | ⟨rfl, rfl, actual⟩

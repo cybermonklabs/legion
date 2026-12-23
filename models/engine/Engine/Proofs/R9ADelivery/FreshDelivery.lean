@@ -1,6 +1,7 @@
 import Engine.Proofs.R9ADelivery.FreshReady
 import Engine.Proofs.R9A.SendOrigin
 import Engine.Proofs.Ownership.Release
+import Engine.Proofs.R9A.CurrentRunFrame
 
 namespace Engine.V7.Contracts.Proofs.R9ADelivery
 
@@ -78,6 +79,33 @@ theorem freshReadyConnectsOrInvalidates (r : Runner Original) (input : InputTrac
   · exact Or.inr (Or.inl runChanged)
   · exact Or.inr (Or.inr modeChanged)
   · exact (noCancelSentTicket r input later available.2.1 cancelled).elim
+
+/-- Losing the issue run is already a delivery outcome. The remaining
+invalidation to classify is the exact ready ticket's mode change. -/
+theorem freshReadyOutcomeOrModeChange (r : Runner Original) (input : InputTrace)
+    (causal : CausalInputs r input) {n send id : Nat} {ticket : StartClock} {duty : DutyId}
+    (first : FirstExecutable r n ticket.key duty) (after : n ≤ send)
+    (service : ReadyFrameService r (project r input)) (ticketRole : ticket.role = .architect)
+    (available : RuntimeAvailable r (project r input) send id ticket) :
+    DeliveryOutcome r (project r input) n ticket.key duty ∨
+      ∃ m > send,
+        (Seen r m (.connected id) ∧ (world (r.state (m + 1))).currentArchitect ticket.key id) ∨
+        ∃ row, (world (r.state m)).dispatch.issues ticket.key.issue = some row ∧
+          row.modeEpoch ≠ (project r input).attemptMode id := by
+  obtain ⟨m, later, accepts | replaced | different⟩ :=
+    freshReadyConnectsOrInvalidates r input causal service ticketRole available
+  · exact Or.inr ⟨m, later, Or.inl accepts⟩
+  · have replacement : ∃ k ≥ n, IssueReplaced r k ticket.key := by
+      apply Classical.byContradiction
+      intro absent
+      have unchanged (k : Nat) (atLeast : n ≤ k) : ¬ IssueReplaced r k ticket.key :=
+        fun changed => absent ⟨k, atLeast, changed⟩
+      exact replaced (R9A.noReplacementKeepsCurrent r n ticket.key first.1.2.1 unchanged m (by omega))
+    obtain ⟨k, atLeast, changed⟩ := replacement
+    exact Or.inl (Or.inr ⟨k, atLeast, Or.inr (Or.inl changed)⟩)
+  · exact Or.inr ⟨m, later, Or.inr different⟩
+
+#print axioms freshReadyOutcomeOrModeChange
 
 private theorem writtenDrainDisposition {r : Runner Original} {m issue address}
     (taken : r.event m = .drain (.cancel issue address) ∨
