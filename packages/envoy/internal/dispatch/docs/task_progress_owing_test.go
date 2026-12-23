@@ -200,7 +200,6 @@ func TestAStampOfAnotherRuleIsOwedWhenAProcessLeaves(t *testing.T) {
 		t.Fatalf("register a process: %v", err)
 	}
 	service, fake := newTaskProgressServiceOn(t, database)
-	drainToGiveUp(t, service)
 	var owed atomic.Int64
 	waits := make(chan loopWait, 1024)
 	service.taskProgressTest = &taskProgressTest{rulesOwed: func() { owed.Add(1) }, waiting: recordWaits(service, waits)}

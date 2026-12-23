@@ -28,6 +28,7 @@ go_library(
         "xidwindow_softirq.go",
         "xidwindow_softirq_linux.go",
         "xidwindow_softirq_other.go",
+        "xidwindow_sql.go",
         "xidwindow_threadclock.go",
         "xidwindow_threadclock_linux.go",
         "xidwindow_threadclock_other.go",

@@ -1384,10 +1384,20 @@ func TestALiveRowsHeartbeatChecksNoPeer(t *testing.T) {
 	last := heartbeatAt(t, database, registration.ID)
 	reading := testwait.ReadingContext(t)
 	for stamped := range 3 {
-		last = testwait.Until(t, fmt.Sprintf("beat %d after the peer was written to stamp the row", stamped+1), func() (heartbeatRead, bool) {
+		beat := testwait.Until(t, fmt.Sprintf("beat %d after the peer was written to stamp the row", stamped+1), func() (heartbeatRead, bool) {
 			at := readHeartbeat(reading, database, registration.ID)
+			// A gone row is not written again here, since its rejoin would check the peer, whose
+			// key it does not share, and be refused. Any other error can pass by the next read.
+			if errors.Is(at.Err, pgx.ErrNoRows) {
+				return at, true
+			}
 			return at, at.Err == nil && at.At.After(last)
-		}).At
+		})
+		if errors.Is(beat.Err, pgx.ErrNoRows) {
+			t.Fatalf("registration %s's row is gone while the test waited for beat %d after the peer was written: %v",
+				registration.ID, stamped+1, beat.Err)
+		}
+		last = beat.At
 	}
 	requireNotLost(t, registration, "a live process beside a disagreeing peer")
 }

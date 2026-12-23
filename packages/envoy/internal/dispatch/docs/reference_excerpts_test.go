@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -289,11 +288,6 @@ func newExcerptServiceTo(t *testing.T, database *store.Store, persistence Versio
 	return service
 }
 
-func newExcerptServiceOn(t *testing.T, database *store.Store, persistence VersionedStore, serviceClock clock.Clock) *Service {
-	t.Helper()
-	return newSeamService(t, Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: serviceClock})
-}
-
 func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -444,14 +438,15 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 }
 
 // A document that keeps failing is tried again only when the loop's one timer reaches the
-// backoff row's due time. The wait doubles after each failure, with up to a fifth more of jitter.
+// backoff row's due time, and a pass a nanosecond short of it leaves the document alone. The wait
+// doubles after each failure, with up to a fifth more of jitter.
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	failing := owedDocuments(t, database, 1)[0]
 	persistence := newUnreadableDocumentStore(database, failing)
 	fake := clocktest.New(time.Date(2020, 1, 1, 9, 0, 0, 0, time.UTC))
-	service := newExcerptServiceOn(t, database, persistence, fake)
+	service := newSeamService(t, Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Clock: fake})
 	ctx := testwait.Context(t)
 	waits := observeExcerptLoop(t, service)
 
@@ -459,12 +454,7 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 	for attempt := 1; attempt <= attempts; attempt++ {
 		what := fmt.Sprintf("after attempt %d", attempt)
 		report := testwait.Receive(t, "the excerpt loop's wait "+what, waits)
-		var due time.Time
-		if err := database.Pool.QueryRow(ctx, `
-			select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid
-		`, failing).Scan(&due); err != nil {
-			t.Fatalf("%s: read the failing document's retry: %v", what, err)
-		}
+		due := backoffRetryAt(t, database, failing)
 		if !report.armed || !report.at.Equal(due) {
 			t.Fatalf("%s: the excerpt loop reports %+v, want a timer at %v", what, report, due)
 		}
@@ -487,6 +477,12 @@ func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
 			break
 		}
 		requireDueAt(t, fake, "the excerpt retry "+what, due)
+		service.reconcileExcerptPass(ctx, referenceExcerptSchedule)
+		reads := persistence.reads.count(failing)
+		_, tried := backoffAttempts(t, database, failing)
+		if reads != attempt || tried != attempt {
+			t.Fatalf("%s: a pass a nanosecond before the retry was due left the failing document read %d times with %d backoff attempts, want %d and %d", what, reads, tried, attempt, attempt)
+		}
 		fake.Advance(time.Nanosecond)
 	}
 	if !isOwed(t, database, failing) {

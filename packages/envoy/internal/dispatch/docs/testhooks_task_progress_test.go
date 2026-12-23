@@ -70,7 +70,6 @@ func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *
 	t.Helper()
 	counter := &storetest.StatementCounter{}
 	service, fake := newTaskProgressServiceOn(t, &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)})
-	drainToGiveUp(t, service)
 	return service, counter, fake
 }
 

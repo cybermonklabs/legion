@@ -617,8 +617,11 @@ func waitForAStalledDocumentWrite(t *testing.T, socket *serverSocket, dialed tim
 		}
 		read, err := readServerStream(streamOf(writes))
 		stall = documentStall{write: last, since: writes[last].startedAt, took: time.Since(dialed)}
-		return fmt.Sprintf("%d writes, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v", len(writes), read.documentFrames, read.answered, err),
-			err == nil && read.documentFrames > 0 && !read.answered && socket.holdReturn(t, last)
+		reading := fmt.Sprintf("%d writes, %d whole frames of the document, its SyncStep2 among them=%t, reading the stream gave %v", len(writes), read.documentFrames, read.answered, err)
+		if err != nil || read.documentFrames == 0 || read.answered {
+			return reading, false
+		}
+		return reading, socket.holdReturn(t, last)
 	})
 	return stall
 }

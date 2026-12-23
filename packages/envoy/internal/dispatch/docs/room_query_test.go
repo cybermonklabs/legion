@@ -288,13 +288,24 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
 	mark := logs.Len()
-	answered := func() (int, bool) {
-		pair.taskA.roomQueries.mu.Lock()
-		defer pair.taskA.roomQueries.mu.Unlock()
-		for _, pending := range pair.taskA.roomQueries.pending {
-			return len(pending.answers), len(pending.answers) == 1
+	answered := func() (string, bool) {
+		queries := pair.taskA.roomQueries
+		queries.mu.Lock()
+		defer queries.mu.Unlock()
+		if len(queries.pending) != 1 {
+			return fmt.Sprintf("%d queries pending", len(queries.pending)), false
 		}
-		return 0, false
+		var answeredBy, waitingOn []string
+		for _, pending := range queries.pending {
+			for _, answer := range pending.answers {
+				answeredBy = append(answeredBy, answer.process)
+			}
+			for member := range pending.waiting {
+				waitingOn = append(waitingOn, member)
+			}
+		}
+		return fmt.Sprintf("answered by %v, waiting on %v", answeredBy, waitingOn),
+			slices.Equal(answeredBy, []string{pair.taskB.ProcessID()}) && slices.Equal(waitingOn, []string{silent})
 	}
 	type asked struct {
 		answers []roomAnswer
@@ -308,7 +319,7 @@ func TestAMemberThatNeverAnswersCostsTheWaitAndAWarn(t *testing.T) {
 			returned <- asked{answers, members, err}
 		}()
 		fake.AwaitArmedAt(t, kind+"'s wait for the members' answers", fake.Now().Add(roomQueryWait))
-		testwait.UntilBeforeAnswer(t, "task B's answer to "+kind, kind, returned, answered)
+		testwait.UntilBeforeAnswer(t, "task B's answer filed under task A's "+kind+" query, which waits on the silent member alone", kind, returned, answered)
 		fake.Advance(roomQueryWait)
 		got := testwait.Receive(t, kind+" to return once its wait ran out", returned)
 		if got.err != nil || !got.asked {

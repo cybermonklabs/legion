@@ -857,50 +857,32 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 
 func (r *docsWriterRig) queuedBackend(t *testing.T, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
-	var backend uint32
-	var answer error
-	answered := false
 	reading := testwait.ReadingContext(t)
-	testwait.Until(t, what+" to queue behind the hold", func() (string, bool) {
-		select {
-		case answer = <-done:
-			answered = true
-			return "answered", true
-		default:
-		}
+	waiting := testwait.UntilBeforeAnswer(t, what+" to queue behind the hold", what, done, func() (readOrError[[]uint32], bool) {
+		var waiting readOrError[[]uint32]
 		rows, err := holder.Query(reading, `
 			select distinct pid from pg_locks
 			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`)
+		if err == nil {
+			waiting.Read, err = pgx.CollectRows(rows, pgx.RowTo[uint32])
+		}
 		if err != nil {
-			return fmt.Sprintf("read who waits on the holder: %v", err), false
+			waiting.Err = fmt.Errorf("read who waits on the holder: %w", err)
 		}
-		waiting, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			return fmt.Sprintf("read who waits on the holder: %v", err), false
-		}
-		switch len(waiting) {
-		case 0:
-			return "no backend waits on the holder", false
-		case 1:
-			backend = waiting[0]
-			return "queued", true
-		default:
-			statements := make([]string, len(waiting))
-			for index, pid := range waiting {
-				running, err := r.runningStatement(reading, pid)
-				if err != nil {
-					running = err.Error()
-				}
-				statements[index] = fmt.Sprintf("%d: %s", pid, running)
-			}
-			t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
-			return "", false
-		}
+		return waiting, waiting.Err == nil && len(waiting.Read) > 0
 	})
-	if answered {
-		t.Fatalf("%s finished without waiting there: %v", what, answer)
+	if len(waiting.Read) > 1 {
+		statements := make([]string, len(waiting.Read))
+		for index, pid := range waiting.Read {
+			running, err := r.runningStatement(reading, pid)
+			if err != nil {
+				running = err.Error()
+			}
+			statements[index] = fmt.Sprintf("%d: %s", pid, running)
+		}
+		t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting.Read), statements)
 	}
-	return backend
+	return waiting.Read[0]
 }
 
 var docsStatementSpace = regexp.MustCompile(`\s+`)

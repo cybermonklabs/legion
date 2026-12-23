@@ -67,15 +67,16 @@
 //   - Go work of the transaction's own goroutine or of one it hands work to and waits for: document
 //     work, a sort, a diff, a JSON encode of a large value, a hash, or a wait on a lock or channel
 //     of this process, between two statements of the window;
-//   - a write whose command tag is SELECT - a writing CTE that ends in a select (refs/blocks.go's
-//     writeWindows), a writing function called through select - opens no window on the
-//     transaction's context (xidAssigned reads the tag), so poolguard.InXidWindow answers false after
-//     it, before the transaction's next tagged write or its COMMIT. Such a write is not always
-//     its transaction's last statement: api/ask_snooze.go's snooze, a writing CTE that ends in a
-//     select, reads the ask and appends the snooze's event after it, and
-//     docs/conditional_edit_queue.go's admission, a deleting CTE that ends in a count, writes its
-//     own row after it. What runs in those spans today is their statements and the Go that builds
-//     them.
+//   - a write whose command tag is SELECT and which xidRowsOfAWritingCTE does not read as a select
+//     of plain columns from one of the statement's own writing CTEs - a writing CTE whose main
+//     query selects anything else (refs/blocks.go's writeWindows), a writing function called
+//     through select - opens no window on the transaction's context (xidAssigned reads the tag),
+//     so poolguard.InXidWindow answers false after it, before the transaction's next tagged write
+//     or its COMMIT. Such a write is not always its transaction's last statement:
+//     api/ask_snooze.go's snooze, a writing CTE that ends in a select of subqueries, reads the ask
+//     and appends the snooze's event after it, and docs/conditional_edit_queue.go's admission, a
+//     deleting CTE that ends in a count, writes its own row after it. What runs in those spans
+//     today is their statements and the Go that builds them.
 //
 // Which transactions are judged is decided by context, not guessed from timing: the caller marks
 // the context its operation runs under (MarkXid) and the tracer marks every statement whose
@@ -770,107 +771,6 @@ func xidAssigned(sql string, tag pgconn.CommandTag) bool {
 		return tag.RowsAffected() > 0 && (xidRowLockSQL.MatchString(sql) || xidRowsOfAWritingCTE(sql))
 	}
 	return false
-}
-
-// xidIdentifier is an unquoted identifier at the start of a string.
-var xidIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_$]*`)
-
-// xidWritingCTEBody is the body of a data-modifying CTE: an insert, update or delete, whose
-// RETURNING gives only the rows it wrote.
-var xidWritingCTEBody = regexp.MustCompile(`(?is)^\s*(insert\s+into|update|delete\s+from)\s`)
-
-// xidSelectOfColumns is a select of plain columns from one relation, which it names: each row of
-// its result is one row of that relation, since no aggregate, function, join or second relation
-// can add one.
-var xidSelectOfColumns = regexp.MustCompile(`(?is)^\s*select\s+(?:\*|[a-z_][\w.]*(?:\s*,\s*[a-z_][\w.]*)*)\s+from\s+([a-z_][\w$]*)\s*;?\s*$`)
-
-// xidRowsOfAWritingCTE reports whether sql is a WITH whose main query selects plain columns from
-// one of its own data-modifying CTEs alone (xidSelectOfColumns, xidWritingCTEBody). Such a
-// statement's command tag is SELECT, and its row count is the number of rows that CTE wrote and
-// returned, so a row in its result is a row written. A statement this cannot read - a quoted name,
-// a comment, a join, an aggregate - is left to the poller, as before.
-func xidRowsOfAWritingCTE(sql string) bool {
-	rest, ok := xidCutWord(sql, "with")
-	if !ok {
-		return false
-	}
-	rest, _ = xidCutWord(rest, "recursive")
-	writing := map[string]bool{}
-	for {
-		rest = strings.TrimSpace(rest)
-		name := xidIdentifier.FindString(rest)
-		if name == "" {
-			return false
-		}
-		rest = strings.TrimSpace(rest[len(name):])
-		if strings.HasPrefix(rest, "(") {
-			if _, rest, ok = xidCutParens(rest); !ok {
-				return false
-			}
-		}
-		if rest, ok = xidCutWord(rest, "as"); !ok {
-			return false
-		}
-		rest, _ = xidCutWord(rest, "not")
-		rest, _ = xidCutWord(rest, "materialized")
-		body, after, ok := xidCutParens(rest)
-		if !ok {
-			return false
-		}
-		if xidWritingCTEBody.MatchString(body) {
-			writing[strings.ToLower(name)] = true
-		}
-		if rest, ok = strings.CutPrefix(strings.TrimSpace(after), ","); !ok {
-			break
-		}
-	}
-	selected := xidSelectOfColumns.FindStringSubmatch(rest)
-	return selected != nil && writing[strings.ToLower(selected[1])]
-}
-
-// xidCutWord cuts word, in any case, from the start of s after its leading space, where it is a
-// whole identifier there.
-func xidCutWord(s, word string) (string, bool) {
-	s = strings.TrimSpace(s)
-	if found := xidIdentifier.FindString(s); strings.EqualFold(found, word) {
-		return s[len(found):], true
-	}
-	return s, false
-}
-
-// xidCutParens cuts the parenthesized part that s starts with, after its leading space, and
-// returns what is inside it and what follows it. A parenthesis inside a string, a quoted name or a
-// comment does not count.
-func xidCutParens(s string) (string, string, bool) {
-	s = strings.TrimSpace(s)
-	if !strings.HasPrefix(s, "(") {
-		return "", s, false
-	}
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		var end int
-		switch {
-		case s[i] == '\'' || s[i] == '"':
-			end = strings.IndexByte(s[i+1:], s[i])
-			i += end + 1
-		case strings.HasPrefix(s[i:], "--"):
-			end = strings.IndexByte(s[i:], '\n')
-			i += end
-		case strings.HasPrefix(s[i:], "/*"):
-			end = strings.Index(s[i+2:], "*/")
-			i += end + 3
-		case s[i] == '(':
-			depth++
-		case s[i] == ')':
-			if depth--; depth == 0 {
-				return s[1:i], s[i+1:], true
-			}
-		}
-		if end < 0 {
-			return "", s, false
-		}
-	}
-	return "", s, false
 }
 
 // xidTransactionsOf splits statements into the transactions their backends ran: each backend's

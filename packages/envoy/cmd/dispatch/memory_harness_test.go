@@ -764,19 +764,15 @@ func cpuBusyShare(start, end hostCPUTicks) float64 {
 	return float64(deltaTotal-deltaIdle) / float64(deltaTotal)
 }
 
-// tryCollect asks the server for a collection (collectOnSignal), waits until the server has
-// reported it, and returns it with two lengths of the server's output: before the ask, and up to
-// the end of its report.
-func (p *memoryServer) tryCollect() (collection, int, int, error) {
-	asked := p.output.Len()
+// tryCollect asks the server for a collection (collectOnSignal) and waits until the server has
+// reported it. asked and end are lengths of the server's output: before the ask, and up to the end
+// of its report.
+func (p *memoryServer) tryCollect() (reported collection, asked, end int, err error) {
+	asked = p.output.Len()
 	if err := p.command.Process.Signal(syscall.SIGUSR1); err != nil {
 		return collection{}, 0, 0, fmt.Errorf("ask the server for a collection: %w\n%s", err, p.outputTail())
 	}
-	var (
-		reported collection
-		end      int
-	)
-	err := waitForMemory(p.waitCtx, p.testName, "the server to report the collection it was asked for (is "+memoryTestCollectEnv+"=1 set?)", func() (string, bool, error) {
+	err = waitForMemory(p.waitCtx, p.testName, "the server to report the collection it was asked for (is "+memoryTestCollectEnv+"=1 set?)", func() (string, bool, error) {
 		logged := p.outputFrom(asked)
 		if at := collectedLine.FindStringSubmatchIndex(logged); at != nil {
 			number, err := strconv.Atoi(logged[at[2]:at[3]])

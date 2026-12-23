@@ -311,16 +311,17 @@ func taskProgressService(t *testing.T, database *store.Store) (*Service, *storet
 	return service, logs
 }
 
-// newTaskProgressServiceOn builds a task progress service on a fake clock. Its cleanup does not
-// drain to the give-up (drainToGiveUp): TestTaskProgressRunsNoRoundAfterItsBootRound builds it
-// inside a synctest bubble, where reading the give-up panics (t.Deadline). A caller outside a bubble
-// drains to the give-up itself.
+// newTaskProgressServiceOn is for a row outside a synctest bubble: its cleanup's drainToGiveUp
+// reads t.Deadline, which panics inside one.
 func newTaskProgressServiceOn(t *testing.T, database *store.Store) (*Service, *clocktest.Fake) {
 	t.Helper()
 	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 	_, logger := testLogger(slog.LevelInfo)
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service, fake
 }
 
@@ -529,7 +530,10 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 	}
 
 	synctest.Test(t, func(t *testing.T) {
-		service, fake := newTaskProgressServiceOn(t, traced)
+		fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+		_, logger := testLogger(slog.LevelInfo)
+		service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
+		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		var waited, armed bool
 		service.taskProgressTest = &taskProgressTest{bounds: publishBoundsOff(taskProgressLimits.transaction), waiting: func(_ time.Time, ok bool) {
 			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
@@ -838,15 +842,13 @@ func TestTaskProgressParsingHoldsNoTransaction(t *testing.T) {
 	requireCounted(t, database, kept, 2, 3, 1)
 }
 
-// publishBoundsOff is taskProgressLimits with the idle bound off and the statement and transaction
-// bounds at transaction, as in the bounds' own rows (task_progress_bounds_test.go), for a row that
-// needs a publish to commit and tests neither bound: at 500 ms and 1 s, a runner that stalls the
-// worker between a publish's statements, or stretches one, ends that publish, and its batch is
-// counted again before any publish has written. The lock bound stays the product's. A row passes
-// the product's transaction bound (taskProgressLimits.transaction), or the row's give-up
-// (testwait.UntilGiveUp) where a loopTracer explains each statement inside the pass's transaction:
-// the explains add to that transaction's time, and the batch's retry waits on Deps.Clock, which a
-// row on a fake clock does not move.
+// publishBoundsOff is for a row that needs a publish to commit and tests none of the bounds it
+// lifts; the bounds' own rows test them (task_progress_bounds_test.go). On a loaded runner, a stall
+// between a publish's statements past the idle bound (500 ms), or a statement stretched past the
+// statement bound (1 s), ends that publish, and its batch is counted again before any publish has
+// written. A row whose loopTracer explains each statement inside the pass's transaction passes its
+// give-up (testwait.UntilGiveUp) as the transaction bound: the explains add to that transaction's
+// time, and the batch's retry waits on Deps.Clock, which a row on a fake clock does not move.
 func publishBoundsOff(transaction time.Duration) *taskProgressBounds {
 	bounds := taskProgressLimits
 	bounds.idle = 0
