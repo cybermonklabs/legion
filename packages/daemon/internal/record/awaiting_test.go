@@ -11,9 +11,6 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A root's wait round-trips whole, and leaving awaiting_person takes it with the phase. The two
-// sequences the decision rests on are StartHandout's, Declare's and ClearDeclared's alone: an
-// issue written from a copy read before any of them keeps what the record holds.
 func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -26,12 +23,9 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			ClaimedBy: "session:ses_architect", ClaimSeq: 9}))
 		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-q", Kind: AskQuestion, Open: true, Seq: 11,
 			WaitingOn: "human", WaitingOnSeq: 11, ByTree: true}))
-		// A gate's request only a version's turn reached holds its highest sequence in its turn.
 		must(t, records.PutRootAsk(ctx, tx, RootAsk{Issue: "LEGION-1", Ask: "ask-approval", Kind: AskApproval, Artifact: "artifact-1",
 			WaitingOn: "agent", WaitingOnSeq: 12}))
 
-		// The newest hand-back's time is kept: an older one, or the same one read again with no
-		// time, leaves it.
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 11, At: at}))
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 7, At: at.Add(-time.Hour)}))
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 11}))
@@ -58,10 +52,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			t.Fatalf("issue %+v, want it an answered awaiting root", read)
 		}
 
-		// The handout takes the highest sequence the record holds of the issue, every fence of its
-		// asks included, and clears what the architect handed back; a stale copy written over it,
-		// as the daemon writes an issue (PutStanding, at the awaiting_person its wait stands it in),
-		// moves neither.
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		after, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
@@ -74,14 +64,11 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		if kept.HandoutSeq != 12 || kept.DeclaredSeq != 0 {
 			t.Fatalf("handout_seq = %d, declared_seq = %d after a stale copy, want them kept", kept.HandoutSeq, kept.DeclaredSeq)
 		}
-		// A newer claim the claims mirror holds is the highest the record holds at the next handout.
 		must(t, records.PutDispatchClaim(ctx, tx, "LEGION-1", "user:alice", 15))
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		if claimed, err := records.Issue(ctx, tx, "LEGION-1"); err != nil || claimed.HandoutSeq != 15 {
 			t.Fatalf("handout after a claim at 15 = %+v, %v; want 15", claimed, err)
 		}
-		// The claim Unresumable reads is the claims mirror's, a claim seen before the issue's first
-		// mirrored row included.
 		must(t, records.PutDispatchClaim(ctx, tx, "LEGION-2", "user:alice", 4))
 		if holder, err := records.DispatchClaim(ctx, tx, "LEGION-2"); err != nil || holder != "user:alice" {
 			t.Fatalf("claim of an issue with no mirrored row = %q, %v; want user:alice", holder, err)
@@ -95,8 +82,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 			t.Fatalf("declared = %d at %s, want it cleared", cleared.DeclaredSeq, cleared.DeclaredAt)
 		}
 
-		// A design-changes notice takes in the hand-backs at or before its review, and keeps a
-		// newer one applied first.
 		must(t, records.Declare(ctx, tx, "LEGION-1", EventMark{Seq: 20, At: at}))
 		must(t, records.TakeInThrough(ctx, tx, "LEGION-1", 18))
 		kept20, err := records.Issue(ctx, tx, "LEGION-1")
@@ -111,7 +96,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 		must(t, records.ClearDeclared(ctx, tx, "LEGION-1"))
 
-		// Leaving the phase takes the wait with it.
 		admitted := *cleared
 		admitted.Awaiting = nil
 		seedAt(t, tx, admitted, phase.Admitted)
@@ -123,12 +107,6 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 	})
 }
 
-// The document the act that answered a wait was of, the step whose row held it and the version
-// of the review are recorded beside the answer as one (Awaiting.AnsweredDocument) and read back as
-// written. A daemon of an earlier release names none of their columns, so its write of a later
-// answer leaves the old version, document and step beside a moment that is no longer the
-// answer's, and that answer reads as one with no document rather than with the review before it.
-// An answer that is of no document records none.
 func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -149,8 +127,6 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 			t.Fatalf("awaiting = %+v, want the reviewed version 3 of artifact-1 on the criteria step read back", read.Awaiting)
 		}
 
-		// The earlier release's write of a later answer: every awaiting column it names, and
-		// none of the version's, the document's and the step's.
 		_, err = tx.Exec(ctx, `update issues set awaiting_answered_at = $2, awaiting_answered_detail = 'version 5: "again"' where key = $1`,
 			"LEGION-1", at.Add(time.Hour))
 		must(t, err)
@@ -170,7 +146,6 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 	})
 }
 
-// A hand-back with no sequence cannot be placed, and is refused rather than recorded.
 func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -183,8 +158,6 @@ func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
 	})
 }
 
-// The waiting line puts every root a person answered ahead of every root that never ran, oldest
-// answer first, and leaves out a root still waiting on a person, whatever Dispatch shows it as.
 func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
 	early := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
@@ -219,9 +192,6 @@ func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
 	}
 }
 
-// A root waiting on a person keeps its slot (blockers.waitsOf) and, unanswered, is in no line, yet
-// its tree stays live (TreeLive), so LiveRoots names it: a todo root whose Dispatch chain reaches
-// it stays held under that tree's unreleased child (the ancestry hold) rather than taking a slot.
 func TestARootWaitingOnAPersonKeepsTheAncestryHold(t *testing.T) {
 	awaiting := Issue{Key: "LEGION-4", Tree: "LEGION-4", Project: "LEGION", Title: "LEGION-4", Phase: phase.AwaitingPerson, Generation: 1,
 		Status: "in_progress", Rank: "A", HandedOver: true, Awaiting: &Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5}}}

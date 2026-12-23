@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 )
 
-// failingReads is a Pool whose first reads fail with err, then read the pool it wraps: a store
-// whose cutover marker the boot cannot read yet. The fixed names read the marker in a read-only
-// transaction (refuseConvertedStore, store.ReadOnly), so the reads that fail are those of each
-// transaction it begins.
 type failingReads struct {
 	Pool
 	err   error
@@ -33,7 +29,6 @@ func (f *failingReads) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return failingTx{Tx: tx, reads: f}, nil
 }
 
-// failingTx is a transaction of failingReads, whose QueryRow counts each read against the pool's.
 type failingTx struct {
 	pgx.Tx
 	reads *failingReads
@@ -50,13 +45,6 @@ type failedRow struct{ err error }
 
 func (r failedRow) Scan(...any) error { return r.err }
 
-// On fixed names the boot reads the cutover marker before it opens anything, and only a marker it
-// read as "done" refuses it. What says there is no marker opens the fixed names as main does: no
-// table. What says nothing either way — no connection, a timeout, and a read the database refuses
-// (insufficient_privilege, 42501), since a login that may not read the table says nothing of what
-// the table holds — is read again until it answers, and the boot never runs the fixed names on a
-// marker it did not read: it ends on the read's error once its deadline passes.
-//
 //nolint:paralleltest // its third-try rows need the marker's third read, 750 ms in, answered inside the row's 2 s context, a wall-clock bound the load of tests beside it can cross.
 func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 	unreachable := errors.New("failed to connect to `host=127.0.0.1 user=legion database=legion`: dial error (dial tcp 127.0.0.1:5432: connect: connection refused)")
@@ -102,12 +90,6 @@ func TestFixedNamesNeverStartOnACutoverMarkerTheyDidNotRead(t *testing.T) {
 	}
 }
 
-// A sentinel row that is present but is not the daemon's own sentinel (ErrMalformedSentinel: here
-// one naming another family, written raw, since the store's own write refuses it) is a failed read,
-// never "no marker": the fixed boot reads it again until its deadline and ends on it, and never
-// opens the fixed names over a marker it cannot read. The control is the row absent
-// (ErrNoSentinel), on which the fixed names open.
-//
 //nolint:paralleltest // its control needs the marker's one read answered inside the row's 1 s context, a wall-clock bound the load of tests beside it can cross.
 func TestFixedNamesNeverOpenOverAMalformedSentinel(t *testing.T) {
 	for _, tc := range []struct {

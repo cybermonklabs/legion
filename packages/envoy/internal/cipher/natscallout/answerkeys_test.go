@@ -15,17 +15,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// curvePublicBytes is the length of a curve public key as nkeys encodes it, once decoded: its
-// prefix byte, the raw key and a CRC-16.
 const curvePublicBytes = 1 + curveKeyBytes + 2
 
-// curvePublicEncoding is nkeys' own encoding of a key: base32 with no padding (nkeys' b32Enc).
 var curvePublicEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-// The service's keys answer as nkeys' own do: a server's curve key opens what the service's key
-// seals to it and the service's key opens what the server's seals, for each server key it meets,
-// past the bound of the shared keys it keeps too, and refuses a box another key sealed; and a claim
-// the service's issuer signs carries nkeys' own signature and decodes as one the account issued.
 func TestTheServiceKeysAnswerAsNkeysKeysDo(t *testing.T) {
 	t.Parallel()
 	curve, err := nkeys.CreateCurveKeys()
@@ -80,13 +73,6 @@ func TestTheServiceKeysAnswerAsNkeysKeysDo(t *testing.T) {
 	require.Equal(t, accountPublic, decoded.Issuer)
 }
 
-// The service's curve key refuses each server key nkeys' own Seal and Open refuse, and takes each
-// they take, with nkeys' errors: one whose prefix byte differs from a curve key's in its low 3
-// bits, under a CRC that holds (nkeys v0.4's generic Decode took it, masking those bits, though
-// its Seal and Open compared the byte whole; v0.5.1 reads them as the key's algorithm and refuses
-// it); the all-zero key, of low order, whose shared key with any key is all zeros (nkeys v0.5.1
-// refuses it before nacl's box, through crypto/ecdh); and a server key with a line break inside,
-// which nkeys v0.5.1 drops before it reads the key.
 func TestTheServiceKeyRefusesAServerKeyNkeysRefuses(t *testing.T) {
 	t.Parallel()
 	curve, err := nkeys.CreateCurveKeys()
@@ -144,9 +130,6 @@ func TestTheServiceKeyRefusesAServerKeyNkeysRefuses(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// The service's keys stay compatible with nkeys across concurrent requests on one server, across
-// eviction past the shared-key cache bound, and when an evicted server's key is used again while
-// other goroutines keep triggering map clears.
 func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *testing.T) {
 	t.Parallel()
 	curve, err := nkeys.CreateCurveKeys()
@@ -273,7 +256,6 @@ func TestTheServiceKeysRemainCompatibleAcrossConcurrentRequestsAndEviction(t *te
 	require.Equal(t, "after-eviction", string(opened))
 }
 
-// failingReader returns err after yielding prefix, for testing SealWithRand nonce-reader failures.
 type failingReader struct {
 	prefix []byte
 	err    error
@@ -288,9 +270,6 @@ func (r *failingReader) Read(p []byte) (int, error) {
 	return 0, r.err
 }
 
-// The service's curve key matches nkeys' SealWithRand wire bytes under a deterministic nonce and
-// matches nkeys' error behavior for malformed keys, malformed boxes, wrong senders, and nonce
-// reader failures.
 func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	t.Parallel()
 	curve, err := nkeys.CreateCurveKeys()
@@ -403,12 +382,6 @@ func TestTheServiceSealWithRandKeepsNkeysWireAndErrorBehavior(t *testing.T) {
 	require.Equal(t, wantIssuerSeed, gotIssuerSeed)
 }
 
-// The service's keys answer as nkeys' own do once wiped. nkeys' Wipe leaves an account key no
-// seed, so the wiped issuer's PublicKey and Sign, and a claim it signs, answer the errors the
-// account's wiped nkeys key answers. It leaves a curve key wiped (nkeys v0.5.1), so the wiped
-// service's key answers nkeys' error for its public key and seed, and for a seal to and an open from
-// a server key it met before Wipe and one it had not met, and so does not open, from the shared key
-// it kept, a box sealed to the key it was.
 func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 	t.Parallel()
 	t.Run("the issuer", func(t *testing.T) {
@@ -489,8 +462,6 @@ func TestTheServiceKeysKeepNkeysBehaviorAfterWipe(t *testing.T) {
 	})
 }
 
-// crc16XModem is the CRC-16 nkeys writes after a key's bytes (nkeys' crc16): XMODEM's, polynomial
-// 0x1021 from zero.
 func crc16XModem(data []byte) uint16 {
 	var crc uint16
 	for _, b := range data {

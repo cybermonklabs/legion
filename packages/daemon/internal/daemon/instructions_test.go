@@ -159,12 +159,6 @@ func filesNamed(lines []map[string]any) []string {
 	return files
 }
 
-// A running daemon reads each instructions file its configuration names again before every launch,
-// so an edit reaches the next launch with no restart: the deployment's own `instructions`, the
-// `memory` block's and each arm of an experiment, the arm no unit was drawn into among them. The
-// files here are a ConfigMap mounted whole, updated as the kubelet updates it, which is how a
-// Kubernetes deployment changes its instructions without replacing the daemon. The daemon logs
-// each edit it reads once, naming the file, and a launch with no edit since the last logs nothing.
 func TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart(t *testing.T) {
 	t.Parallel()
 	texts := map[string]string{
@@ -238,11 +232,6 @@ func TestAnEditedInstructionsFileReachesTheNextLaunchWithNoRestart(t *testing.T)
 	}
 }
 
-// An edit that leaves an instructions file unreadable or blank, which boot would refuse, stops no
-// launch of a running daemon: each launch carries the text the daemon last read, and the daemon
-// says so once for each refusal, at WARN, naming the file and the refusal. Once the file reads
-// again the daemon says so once at INFO, even when it holds the very text the daemon kept, and a
-// later edit reaches the next launch.
 func TestAnInstructionsFileThatNoLongerReadsLaunchesWithTheTextLastRead(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -302,10 +291,6 @@ func TestAnInstructionsFileThatNoLongerReadsLaunchesWithTheTextLastRead(t *testi
 	}
 }
 
-// A copy the daemon cannot replace stops no launch either, and is logged once at ERROR however many
-// launches try it, although each try's error names a temporary file of a new name; once the copy
-// can be replaced again, the next launch writes it and logs the edit. The arm here is one no unit
-// was drawn into, so no launch reads its copy and every launch goes on.
 func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	t.Parallel()
 	arm := filepath.Join(t.TempDir(), "long.md")
@@ -343,8 +328,6 @@ func TestAnInstructionsCopyThatCannotBeReplacedIsLoggedOnce(t *testing.T) {
 	}
 }
 
-// Boot and launch use the same copies of the role prompt files. This test runs preparation and the
-// real launch composer without opening a store or starting an agent process.
 func TestRolePromptFileCopyFollowsTheSourceAtLaunch(t *testing.T) {
 	t.Parallel()
 	const (

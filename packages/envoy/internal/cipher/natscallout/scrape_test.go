@@ -16,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// stalledScrape is a scrape's response whose gate holds the write that carries the line of the
-// metric name's series: a scrape client that stops reading holds the metrics server's writes once
-// the socket's buffers are full, for up to the server's write timeout where it sets one.
 type stalledScrape struct {
 	*writeGate
 	name   string
@@ -36,9 +33,6 @@ func (s *stalledScrape) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// stallScrape waits for the first refusal to create the decision counter's series, then waits
-// for a scrape to reach its write of that series. Cleanup releases the write before the
-// service closes, so Close can wait for requests even if one is stuck recording a decision.
 func stallScrape(t *testing.T, server *testnats.Server, url string, registry *metrics.Registry) {
 	t.Helper()
 	requireRefusedAtOnce(t, server, url, "first", noCredentialReason)
