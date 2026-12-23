@@ -11,24 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// Which pod of a machine relays its sessions' consumers is the receive term's to say and nothing
-// else's: the term elects this pod when it begins (durableReceiver.begin) and stands it down when
-// it ends (durableReceiver.end, sessionRelays.setOwned). The self-health monitor's durable probe
-// and its rebuild, which judge whether the durable is bound to this listener's subscription, say
-// nothing about it, and the two rows below are why.
-//
-// A second writer that went by the binding - the probe clearing the flag on an unbound durable,
-// the rebuild setting it after a resubscribe - reads a state the term does not have: a resubscribe
-// reports success for a pod with no term at all (durableReceiver.resubscribe), so a lease lost
-// between the two would leave a standby relaying every session's consumer beside the real holder,
-// each pull and each ack-floor restart racing the other's; and an unbound probe inside a live term
-// that something else repaired would leave the holder relaying nothing for the rest of it.
-
-// startRelayingReceiverRig is startReceiverRig for a pod whose term elects it the relayer of its
-// machine's session consumers, as main hands its receiver the listener's relays. The set is a bare
-// one, with no session to relay: these rows are about which pod is elected, not about what it
-// then pulls, and sessionRelays.setOwned is the whole of the election. The lease polls slowly as a
-// standby, so a pod that gives its lease up does not take it back while the row reads it.
 func startRelayingReceiverRig(t *testing.T, uri, machineID, instance string, handle durableHandler) (*receiverRig, *sessionRelays) {
 	t.Helper()
 	leaseTiming := testLeaseTiming()
@@ -55,15 +37,11 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 		t.Fatal("the pod receiving the durable relays none of its machine's session consumers")
 	}
 
-	// The holder's probe reads the durable unbound: it was recreated server-side, so its deliver
-	// subject is no longer this pod's subscription's.
 	recreateListenerDurable(t, rig.client, rig.consumer)
 	if err := rig.receiver.probe(context.Background()); !errors.Is(err, errDurableUnbound) {
 		t.Fatalf("the probe of a recreated durable = %v, want errDurableUnbound", err)
 	}
 
-	// The term ends before the resubscribe runs, as it does when the lease is released because
-	// the receive connection is down.
 	rig.lease.GiveUp(rig.lease.Status().Term)
 	waitFor(t, "pod-a to give the lease up", func() bool { return !rig.lease.Holding() })
 	rig.awaitState(t, receiveStandby, 10*time.Second)
@@ -71,7 +49,6 @@ func TestALeaseLostBetweenAnUnboundProbeAndTheResubscribeLeavesThePodNotRelaying
 		t.Fatal("the pod goes on relaying after its term ended")
 	}
 
-	// The rebuild runs on, with nothing left to subscribe.
 	if err := rig.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("the rebuild's resubscribe on a pod with no term = %v, want nil", err)
 	}
@@ -104,8 +81,6 @@ func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
 		t.Fatal("an unbound probe stopped the relays of a pod whose term is running")
 	}
 
-	// The receive loop repairs the binding itself, so the rebuild's own probe finds the durable
-	// bound again and returns without a resubscribe of its own.
 	if err := rig.receiver.resubscribe(context.Background()); err != nil {
 		t.Fatalf("the repair's resubscribe: %v", err)
 	}
@@ -121,9 +96,6 @@ func TestAnUnboundProbeInsideALiveTermLeavesTheHolderRelaying(t *testing.T) {
 	}
 }
 
-// stepLeaseDown has l step down as a holder does whose renewal finds another pod's record: pod-d
-// writes the record over l's, and l's next round reads it (lease.stepDown). It reports false when
-// l holds the lease after that round.
 func stepLeaseDown(t *testing.T, kv bus.KeyValue, l *lease) bool {
 	t.Helper()
 	putLease(t, kv, `{"holder":"pod-d","boot":"00000000000000dd"}`)

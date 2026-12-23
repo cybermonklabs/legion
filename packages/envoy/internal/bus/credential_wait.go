@@ -13,11 +13,6 @@ const (
 	credentialRetryCap   = 10 * time.Second
 )
 
-// connect (authorizationRefusal), or a request that the credential's grant does not cover
-// (ErrPublishDenied, the server's permissions violation, recordPublishDenial). A start waits out
-// the second kind at its start check alone: an owning client's ensure of the stream that the grant
-// refuses got in past the connect, so the start ends at it at once and its caller tries again by
-// its own rule (startRefusal, cmd/listener's connectListener).
 func credentialRefusal(err error) bool {
 	return authorizationRefusal(err) || errors.Is(err, ErrPublishDenied)
 }
@@ -82,13 +77,6 @@ func credentialWaitEnded(bound time.Duration, refusal error) error {
 	return fmt.Errorf("bus: the NATS server still refused the credential when the start's %s wait ran out: %w", bound, refusal)
 }
 
-// than by a refusal, or of a try that ended the start at once (endsStart), naming refusal, the last
-// refusal of the credential before it, when there was one. It wraps both, err first: errors.Is
-// still finds the refusal (AuthorizationRefused), and a judge of the start's last try reads the
-// chain of err alone (FinalTryChain, which follows only the first error of an error that wraps
-// several), so cmd/listener's later connects try err again by the start rule rather than end on
-// the refusal, and its main connect does not try again as a grant's refusal an error that a
-// setting alone decides.
 func withLastRefusal(err, refusal error) error {
 	if refusal == nil {
 		return err
@@ -96,8 +84,6 @@ func withLastRefusal(err, refusal error) error {
 	return lastRefusalError{err: err, refusal: refusal}
 }
 
-// lastRefusalError is the error withLastRefusal makes: err, the error the start's last try ended
-// with, and refusal, the last refusal of the credential before it, which the words after err name.
 type lastRefusalError struct{ err, refusal error }
 
 func (e lastRefusalError) Error() string {

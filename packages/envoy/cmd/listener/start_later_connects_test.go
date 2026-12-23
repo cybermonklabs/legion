@@ -23,29 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// laterStepWatchdog bounds, on the start's clock (heldFinish), each connect of the held tests
-// below after the server admits it.
 const laterStepWatchdog = time.Minute
 
-// mainsTenTries is when main's connect ends, counted from its first dial, on ten dials that all
-// fail for another reason than a refusal: each dial is followed by a wait of a second, the tenth
-// too (connectTrying). A start on a held clock (heldStart) makes those ten waits there, and ends
-// at this reading of its clock, neither sooner nor later.
 const mainsTenTries = 10 * time.Second
 
-// TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries: a connect of the start begun
-// with half a second of the start's 180 s left, as the role lane is when the main client took
-// 179.5 s to get in, still makes main's ten tries a second apart on a dial that fails for another
-// reason than a refusal, here a port where nothing listens, and ends where main's connect ends, a
-// second after its tenth dial: no sooner, so no start ends sooner than main's would, and no wait
-// after the tenth, so the wait after the tenth dial hides no hang. A connect that ended at the
-// bound would end after two tries, half a second apart. The start runs on a held clock
-// (heldStart), and each wait is the one the connect asked for.
-//
-// It follows the README's start rule (cmd/listener/README.md, "Start"): the role lane's step tries
-// such a connect again forever (openStartConnection, startRoleLane), so the test times the lane's
-// connect itself (bus.ConnectRoleLane) with the start's options, the step's one try each time;
-// TestAListenerWhoseLaterConnectionsCannotDialWaitsForThemThenServes holds the retry.
 func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T) {
 	t.Parallel()
 	seed, _ := testnats.User(t)
@@ -75,21 +56,6 @@ func TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries(t *testing.T
 	}
 }
 
-// TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential: the refusal a connect of the start
-// waited out is forgotten once that connect gets in, not once the whole step it belongs to has
-// succeeded. The role lane's connect waits out a refusal of the nkey, the server then admits the
-// nkey but refuses its subscription to the role lane (in the shared queue group and in the
-// machine's), and the step's try fails after its connect got in. /healthz then answers 503
-// starting, naming no refusal, and the line the step logs for that try names its error and no
-// nats_credential: the credential is not what failed. Forgetting the refusal at the step's end
-// would leave /healthz reporting it and the line naming the credential. The start runs on a held
-// clock (heldStart), and the server reloads while the lane's connect waits.
-//
-// It follows the README's start rule (cmd/listener/README.md, "Start"): the grant's refusal of the
-// role lane keeps the start up and is tried again, named at each try (roleLaneRefusedLine); once
-// the server grants the subscription, the step returns its lane. Each of those tries' connects
-// gets in, so the step asks the held clock for no wait between them: the start rule's waits are
-// on the wall clock.
 func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
@@ -130,8 +96,6 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 		}
 	}
 	t.Logf("the role lane's try failed after its connect got in: %v", refused[0])
-	// Both checks below report, so a run shows each of the two places the refusal outlived its
-	// connect.
 	if status, fields := probe(t, base, "/healthz"); status != http.StatusServiceUnavailable || fields["status"] != "starting" {
 		t.Errorf("/healthz after the role lane's connect got in and its subscription failed = %d %v, want 503 starting", status, fields)
 	}
@@ -141,40 +105,18 @@ func TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential(t *testing.T) 
 	if err := server.Reload(t, nkeyAuthorization(fallback, nkeyUser(public))); err != nil {
 		t.Fatalf("reload the server with the nkey admitted and its role-lane subscription granted: %v", err)
 	}
-	// The server admitted the nkey while the lane's connect held its first wait, so the step returns
-	// within laterStepWatchdog of that wait's start on the start's clock.
 	lane, _ := heldFinish(t, clock, returned, "the role lane's step", w.at+laterStepWatchdog)
 	lane.stopWatch()
 	lane.client.Close()
 }
 
-// laterConnectRefusedFor is how long TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects
-// has the server refuse the nkey while a later connect of the start runs, on the start's clock
-// (heldStart): past the ten tries a second apart that a connect without the wait makes. Such a
-// connect makes them on the wall clock and returns the refusal before it asks the start's clock for
-// any wait, so the test sees it return while the server still refuses the nkey.
 const laterConnectRefusedFor = 15 * time.Second
 
-// TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects: the listener's start does not
-// end once its main client has connected (connectListenerBus). It goes on to open the role lane
-// (startRoleLane) and the session-consumer connection (startSessionDelivery), each on a connection
-// of its own, and each ends the start when it fails. Behind a hub whose servers reload a new nkey
-// one at a time, the main client can get in through the one server that has reloaded while a later
-// connect meets one that has not. So each later connect waits out a refusal of the credential as
-// the main client does, under the start's own bound (natsStart.options), and /healthz answers 503
-// naming the refusal while it does. The server here admits the nkey for the main client, then
-// refuses it for laterConnectRefusedFor while a later connect runs, then admits it again: the
-// connect has not returned by the time the server admits the nkey again, and then it connects, and
-// /healthz answers 503 starting, as before any refusal. A later connect without the wait ends with
-// the refusal after its ten tries, before the server admits the nkey again. The start runs on a
-// held clock (heldStart), and the server admits the nkey again while the connect waits across
-// laterConnectRefusedFor on it.
 func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing.T) {
 	t.Parallel()
 	logger := logging.NewWithWriter("test", io.Discard)
 	for _, row := range []struct {
-		name string
-		// connect is the later connect under test, as main makes it, answering what closes it.
+		name    string
 		connect func(cfg config.Service, client *bus.Client, start *natsStart) (func(), error)
 	}{
 		{
@@ -197,11 +139,6 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			// The main client connects on a goroutine of its own (goStart): were it to ask the held
-			// clock for a wait, nothing on the test's goroutine would end it. Its drain is registered
-			// first, so it runs once the clock's release has let it return (heldStart) and the server
-			// has stopped, and it closes a client that connected after the test stopped waiting for
-			// it.
 			type connected struct {
 				client *bus.Client
 				err    error
@@ -273,8 +210,6 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 				w.end()
 				break
 			}
-			// The server admitted the nkey again at laterConnectRefusedFor after the connect began
-			// on the start's clock, so the connect returns within laterStepWatchdog of that mark.
 			got, _ := heldFinish(t, clock, returned, what, began+laterConnectRefusedFor+laterStepWatchdog)
 			if got.err != nil {
 				t.Fatalf("%s returned %v %s after it began on the start's clock, want it to connect once the server admits the nkey again", what, got.err, clock.since()-began)
@@ -285,11 +220,6 @@ func TestTheListenerStartWaitsOutACredentialRefusalAtItsLaterConnects(t *testing
 	}
 }
 
-// The line a start on NATS ends with names the credential only when the start met a refusal of
-// it: an operator who reads "the NATS credential: nkey user ..." looks for that user in the hub's
-// authorization, which is the wrong place when the start ended for another reason, a stream the
-// cluster could not reconcile, say. The JSON lines the later connects end the start with add the
-// credential on the same terms (natsStart.refusedCredential).
 func TestTheStartsLastLineNamesTheCredentialOnlyAfterARefusal(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)

@@ -1,26 +1,5 @@
 //go:build multiprocess
 
-// Two listener builds for one machine id, as a roll from one release to the next runs them: one
-// build that compiles in a stream subject the other does not know. Each row
-// starts the builds' real binaries through multiprocess_harness_test.go's harness.
-// TestTwoBuildsSkipOrDoubleNoMessage checks that no message on any subject is skipped, doubled, or
-// dropped by both while the machine's delivery passes from one build to the other.
-// TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage checks the same of the
-// first roll onto the delivery lease, from a pre-lease build to this one, when
-// ENVOY_LISTENER_OLD_BINARY names that build.
-// TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures checks that while the older
-// build holds the machine's delivery, a session it registered receives a message the newer build
-// publishes on a topic only the newer build's subject captures.
-// TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow and
-// TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow check the same
-// delivery before the older pod's periodic read of the stream's subjects has seen the newer
-// subject, through a registration with either pod, and
-// TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow checks a
-// message published through the older pod in that window. Like the rows beside them they do not
-// compile against a pre-lease build (819dc283): they call names it lacks,
-// bus.ReachesPrivateStreamSubject and bus.SessionConsumerName, beside the harness's own
-// (multiprocess_harness_test.go).
-
 package main
 
 import (
@@ -42,45 +21,12 @@ import (
 )
 
 const (
-	// tbEvery is how often a row publishes, each time on the next of its topics in turn.
-	tbEvery = 40 * time.Millisecond
-	// tbNewerSubject is the stream subject only the envoy_twobuild build compiles in
-	// (internal/bus/stream_extra_twobuild.go).
-	tbNewerSubject = "notifications.twobuild.>"
-	// tbSubjectsRead bounds how long a plain pod that connected before the other build added
-	// tbNewerSubject takes to judge a topic on it captured. A pod of this build judges a topic
-	// uncaptured only on a read of the deployed subjects that started after the judgement asked
-	// (bus.SubjectsAsk.Uncaptured), so it judges it at once; one built before that reads them only
-	// at each ensure of the stream, which runs at connect and after every reconnect, and every
-	// streamSubjectsRefresh (internal/bus/nats.go, a minute) from its connect, each read within
-	// streamSubjectsRead (10 s). The 5 s past those is the registrations that observe it.
-	tbSubjectsRead = 75 * time.Second
-	// tbSubjectsRefresh is streamSubjectsRefresh (internal/bus/nats.go), the period of a pod's
-	// own read of the deployed stream's subjects, the first of them that long after the pod's
-	// client connected: a row that has to run before a pod's first such read runs inside it.
+	tbEvery           = 40 * time.Millisecond
+	tbNewerSubject    = "notifications.twobuild.>"
+	tbSubjectsRead    = 75 * time.Second
 	tbSubjectsRefresh = time.Minute
 )
 
-// tbTargets is a topic on every subject the plain build's stream stores (bus.StreamSubjects),
-// each with its own session, named for the subject so a report names the subject that lost or
-// doubled a message. A subject no session may follow is left out: /v1/interests/subscribe drops
-// a topic reaching a private stream subject other than the session's own agent subject
-// (bus.ReachesPrivateStreamSubject: the Legion controller lane and the failed-delivery lanes),
-// so a session on one would never be relayed.
-//
-// `notifications.twobuild.>`, the subject only the other build compiles in
-// (internal/bus/stream_extra_twobuild.go), gets no session in this row, whose plain pod registers
-// every session before a pod of the other build has added the subject to the stream;
-// TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures measures one. A pod of the
-// plain build serves it: a registration stores every followed topic, a session consumer's filter
-// carries each one a consumer can filter on whatever the deployed stream's subjects capture
-// (sessionConsumerFilter, bus.CanFilterOn), and no build's ensure drops a subject it
-// does not compile in. So once a pod of the other build has added the subject, a session
-// following a topic on it is served by a pod of either build, whichever build holds the term. A
-// pod of this build names such a topic in a warning only while a read of the subjects that
-// started after the registration asked leaves it uncaptured (bus.SubjectsAsk.Uncaptured); a pod
-// of the other build that has not read the subjects since leaves the topic out of a registration
-// and names it in the answer's warning.
 func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
@@ -93,8 +39,6 @@ func tbTargets() []mpTarget {
 			continue
 		}
 		topic := prefix + "mp-twobuild"
-		// The target holds no role, so a controller notice lane is private to it as every other
-		// private subject is (bus.ReachesPrivateStreamSubject's roles).
 		if bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
 			continue
 		}
@@ -103,8 +47,6 @@ func tbTargets() []mpTarget {
 	return targets
 }
 
-// tbRegister registers every target's session through the pod, on consumer delivery, subscribed to
-// its topic unless the topic is its own inbox.
 func tbRegister(t *testing.T, pod *mpPod, serving *mpNATSSession, targets []mpTarget) {
 	t.Helper()
 	for _, target := range targets {
@@ -116,27 +58,12 @@ func tbRegister(t *testing.T, pod *mpPod, serving *mpNATSSession, targets []mpTa
 	}
 }
 
-// tbQuiesce runs fault between two publishes once nothing is in flight (mpPublisher.quiesce: every
-// message published so far has reached its session, and the machine's durable and each session's
-// own consumer hold none unacknowledged), so a signal in fault cuts no delivery. A frame in flight
-// at a stop can reach its session twice under the same id: the stopping pod gives the server back
-// every frame whose `done` it has not taken yet, and the next pod delivers it again. The spec
-// allows that repeat and c-client-repeat proves a session handles it once; this row's exactly-once
-// count would read it as a double. fault gets each session published to. A message the previous
-// steps skipped is named first, by awaitAll, rather than by quiesce's bounded wait.
 func tbQuiesce(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, fault func(sessions []string)) {
 	t.Helper()
 	serving.awaitAll(t, publisher.all(), 30*time.Second)
-	// quiesce holds the publisher's lock across fault, so fault reads sent directly.
 	publisher.quiesce(t, serving, func() { fault(mpSessionsOf(publisher.sent)) })
 }
 
-// tbKill SIGKILLs the pod between two publishes (tbQuiesce), and resumes publishing a second after
-// the pod has exited. A message a killed pod holds is TestTwoPodsSIGKILLHandsOverInOrderWithin15s's;
-// here the kill is the hand-over from one build to the other. Nor is a message sent over core
-// NATS, which the server hands the killed pod before it sees that pod's connection close,
-// publishable then: a core message is delivered at most once, and the second after the exit is
-// the server's to drop the dead pod's subscription.
 func tbKill(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *mpPod) time.Time {
 	t.Helper()
 	var killed time.Time
@@ -148,19 +75,12 @@ func tbKill(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *m
 	return killed
 }
 
-// tbStop is a pod tbTerminate stopped: when it sent the SIGTERM, and how much the pod had logged
-// before it.
 type tbStop struct {
 	pod       *mpPod
 	signalled time.Time
 	logged    int
 }
 
-// tbTerminate SIGTERMs the pod between two publishes (tbQuiesce), and resumes publishing once the
-// pod has logged a hand-back line for each session or has exited, whichever comes first
-// (tbAwaitHandBacks). A message a gracefully stopping pod holds is
-// TestTwoPodsGracefulStopDeliversWithin10s's; here the stop is the hand-over from one build to the
-// other.
 func tbTerminate(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, pod *mpPod) tbStop {
 	t.Helper()
 	stop := tbStop{pod: pod}
@@ -172,21 +92,12 @@ func tbTerminate(t *testing.T, publisher *mpPublisher, serving *mpNATSSession, p
 	return stop
 }
 
-// waitExit waits for the stopped pod to exit, and fails the test on any hand-back line it logged
-// since the SIGTERM whose returned is above 0, one written after publishing resumed included.
 func (s tbStop) waitExit(t *testing.T) {
 	t.Helper()
 	s.pod.WaitExit(t, "SIGTERM")
 	tbRequireNothingReturned(t, s.pod, tbHandBacks(s.pod.Output.String()[s.logged:]), "between its SIGTERM and its exit")
 }
 
-// tbAwaitHandBacks waits until the stopped pod has logged, since the SIGTERM, a hand-back line for
-// every one of sessions or has exited, whichever comes first, and fails the test on a hand-back line
-// whose returned is above 0: tbQuiesce left nothing in flight to give back. A hand-back line is the
-// line a session's relay writes at its stop, each of whose four texts starts "session relay
-// stopped;" (relayHandOverLines), in this build and in the released one, with the session_id and
-// the count of messages it gave the server back (returned). A run that held no pull at the stop
-// writes none, so the pod's exit ends the wait as well.
 func tbAwaitHandBacks(t *testing.T, stop tbStop, sessions []string) {
 	t.Helper()
 	var handBacks map[string]int
@@ -197,7 +108,6 @@ func tbAwaitHandBacks(t *testing.T, stop tbStop, sessions []string) {
 			exited = true
 		default:
 		}
-		// Exited closes only once the output is whole, so a read after it is final.
 		handBacks = tbHandBacks(stop.pod.Output.String()[stop.logged:])
 		if exited {
 			return true
@@ -213,8 +123,6 @@ func tbAwaitHandBacks(t *testing.T, stop tbStop, sessions []string) {
 	t.Logf("%s logged hand-back lines for %d of %d sessions, none returning a message", stop.pod.instance, len(handBacks), len(sessions))
 }
 
-// tbRequireNothingReturned fails the test when a session's hand-back lines, by session id, gave the
-// server back a message; when says which part of the stop the lines came from.
 func tbRequireNothingReturned(t *testing.T, pod *mpPod, handBacks map[string]int, when string) {
 	t.Helper()
 	for _, sessionID := range slices.Sorted(maps.Keys(handBacks)) {
@@ -224,7 +132,6 @@ func tbRequireNothingReturned(t *testing.T, pod *mpPod, handBacks map[string]int
 	}
 }
 
-// tbHandBacks is the returned count of each session's hand-back lines in output, by session id.
 func tbHandBacks(output string) map[string]int {
 	handBacks := map[string]int{}
 	for line := range strings.SplitSeq(output, "\n") {
@@ -241,8 +148,6 @@ func tbHandBacks(output string) map[string]int {
 	return handBacks
 }
 
-// tbRequireEachOnce waits for every message to reach its session, then past the ack wait for any
-// repeat, and fails the test unless each reached it exactly once.
 func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSession) {
 	t.Helper()
 	messages := publisher.all()
@@ -269,8 +174,6 @@ func tbRequireEachOnce(t *testing.T, publisher *mpPublisher, serving *mpNATSSess
 // TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures's.
 func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 	// Not parallel: each holder must renew the delivery lease inside leaseTTL (5 s) until the row
-	// stops it, and every message must reach its session within 30 s of the last publish
-	// (tbRequireEachOnce).
 	plain := cmdtest.Build(t, "envoy-listener")
 
 	t.Run("a build with a stream subject more", func(t *testing.T) {
@@ -290,8 +193,6 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 		time.Sleep(3 * time.Second)
 
 		stopped := tbTerminate(t, publisher, serving, plainA)
-		// A pre-lease build keeps the durable through its shutdown, and the standby binds
-		// only after it.
 		mpWaitActive(t, extraB, 60*time.Second)
 		t.Logf("%s (envoy_twobuild) took over %s after %s's SIGTERM", extraB.instance, time.Since(stopped.signalled).Round(time.Millisecond), plainA.instance)
 		stopped.waitExit(t)
@@ -334,7 +235,6 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // doubles no message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
 	// Not parallel: this build's pod must take over within 60 s of the old pod's SIGTERM, and every
-	// message must reach its session within 30 s of the last publish (tbRequireEachOnce).
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")
@@ -368,10 +268,6 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 	time.Sleep(5 * time.Second)
 
 	stopped := tbTerminate(t, publisher, serving, oldA)
-	// The old build keeps its binding until its main client's drain, the last part of its stop,
-	// which ends within its stop budget (stopBudget) of the SIGTERM; this build's wait reads
-	// the durable every durablePoll. tbTerminate waited for the old pod's hand-back lines or
-	// its exit first, so the 60 s are counted from the SIGTERM.
 	left := 60*time.Second - time.Since(stopped.signalled)
 	if left <= 0 {
 		t.Fatalf("%s did not take over within 60 s of %s's SIGTERM: the wait for its hand-back lines or its exit took them all", newB.instance, oldA.instance)
@@ -408,8 +304,6 @@ func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *tes
 // stream's subjects capture (sessionConsumerFilter, bus.CanFilterOn).
 func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *testing.T) {
 	// Not parallel: the session must take the message within mpGracefulBound (10 s) of its publish,
-	// pod-a active and pod-b standby throughout, which a renewal of pod-a's lease later than
-	// leaseTTL (5 s) ends.
 	const (
 		sessionID = "ses_tb_newer_subject"
 		topic     = "notifications.twobuild.mp-newer-subject"
@@ -456,29 +350,14 @@ func TestTwoBuildsAnOlderPodRelaysATopicOnlyTheNewerBuildsSubjectCaptures(t *tes
 	serving.requireOnce(t, []mpMessage{m})
 }
 
-// tbRoll is a roll's two pods inside the plain pod's refresh window: A, the plain pod, is the
-// machine's active pod and B, the envoy_twobuild pod, its standby, and B's start added
-// tbNewerSubject to the stream after A's client last read the stream's subjects.
 type tbRoll struct {
-	uri     string
-	serving *mpNATSSession
-	plainA  *mpPod
-	newerB  *mpPod
-	// aStarted is when the row started A's process, before A's client connected, so the time
-	// since it is at least the time since A's connect, from which A's first periodic read of the
-	// stream's subjects is tbSubjectsRefresh away.
+	uri      string
+	serving  *mpNATSSession
+	plainA   *mpPod
+	newerB   *mpPod
 	aStarted time.Time
 }
 
-// tbStartRoll starts the plain pod A, behind a relay that can hold one of its
-// connections, and waits for it to be active, reads back from the stream, as a client of the
-// row's own, that A's start left it without tbNewerSubject, then starts the envoy_twobuild pod B,
-// waits for it to be the standby, and reads back that B's start added the subject. A's client read
-// the stream's subjects at its ensure, which ran before A was active, and reads them next
-// tbSubjectsRefresh after its connect (tbRoll.requireInsideRefresh), unless a judgement of a topic
-// it holds uncaptured reads them first (bus.SubjectsAsk.Uncaptured, or a publish's transport,
-// bus.Client.PublishTakesJetStream): until either, A holds subjects without tbNewerSubject.
-// Nothing here asks A anything that would read them.
 func tbStartRoll(t *testing.T) *tbRoll {
 	t.Helper()
 	plain := cmdtest.Build(t, "envoy-listener")
@@ -502,9 +381,6 @@ func tbStartRoll(t *testing.T) *tbRoll {
 	return roll
 }
 
-// requireInsideRefresh fails the test unless the moment when names comes before A's first
-// periodic read of the stream's subjects, tbSubjectsRefresh after its client connected, and logs
-// how long after A's start it came: an upper bound on the time since A's connect.
 func (r *tbRoll) requireInsideRefresh(t *testing.T, when string) {
 	t.Helper()
 	since := time.Since(r.aStarted)
@@ -516,19 +392,11 @@ func (r *tbRoll) requireInsideRefresh(t *testing.T, when string) {
 		when, since.Round(time.Millisecond), r.plainA.instance, tbSubjectsRefresh)
 }
 
-// publishThroughNewer publishes a message marked mark on topic for sessionID through B's own POST
-// /v1/messages/publish (tbPublishThrough): B's client holds tbNewerSubject, so it stores the
-// message.
 func (r *tbRoll) publishThroughNewer(t *testing.T, sessionID, topic, mark string) mpMessage {
 	t.Helper()
 	return tbPublishThrough(t, r.newerB, r.serving, sessionID, topic, mark)
 }
 
-// tbPublishThrough publishes a message marked mark (mpEventMark) on topic for sessionID through the
-// pod's own POST /v1/messages/publish, as the newer build publishes it, requires a 200, and
-// journals it. The route gives the message an event id of its own, so serving takes the message's
-// first frame as naming it (mpFrameLog.route), and the message returned is under the event id the
-// route's answer names (tbRoutedMessage).
 func tbPublishThrough(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, topic, mark string) mpMessage {
 	t.Helper()
 	serving.route(mark)
@@ -543,9 +411,6 @@ func tbPublishThrough(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionI
 	return m
 }
 
-// tbRoutedMessage is the message a row published through a pod's publish route for sessionID at
-// published: answer is the route's 200 answer, an envelope whose event id, the one the route gave
-// the message, its frames carry.
 func tbRoutedMessage(t *testing.T, answer, sessionID string, published time.Time) mpMessage {
 	t.Helper()
 	var answered contracts.Envelope
@@ -582,8 +447,6 @@ func tbRoutedMessage(t *testing.T, answer, sessionID string, published time.Time
 // skipped and never reach the session.
 func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefreshWindow(t *testing.T) {
 	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
-	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
-	// of its publish.
 	const (
 		sessionID = "ses_tb_roll_window_relay"
 		topic     = "notifications.twobuild.mp-roll-window-relay"
@@ -634,8 +497,6 @@ func TestTwoBuildsTheOlderPodsRelayKeepsATopicTheNewerPodRegisteredInsideTheRefr
 // it reaches the session.
 func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
 	// Not parallel: the registration and the receipt must come inside pod-a's refresh window,
-	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
-	// of its publish.
 	const (
 		sessionID = "ses_tb_roll_window_register"
 		topic     = "notifications.twobuild.mp-roll-window-register"
@@ -690,8 +551,6 @@ func TestTwoBuildsTheOlderPodStoresATopicTheNewerBuildAddedInsideTheRefreshWindo
 // judgement's row).
 func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRefreshWindow(t *testing.T) {
 	// Not parallel: the publish and the receipt must come inside pod-a's refresh window,
-	// tbSubjectsRefresh (a minute) from its connect, and the message within mpGracefulBound (10 s)
-	// of its publish.
 	const (
 		sessionID = "ses_tb_roll_window_publish"
 		topic     = "notifications.twobuild.mp-roll-window-publish"
@@ -739,14 +598,6 @@ func TestTwoBuildsTheOlderPodStoresAPublishOnATopicTheNewerBuildAddedInsideTheRe
 	roll.serving.requireOnce(t, []mpMessage{m})
 }
 
-// tbRequireStored fails the test unless the stream's last message on topic, as the row's own
-// client reads the stream, is the envelope a publish route answered with answer within 5 s, and
-// returns its stream sequence. The publish's 200 says the server took it. In the roll window the
-// route can send it over core NATS (bus.Client.PublishTakesJetStream), confirmed by a flush alone,
-// and the stream stores it just after, so the row waits for the stored copy, at most 5 s, as
-// roll_window_topic_test.go's requireStored does, and past that fails with the stream's last answer
-// and how long it waited. The read cannot tell which transport the publish took: the stream stores
-// a core NATS publish on a subject it captures as it stores a JetStream one.
 func tbRequireStored(t *testing.T, publisher *mpPublisher, topic, answer string) uint64 {
 	t.Helper()
 	var answered contracts.Envelope
@@ -780,9 +631,6 @@ func tbRequireStored(t *testing.T, publisher *mpPublisher, topic, answer string)
 	return sequence
 }
 
-// tbAwaitRelayPull waits until a pull request stands on sessionID's consumer, as the row's own
-// client reads the consumer, and returns the consumer's filter then. Only the machine's active pod
-// relays a session's consumer, and its relay pulls only once its restart has written the filter.
 func tbAwaitRelayPull(t *testing.T, publisher *mpPublisher, sessionID string, within time.Duration) []string {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -805,8 +653,6 @@ func tbAwaitRelayPull(t *testing.T, publisher *mpPublisher, sessionID string, wi
 	return filter
 }
 
-// tbStreamReader is a client of the test's own on natsURL, which reads the deployed stream
-// (tbStreamSubjects); the caller closes it.
 func tbStreamReader(t *testing.T, natsURL string) *bus.Client {
 	t.Helper()
 	client, err := bus.Connect([]string{natsURL})
@@ -816,8 +662,6 @@ func tbStreamReader(t *testing.T, natsURL string) *bus.Client {
 	return client
 }
 
-// tbStreamSubjects is the subjects the deployed stream carries, as reader, a client of the test's
-// own (tbStreamReader), reads the stream.
 func tbStreamSubjects(t *testing.T, reader *bus.Client) []string {
 	t.Helper()
 	info, err := reader.JS().StreamInfo(bus.Stream)
@@ -827,8 +671,6 @@ func tbStreamSubjects(t *testing.T, reader *bus.Client) []string {
 	return info.Config.Subjects
 }
 
-// tbRequireStreamSubject fails the test unless the deployed stream carries subject, as reader, a
-// client of the test's own (tbStreamReader), reads the stream.
 func tbRequireStreamSubject(t *testing.T, reader *bus.Client, subject string) {
 	t.Helper()
 	if subjects := tbStreamSubjects(t, reader); !slices.Contains(subjects, subject) {
@@ -836,14 +678,6 @@ func tbRequireStreamSubject(t *testing.T, reader *bus.Client, subject string) {
 	}
 }
 
-// tbAwaitCaptured registers sessionID through the pod following topic, once a second, until the
-// pod answers with no warning, and fails the test when it still warns past within. A pod of this
-// build stores the topic and names it in the answer's warning while a read of the subjects that
-// started after the registration asked leaves it uncaptured (bus.SubjectsAsk.Uncaptured), and a
-// pod of the other build leaves it out of the registration with a warning while the subjects it
-// read before the subject capturing topic was added say so. So the first answer without one is
-// the pod's read of that subject: at that registration itself for a pod of this build, at its next
-// periodic read for one of the other.
 func tbAwaitCaptured(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, topic string, within time.Duration) {
 	t.Helper()
 	for deadline := time.Now().Add(within); ; time.Sleep(time.Second) {
@@ -862,8 +696,6 @@ func tbAwaitCaptured(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID
 	}
 }
 
-// tbRegisterOn registers sessionID through the pod on consumer delivery, following topic, requires
-// a 200, and returns the topics the answer stored and its warnings.
 func tbRegisterOn(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, topic string) (topics, warnings []string) {
 	t.Helper()
 	answer := pod.subscribe(t, mpNATSRegistration(t, serving, sessionID, topic))
@@ -877,8 +709,6 @@ func tbRegisterOn(t *testing.T, pod *mpPod, serving *mpNATSSession, sessionID, t
 	return registered.Topics, registered.Warnings
 }
 
-// tbRequireRoles fails the test unless active is the machine's active pod and standby its standby,
-// at the moment when names.
 func tbRequireRoles(t *testing.T, active, standby *mpPod, when string) {
 	t.Helper()
 	if !active.active() {

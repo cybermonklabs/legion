@@ -12,46 +12,27 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// receiveTerm is one subscription's worth of receiving: the local in-order queue its core
-// subscription fills, the messages received and not yet settled, and the serial handler's state.
 type receiveTerm struct {
-	// subject, sub and conn are guarded by durableReceiver.mu.
 	subject string
 	sub     *nats.Subscription
 	conn    *nats.Conn
 
-	queue chan *nats.Msg
-	// handling is the context every message of the term is handled under; cancel ends it, with
-	// the cause the handler's retry of a cancelled message reads its delay from
-	// (cancelledRetryDelay).
-	handling context.Context
-	cancel   context.CancelCauseFunc
-	// closing is closed once the handler takes no more messages (stopHandling), handled once the
-	// handler has returned, and stopped once the term is over, which ends the InProgress ticker.
+	queue       chan *nats.Msg
+	handling    context.Context
+	cancel      context.CancelCauseFunc
 	closing     chan struct{}
 	closingOnce sync.Once
 	handled     chan struct{}
 	stopped     chan struct{}
 	logger      *logging.Logger
-	// hold, when it is above zero, is the longest the handler holds what the term receives before
-	// it delivers it in stream order (settle): a term that must settle. leaseTerm is the lease
-	// term the hold's end reports settled; zero for a term received without a lease.
-	hold      time.Duration
-	leaseTerm uint64
+	hold        time.Duration
+	leaseTerm   uint64
 
-	mu sync.Mutex
-	// closed is set once the term takes no more messages (close).
-	closed bool
-	// holding is set while the settle hold lasts.
-	holding bool
-	// held is the batch the hold gathered, sorted by stream sequence, which the handler delivers
-	// before it reads the queue again.
-	held      []*nats.Msg
-	unsettled map[*nats.Msg]struct{}
-	// handedBack is set once a graceful stop hands the term's messages back (handBack): how many
-	// times it has NAKed each stream sequence with handBackDelay. naked counts the stream
-	// sequences handed back, renaked the repeats NAKed again, and dropped the repeats past
-	// handBackNaksMax.
+	mu            sync.Mutex
+	closed        bool
+	holding       bool
+	held          []*nats.Msg
+	unsettled     map[*nats.Msg]struct{}
 	handedBack    map[uint64]int
 	handBackDelay time.Duration
 	naked         int
@@ -59,9 +40,6 @@ type receiveTerm struct {
 	dropped       int
 }
 
-// intake is the core subscription's handler: it queues m, in the order the durable sent it, and
-// counts it unsettled from then on, so the InProgress ticker keeps it alive while it waits. Once
-// the term hands its messages back, it hands m back instead (handBackLocked).
 func (t *receiveTerm) intake(m *nats.Msg) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -80,12 +58,10 @@ func (t *receiveTerm) intake(m *nats.Msg) {
 	}
 }
 
-// stopHandling has the handler take no more messages; intake goes on taking what arrives.
 func (t *receiveTerm) stopHandling() {
 	t.closingOnce.Do(func() { close(t.closing) })
 }
 
-// close stops the term taking messages, and the handler with it.
 func (t *receiveTerm) close() {
 	t.mu.Lock()
 	t.closed = true
@@ -93,8 +69,6 @@ func (t *receiveTerm) close() {
 	t.stopHandling()
 }
 
-// handBack NAKs with delay every message the term holds or has queued, as one batch in stream
-// order, and from then on has intake hand back each message that arrives (handBackLocked).
 func (t *receiveTerm) handBack(delay time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -106,14 +80,6 @@ func (t *receiveTerm) handBack(delay time.Duration) {
 	}
 }
 
-// handBackLocked NAKs m with the hand-back delay, so it comes back to the next holder after the
-// delay rather than at its ack wait, up to handBackNaksMax times for one stream sequence. A repeat
-// reaches this pod only until its subscription has drained (handBackDrainWait, receive_stop.go),
-// which with a prompt flush and release ends before the delay has run, so the core NAKs each
-// message once; a pod that lingers past the delay and NAKs repeats again is the case a later
-// listener build takes up. A repeat past handBackNaksMax is dropped with neither ack nor NAK, so
-// a message the hand-back keeps going round costs at most handBackNaksMax deliveries. A message
-// whose JetStream metadata cannot be read is NAKed.
 func (t *receiveTerm) handBackLocked(m *nats.Msg) {
 	if meta, err := m.Metadata(); err == nil {
 		naks := t.handedBack[meta.Sequence.Stream]
@@ -133,17 +99,12 @@ func (t *receiveTerm) handBackLocked(m *nats.Msg) {
 	_ = m.NakWithDelay(t.handBackDelay)
 }
 
-// handBackCounts reports how many messages the term handed back, how many repeats it NAKed again
-// and how many it dropped.
 func (t *receiveTerm) handBackCounts() (naked, renaked, dropped int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.naked, t.renaked, t.dropped
 }
 
-// takeQueued empties the held batch and the queue and returns what they held, in the order the
-// handler would have taken it, no longer counted unsettled: during a settle hold, all of it in
-// stream order.
 func (t *receiveTerm) takeQueued() []*nats.Msg {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -175,8 +136,6 @@ func (t *receiveTerm) settled(m *nats.Msg) {
 	t.mu.Unlock()
 }
 
-// gather moves everything queued into the held batch, sorted by stream sequence, and returns how
-// many distinct messages the batch holds; done ends the settle hold.
 func (t *receiveTerm) gather(done bool) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -198,9 +157,6 @@ func (t *receiveTerm) gatherLocked() int {
 	}
 }
 
-// distinctMessages counts messages by stream sequence, so a message the durable redelivered while
-// this pod already held it counts once; a message whose JetStream metadata cannot be read counts
-// on its own.
 func distinctMessages(messages []*nats.Msg) int {
 	sequences := make(map[uint64]struct{}, len(messages))
 	unreadable := 0
@@ -215,7 +171,6 @@ func distinctMessages(messages []*nats.Msg) int {
 	return len(sequences) + unreadable
 }
 
-// nextHeld takes the held batch's next message, or nil once it is empty.
 func (t *receiveTerm) nextHeld() *nats.Msg {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -227,8 +182,6 @@ func (t *receiveTerm) nextHeld() *nats.Msg {
 	return m
 }
 
-// sortByStreamSequence orders messages by their stream sequence, in place and stably. A message
-// whose JetStream metadata cannot be read keeps its position, and the others are ordered around it.
 func sortByStreamSequence(messages []*nats.Msg) {
 	var positions []int
 	var readable []*nats.Msg
@@ -248,13 +201,6 @@ func sortByStreamSequence(messages []*nats.Msg) {
 	}
 }
 
-// handle is the term's serial handler: it delivers each queued message in turn, while this pod
-// holds the lease. A message received while it does not (the window before an unsubscribe lands,
-// or a subscription nats.go sent again after a reconnect in place) is dropped with no ack and no
-// NAK, so the durable redelivers it after the ack wait to whoever holds the lease then.
-//
-// A term that must settle first holds what it receives (settle), then delivers that batch in
-// stream order before it reads the queue.
 func (t *receiveTerm) handle(r *durableReceiver) {
 	defer close(t.handled)
 	if t.hold > 0 && !t.settle(r, t.hold) {
@@ -281,19 +227,6 @@ func (t *receiveTerm) handle(r *durableReceiver) {
 	}
 }
 
-// settle is a term's settle hold, which lasts hold at most. It delivers nothing while the
-// InProgress ticker keeps what arrives alive, and reads the durable every settlePoll until its
-// NumAckPending is no more than the distinct messages the term holds, which means every message
-// outstanding is in this pod's hands: what a dead holder had received, or the server pushed to a
-// lost node's lingering connection, comes back once its ack wait runs out, and what a stopping
-// holder handed back once the hand-back delay does, after newer messages pushed to this pod, and
-// the stream-order sort puts it back before them. The batch is gathered before each read, so
-// every message it counts was still outstanding at the read. A read that fails keeps the hold.
-// The hold ends at its cap regardless, and its end clears the lease term's unsettled. Each read runs
-// under a context that ends at the cap too, so a read the server does not answer cannot stretch the
-// hold past it.
-//
-// It reports false when the term closed first.
 func (t *receiveTerm) settle(r *durableReceiver, hold time.Duration) bool {
 	t.mu.Lock()
 	t.holding = true
@@ -358,8 +291,6 @@ read:
 	return true
 }
 
-// keepAlive sends InProgress every interval for each message the term has received and not
-// settled, until the term is over.
 func (t *receiveTerm) keepAlive(interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

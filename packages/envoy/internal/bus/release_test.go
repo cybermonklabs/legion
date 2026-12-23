@@ -129,7 +129,6 @@ func TestADrainedSubscriptionIsNotBoundAgainByAReconnect(t *testing.T) {
 				t.Fatalf("reconnect: %v", err)
 			}
 			awaitHook(t, hooked)
-			// does (restoreSubscriptions): what SubOKForTest reads once the hook has reported is final.
 			if client.SubOKForTest() {
 				t.Fatal("SubOKForTest reports a subscription bound after it was drained")
 			}
@@ -480,7 +479,6 @@ func TestAFailedSubscriptionReleasedIsNotBoundByAReconnect(t *testing.T) {
 				t.Fatalf("reconnect: %v", err)
 			}
 			awaitHook(t, hooked)
-			// does (restoreSubscriptions): what SubOKForTest reads once the hook has reported is final.
 			if client.SubOKForTest() {
 				t.Fatal("SubOKForTest reports a subscription bound after its failed registration was released")
 			}
@@ -620,7 +618,6 @@ func TestDrainSubscriptionDrainsTheHandleARestoreBound(t *testing.T) {
 
 	client.Conn.Close()
 	awaitHook(t, hooked)
-	// SubOKForTest reads once the hook has reported is final.
 	if client.SubOKForTest() {
 		t.Fatal("SubOKForTest reports a subscription bound after it was drained")
 	}

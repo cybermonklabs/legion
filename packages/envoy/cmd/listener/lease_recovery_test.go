@@ -36,8 +36,6 @@ func TestLeaseRunningStandbyTakesAReleasedLeaseWithoutTheTTL(t *testing.T) {
 	if elapsed := took.Sub(released); elapsed > leaseStandbyPoll+time.Second {
 		t.Fatalf("standby took the released lease %s after the release, want within a poll (%s) and no ttl wait", elapsed, leaseStandbyPoll)
 	}
-	// acquire signals the change after it releases its mutex, so the signal can land just after
-	// Holding reads true.
 	select {
 	case <-b.Changes():
 	case <-time.After(time.Second):
@@ -62,7 +60,7 @@ func TestLeaseHolderValidityEndsBeforeAStandbyCanTake(t *testing.T) {
 	b.step()
 	clock.advance(leaseRenewEvery)
 	renewed := clock.now()
-	a.step() // the holder's last renewal; it stalls from here on
+	a.step()
 	var lastHeld, firstTaken time.Time
 	for clock.now().Sub(start) <= 3*leaseTTL {
 		if a.Holding() {
@@ -88,7 +86,6 @@ func TestLeaseHolderValidityEndsBeforeAStandbyCanTake(t *testing.T) {
 	}
 }
 
-// faultyLeaseKV fails every Update while fail is set, as a bucket the holder cannot reach.
 type faultyLeaseKV struct {
 	natsgo.KeyValue
 	fail *atomic.Bool
@@ -132,7 +129,7 @@ func TestLeaseRenewalAfterAnOutageResumes(t *testing.T) {
 	a.step()
 	clock.advance(leaseRenewEvery)
 	a.step()
-	clock.advance(leaseRenewEvery + 700*time.Millisecond) // validity ends 300 ms from here
+	clock.advance(leaseRenewEvery + 700*time.Millisecond)
 	if wait := a.step(); wait != 300*time.Millisecond {
 		t.Fatalf("a failed renewal 300ms before the validity ends waits %s, want 300ms", wait)
 	}

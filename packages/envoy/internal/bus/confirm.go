@@ -14,27 +14,10 @@ import (
 	"github.com/sjawhar/envoy/natsconn"
 )
 
-// ErrPublishDenied is returned, wrapping nats.ErrPermissionViolation and the server's own text,
-// for a publish the server refused under its connection's publish permissions: a core publish
-// confirmPublished names, and a publish whose subject's violation the connection recorded
-// (deniedPublish), which a JetStream publish and a window's Request both read.
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
-// ErrPublishUnconfirmed is wrapped, with the reason, by a publish that is not known to have been
-// accepted: a core publish confirmPublished cannot confirm - not known to be denied, and not known
-// to be accepted either - and the timeout of a window's Request whose flush failed or could not
-// confirm the publish (window.request). That second case is what it is exported for: a caller that
-// counts a request which ran out of time reads it to tell a forward NATS took, which the stream
-// did not acknowledge, from one that is not known to have reached the server at all.
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
 
-// ErrWindowEndedBeforePublish is also the error of a publish whose window had already ended when
-// publishConfirmed came to make it, its deadline spent or its context cancelled, so that nothing
-// was sent. Its text is no part of that error's, which stays the spent window's (errWindowElapsed)
-// for whatever matches it. A caller reads it with errors.Is to tell a publish that never left this
-// process from one whose window ended after it was made (a flush or an acknowledgement that did not
-// come in time), which may have reached its subscribers; the listener marks a role forward that
-// failed so (finishRoleForward).
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
 type windowEndedBeforePublish struct{ err error }

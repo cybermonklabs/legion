@@ -51,13 +51,6 @@ func TestSIGTERMStopsSelfHealthRebuildDuringUnansweredRead(t *testing.T) {
 	config := info.Config
 	config.DeliverSubject = natsgo.NewInbox()
 
-	// Change the durable immediately before a monitor read reaches the server. There are no health
-	// requests after waitHealthy. The first two reads are the monitor's probe, which confirms the
-	// unbound durable (durableReceiver.probe), the next two the rebuild's own probe, and the fifth
-	// the resubscribe's read of the durable (ensureListenerDurable). The first read's hook recreates
-	// the durable and arms the fifth's, which has the proxy keep that read from the server. Both
-	// hooks run on the relay's goroutine with its lock held (pause), so the first sets the second
-	// on the relay's fields itself.
 	subject := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + consumer
 	changed := make(chan error, 1)
 	withheld := make(chan *testnats.Withheld, 1)

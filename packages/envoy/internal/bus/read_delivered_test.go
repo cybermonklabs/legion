@@ -69,8 +69,6 @@ func TestReadDeliveredWaitsForTheRepliesItsConnectionReadWhenTheLinkDropsUnderIt
 	consumers.client.subscriptionsMu.Lock()
 	replies := consumers.client.subscriptions[coreSubscription].active
 	consumers.client.subscriptionsMu.Unlock()
-	// nats.go lowers a subscription's pending count only once its handler returns, so the held
-	// first reply still counts: 2 is the held reply and the second one queued behind it.
 	testwait.Until(t, "the connection to read the second reply and queue it behind the held handler", func() (string, bool) {
 		queued, _, err := replies.Pending()
 		return fmt.Sprintf("%d pending (%v)", queued, err), err == nil && queued == 2
@@ -81,8 +79,6 @@ func TestReadDeliveredWaitsForTheRepliesItsConnectionReadWhenTheLinkDropsUnderIt
 	t.Cleanup(func() { conn.RemoveStatusListener(reconnected) })
 	const marked = "read-delivered.flush"
 	flush := hold.HoldFlush(marked)
-	// The read's ctx needs a deadline, which nats.go's FlushWithContext refuses to go without,
-	// also under -timeout 0, where testwait.Context has none.
 	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
 	defer cancel()
 	if err := consumers.Publish(ctx, &nats.Msg{Subject: marked + ".mark"}); err != nil {

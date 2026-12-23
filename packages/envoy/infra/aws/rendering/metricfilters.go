@@ -5,12 +5,6 @@ import (
 	"unicode/utf8"
 )
 
-// The log metric filters both components register, and the alarms the listener pages with on its
-// filters' metrics.
-
-// MetricFilter is one log metric filter a component registers on its log group: the pattern of
-// the log lines it counts and the metric it counts them into. `envoy-infra render metric-filters
-// --json` prints a component's filters under these fields' JSON names.
 type MetricFilter struct {
 	LogicalName     string `json:"logicalName"`
 	Pattern         string `json:"pattern"`
@@ -18,20 +12,13 @@ type MetricFilter struct {
 	MetricNamespace string `json:"metricNamespace"`
 }
 
-// natsMetricFilters are the nats-server log lines a NatsService counts: each filter's name between
-// the prefix and -filter, its pattern and the metric it counts into.
 var natsMetricFilters = []struct{ name, pattern, metric string }{
 	{"route-disconnect", `"Router connection closed"`, "RouteDisconnections"},
 	{"slow-consumer", `"Slow Consumer Detected"`, "SlowConsumers"},
 	{"jetstream-error", `?"JetStream out of" ?"JetStream failed to store" ?"JetStream being DISABLED" ?"NO quorum, stalled"`, "JetStreamErrors"},
-	// nats-server's own log text for a refused credential and a denied subject.
 	{"auth-error", `?"authentication error" ?"Subscription Violation" ?"Publish Violation"`, "AuthErrors"},
 }
 
-// NatsMetricFilters returns the log metric filters a NatsService whose
-// metricFilterLogicalNamePrefix is prefix and whose metricNamespace is namespace registers, in the
-// order it registers them: <prefix>-route-disconnect-filter, <prefix>-slow-consumer-filter,
-// <prefix>-jetstream-error-filter and <prefix>-auth-error-filter.
 func NatsMetricFilters(prefix, namespace string) []MetricFilter {
 	filters := make([]MetricFilter, len(natsMetricFilters))
 	for i, f := range natsMetricFilters {
@@ -42,43 +29,19 @@ func NatsMetricFilters(prefix, namespace string) []MetricFilter {
 	return filters
 }
 
-// LogSignal is one kind of listener log line that pages: its filters count the line's shapes into
-// one metric, and one alarm pages on that metric.
 type LogSignal struct {
-	alarm, metric string // the alarm is named after the component's name: <name>-<alarm>
+	alarm, metric string
 	filters       []struct{ name, pattern string }
-	description   string // the log group's name is written at %s
+	description   string
 }
 
 const (
-	// MaxListenerLogGroupName is the most characters a WebhookListener's logGroupName holds: each
-	// alarm's description names the log group, and with a name this long the longest of them,
-	// reconnect-hooks-stalled's, still fits MaxAlarmDescription.
 	MaxListenerLogGroupName = 100
-	// MaxAlarmDescription is the most characters CloudWatch takes in an alarm's description
-	// (PutMetricAlarm's AlarmDescription, 0 to 1024).
-	MaxAlarmDescription = 1024
+	MaxAlarmDescription     = 1024
 )
 
-// ListenerLogSignals are the listener's log lines that page. Each alarm pages on one matching line
-// in five minutes and delivers the OK transition too, so the channel sees the signal stop: the
-// next period is 0 (lines arrived, none matched, the filters' default value) or missing (no lines,
-// not breaching), and either clears it. A stopped listener is not these alarms' signal. Each
-// description names the log group and fits MaxAlarmDescription with a name of
-// MaxListenerLogGroupName characters.
-//
-// The JSON lines are matched by field selectors and the plain lines are anchored on their date and
-// time: a quoted or unanchored term would also match an INFO line whose payload quotes the phrase.
-// CloudWatch Logs takes at most five filters whose patterns hold a regular expression (`%…%`) on
-// one log group and refuses a sixth, and the listener's filters share one log group, so at most
-// five of them hold one.
 var ListenerLogSignals = []LogSignal{
 	{
-		// A JetStream publish that did not complete: the delivery path's slog JSON line
-		// (cmd/listener/delivery.go) and a webhook handler's plain log line
-		// (internal/webhook/webhook.go, deliveryFailed). A GitHub delivery logs that line at its
-		// first failure in each listener task and `redelivery <delivery>: …` at each later one,
-		// whose third word no filter takes as a source.
 		alarm:  "publish-failure",
 		metric: "PublishFailures",
 		filters: []struct{ name, pattern string }{
@@ -94,21 +57,6 @@ var ListenerLogSignals = []LogSignal{
 			"`redelivery <delivery>: github publish failed` and not counted. Read %s for the nats error.",
 	},
 	{
-		// A delivery NATS can never take, answered 422 (internal/webhook/webhook.go's refusal
-		// branch), matching `refused*` where a failure says `failed`: `<source> publish refused`
-		// by its fields, and the CI record's refusals by one regular expression with a branch for
-		// each, each anchored on the line's date and time. The branches match the lines the
-		// listener logs, `github ci record refused` and `github ci suite record refused`, and
-		// `github ci head record refused`, which an older listener logged. CloudWatch's regular
-		// expressions have no parentheses, so the union repeats the anchor in each branch, and \s+
-		// splits the words on any run of whitespace, as a field pattern does. A GitHub delivery's
-		// refusals after its first in a listener task are logged `redelivery <delivery>: …`,
-		// which no filter matches. A held CI write, of a check run or suite that names no pull
-		// request, logs `github ci record refused` (a run) or `github ci suite record refused` (a
-		// suite) for a record past its bound and goes on: the refusal alone does not fail the
-		// delivery. A later failure of it, such as a failed envelope publish, still answers 503 and
-		// Dispatch asks for it again; the refusal it meets then is logged `redelivery <delivery>: …`
-		// and not counted (internal/webhook/github.go).
 		alarm:  "webhook-refused",
 		metric: "WebhookRefusals",
 		filters: []struct{ name, pattern string }{
@@ -129,12 +77,6 @@ var ListenerLogSignals = []LogSignal{
 			"alone does not fail its delivery.",
 	},
 	{
-		// A rebuild of the listener's KV watches that has not succeeded within bus.RepairGrace of
-		// a NATS reconnect: the ERROR the bus logs through Go's default handler
-		// (internal/bus/recovery.go, reportHookFailure), so date, time and level anchor it. The
-		// WARN the same call writes below the grace, `envoy nats reconnect hook failed; it is
-		// retried`, is repaired by the next run and does not page, so the level and the plural
-		// `hooks` both keep it out.
 		alarm:  "reconnect-hooks-stalled",
 		metric: "ReconnectHooksStalled",
 		filters: []struct{ name, pattern string }{
@@ -153,9 +95,6 @@ var ListenerLogSignals = []LogSignal{
 			"`cutover marker read` with that bucket and key.",
 	},
 	{
-		// A start that dropped another deployment's overlapping stream subject: the WARN the bus
-		// logs through Go's default handler (internal/bus/stream.go), so date, time and level
-		// anchor it.
 		alarm:  "stream-subject-dropped",
 		metric: "StreamSubjectsDropped",
 		filters: []struct{ name, pattern string }{
@@ -168,7 +107,6 @@ var ListenerLogSignals = []LogSignal{
 			"reconcile the subject lists across the deployments.",
 	},
 	{
-		// A start that refused its durable consumer and exits (cmd/listener/main.go).
 		alarm:  "durable-refused",
 		metric: "DurableRefusals",
 		filters: []struct{ name, pattern string }{
@@ -183,12 +121,6 @@ var ListenerLogSignals = []LogSignal{
 			"packages/envoy/deploy/README.md (Recreating a listener's durable), which keeps its cursor.",
 	},
 	{
-		// A lease holder that has waited durableTakeoverAlarmAfter (135 s) for its durable, which
-		// another subscriber holds push-bound, logged again every durableTakeoverAlarmEvery (5 min)
-		// while that lasts, or whose reads, writes or subscribes of the durable have failed for as
-		// long, which then gives the lease up unless the NATS grant refused them
-		// (cmd/listener/receive.go). The alarm and metric keep their deployed names, so no
-		// resource is replaced.
 		alarm:  "subscribe-exhausted",
 		metric: "SubscribesExhausted",
 		filters: []struct{ name, pattern string }{
@@ -206,18 +138,6 @@ var ListenerLogSignals = []LogSignal{
 			"refused by the NATS grant; retrying`); the line repeats every 5 min while it lasts.",
 	},
 	{
-		// A copied KV bucket a listener found missing (cmd/listener/missing_buckets.go): the ERROR
-		// it logs at each check, every 30 s while the bucket stays missing, from the start's wait
-		// and from the self-health monitor alike, so the alarm stays raised until the bucket is back.
-		//
-		// The known-session bucket is the one a listener serves without, so the listener logs that
-		// bucket missing at WARN, once per start, and the alarm raises on that line too. Missing at
-		// the start, the line is the known-session store's own WARN at its open
-		// (internal/session/known_open.go), whose `error` says the bucket is missing; the same line
-		// for a grant that does not yet cover the bucket carries the server's refusal and raises
-		// nothing. Lost later, it is the listener's WARN `listener KV bucket is missing; the
-		// listener serves without it ...` (optionalBucketMissingLine). A line logged once keeps the
-		// alarm raised for its five-minute period only, and it clears while that bucket stays missing.
 		alarm:  "bucket-missing",
 		metric: "BucketsMissing",
 		filters: []struct{ name, pattern string }{
@@ -234,23 +154,12 @@ var ListenerLogSignals = []LogSignal{
 	},
 }
 
-// AlarmName is the signal's alarm's logical name in a WebhookListener named name.
 func (s LogSignal) AlarmName(name string) string { return name + "-" + s.alarm }
 
-// MetricName is the metric the signal's filters count into and its alarm pages on.
 func (s LogSignal) MetricName() string { return s.metric }
 
-// Description is the alarm's description for a listener logging to the log group logGroup.
 func (s LogSignal) Description(logGroup string) string { return fmt.Sprintf(s.description, logGroup) }
 
-// CheckListenerLogGroup refuses logGroup, a listener's log group name, when an alarm's description
-// naming it (Description) would be longer than CloudWatch takes (MaxAlarmDescription), naming the
-// alarm and the length. CloudWatch takes a log group name of up to 512 characters, so a name it
-// takes can still make the longest description, reconnect-hooks-stalled's, too long: CloudWatch
-// would refuse that alarm at the apply, after the rest of the listener's resources. A
-// WebhookListener's validate holds logGroupName to MaxListenerLogGroupName before it, a length
-// every description fits with, so this refuses a name validate reaches only once a description
-// grows past that fit.
 func CheckListenerLogGroup(logGroup string) error {
 	for _, s := range ListenerLogSignals {
 		if n := utf8.RuneCountInString(s.Description(logGroup)); n > MaxAlarmDescription {
@@ -261,8 +170,6 @@ func CheckListenerLogGroup(logGroup string) error {
 	return nil
 }
 
-// MetricFilters returns the signal's filters as a WebhookListener named name, whose
-// metricNamespace is namespace, registers them: <name>-<filter's name>.
 func (s LogSignal) MetricFilters(name, namespace string) []MetricFilter {
 	filters := make([]MetricFilter, len(s.filters))
 	for i, f := range s.filters {
@@ -271,8 +178,6 @@ func (s LogSignal) MetricFilters(name, namespace string) []MetricFilter {
 	return filters
 }
 
-// ListenerMetricFilters returns the log metric filters a WebhookListener named name, whose
-// metricNamespace is namespace, registers, in the order it registers them.
 func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	var filters []MetricFilter
 	for _, s := range ListenerLogSignals {

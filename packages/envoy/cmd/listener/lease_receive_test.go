@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// receiveSignal is a receiver's signal the test moves by hand (setReceiveSignal): the lease
-// reads it once a round, from its loop, so an atomic is all it needs.
 type receiveSignal struct {
 	up atomic.Bool
 }
@@ -75,8 +73,6 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 		t.Fatalf("record = %+v, want pod-a's released record, unsettled, with a stale binding", record.leaseFields)
 	}
 
-	// No bounce: this pod takes no record back while its receive connection is down, however long
-	// the released record lies there.
 	for waited := time.Duration(0); waited < 2*leaseTTL; waited += leaseStandbyPoll {
 		a.step()
 		if a.Holding() {
@@ -95,10 +91,6 @@ func TestLeaseHolderReleasesTheRecordOnceItsReceiveConnectionHasBeenDownForTheBo
 	}
 }
 
-// releaseGateKV is the listener state bucket as a holder sees it when the bucket's answer to its
-// release is slow or lost: an Update that writes a released record says so on reached and waits
-// until the row closes gate, or, when fail is set, fails at once, as a release the bucket does not
-// take. Every other call passes, and updates counts every Update the lease sends.
 type releaseGateKV struct {
 	natsgo.KeyValue
 	fail    bool
@@ -122,12 +114,6 @@ func (k *releaseGateKV) Update(key string, value []byte, last uint64) (uint64, e
 	return k.KeyValue.Update(key, value, last)
 }
 
-// receiveLostHolder runs pod-a's lease over a fresh bucket through gate until its receive
-// connection has been down for the bound, renewing all the while, so that its next step releases
-// the record (lease.releaseReceiveLost). Its validity then runs a further 3 s on the fake clock: a
-// pod that did not clear its hold before the release's write would still count itself the holder.
-// The connection stays down, so the pod takes no record afterwards. It returns the lease, the
-// clock and the bucket as every other pod sees it.
 func receiveLostHolder(t *testing.T, gate *releaseGateKV) (*lease, *fakeLeaseClock, bus.KeyValue) {
 	t.Helper()
 	kv := leaseBucket(t)
@@ -225,7 +211,6 @@ func TestAReceiveLostReleaseStandsThePodDownBeforeItWritesTheRelease(t *testing.
 		if !drainChanges(a) {
 			t.Fatal("the failed release signalled no change, so the receive loop would not end its term")
 		}
-		// Its receive connection stays down, so from here on it reads the record and writes none.
 		for waited := time.Duration(0); waited < leaseTTL; waited += leaseStandbyPoll {
 			clock.advance(leaseStandbyPoll)
 			a.step()
@@ -271,8 +256,6 @@ func TestLeaseHolderKeepsTheLeaseWhenItsReceiveConnectionComesBackInsideTheBound
 	signal.backUp()
 	clock.advance(leaseRenewEvery)
 
-	// Past the bound, counted from the moment the connection went down: a lease that timed the
-	// reconnect out would release here.
 	for waited := time.Duration(0); waited < 2*leaseReceiveLost; waited += leaseRenewEvery {
 		a.step()
 		if !a.Holding() {

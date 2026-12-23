@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// streamLimitAccount is the configuration of a server whose LISTENER account, the listener's user's
-// (asListenerUser), may hold accountStreamLimit streams (JetStream's max_streams): more than every
-// stream and bucket a listener with no GitHub route creates, so a pod with the account to itself
-// serves.
 const streamLimitAccount = `jetstream {}
 accounts {
   LISTENER: {
@@ -27,17 +23,10 @@ accounts {
 }
 `
 
-// accountStreamLimit is streamLimitAccount's max_streams.
 const accountStreamLimit = 20
 
-// maximumStreamsCode is the JetStream API error code of a create in an account at its stream limit
-// (JSMaximumStreamsLimitErr), as the start's lines carry it.
 const maximumStreamsCode = float64(10027)
 
-// accountAtItsStreamLimit starts a server of streamLimitAccount, provisions the buckets listeners
-// copy, then fills n of its account's stream slots, counting the provisioned streams. Each filler
-// captures a subject of its own. It returns the listener user's URL and a JetStream context in the
-// account, which the test frees slots through (freeStreams).
 func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamContext, []string) {
 	t.Helper()
 	_, uri := testnats.StartConfig(t, streamLimitAccount, []string{"-js"}, false)
@@ -50,7 +39,7 @@ func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamConte
 		t.Fatalf("JetStream in the listener's account: %v", err)
 	}
 	var fillers []string
-	for i := range n - len(bus.CopiedBuckets()) - 1 { // Provision also makes the fixture marker.
+	for i := range n - len(bus.CopiedBuckets()) - 1 {
 		name := fmt.Sprintf("FILLER_%d", i)
 		if _, err := js.AddStream(&natsgo.StreamConfig{Name: name, Subjects: []string{fmt.Sprintf("filler.%d", i)}}); err != nil {
 			t.Fatalf("fill the account's stream slot %d of %d: %v", i+1, n, err)
@@ -60,7 +49,6 @@ func accountAtItsStreamLimit(t *testing.T, n int) (string, natsgo.JetStreamConte
 	return uri, js, fillers
 }
 
-// freeStreams deletes streams from the account, freeing as many of its stream slots.
 func freeStreams(t *testing.T, js natsgo.JetStreamContext, streams []string) {
 	t.Helper()
 	for _, name := range streams {
@@ -70,10 +58,6 @@ func freeStreams(t *testing.T, js natsgo.JetStreamContext, streams []string) {
 	}
 }
 
-// awaitAccountRefusals waits, keeping listener up and not ready while it does, until listener has
-// logged line at ERROR for the account's stream limit at least twice with attributes holding where,
-// and answers those lines. Each is checked for the code, the server's text and the wait of the
-// start's backoff, 1 s and then 2 s (refusedBackoff).
 func awaitAccountRefusals(t *testing.T, listener *listenerProcess, line string, where map[string]any, while string) []map[string]any {
 	t.Helper()
 	where["level"], where["code"] = "ERROR", maximumStreamsCode

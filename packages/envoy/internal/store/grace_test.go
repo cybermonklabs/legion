@@ -7,10 +7,6 @@ import (
 	"time"
 )
 
-// gracePod is one listener pod's interest registry for a grace test: opened over its own NATS
-// connection, with its own start set by startedAgo (the registry's clock reads that far back while
-// Open runs, and the real time after it), its clock moved on by advance, and its service start read
-// from since, as a pod reads its delivery lease's service_since.
 type gracePod struct {
 	*Registry
 	elapsed *atomic.Int64
@@ -33,9 +29,6 @@ func openGracePod(t *testing.T, startedAgo time.Duration, since func() time.Time
 
 func (p gracePod) advance(d time.Duration) { p.elapsed.Add(int64(d)) }
 
-// release asks the pod to release role's claim, whose holder is gone, as the role claim reaper's
-// pass does once it has judged the holder gone (ReapRoleClaims): it reads the claim and hands it to
-// releaseReadExpiredRoleClaim while holder still holds it, and names the outcome.
 func (p gracePod) release(t *testing.T, role, holder string) string {
 	t.Helper()
 	claim, err := p.RoleClaim(context.Background(), role)
@@ -104,8 +97,6 @@ func TestEveryPodGivesARoleClaimTheGraceOfTheMachinesServiceStart(t *testing.T) 
 		}
 		a := openGracePod(t, 10*time.Minute, since)
 		a.claim(t, "role", "ses_gone")
-		// The machine's pods start serving again after a gap: the lease record's service_since is
-		// the server's time of a write after the claim.
 		started := time.Now()
 		serviceSince.Store(&started)
 		b := openGracePod(t, 0, since)

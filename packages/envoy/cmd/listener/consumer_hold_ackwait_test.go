@@ -36,11 +36,9 @@ func TestAHoldNAKOutlastsTheDurablesAckWait(t *testing.T) {
 		t.Fatalf("publish: %v", err)
 	}
 	for _, c := range []struct {
-		name string
-		// answer settles the first delivery, or leaves it unanswered as a lost NAK does.
+		name   string
 		answer func(*natsgo.Msg) error
-		// back says whether the message must come back inside 2 s of the answer.
-		back bool
+		back   bool
 	}{
 		{"a NAK whose delay outlasts the AckWait", func(m *natsgo.Msg) error { return m.NakWithDelay(hold) }, false},
 		{"control: a NAK lost on the wire", func(*natsgo.Msg) error { return nil }, true},

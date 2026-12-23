@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// registerThroughListener registers body against a started listener process, as a session's
-// plugin does: one POST of /v1/interests/subscribe, which must be answered 200.
 func registerThroughListener(t *testing.T, listener *listenerProcess, body listenerwire.SubscribeRequest) {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -88,8 +86,7 @@ func TestAMachinesGrantRefusesAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 	for _, refused := range []struct {
 		key   string
 		write func(key string) error
-		// read is whether the write reads the key after it fails, as nats.go's Create does.
-		read bool
+		read  bool
 	}{
 		{"lease." + bus.ListenerDurable("box-b"), func(key string) error {
 			_, err := kv.Create(key, []byte(`{"holder":"pod-a","boot":"0123456789abcdef"}`))
@@ -115,15 +112,10 @@ func TestAMachinesGrantRefusesAnotherMachinesLeaseMarkAndLedger(t *testing.T) {
 	}
 }
 
-// listenerStateDirectGet is the subject a read of key in the listener state bucket sends: nats.go's
-// direct get of the key's last message, on the key's own subject (nats.go@v1.55.0 kv.go:647-660).
 func listenerStateDirectGet(key string) string {
 	return "$JS.API.DIRECT.GET.KV_" + bus.ListenerStateBucket + ".$KV." + bus.ListenerStateBucket + "." + key
 }
 
-// awaitRefusals reads the connection's errors off errs until the server has refused a publish to
-// each of subjects, in any order, within 5 s, and fails on any other error it reads first: what
-// names the call the refusals answer.
 func awaitRefusals(t *testing.T, errs <-chan error, what string, subjects ...string) {
 	t.Helper()
 	left := slices.Clone(subjects)
@@ -206,7 +198,6 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 	if _, renewed := readLease(t, kv); renewed.Revision() <= taken.Revision() {
 		t.Fatalf("the lease record after pod-a's renewal is at revision %d, want past %d", renewed.Revision(), taken.Revision())
 	}
-	// A graceful stop that handed messages back: unsettled and released.
 	a.Unsettle(term.Term)
 	if err := a.Release(t.Context()); err != nil {
 		t.Fatalf("release pod-a's lease: %v", err)
@@ -239,16 +230,12 @@ func TestEveryCallTheListenerMakesOnItsStateBucketPassesUnderItsMachinesGrant(t 
 func TestAListenerWhoseGrantRefusesItsDurablesCreateStaysLiveAndUnready(t *testing.T) {
 	t.Parallel()
 	const (
-		machineID = "box-no-create"
-		instance  = "pod-a"
-		// liveHealthWindow is how long packages/envoy/infra's live row watches this answer.
+		machineID        = "box-no-create"
+		instance         = "pod-a"
 		liveHealthWindow = 60 * time.Second
 	)
 	seed, public := testnats.User(t)
 	grant := testnats.ListenerGrant(t, machineID)
-	// Three entries of the listener's grant admit the create of its own durable: the durable's own
-	// subject, and the session consumers' two wildcards, which reach every consumer of the stream
-	// (infra/core sessionConsumerCalls). All three go, or the create the test refuses still stands.
 	durableCreate := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + bus.ListenerDurable(machineID)
 	refused := []string{durableCreate, "$JS.API.CONSUMER.CREATE." + bus.Stream + ".*", "$JS.API.CONSUMER.CREATE." + bus.Stream + ".*.>"}
 	held := len(grant.Publish.Allow)

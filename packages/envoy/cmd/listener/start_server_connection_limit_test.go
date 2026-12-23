@@ -62,10 +62,6 @@ accounts {
 		}
 		return found
 	}
-	// The main client's connect tries ten dials a second apart before it reports a failure, so the
-	// listener's second refusal line, which the start's next try logs, shows it stayed up past
-	// them. The wait ends on that fact, bounded by the test binary's own deadline, and the pod is
-	// held live and not ready meanwhile.
 	testwait.WithinPolling(t, testwait.Bounded(t, time.Hour, 30*time.Second), 200*time.Millisecond,
 		"the listener to log its second "+connectionLimitLine+" naming the server's limit", func() bool {
 			requireLiveAndStarting(t, listener, "the server's connection limit refused the main client's connection")

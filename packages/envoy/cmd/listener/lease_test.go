@@ -21,8 +21,6 @@ const (
 	leaseTestKey     = "lease.listener-box-a"
 )
 
-// fakeLeaseClock is a monotonic clock a test moves by hand. Two leases sharing one run on one
-// clock, as two pods whose clocks run at the same rate.
 type fakeLeaseClock struct {
 	mu sync.Mutex
 	at time.Time
@@ -44,7 +42,6 @@ func (c *fakeLeaseClock) advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// leaseBucket opens the listener state bucket on a JetStream account of the test's own.
 func leaseBucket(t *testing.T) bus.KeyValue {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -60,15 +57,12 @@ func testLease(kv bus.KeyValue, instance string, cfg leaseConfig, now func() tim
 	return newLease(kv, leaseTestMachine, instance, cfg, now, logging.NewWithWriter(leaseTestMachine, io.Discard), nil)
 }
 
-// setReceiveSignal gives l the receiver's signal (up) that Start gives a running lease, for a row
-// that drives the lease's rounds itself (lease.step).
 func setReceiveSignal(l *lease, up func() bool) {
 	l.mu.Lock()
 	l.receiveUp = up
 	l.mu.Unlock()
 }
 
-// readLease reads the lease record as the bucket holds it.
 func readLease(t *testing.T, kv bus.KeyValue) (leaseRecord, natsgo.KeyValueEntry) {
 	t.Helper()
 	entry, err := kv.Get(leaseTestKey)
@@ -82,13 +76,11 @@ func readLease(t *testing.T, kv bus.KeyValue) (leaseRecord, natsgo.KeyValueEntry
 	return record, entry
 }
 
-// putLease writes leaseTestMachine's lease record as another pod would have.
 func putLease(t *testing.T, kv bus.KeyValue, record string) {
 	t.Helper()
 	putMachineLease(t, kv, leaseTestMachine, record)
 }
 
-// putMachineLease writes machineID's lease record into kv as another pod would have left it.
 func putMachineLease(t *testing.T, kv bus.KeyValue, machineID, record string) {
 	t.Helper()
 	if _, err := kv.Put(bus.ListenerLeaseKey(machineID), []byte(record)); err != nil {
@@ -96,7 +88,6 @@ func putMachineLease(t *testing.T, kv bus.KeyValue, machineID, record string) {
 	}
 }
 
-// drainChanges empties a lease's change signal and reports whether it held one.
 func drainChanges(l *lease) bool {
 	select {
 	case <-l.Changes():
@@ -146,8 +137,6 @@ func TestLeaseTakesAnAbsentRecordAndStartsServiceSince(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(record.Boot) {
 		t.Fatalf("boot = %q, want 16 hex digits", record.Boot)
 	}
-	// The acquiring write is followed at once by a renewal storing its timestamp, so the record's
-	// own write is that renewal and service_since is the earlier write's time.
 	if record.ServiceSince.IsZero() || !record.ServiceSince.Equal(record.AcquiredAt) || record.ServiceSince.After(entry.Created()) {
 		t.Fatalf("service_since %v, acquired_at %v, record written %v: want service_since = acquired_at, the acquiring write's time",
 			record.ServiceSince, record.AcquiredAt, entry.Created())
@@ -160,8 +149,6 @@ func TestLeaseTakesAnAbsentRecordAndStartsServiceSince(t *testing.T) {
 	}
 }
 
-// overwrittenTakeKV is the listener state bucket as a standby sees it when another pod's write
-// lands on the key right after its Create, before it reads that write back.
 type overwrittenTakeKV struct {
 	natsgo.KeyValue
 }
@@ -194,11 +181,6 @@ func TestLeaseTakeOverwrittenBeforeItsReadBackIsNotHeld(t *testing.T) {
 	}
 }
 
-// laggingCopyKV is the listener state bucket as a copy one write behind the stream's leader
-// answers it: the first write through it lands at the leader, and the lags reads after that write
-// answer what the key held before it, no record for a key it created. Production reads each key
-// with a direct get, which any copy of a bucket of ENVOY_NATS_REPLICAS copies may answer
-// (bus.KeyValue.Get). Every later write and read goes to the bucket as it is.
 type laggingCopyKV struct {
 	natsgo.KeyValue
 	mu      sync.Mutex
@@ -244,7 +226,6 @@ func (k *laggingCopyKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return k.KeyValue.Get(key)
 }
 
-// staleReads is how many reads the copy answered from before its first write.
 func (k *laggingCopyKV) staleReads() int {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -328,8 +309,6 @@ func TestALeaseTakeWhoseReadBackStaysBehindReadsAgainAfterAStandbyPoll(t *testin
 	}
 }
 
-// failingRenewalKV is the listener state bucket whose writes, once fail is set, each run on stall
-// and then fail as a request no answer came to does: a renewal that hangs and times out.
 type failingRenewalKV struct {
 	natsgo.KeyValue
 	fail  atomic.Bool
@@ -370,8 +349,6 @@ func TestALeaseRenewalThatFailsPastItsValiditySignalsTheLapseAtOnce(t *testing.T
 	}
 }
 
-// heldReleaseKV is the listener state bucket whose next write, once armed, waits for letGo after
-// closing started: a release write the test holds in flight.
 type heldReleaseKV struct {
 	natsgo.KeyValue
 	armed   atomic.Bool
@@ -414,8 +391,6 @@ func TestALeaseReleaseSignalsTheChangeBeforeItsWrite(t *testing.T) {
 				held.armed.Store(true)
 				go func() { defer close(released); _ = a.Release(context.Background()) }()
 			} else {
-				// The round that first reads the connection down renews; the next, at the bound,
-				// releases, and that release's write is the one held.
 				setReceiveSignal(a, func() bool { return false })
 				a.step()
 				clock.advance(leaseReceiveLost)
@@ -551,7 +526,6 @@ func TestLeaseRenewalWhoseReplyWasLostKeepsTheLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The lost renewal: the holder's own record written again, one revision past the holder's.
 	if _, err := kv.Update(a.key, entry.Value(), entry.Revision()); err != nil {
 		t.Fatal(err)
 	}
@@ -597,7 +571,7 @@ func TestLeaseReleasedRecordIsTakenAtTheNextPollKeepingServiceSince(t *testing.T
 		t.Fatalf("released lease names active instance %q, want none", active)
 	}
 
-	b.step() // the same instant: no time passes, let alone a ttl
+	b.step()
 	status := b.Status()
 	if !status.Holding || status.How != leaseTakenReleased || status.Settle {
 		t.Fatalf("standby status after the release = %+v, want holding, taken from a released record, not settling", status)
@@ -623,8 +597,6 @@ func TestLeaseReleaseWritesWithAnExpiredContextAfterTheLoopStopped(t *testing.T)
 	t.Parallel()
 	kv := leaseBucket(t)
 	clock := newFakeLeaseClock()
-	// Both channels are closed at every call, so a select over the two would take the context's
-	// branch about half the time; 50 runs make that certain.
 	for run := range 50 {
 		l := testLease(kv, "pod-a", productionLeaseConfig(), clock.now)
 		ctx, stop := context.WithCancel(context.Background())

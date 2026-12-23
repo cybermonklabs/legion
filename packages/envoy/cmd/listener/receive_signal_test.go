@@ -12,25 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// signalAnswerWithin is how long the receive signal, and a round of the lease that reads it, may
-// take while the receive connection's locks are held. The signal loads two atomics and a round of
-// the lease is a call on the lease's own connection, which the cut below does not touch, so this
-// is scheduling and one bucket round trip. The bound it stands for is the lease's own: renewals
-// are due every renewEvery and the release is due at receiveLost, which an answer that waits out
-// a reconnect dial (the connect timeout, 5 s) misses.
 const signalAnswerWithin = 100 * time.Millisecond
 
-// receiverLockHeldFor is how long the row below holds the receiver's lock across a subscribe, so
-// a signal that takes that lock fails the row rather than hanging it.
 const receiverLockHeldFor = 2 * time.Second
 
-// leaseRoundWithin is how long one round of the lease may take while the receive connection's
-// locks are held. A round is no in-memory read: it renews or releases the record on the lease's
-// own connection, one NATS round trip, which a loaded box slows past signalAnswerWithin (rounds of
-// 116 ms and 171 ms at a load of about 1,900 on 288 cores, on this branch before and after its
-// merge of main). A round that waited on either lock waits far longer: the receiver's lock for up
-// to receiverLockHeldFor, the connection's for the rest of a reconnect dial's 5 s connect timeout.
-// Half of receiverLockHeldFor tells the two apart.
 const leaseRoundWithin = receiverLockHeldFor / 2
 
 // The delivery lease reads this pod's receiving through durableReceiver.receiveUp from its own
@@ -49,10 +34,7 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	relay := startListenerRelay(t, uri)
 	handle, _ := recordingHandler()
 	const machineID = "box-signal"
-	// The bus client reaches NATS through the relay and the lease's bucket does not, as the
-	// listener's two connections stand in production: the one can be lost while the other renews.
 	rig := newReceiverRigVia(t, relay.relayed, uri, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
-	// The lease judges this pod's receiving by that one signal, as main wires it.
 	setReceiveSignal(rig.lease, rig.receiver.receiveUp)
 	info, err := ensureListenerDurable(context.Background(), rig.client, rig.consumer)
 	if err != nil {
@@ -71,10 +53,6 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 		t.Fatal("the receive signal reads down while the pod receives over a healthy connection")
 	}
 
-	// From here the relay moves no byte in either direction, with every socket left open, and
-	// every connection the pod opens is accepted and left without the server's INFO: that is what
-	// a route that drops the pod's packets leaves each reconnect dial, and nats.go holds the
-	// connection's lock across it.
 	t.Cleanup(relay.freeze())
 	relay.drop()
 	awaitHeldConnectionLock(t, rig.client.Conn)
@@ -83,9 +61,6 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	down := awaitSignalDown(t, rig.receiver)
 	t.Logf("the signal read down %s after the cut, with both locks held", down.Round(time.Millisecond))
 
-	// The lease's loop runs through all of that: it reads the signal at the start of every round
-	// (lease.step) and its release lands on its own connection, which the cut did not touch, so a
-	// round answers within leaseRoundWithin.
 	released := false
 	for deadline := time.Now().Add(5 * time.Second); !released && time.Now().Before(deadline); {
 		round := time.Now()
@@ -107,9 +82,6 @@ func TestTheReceiveSignalAnswersWhileTheReceiveConnectionsLocksAreHeld(t *testin
 	}
 }
 
-// awaitSignalDown returns how long the receive signal took to read down, and fails the row as
-// soon as one read of it takes longer than signalAnswerWithin: the lease reads it from the loop
-// that must release the record on time.
 func awaitSignalDown(t *testing.T, receiver *durableReceiver) time.Duration {
 	t.Helper()
 	start := time.Now()
@@ -128,11 +100,6 @@ func awaitSignalDown(t *testing.T, receiver *durableReceiver) time.Duration {
 	return 0
 }
 
-// holdReceiverLockAcrossASubscribe holds the receiver's lock across a subscribe on the receive
-// connection, as durableReceiver.begin holds it, and returns once it is held. The subscribe waits
-// for the connection's lock, which nats.go holds across its hanging reconnect dial, so the hold
-// is the one begin leaves; it is let go after receiverLockHeldFor whatever the subscribe does, so
-// a signal that waits for the lock fails this row rather than hanging it.
 func holdReceiverLockAcrossASubscribe(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	held := make(chan struct{})
@@ -156,17 +123,11 @@ func holdReceiverLockAcrossASubscribe(t *testing.T, rig *receiverRig) {
 	<-held
 }
 
-// awaitHeldConnectionLock returns once a read of conn's state has gone unanswered for
-// signalAnswerWithin, which is nats.go holding the connection's lock across a reconnect dial that
-// hangs (doReconnect, processConnectInit).
 func awaitHeldConnectionLock(t *testing.T, conn *natsgo.Conn) {
 	t.Helper()
 	awaitHeldLock(t, "nats.go never held the connection's lock across a hanging reconnect dial", func() { _ = conn.Status() })
 }
 
-// awaitHeldLock returns once read, which takes the lock it watches, has gone unanswered for
-// signalAnswerWithin, and fails with complaint when none has within 30 s. Each read is left on
-// its own goroutine: it returns when the lock is let go.
 func awaitHeldLock(t *testing.T, complaint string, read func()) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
@@ -199,13 +160,9 @@ func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *te
 	uri := testnats.URL(t)
 	const machineID = "box-replaced-behind-a-failing-hook"
 	handle, _ := recordingHandler()
-	// The production bound, so the moment between the close and the replacement - well under a
-	// second on a local server - cannot release the lease by itself: the release this row waits
-	// for is the one the replaced connection earns.
 	leaseTiming := testLeaseTiming()
 	leaseTiming.receiveLost = leaseReceiveLost
 	rig := newReceiverRig(t, uri, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
-	// The lease judges this pod's receiving by that one signal, as main wires it.
 	rig.lease.Start(context.Background(), rig.receiver.receiveUp)
 	rig.receiver.Start(nil)
 	rig.awaitState(t, receiveActive, 10*time.Second)
@@ -213,8 +170,6 @@ func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *te
 		t.Fatal("pod-a does not hold the lease it subscribed under")
 	}
 
-	// main's hook order: the hook ahead of the receiver's fails as a rewatch whose request goes
-	// unanswered does, and keeps failing, so the receiver never hears of the replacement.
 	rig.hookBeforeTheReceivers(func(*natsgo.Conn) error {
 		return errors.New("rewatch interest cache: nats: no responders available for request")
 	})
@@ -230,8 +185,6 @@ func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *te
 			time.Since(cut).Round(time.Millisecond), rig.logs.String())
 	}
 
-	// The lease reads the signal once a round, so the release is due a round after the bound,
-	// counted from the cut: the signal has read down since the close.
 	within := leaseTiming.receiveLost + leaseTiming.renewEvery + 2*time.Second
 	released := rig.logRecord(t, "listener lease released: the receive connection is down", within)
 	if took := time.Since(cut); took > within {
@@ -244,9 +197,6 @@ func TestAReplacedConnectionBehindAFailingHookReadsDownAndReleasesTheLease(t *te
 		t.Fatal("pod-a still holds the lease it released")
 	}
 
-	// The release ends the term, so no subscription is left to compare, but the receive loop's own
-	// copy of the connection still names the closed one, and every subscribe would go there: the
-	// pod takes the released record no more, though no other pod is there to take it.
 	deadline := time.Now().Add(10 * leaseTiming.standbyPoll)
 	for time.Now().Before(deadline) {
 		if rig.lease.Holding() || rig.receiver.receiveUp() {

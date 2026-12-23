@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// closeWaitReadOf is what ParseCloseWaitDocument reads back of wait as CloseWaitDocument renders
-// it: the change it names open, with its generation, since when and each reason's kind and id,
-// which a version that says the close does not render; the change that ended; and each
-// withdrawal whole, under the defects' heading first, a defect stored with no kind (a release
-// before the field) read as a defect.
 func closeWaitReadOf(wait StoredWait) CloseWaitVersion {
 	var read CloseWaitVersion
 	if change := wait.NextChange; change != nil && wait.Closed == nil {
@@ -40,13 +35,6 @@ func closeWaitReadOf(wait StoredWait) CloseWaitVersion {
 	return read
 }
 
-// Each shape of a stored wait that a reader of close-wait.md reads (reopenreport: the change open
-// with a request among its reasons, the change's merge or its end with no pull request, and the
-// withdrawals), beside every section the parser passes over, rendered by CloseWaitDocument and
-// read back by ParseCloseWaitDocument, gives back what it stored of the change open, the change
-// that ended and each withdrawal. A text Dispatch or a role wrote that holds a heading or an item
-// of the document's own stays inside its code block, and is read back as text. A form, a heading
-// or a time layout that the renderer and the parser did not share would fail here.
 func TestParseCloseWaitDocumentReadsBackWhatTheRendererWrites(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)

@@ -1,7 +1,3 @@
-// The record of failed renewals is pruned on every pod: by the grant guard's read of it on a pod
-// that runs no role claim reaper (Registry.RenewalFailedWithin), and by the reaper's own pass with
-// no read of the record before it (Registry.ReapRoleClaims).
-
 package store
 
 import (
@@ -16,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// recordedRenewalFailures is every key the registry's record of failed renewals holds, whatever
-// its age: what the record keeps in memory, which RenewalFailedWithin's answer cannot show, since
-// that answer is judged by age alone.
 func recordedRenewalFailures(reg *Registry) []renewalFailureKey {
 	reg.renewalFailures.mu.Lock()
 	defer reg.renewalFailures.mu.Unlock()
@@ -58,8 +51,6 @@ func TestARenewalFailureRecordIsPrunedOnAPodThatRunsNoReaper(t *testing.T) {
 		t.Fatalf("the record holds %v after %s's failed registration, want only %v", got, holder, held)
 	}
 
-	// One window later the holder's failure answers no reader, and this pod has run no reaper:
-	// the grant guard's read of another session's younger failure is the only prune there is.
 	rig.clock.Set(recorded.Add(window))
 	otherRecorded := rig.clock.Now()
 	rig.reg.RecordRenewalFailures(other, cause)

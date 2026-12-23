@@ -37,16 +37,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// A listener whose ENVOY_OIDC_ACCOUNTS names no account — a list emptied by mistake — refuses to
-// start, naming the setting, rather than reading it as unset and admitting every pod of the
-// cluster; the same listener with the setting empty starts, as one with it unset does.
 func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	binary := cmdtest.Build(t, "envoy-listener")
 	uri := testnats.URL(t)
 	for _, value := range []string{"   ", ", ,"} {
-		// The start refuses at once; the test's give-up (testwait.Context) ends a start that hangs.
 		cmd := exec.CommandContext(testwait.Context(t), binary)
 		cmd.Env = []string{
 			"PORT=0", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=oidc-accounts-blank", "NATS_URLS=" + uri,
@@ -63,11 +59,6 @@ func TestTheListenerBinaryRefusesAnAccountListThatNamesNoAccount(t *testing.T) {
 	listener.waitHealthy(t)
 }
 
-// The settings reach the handler the listener binary serves, which the handler's own tests, each
-// building its configuration by hand, cannot show: started with ENVOY_OIDC_ACCOUNTS beside a
-// local issuer, the binary admits the listed subject's projected token and refuses another's, and
-// its own /metrics counts each admission under its credential and route. Started with no list,
-// the same binary admits both, as it did before the list existed.
 func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
@@ -86,8 +77,6 @@ func TestTheListenerBinaryHoldsProjectedTokensToItsListAndCountsThem(t *testing.
 	}{
 		{name: "held to ENVOY_OIDC_ACCOUNTS", machineID: "oidc-accounts-held", env: append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
-		// Written with commas, the list holds the listed subject itself, not "<subject>,", so its
-		// caller is admitted.
 		{name: "held to a list written with commas", machineID: "oidc-accounts-commas",
 			env:          append([]string{"ENVOY_OIDC_ACCOUNTS=" + listenerListedSubject + ", system:serviceaccount:example:other"}, pair...),
 			wantUnlisted: http.StatusUnauthorized, wantOIDC: 1},
@@ -203,16 +192,12 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 	started := time.Now()
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "google-issuer-start",
 		append(google.env(), "ENVOY_OIDC_GOOGLE_AUDIENCE="+listenerGoogleAudience, "ENVOY_OIDC_GOOGLE_ACCOUNTS="+listenerGoogleAccount)...)
-	// failedReads counts the lines of a discovery read of Google's issuer that reached the stand-in
-	// and that the stand-in failed: each names the issuer and carries the stand-in's body. The
-	// listener logs one at most once a minute, however often it reads (oidc.LazyVerifier.Run).
 	failedReads := func() int {
 		return countLines(listener.Output.String(), discoveryFailedLine, "issuer="+oidc.GoogleIssuer, googleStandInUnavailable)
 	}
 	for deadline := time.Now().Add(30 * time.Second); failedReads() == 0; time.Sleep(20 * time.Millisecond) {
 		select {
 		case <-listener.Exited:
-			// Exited closes only once the output is whole, so this read is final.
 			output := listener.Output.String()
 			t.Fatalf("the listener exited while Google's discovery failed, with %s, after the stand-in failed %d discovery reads; its last line was %q:\n%s",
 				listener.Cmd.ProcessState, google.failedReads(), lastOutputLine(output), output)
@@ -255,16 +240,11 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 			response.StatusCode, response.Header.Get("Retry-After"), listener.Output.String())
 	}
 
-	// Once the stand-in answers, the next read discovers Google's issuer: a token that finds no
-	// read failed in the last few seconds starts one, and the background reads go on meanwhile.
 	failed := google.answer()
 	waitFor(t, "a listed account's Google identity token to be admitted once Google's issuer answers", func() bool {
 		return call(googleToken).StatusCode == http.StatusOK
 	})
 	wantGoogleHealth(true)
-	// The success line is the background reads' (oidc.LazyVerifier.Run): when a read on a token's
-	// path discovered the issuer first, the background loop logs it when it next wakes, at most
-	// 30 s (the loop's longest wait) after its last failed read, and then stops.
 	discovered := func() int {
 		return countLines(listener.Output.String(), "oidc: discovered the issuer", "issuer="+oidc.GoogleIssuer)
 	}
@@ -284,7 +264,6 @@ func TestAListenerWhoseGoogleIssuerFailsAtStartServesOnceItAnswers(t *testing.T)
 	}
 }
 
-// countLines is how many of output's lines carry every one of words.
 func countLines(output string, words ...string) int {
 	count := 0
 	for line := range strings.SplitSeq(output, "\n") {
@@ -300,42 +279,23 @@ func countLines(output string, words ...string) int {
 }
 
 const (
-	// googleIssuerName is the host of Google's issuer (oidc.GoogleIssuer), and googleIssuerHost the
-	// address a listener's HTTPS client asks a proxy to reach it at.
-	googleIssuerName = "accounts.google.com"
-	googleIssuerHost = googleIssuerName + ":443"
-	// googleStandInUnavailable is the body the stand-in fails a discovery read with. The listener's
-	// WARN for that read carries it in its error.
+	googleIssuerName         = "accounts.google.com"
+	googleIssuerHost         = googleIssuerName + ":443"
 	googleStandInUnavailable = "the stand-in for Google's issuer is not answering discovery"
 )
 
-// googleIssuerStandIn is Google's issuer as a listener binary under test reaches it. The binary
-// holds Google's issuer as a constant (oidc.GoogleIssuer) and has no setting that points it at
-// another address, so the test reaches the stand-in through the two settings the network uses.
-// The listener's HTTPS client is Go's default transport, which sends a request for
-// https://accounts.google.com through the proxy that HTTPS_PROXY names, and verifies the answer's
-// certificate against the roots that SSL_CERT_FILE names. This proxy tunnels accounts.google.com:443
-// and refuses every other host. It tunnels to a TLS server whose certificate for that name an
-// authority of this test signed, the authority that SSL_CERT_FILE names. The server answers Google's
-// discovery document, which names Google as its issuer and a key set on the same host: the keys of
-// issuer, which mints the Google identity tokens. Until answer is called, the server fails every
-// discovery read with 503.
 type googleIssuerStandIn struct {
 	issuer   *oidctest.Issuer
 	key      *oidctest.Key
 	proxyURL string
 	caFile   string
 
-	mu sync.Mutex
-	// answering is whether discovery answers, failed is how many reads it failed before that, and
-	// asked is every host the proxy was asked to reach, oldest first.
+	mu        sync.Mutex
 	answering bool
 	failed    int
 	asked     []string
 }
 
-// startGoogleIssuerStandIn starts the stand-in's TLS server, failing discovery, and the proxy in
-// front of it, and stops both when t ends.
 func startGoogleIssuerStandIn(t *testing.T) *googleIssuerStandIn {
 	t.Helper()
 	g := &googleIssuerStandIn{issuer: oidctest.New(t)}
@@ -346,7 +306,6 @@ func startGoogleIssuerStandIn(t *testing.T) *googleIssuerStandIn {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", g.serveDiscovery)
-	// The key set is issuer's own: this host serves it at /keys, as issuer serves it.
 	mux.Handle("GET /keys", httputil.NewSingleHostReverseProxy(keys))
 	authority, leaf := googleIssuerCertificate(t)
 	g.caFile = filepath.Join(t.TempDir(), "google-issuer-authority.pem")
@@ -361,13 +320,10 @@ func startGoogleIssuerStandIn(t *testing.T) *googleIssuerStandIn {
 	return g
 }
 
-// env is what a listener is started with to reach the stand-in in Google's place.
 func (g *googleIssuerStandIn) env() []string {
 	return []string{"HTTPS_PROXY=" + g.proxyURL, "SSL_CERT_FILE=" + g.caFile}
 }
 
-// token mints a Google identity token as a metadata server mints one with format=full for
-// listenerGoogleAudience: Google's issuer, a numeric subject, and account with email_verified.
 func (g *googleIssuerStandIn) token(t *testing.T, account string) string {
 	t.Helper()
 	claims := g.issuer.Claims("118000000000000000001", listenerGoogleAudience)
@@ -375,8 +331,6 @@ func (g *googleIssuerStandIn) token(t *testing.T, account string) string {
 	return g.issuer.Mint(t, g.key, claims)
 }
 
-// serveDiscovery fails the read with 503 until answer is called, and counts each read it fails.
-// After that, it answers Google's discovery document.
 func (g *googleIssuerStandIn) serveDiscovery(w http.ResponseWriter, _ *http.Request) {
 	g.mu.Lock()
 	answering := g.answering
@@ -396,8 +350,6 @@ func (g *googleIssuerStandIn) serveDiscovery(w http.ResponseWriter, _ *http.Requ
 	})
 }
 
-// answer makes discovery answer from now on, and returns how many reads it failed before. One
-// lock holds both, so every read is either counted here or answered.
 func (g *googleIssuerStandIn) answer() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -405,22 +357,18 @@ func (g *googleIssuerStandIn) answer() int {
 	return g.failed
 }
 
-// failedReads is how many discovery reads the stand-in has failed.
 func (g *googleIssuerStandIn) failedReads() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.failed
 }
 
-// connects is every host the proxy was asked to reach, oldest first.
 func (g *googleIssuerStandIn) connects() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.asked...)
 }
 
-// startProxy starts the proxy that HTTPS_PROXY names, which tunnels each CONNECT to Google's issuer
-// to upstream, the stand-in's TLS server, and returns its address. It stops when t ends.
 func (g *googleIssuerStandIn) startProxy(t *testing.T, upstream string) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -440,9 +388,6 @@ func (g *googleIssuerStandIn) startProxy(t *testing.T, upstream string) string {
 	return listener.Addr().String()
 }
 
-// tunnel answers one CONNECT. For Google's issuer, it copies the bytes both ways until either side
-// closes. It refuses a CONNECT to any other host, and closes a request that is not a CONNECT
-// without an answer, so nothing the listener sends through the proxy leaves this machine.
 func (g *googleIssuerStandIn) tunnel(client net.Conn, upstream string) {
 	defer client.Close()
 	buffered := bufio.NewReader(client)
@@ -466,8 +411,6 @@ func (g *googleIssuerStandIn) tunnel(client net.Conn, upstream string) {
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
 		return
 	}
-	// The buffered reader, not the connection: TLS bytes that the client sent with the CONNECT are
-	// in the buffer, and a read of the connection would lose them.
 	go func() {
 		_, _ = io.Copy(server, buffered)
 		if half, ok := server.(interface{ CloseWrite() error }); ok {
@@ -477,10 +420,6 @@ func (g *googleIssuerStandIn) tunnel(client net.Conn, upstream string) {
 	_, _ = io.Copy(client, server)
 }
 
-// googleIssuerCertificate makes a test authority and a certificate for accounts.google.com that it
-// signs. It returns the authority's certificate as PEM, for the file SSL_CERT_FILE names, and the
-// signed certificate with its key, for the stand-in's TLS server. So the listener's own TLS check
-// of Google's name passes against the stand-in, and the listener skips no part of that check.
 func googleIssuerCertificate(t *testing.T) (authorityPEM []byte, leaf tls.Certificate) {
 	t.Helper()
 	now := time.Now()

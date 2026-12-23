@@ -193,15 +193,14 @@ type SessionConsumers struct {
 	pullExpires, pullHeartbeat time.Duration
 	pullClock                  clock.Clock
 	logger                     *slog.Logger
-	// pendingMu guards pending, the request faults and the pull and reply observers.
-	pendingMu         sync.Mutex
-	pending           map[string]uint64
-	createFault       func(consumer string) error
-	updateFault       func(consumer string) error
-	deleteAnswerFault func(consumer string) error
-	deleteSendFault   func(consumer string) error
-	infoFault         func(consumer string) error
-	recordFault       func(sessionID string) error
+	pendingMu                  sync.Mutex
+	pending                    map[string]uint64
+	createFault                func(consumer string) error
+	updateFault                func(consumer string) error
+	deleteAnswerFault          func(consumer string) error
+	deleteSendFault            func(consumer string) error
+	infoFault                  func(consumer string) error
+	recordFault                func(sessionID string) error
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -487,7 +486,6 @@ func (s *SessionConsumers) ReadDelivered(ctx context.Context) error {
 	return err
 }
 
-// readDelivered is ReadDelivered's read, on the goroutine Bounded runs it on.
 func (s *SessionConsumers) readDelivered(ctx context.Context) error {
 	conn := s.client.Connection()
 	if conn.IsConnected() {
@@ -1187,8 +1185,6 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 // a fresh selection record with no current consumer leaves the record unchanged.
 func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
 
-// sessionConsumerListSubject is the notification stream's consumer list ($JS.API.CONSUMER.LIST),
-// which the grant probe (ProbeConsumerCalls) and the list's reads (ListSessionConsumers) ask on.
 const sessionConsumerListSubject = "$JS.API.CONSUMER.LIST." + Stream
 
 func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
@@ -1232,12 +1228,6 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (listed map
 	return listed, complete, nil
 }
 
-// up in consumerListReads reads, which fails the list. complete is false when a page of the read it
-// hands on names missing or offline consumers, so the consumers it hands on cannot prove that an
-// unlisted one is absent; a record no position stands for, with an empty name beside no name in
-// Missing or a null one, leaves the read short of its total, so it fails rather than counts as
-// incomplete. Every read begins at offset 0, so the count starts again there, and the read
-// listConsumers answers from is the one counted. A list the NATS user may not make is
 func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) (complete bool, err error) {
 	listed, err := listConsumers(ctx, Stream, func(ctx context.Context, offset int) (consumerListPage, error) {
 		page, err := s.listConsumerPage(ctx, offset)

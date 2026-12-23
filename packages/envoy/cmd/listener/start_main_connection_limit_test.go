@@ -44,8 +44,6 @@ accounts {
 	}
 
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), uri, "main-connection-refused")
-	// The main client's connect tries ten dials a second apart before it reports a failure, so
-	// 30 s covers that and two more of the start's tries.
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
 		requireLiveAndStarting(t, listener, "its account refused the main client's connection")
 	}

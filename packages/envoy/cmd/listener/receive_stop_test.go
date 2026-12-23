@@ -43,8 +43,6 @@ func TestAGracefulStopHandsWhatItHeldBackAndReleasesTheLeaseToTheStandby(t *test
 	active := startReceiverRig(t, uri, machineID, "pod-a", func(ctx context.Context, msg *natsgo.Msg) {
 		activeHandled.Add(1)
 		inHand <- ctx
-		// A delivery that never answers: it ends only when the stop cancels it, and the handler
-		// then asks for its retry, as the delivery handler does a cancelled delivery.
 		<-ctx.Done()
 		deliveryMessage{mode: durableDelivery, msg: msg, ctx: ctx}.retryAfter(durableRetryDelay)
 	}, testReceiveTiming(), testLeaseTiming())
@@ -165,8 +163,6 @@ func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
 	if queued, unsettled := len(term.queue), term.unsettledCount(); queued != 0 || unsettled != 0 {
 		t.Fatalf("the term left %d messages queued and %d unsettled, want none", queued, unsettled)
 	}
-	// The term answered on one connection, in order, and the last answer is stream sequence 8's:
-	// once it is read, every answer to sequence 7 the term sent has been read before it.
 	if answer := acks.answer(t, consumer, 8, 1); !answer.waited(handBackDelay) {
 		t.Fatalf("the term answered stream sequence 8 with %s, want a NAK with the %s hand-back delay", answer, handBackDelay)
 	}
@@ -181,9 +177,6 @@ func TestAHandingBackTermNaksWhatReachesItWithTheDelayUpToTheCap(t *testing.T) {
 	}
 }
 
-// ackBoundSubscription is a subscription on a connection of the test's own to the NATS server at
-// uri, which a message built by ackedDelivery answers on, as a delivery answers on the connection
-// that received it.
 func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -195,19 +188,15 @@ func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
 	return sub
 }
 
-// ackedDelivery is delivery delivered of the message at stream sequence stream on consumer, as the
-// durable pushes it: its reply is the ack subject an answer to it is published on (ackWatch).
 func ackedDelivery(sub *natsgo.Subscription, consumer string, stream, delivered uint64) *natsgo.Msg {
 	return &natsgo.Msg{Sub: sub, Reply: fmt.Sprintf("$JS.ACK.%s.%s.%d.%d.%d.0.0", bus.Stream, consumer, delivered, stream, delivered)}
 }
 
-// handBackEnd waits for the rig's log record of its hand-back's end and returns it.
 func handBackEnd(t *testing.T, rig *receiverRig) map[string]any {
 	t.Helper()
 	return rig.logRecord(t, "handed the durable's messages back to the next holder", 5*time.Second)
 }
 
-// logRecord waits for the rig's log record whose msg is msg and returns it.
 func (rig *receiverRig) logRecord(t *testing.T, msg string, within time.Duration) map[string]any {
 	t.Helper()
 	var found map[string]any

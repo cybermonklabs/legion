@@ -1,12 +1,5 @@
 //go:build multiprocess
 
-// The machine sign-in check on both pods of a machine: a caller presenting an access token the
-// secrets broker issued for this machine's own Google identity (brokerauth.go, over
-// internal/ciphertoken) is judged by the active pod and by the standby alike, since every pod
-// serves /v1 and runs the same credential chain (apiAuth). The broker is the stub every other
-// row of this credential uses (internal/ciphertoken/ciphertokentest), and the caller's proofs
-// come from the transport a real client signs with.
-
 package main
 
 import (
@@ -21,9 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// mpSignedCall sends one POST to the pod presenting token under the DPoP scheme, with a proof
-// this caller signs fresh for it, as a client holding a broker token does. The proof names
-// listenerBrokerOrigin, which both pods are configured with (brokerProcessEnv).
 func mpSignedCall(t *testing.T, p *mpPod, caller *ciphertokentest.Caller, token, path, body string) mpAnswer {
 	t.Helper()
 	signed := caller.Signed(t, http.MethodPost, listenerBrokerOrigin+path, token)
@@ -63,8 +53,6 @@ func TestTwoPodsAMachineSignInIsAnsweredByTheActivePodAndTheStandby(t *testing.T
 		notSignedIn    = "access-token-the-broker-never-issued"
 		route          = "/v1/interests/subscribe"
 	)
-	// What the broker answers for the machine's own token: a live session naming the fleet's
-	// service and no person, which is a machine nobody has signed in on.
 	broker.Says(signedIn, serviceAnswer(machineSession, "example-fleet", caller.JKT()))
 	body := mpOnConsumer(t, `{"session_id":"`+machineSession+`","topics":[]}`)
 

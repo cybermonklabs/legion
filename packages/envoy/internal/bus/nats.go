@@ -719,9 +719,6 @@ type Client struct {
 
 	reconnectWaits atomic.Uint64
 
-	// cmd/listener's delivery lease reads this, through ConnectedConn, from the loop that renews
-	// the machine's lease record (lease.Start's receive signal), so a read that waits stalls the
-	// renewals with it.
 	connectedConn atomic.Pointer[nats.Conn]
 	maxPayload    atomic.Int64
 	connFlagMu    sync.Mutex
@@ -766,14 +763,7 @@ type Client struct {
 	stopCh     chan struct{}
 	closeOnce  sync.Once
 
-	// ensure of the stream that succeeds (startKeeperOnce). It is written and read under mu
-	// (startKeeper, awaitKeeper).
-	keeperDone chan struct{}
-	// keptBuckets are the buckets the keeper raises every period, and whose refused requests the
-	// grant backoff tracks beside the copied ones (tracksBucket): the ones the program named at its
-	// connect (WithKeptBuckets) and the ones it opened since (KeepBucket). They are read and written
-	// under mu (buckets), and KeepBucket replaces the slice rather than append in place, so a pass or
-	// a lookup takes the list as it stands when it reads it.
+	keeperDone  chan struct{}
 	keptBuckets []string
 	keepPasses  atomic.Uint64
 }
@@ -881,8 +871,6 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 	return newClient(urls, true, parseConnectOptions(options))
 }
 
-// hang guard has already waited out its whole bound. So does an ensure the grant refuses
-// (startRefusal): its connect got in. Every other start in the foreground is one
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
@@ -937,12 +925,6 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 	})
 }
 
-// startRefusal reports whether err, the error of a try's install or start check (failedAt), is a
-// refusal of the credential the start waits out: the server refusing it (authorizationRefusal) at
-// either step, and a request the credential's grant refuses (ErrPublishDenied) at the start check
-// alone, the one an edge listener's read of the stream makes in place of an ensure. A refusal of
-// an owning client's ensure under the grant is the grant's, which only a change of the grant lifts:
-// the connect got in, and the caller tries again by its own rule (cmd/listener's connectListener).
 func startRefusal(failedAt startStep, err error) bool {
 	if failedAt == stepInstall {
 		return authorizationRefusal(err)
@@ -1154,11 +1136,6 @@ func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(
 	}
 }
 
-// mid-ensure would otherwise hold every hook after it - the KV rewatches and the listener's receive
-// among them - for the JetStream context's whole 10 s wait. It waits for no election it did not
-// cause (atReconnect): a stream it finds with no leader is left to elect one, so the hooks after it
-// run, unless the stream must be reconciled, an update that fails at once while the cluster has no
-// quorum; a create or a raise it makes is waited out.
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
@@ -1288,12 +1265,6 @@ func (c *Client) followRead(conn *nats.Conn) bool {
 	return c.readDeployedSubjects(ctx, conn, cmp.Or(c.requestWait, streamSubjectsRead))
 }
 
-// succeeds starts the client's keeper at interval (startKeeper), where every other owning client's
-// constructor starts it. It is the client's first hook, and the hooks run one at a time (rewatch),
-// so keeping needs no lock of its own. No pass of the keeper runs before that first ensure: a pass
-// that read the stream before the ensure's write and wrote after it would put back a subject the
-// ensure replaced, and no later ensure would remove it. A client stopped before then never starts
-// one.
 func (c *Client) startKeeperOnce(interval time.Duration) func(context.Context, *nats.Conn) error {
 	keeping := false
 	return func(ctx context.Context, conn *nats.Conn) error {
@@ -1652,12 +1623,6 @@ func (c *Client) registerSubscription(next recoverableSubscription, conn *nats.C
 		c.subscriptionsMu.Unlock()
 		return nil, fmt.Errorf("%w: holds %s, asked for %s", ErrSubscriptionHeld, held, describeSubscription(next.subject, next.queue))
 	}
-	// replaces stops delivering: a JetStream registration's handle is bound to one consumer's
-	// deliver subject, and a caller that registers its subject again, as Dispatch's delivery intake
-	// does for each durable it takes over (internal/dispatch/delivery, heldDurable.finishTakeOver),
-	// would otherwise leave the old handle subscribed for good. For a consumer the library created,
-	// Unsubscribe also deletes it, as it always does. It runs before the bind, which a durable still
-	// bound to the old handle would refuse.
 	replaced := subscription.active
 	*subscription = next
 	subscription.sentOn, subscription.sentReconnects = conn, reconnectsOf(conn)
@@ -1991,7 +1956,6 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-// the bind (SameError); any other error, a refusal among them, counts as not accepted. A flush
 func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn, js nats.JetStreamContext, reconnects uint64) (*nats.Subscription, bool, error) {
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		return nil, false, errSendSuperseded
@@ -2049,9 +2013,6 @@ func (c *Client) subscriptionOK(transport subscriptionTransport) bool {
 	return connOK && subOK
 }
 
-// client's is held across it. CoreSubOK reads it for the listener's /healthz answer, SubOKForTest
-// for the tests that read the JetStream subscription, and a recovery reads it each pass
-// (subscriptionsHealthy).
 func (c *Client) connOpen() bool {
 	conn := c.Connection()
 	return conn != nil && conn.Status() != nats.CLOSED

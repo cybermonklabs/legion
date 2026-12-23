@@ -453,7 +453,6 @@ else
   echo "dev-stack: building ${STACK_BINARIES[*]}..." >&2
   (
     cd "$ENVOY_DIR"
-    # Follow the module's toolchain, even when CI's environment sets GOTOOLCHAIN=local.
     GOTOOLCHAIN=auto go build -o "$BIN_DIR/" "${STACK_PACKAGES[@]}"
   )
   for stack_entry in "${STACK_ENTRIES[@]}"; do
@@ -660,7 +659,6 @@ if ! curl -sf -X POST "$BROKER_URL/v1/oauth/exchange/pod-sessions" \
   exit 1
 fi
 
-# Keep the port across restarts because the listener validates proofs against its configured origin.
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &

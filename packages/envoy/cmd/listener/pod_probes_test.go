@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -24,50 +23,49 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// hubListenerLoopback is the address the probes of the session listener's pod that
-// gcp:ClusteredNatsHub renders ask: the container's own loopback, on the listener's port.
 const hubListenerLoopback = "http://127.0.0.1:9020"
 
-// hubProbes is the three probes of that pod, read out of its golden in listenerPodGoldens and
-// keyed by their field names, and the path that names the golden from the repository root, for a
-// failure read in CI. Each is required to be an exec, which is what the rendering holds and what
-// these tests run.
-func hubProbes(t *testing.T) (map[string]listenerProbe, string) {
-	t.Helper()
-	var probes map[string]listenerProbe
-	path, found := "", 0
-	for _, golden := range listenerPodGoldens {
-		if filepath.Base(golden.read) != "clustered-hub-listener-pod.golden" {
-			continue
-		}
-		found++
-		path = golden.path
-		pod := readListenerPod(t, golden.read, path)
-		for _, c := range pod.Spec.Containers {
-			if c.Name != golden.container {
-				continue
-			}
-			probes = map[string]listenerProbe{}
-			for name, probe := range map[string]*listenerProbe{"startupProbe": c.StartupProbe, "livenessProbe": c.LivenessProbe, "readinessProbe": c.ReadinessProbe} {
-				if probe == nil || probe.Exec == nil || len(probe.Exec.Command) == 0 {
-					t.Fatalf("container %s in %s has no %s.exec command; these tests run the probe's command", c.Name, path, name)
-				}
-				probes[name] = *probe
-			}
-		}
-		if probes == nil {
-			t.Fatalf("%s has no container named %s", path, golden.container)
-		}
-	}
-	if found != 1 {
-		t.Fatalf("listenerPodGoldens lists %d entries for clustered-hub-listener-pod.golden, want 1", found)
-	}
-	return probes, path
+type listenerProbe struct {
+	Exec *struct {
+		Command []string `json:"command"`
+	} `json:"exec"`
 }
 
-// hubProbeRoute is the route of hubListenerLoopback that probe asks, and the index of the one
-// argument of its command that names it; a command that names the loopback in no argument, or in
-// more than one, fails the test.
+func hubProbes(t *testing.T) (map[string]listenerProbe, string) {
+	t.Helper()
+	const path = "../../infra/gcp/testdata/clustered-hub-listener-pod.golden"
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pod struct {
+		Spec struct {
+			Containers []struct {
+				Name                                        string
+				StartupProbe, LivenessProbe, ReadinessProbe *listenerProbe
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &pod); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	for _, c := range pod.Spec.Containers {
+		if c.Name != "listener" {
+			continue
+		}
+		probes := make(map[string]listenerProbe, 3)
+		for name, probe := range map[string]*listenerProbe{"startupProbe": c.StartupProbe, "livenessProbe": c.LivenessProbe, "readinessProbe": c.ReadinessProbe} {
+			if probe == nil || probe.Exec == nil || len(probe.Exec.Command) == 0 {
+				t.Fatalf("container %s in %s has no %s.exec command", c.Name, path, name)
+			}
+			probes[name] = *probe
+		}
+		return probes, path
+	}
+	t.Fatalf("%s has no listener container", path)
+	return nil, ""
+}
+
 func hubProbeRoute(t *testing.T, path, name string, probe listenerProbe) (string, int) {
 	t.Helper()
 	at := -1
@@ -86,8 +84,6 @@ func hubProbeRoute(t *testing.T, path, name string, probe listenerProbe) (string
 	return strings.TrimPrefix(probe.Exec.Command[at], hubListenerLoopback), at
 }
 
-// requireHubProbeRoutes fails the test unless the hub pod's startup and liveness probes ask
-// /livez and its readiness probe asks /healthz.
 func requireHubProbeRoutes(t *testing.T, probes map[string]listenerProbe, path string) {
 	t.Helper()
 	for name, want := range map[string]string{"startupProbe": "/livez", "livenessProbe": "/livez", "readinessProbe": "/healthz"} {
@@ -97,11 +93,6 @@ func requireHubProbeRoutes(t *testing.T, probes map[string]listenerProbe, path s
 	}
 }
 
-// runHubProbe runs probe's command, as the hub pod's golden records it, against the listener on
-// port in place of the pod's own 9020, with this machine's PATH alone in its environment, so no
-// proxy setting reaches curl, and returns its exit status and what it wrote to stderr. The test
-// needs the command's program, curl, on this machine, as the listener's image carries it, and
-// fails, never skips, without it; a command that does not start fails the test too.
 func runHubProbe(t *testing.T, path, name string, probe listenerProbe, port int) (int, string) {
 	t.Helper()
 	route, at := hubProbeRoute(t, path, name, probe)
@@ -124,15 +115,8 @@ func runHubProbe(t *testing.T, path, name string, probe listenerProbe, port int)
 	return 0, stderr.String()
 }
 
-// curlHTTPError is curl's exit status with -f when the server answered with an HTTP error, a
-// status of 400 or more: the listener answered, and its answer was not a 2xx.
 const curlHTTPError = 22
 
-// hubInterestsServed reports whether the listener on port serves GET /v1/interests/ with a 200
-// and its /metrics scrape carries envoy_active_interests' sample line, and fails the test on a
-// scrape that lacks the gauge's TYPE line, which every scrape carries. Before /v1 opens the list
-// read answers the refilling 503 (startingGate) and the gauge writes no sample
-// (registerListGauges); once /v1 serves the interest list, both do.
 func hubInterestsServed(t *testing.T, listener *listenerProcess) (listed, sampled bool) {
 	t.Helper()
 	status, _ := callListener(t, listener.port, http.MethodGet, "/v1/interests/", "")
@@ -148,8 +132,6 @@ func hubInterestsServed(t *testing.T, listener *listenerProcess) (listed, sample
 	return status == http.StatusOK, sampled
 }
 
-// serveListRig serves rig's routes on a port of this machine's loopback for the rest of the test,
-// as a listener serves its own on 9020, and returns the port, for runHubProbe.
 func serveListRig(t *testing.T, rig *listRig) int {
 	t.Helper()
 	server := httptest.NewServer(rig.handler)
@@ -157,7 +139,6 @@ func serveListRig(t *testing.T, rig *listRig) int {
 	return server.Listener.Addr().(*net.TCPAddr).Port
 }
 
-// rigHealth is the status code of rig's /healthz answer and the status its body names.
 func rigHealth(t *testing.T, rig *listRig) (int, string) {
 	t.Helper()
 	response := rig.get("/healthz")
@@ -266,9 +247,6 @@ func TestHubListenerIsReadyOnlyOnceItsV1Serves(t *testing.T) {
 	})
 }
 
-// heldRewatch is a cache whose Rewatch reads its bucket again only once release is closed, or
-// fails with its run's context, so the read a reconnect hook makes stays due for as long as the
-// test holds it, as a long read of a large bucket would.
 type heldRewatch struct {
 	kvCache
 	release <-chan struct{}
@@ -360,8 +338,6 @@ func TestAReadyListenerStaysReadyWhileItsInterestCopyReadsAgainAfterAReconnect(t
 	}
 }
 
-// hubProbeWindow is the count of tries, 10 s apart, that a startup probe allowing 60 failures
-// gives /v1 to open in, after which the kubelet restarts the container.
 const hubProbeWindow = 60
 
 // A listener whose NATS refuses its start stays up and not ready for as long as the refusal lasts

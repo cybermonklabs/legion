@@ -1739,10 +1739,6 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 		}},
 		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 255, 0, 255, 0, 255}, at: shapes.session, unsettled: true},
 		{name: "empty_complete_list", complete: true, offsets: []int{0}, at: shapes.session},
-		// A record with an empty name that no name in `missing` stands beside, and a null record,
-		// are no position: the page names one consumer fewer than its total counts, so no read of
-		// the list adds up, and the list fails rather than hand on a list that cannot show it holds
-		// every consumer.
 		{name: "unnamed_record", total: 260, held: 260, offsets: []int{0, 254, 0, 254, 0, 254}, unsettled: true, at: func(t *testing.T, i int) listPosition {
 			if i == 100 {
 				p := shapes.standIn(t, i)

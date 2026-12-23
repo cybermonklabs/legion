@@ -1,11 +1,3 @@
-// The frames a row's sessions answered, and the exactly-once check the rows of the two-pod suite
-// end on. They are outside the multiprocess tag, so the package's untagged test targets
-// (listener_test and its parts) exercise the check on every change that reaches them: the
-// multiprocess target (listener_multiprocess_test) runs the two-pod rows alone, off pull requests,
-// and a guard no pull request runs guards less. The session stand-in that fills the log in, and
-// the row helpers that read it, are the tagged harness's (multiprocess_harness_test.go); the
-// stand-in's reading of which message a frame carries (identify) is here, for the same reason.
-
 package main
 
 import (
@@ -19,39 +11,25 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// mpMessage is one message a row published to a session.
 type mpMessage struct {
 	event     string
 	session   string
 	published time.Time
 }
 
-// mpFrame is one frame a session took: the event id it carried, and when the session answered
-// it.
 type mpFrame struct {
 	event string
 	at    time.Time
 }
 
-// mpEventMark carries, in the text of the frame a session receives, the mark of the message a row
-// published: the message's event id where the row published it on NATS itself (mpPublisher), the
-// row's own name for it where the row published it through a pod's publish route (route).
 var mpEventMark = regexp.MustCompile(`mp-event=([A-Za-z0-9_-]+)`)
 
-// mpFrameLog is the frames the row's sessions answered, by session id, in the order they
-// answered them: the part of the harness's session stand-in (mpNATSSession, which embeds it)
-// that the row checks read. A frame held or naked is no entry here: the session never took it.
-// routed holds the mark of each message the row published through a pod's publish route (route),
-// with the event id its first frame carried, "" until one came (identify).
 type mpFrameLog struct {
 	mu     sync.Mutex
 	frames map[string][]mpFrame
 	routed map[string]string
 }
 
-// route says that the row publishes the message marked mark through a pod's publish route, which
-// gives the message an event id of its own, where the row's NATS publisher gives it mark itself. A
-// row calls it before the publish, so the message's first frame takes that event id (identify).
 func (l *mpFrameLog) route(mark string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -61,14 +39,6 @@ func (l *mpFrameLog) route(mark string) {
 	l.routed[mark] = ""
 }
 
-// identify returns the event id of data, a frame a session was sent: its envelope's EventID, the
-// id the client's dedupe writes once and the one the log keeps the frame under, which every check
-// counts. It refuses a frame whose event id is not its message's, the message its mark names
-// (mpEventMark): a message the row published on NATS carries its mark as its event id, and one
-// published through a pod's publish route (route) the event id its first frame carried. Such a
-// frame is the message sent again under a new id, which the client's dedupe writes a second time,
-// and which checks that count event ids would read as another message. It refuses a frame that is
-// no envelope, or carries no event id or no mark, too.
 func (l *mpFrameLog) identify(data []byte) (string, error) {
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &item); err != nil {
@@ -95,7 +65,6 @@ func (l *mpFrameLog) identify(data []byte) (string, error) {
 	return item.EventID, nil
 }
 
-// counts is how many frames were answered for each event id.
 func (l *mpFrameLog) counts() map[string]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -108,12 +77,6 @@ func (l *mpFrameLog) counts() map[string]int {
 	return counts
 }
 
-// notOnce reports, one line each, the messages a session did not take exactly once: what
-// requireOnce fails on. A row puts it on the frames whose stream sequences are at or below the
-// ack floor every restart of the session's consumer reads: a repeat of one of those is a fault,
-// however the links behaved around it. A frame above that floor is another matter, since every
-// restart sends again every frame above it (bus.SessionConsumers.RestartAtFloor), so a row
-// bounds those with requireAtMostTwice instead.
 func (l *mpFrameLog) notOnce(messages []mpMessage) []string {
 	counts := l.counts()
 	var wrong []string
@@ -125,8 +88,6 @@ func (l *mpFrameLog) notOnce(messages []mpMessage) []string {
 	return wrong
 }
 
-// unknown reports, one line each, the event ids a session took that no message of messages
-// carried: what requireKnown fails on. A repeat is only ever of a message, under its own event id.
 func (l *mpFrameLog) unknown(messages []mpMessage) []string {
 	known := map[string]bool{}
 	for _, m := range messages {
@@ -141,35 +102,11 @@ func (l *mpFrameLog) unknown(messages []mpMessage) []string {
 	return wrong
 }
 
-// relayResendCauses are the listener's lines after which a session's relay sends that session again
-// a frame whose answer it has not read, under the frame's own event id: the lines of
-// relayCopyCauses, and the hand-back of a run that lost the session, which gives the server back
-// every frame it holds (sessionRelays.handOver, relayHandOverLines). A relay stopped past its
-// receipt wait or its lease's validity with the session's answers unread writes one of them when it
-// runs again, and sends such a frame again whenever that line's step runs before its reply handler
-// reads the answer.
 var relayResendCauses = append([]string{
 	"session relay stopped; it gave the server back the messages it held",
 	"session relay stopped; it could not give the server back every message it held",
 }, relayCopyCauses...)
 
-// notOnceUnlessResent is notOnce with one allowance: a message its session took twice, where one of
-// outputs, a listener's log, has that session's relay write one of relayResendCauses. The second
-// copy carries the message's own event id, which the client's dedupe writes once, and the frames it
-// can repeat are those whose acknowledgement never reached the server, above the floor notOnce
-// guards. A copy with no such line is a duplicate, and a third copy, or none, is a fault. It answers
-// the messages it refuses, and the repeats it passed, each with the line that let it.
-//
-// The allowance is the session's, not the copy's: one such line of the session's relay, anywhere in
-// outputs and at any time, passes a second copy of every message of that session, whatever sent it.
-// So a fault that sends a session's message once more is refused here only as a third copy, or as a
-// second copy to a session whose relay wrote no such line. A copy sent by the naks of a stopped run
-// that reach the consumer a restart created again is one such fault: the stopped run's hand-back
-// writes a line of relayResendCauses for its session once it has sent those naks
-// (TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack refuses that copy every
-// time). Passing only copies taken after the line would not tell that copy from the ones the line
-// explains: each follows the hand-back's naks by a round trip to the server, before or after the
-// line is written, so such a key would refuse either by chance.
 func (l *mpFrameLog) notOnceUnlessResent(messages []mpMessage, outputs ...string) (wrong, resent []string) {
 	counts := l.counts()
 	causes := map[string]string{}
@@ -216,7 +153,6 @@ func TestTheExactlyOnceCheckRefusesARepeatOfAFrameAnsweredBeforeTheDrop(t *testi
 	}
 }
 
-// mpRelayLine is a listener's JSON log line with msg, naming sessionID.
 func mpRelayLine(t *testing.T, msg, sessionID string) string {
 	t.Helper()
 	line, err := json.Marshal(map[string]string{"level": "INFO", "msg": msg, "session_id": sessionID})
@@ -226,7 +162,6 @@ func mpRelayLine(t *testing.T, msg, sessionID string) string {
 	return string(line)
 }
 
-// mpTakenTimes is a frame log in which m's session took m n times.
 func mpTakenTimes(m mpMessage, n int) *mpFrameLog {
 	frames := make([]mpFrame, n)
 	for index := range frames {
@@ -275,8 +210,6 @@ func TestTheOnceCheckRefusesACopyNoResendOfItsSessionExplains(t *testing.T) {
 	}
 }
 
-// mpFrameData is the frame a session is sent for a message stored as an envelope with eventID,
-// whose text carries mark (mpEventMark), or no mark where mark is "".
 func mpFrameData(t *testing.T, eventID, mark string) []byte {
 	t.Helper()
 	summary := "multiprocess message"
@@ -305,8 +238,7 @@ func TestTheSessionStandInRefusesAFrameUnderAnotherEventIDThanItsMessages(t *tes
 	log.route("evt-tb-routed")
 	for _, c := range []struct {
 		name, eventID, mark string
-		// want is the event id the frame is kept under, "" for a frame refused.
-		want string
+		want                string
 	}{
 		{"a message published on NATS, under its own event id", "evt-mp-0001", "evt-mp-0001", "evt-mp-0001"},
 		{"its resend, under its own event id", "evt-mp-0001", "evt-mp-0001", "evt-mp-0001"},

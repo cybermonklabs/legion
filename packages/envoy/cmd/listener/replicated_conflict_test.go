@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// A conditional write that lost to a write of its key still being replicated, on a bucket of three
-// copies, is the store's own answer, as one that lost to a write already stored is: the bucket
-// answers it 10164, which nats.ErrKeyExists does not match, where a bucket of one copy answers
-// 10071, which it does. Before, a claim or a delete that lost such a race and reached a write
-// route's error was answered as a bus that did not answer, a 503 with Retry-After: 1.
 func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -34,8 +29,6 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	// A fixture put, sent until a stream takes it (testnats.PutFixture): the move just above is a
-	// change of the bucket's leader, around which a put can draw no answer at all.
 	revision := testnats.PutFixture(t, "the record", kv.WatchHandle(), "role", []byte("claim"))
 	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
 	_, lost := race.Update("role", []byte("another claim"), revision)
@@ -54,14 +47,6 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 	}
 }
 
-// leaderReadListenerState opens the listener state bucket with three copies on cluster, on a
-// connection to member 0, takes direct gets off its stream, has member 0 lead it, and returns a
-// handle on the bucket opened after that, whose reads go to that leader. A Create whose first write
-// is refused reads its key back to tell a delete marker from a value, and while a raced write is
-// held the cluster's routes are frozen (testnats.Cluster.HoldReplicatingWrite): a direct get may be
-// handed to another copy across a frozen route and wait out its JetStream wait, and the Create then
-// answers its first write's refusal rather than its write over the marker. The bus package's
-// TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict does the same.
 func leaderReadListenerState(t *testing.T, cluster *testnats.Cluster) bus.KeyValue {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[0].URL())

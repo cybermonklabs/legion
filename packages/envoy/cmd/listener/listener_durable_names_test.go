@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// durableRig is a lone server with the stream, a listener client in the given naming mode with
-// options (an edge listener's, edgeGrant.connectOptions), the selection bucket with its sentinel
-// saying the cutover is done, and a plain connection.
 type durableRig struct {
 	uri     string
 	client  *bus.Client
@@ -43,15 +40,11 @@ func newDurableRig(t *testing.T, mode consumernames.Mode, options ...bus.Connect
 	return &durableRig{uri: uri, client: client, conn: conn, durable: bus.ListenerDurable("durable-names-" + id.New())}
 }
 
-// bind subscribes to the rig's durable as the lease holder's term and resubscribe do, with a
-// handler that acks each message (bindWith).
 func (r *durableRig) bind(t *testing.T) *natsgo.Subscription {
 	t.Helper()
 	return r.bindWith(t, func(msg *natsgo.Msg) { _ = msg.Ack() })
 }
 
-// bindWith subscribes handler to the rig's durable as the lease holder's term and resubscribe do
-// (ensureListenerDurable, startListenerSubscription), and waits for the server to report it bound.
 func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.Subscription {
 	t.Helper()
 	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, handler)
@@ -63,8 +56,6 @@ func (r *durableRig) bindWith(t *testing.T, handler natsgo.MsgHandler) *natsgo.S
 	return sub
 }
 
-// awaitBound waits until the server reports the rig's durable push-bound, read as the lease holder
-// reads it (listenerDurable).
 func (r *durableRig) awaitBound(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the server to report "+r.durable+" bound", func() (string, bool) {
@@ -76,7 +67,6 @@ func (r *durableRig) awaitBound(t *testing.T) {
 	})
 }
 
-// current is the durable's current as its record names it.
 func (r *durableRig) current(t *testing.T) string {
 	t.Helper()
 	record, _, err := r.client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(r.durable))
@@ -86,7 +76,6 @@ func (r *durableRig) current(t *testing.T) string {
 	return record.Current
 }
 
-// removeFromOutside deletes consumer name as the server's inactivity removal would.
 func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	t.Helper()
 	js, err := r.conn.JetStream(testnats.MaxWait(t))
@@ -98,9 +87,6 @@ func (r *durableRig) removeFromOutside(t *testing.T, name string) {
 	}
 }
 
-// rebuild runs the lease holder's path for a durable its probe found gone (durableReceiver.probe,
-// resubscribe): the probe's read finds no durable, and the resubscribe creates it again
-// (ensureListenerDurable) and subscribes to its deliver subject (bind).
 func (r *durableRig) rebuild(t *testing.T) {
 	t.Helper()
 	if info, err := listenerDurable(context.Background(), r.client, r.durable); err != nil || info != nil {
@@ -109,8 +95,6 @@ func (r *durableRig) rebuild(t *testing.T) {
 	r.bind(t)
 }
 
-// A marker from the publisher follows the requests on the wire. Flushing the observer alone
-// cannot tell whether it has seen everything the publisher sent.
 func spyOnCreates(t *testing.T, uri string, publisher *natsgo.Conn) func() []string {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -144,9 +128,6 @@ func spyOnCreates(t *testing.T, uri string, publisher *natsgo.Conn) func() []str
 	}
 }
 
-// createdTwice is the first name sent to create a second time with a consumer of it gone between,
-// which only a create after a delete or removal can be: nats.go sends the drift correction's update
-// as a create too, of a consumer that exists.
 func createdTwice(names []string, removed map[string]bool) string {
 	seen := map[string]bool{}
 	for _, name := range names {
@@ -196,13 +177,6 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	})
 }
 
-// TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew: in the fresh mode a listener whose
-// durable has no record creates it at deliver policy new, as the fixed mode's create does
-// (correctListenerDurable): a create happens only for a machine with no durable or one whose durable
-// was deleted, so every message the stream stored before it is one this listener never held, and
-// its handler never takes one. The first message the handler takes is the one stored after the
-// bind. The record saves the sequence after the stream's last at the reservation, the start a
-// recovery creates at, though the rig's cutover boundary is 1.
 func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
@@ -243,11 +217,6 @@ func TestAFreshDurableWithNoRecordIsCreatedAtDeliverPolicyNew(t *testing.T) {
 	}
 }
 
-// TestEveryReaderFindsTheCurrentName: after the durable was created again under a fresh name, every
-// reader of it (listenerDurable, which the start's check and the lease holder's prepare, probe and
-// settle hold read through, and /healthz's read through durableInfo) reads the current its record
-// names, and the session listing never takes it for a session. The control is a reader of the fixed
-// name, which finds nothing: a reader left on it would report the durable gone.
 func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 	t.Parallel()
 	r := newDurableRig(t, consumernames.ModeFresh)
@@ -260,7 +229,6 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 		t.Fatalf("the rebuild selected %q after %q, want a fresh %s~<random>", current, first, r.durable)
 	}
 	ctx := context.Background()
-	// Control: the fixed name reads as no consumer.
 	if _, err := r.client.JS().ConsumerInfo(bus.Stream, r.durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
 		t.Fatalf("the fixed name %s read %v, want no consumer", r.durable, err)
 	}
@@ -286,8 +254,6 @@ func TestEveryReaderFindsTheCurrentName(t *testing.T) {
 			}
 		}
 	}
-	// Control: a listing by envoy.logical alone holds the durable, so a sweep reading it would take
-	// the durable for a session and delete it.
 	var byLogical []string
 	for name := range r.client.JS().ConsumerNames(bus.Stream) {
 		info, err := r.client.JS().ConsumerInfo(bus.Stream, name)

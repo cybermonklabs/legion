@@ -19,23 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errHookStallRewatch is what the test's reconnect hook always fails with, written as the listener's
-// own rewatch failure reads, so the answer is checked against the text an operator would see.
 var errHookStallRewatch = errors.New("rewatch interest cache: watch role claims KV bucket: context deadline exceeded")
 
-// failReconnectHooks makes every later run of the pod's reconnect hooks fail and reconnects its
-// bus client in place (reconnectAndAwaitStall). The hook stands for the listener's own rewatch of
-// its caches, failing however often it is run, as a rewatch whose bucket read never answers does.
 func failReconnectHooks(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	rig.client.AddReconnectHook(func(context.Context, *natsgo.Conn) error { return errHookStallRewatch })
 	reconnectAndAwaitStall(t, rig)
 }
 
-// reconnectAndAwaitStall reconnects the pod's bus client in place, waits until the bus has
-// recorded a failed run of its reconnect hooks, and then waits until the pod receives its durable
-// on the client's connection, so whatever the reconnect did to the receive term, the stall is the
-// only thing wrong with the pod when the test reads /healthz.
 func reconnectAndAwaitStall(t *testing.T, rig *receiverRig) {
 	t.Helper()
 	if err := rig.client.Conn.ForceReconnect(); err != nil {
@@ -51,18 +42,6 @@ func reconnectAndAwaitStall(t *testing.T, rig *receiverRig) {
 	})
 }
 
-// /healthz answers 200 "degraded", naming "KV watch rebuild", once the bus's reconnect hooks have
-// been due a whole bus.RepairGrace without a run that succeeded, and 200 "healthy" while the
-// stall is under it. A rewatch that keeps failing after a reconnect ends no watcher and clears no
-// cache, so every other check here passes - WatchErr stays nil, the bucket ping answers, and the
-// durable is bound - and the regression this catches is /healthz calling a listener healthy whose
-// caches follow buckets they no longer watch (INFRA-743). The answer stays 200 because the probes
-// act on it: a 503 would replace the only listener there is (the ECS container health check is
-// curl -sf /healthz) into the same failing rebuild, whose empty caches then lose the fanout
-// messages this task's stale ones still place. There are two negative controls. One is the same
-// request on the same rig after a connection event and a failed run, with the stall still under
-// the grace: the bus runs the hooks again within seconds, so that must stay 200 healthy rather
-// than report every reconnect. The other is a whole grace of clock before any reconnect, below.
 func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "hook-stall")
@@ -70,11 +49,6 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 		t.Fatalf("/healthz before any reconnect = %d %v, want 200 healthy, role active", code, body)
 	}
 
-	// A whole grace of clock with no connection event leaves the stall at zero: it begins at an
-	// event the hooks have yet to cover, not at the connection that first ran them. This is the
-	// lock on that, because a change marking the hooks due at the first connection would have
-	// every listener answer degraded a minute after it started, with nothing wrong and no
-	// reconnect anywhere, and every other test in the tree would stay green.
 	clock.Advance(bus.RepairGrace)
 	if stall, hookErr := rig.client.HookStall(); stall != 0 || hookErr != nil {
 		t.Fatalf("HookStall a whole bus.RepairGrace after the first connection = %v %v, want 0 and no error", stall, hookErr)
@@ -100,14 +74,6 @@ func TestHealthzAnswersAHookStallPastTheRepairGrace(t *testing.T) {
 	t.Logf("/healthz a whole bus.RepairGrace into the stall: %d %s", code, reported)
 }
 
-// In the fixed mode the last of the main client's reconnect hooks that can fail reads the cutover
-// marker on the new connection (bus.Client.GateOnMarker), after the hooks that rewatch the caches.
-// A marker it cannot read fails that hook on every run, so the hooks stall while the caches follow
-// their buckets again; past bus.RepairGrace /healthz names the marker read, with the selection
-// bucket and the sentinel's key, as the cause, rather than the KV watch rebuild, which would send
-// an operator to watchers that are fine. The control is the stall a failing rewatch causes, which
-// still names the KV watch rebuild (TestHealthzAnswersAHookStallPastTheRepairGrace), and the same
-// listener before the stall, healthy with its marker read.
 func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "healthz-marker-stall")
@@ -133,7 +99,6 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A server answer stored over the sentinel, as a request's reply subject can store one.
 	if _, err := kv.Put(ctx, consumernames.SentinelKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","total":0}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -152,11 +117,6 @@ func TestHealthzNamesAStalledMarkerReadAsTheStallsCause(t *testing.T) {
 	t.Logf("/healthz a whole bus.RepairGrace into the marker read's stall: %d %v", code, body)
 }
 
-// hookStallFixture is the pod a hook stall is tested against, on the package's shared NATS
-// server: machineID's lease holder, built by setupUnboundDurableFixture over a bus client whose
-// reconnect reporting reads a fake clock the test moves (bus.WithReconnectErrClock), so the test
-// sees bus.RepairGrace pass without waiting a minute for it. It returns the rig, that clock and a
-// get() serving one /healthz request, which is every piece the tests in this file share.
 func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *clocktest.Fake, func() (int, map[string]any)) {
 	t.Helper()
 	clock := clocktest.New(time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC))
@@ -166,13 +126,6 @@ func hookStallFixture(t *testing.T, machineID string) (*receiverRig, *clocktest.
 	return rig, clock, get
 }
 
-// A stall past bus.RepairGrace is the last thing /healthz decides, below every 503 check, so a
-// durable the listener no longer holds keeps its refusal: a recreated durable delivers to an inbox
-// this subscription knows nothing about, so the listener receives nothing at all, and the reason
-// the stall answers 200 - this task's stale caches still place the fanout messages a replacement's
-// empty ones would lose - does not hold for a listener that is deaf. The regression this catches is
-// the stall deciding first and reporting such a listener as merely degraded, which every probe that
-// reads /healthz then leaves in service (INFRA-743).
 func TestHealthzReportsARecreatedDurableThroughAHookStall(t *testing.T) {
 	// Not parallel: its test lease (testLeaseTiming) lapses if one renewal is 300 ms late.
 	rig, clock, get := hookStallFixture(t, "hook-stall-unbound")

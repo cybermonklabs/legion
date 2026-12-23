@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// startOwnLease opens the delivery lease as main opens it (openDeliveryLease), on urls, for pod
-// instance, starts it, and waits until it holds the lease. Its log goes to logs.
 func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuffer) *lease {
 	t.Helper()
 	l := openDeliveryLease(t.Context(), urls, 1, leaseTestMachine, instance, logging.NewWithWriter(leaseTestMachine, logs), newNATSStart(listenerCredentialWait))
@@ -30,7 +28,6 @@ func startOwnLease(t *testing.T, urls []string, instance string, logs *lockedBuf
 	return l
 }
 
-// awaitLeaseLogged is awaitLease, naming the lease's log when the wait fails.
 func awaitLeaseLogged(t *testing.T, what string, within time.Duration, logs *lockedBuffer, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -42,8 +39,6 @@ func awaitLeaseLogged(t *testing.T, what string, within time.Duration, logs *loc
 	}
 }
 
-// watchListenerState opens the listener state bucket on a connection of the test's own to uri, so
-// the test reads the lease record past whatever it does to the lease's own link.
 func watchListenerState(t *testing.T, uri string) bus.KeyValue {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
@@ -137,16 +132,12 @@ func TestALeaseWhoseBucketIsDeletedOpensItAgainAndHoldsTheLease(t *testing.T) {
 	})
 }
 
-// reopening reports whether l has a reopen of its bucket running (lease.bucketLost).
 func reopening(l *lease) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.reopening
 }
 
-// electingKV is the listener state bucket whose reads, once electing is set, each answer no
-// responders, as a read sent while the bucket's stream elects a leader can. A write is left as it
-// is: the bucket handle sends a write no stream took again while the stream stands (bus.KeyValue).
 type electingKV struct {
 	natsgo.KeyValue
 	electing atomic.Bool
@@ -211,7 +202,6 @@ func TestAReleaseEndsTheRedialOfItsLeasesClosedConnection(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	// The release's write fails on the closed connection, which is no part of this row.
 	_ = l.Release(ctx)
 	awaitLeaseLogged(t, "the redial to end with the release", 2*time.Second, &logs, func() bool { return !reopening(l) })
 	if tries := linesIn(logs.String(), leaseBucketReopenFailedLine, map[string]any{}); len(tries) != 0 {

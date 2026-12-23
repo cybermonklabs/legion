@@ -72,8 +72,6 @@ func awaitKeptValue(t *testing.T, kv KeyValue, key, want string) {
 func TestAReconcileOnTheClusterKeepsTheCopiesTheByteLimitTheIDAndTheLimitsItDoesNotOwn(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	// Keep another file stream on the account so deleting the stream under test between rows
-	// does not race the broker's cleanup of the account's last stream directory.
 	cluster.CreateStream(t, nats.StreamConfig{
 		Name: "reconcile_fixture", Subjects: []string{"test.reconcile.fixture"}, Storage: nats.FileStorage,
 	})
@@ -138,7 +136,6 @@ func TestAReconcileOnTheClusterKeepsTheCopiesTheByteLimitTheIDAndTheLimitsItDoes
 func TestAStartRaisesAnR1StreamToThreeCopiesKeepingItsMessagesAndMovingItsConsumers(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	// Deploy the one-copy fixture directly; the owning client under test is the one that raises it.
 	deployed := parseConnectOptions([]ConnectOption{WithReplicas(1)}).streamConfig()
 	deployed.Metadata = stampGeneration(map[string]string{StreamIDMetadataKey: "deployed-r1-stream"})
 	cluster.CreateStream(t, deployed)

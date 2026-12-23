@@ -36,10 +36,6 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	return c.publishOnOwnID(ctx, item, topology.CIEventsStream, ciPublishBound)
 }
 
-// publishOnOwnID publishes item on its own topic to stream under its own message id
-// (item.SourceEventID), expecting stream (nats.go's expected-stream header), within bound of ctx:
-// the body of PublishCI and PublishGithubRate. It refuses an envelope whose payload alone is past
-// the connected server's max payload with ErrTooLarge before anything is sent.
 func (c *Client) publishOnOwnID(ctx context.Context, item contracts.Envelope, stream string, bound time.Duration) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
