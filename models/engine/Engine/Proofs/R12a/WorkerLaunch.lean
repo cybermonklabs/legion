@@ -72,10 +72,14 @@ private theorem firstChoiceAndIntake (merge : OpaqueMerge.State) :
   let t := choiceTaken merge
   have ready := readyAtConnected merge
   have candidate : s.native.choice.candidate key 0 := by
-    refine Or.inr ⟨ready, ?_, fun _ h => h, rfl⟩
-    intro old
-    obtain ⟨_, id, auth, _⟩ := old
-    cases auth
+    refine Or.inr ⟨ready, ?_, ?_, rfl⟩
+    · intro old
+      obtain ⟨_, id, auth, _⟩ := old
+      cases auth
+    · intro first pending
+      repeat' first
+      | exact pending
+      | rcases pending with ⟨pending, _⟩ | ⟨⟨_, id, absent, _⟩, _, _, _⟩ <;> try cases absent
   have delivered : NativeDuties.Step q.native.duties q.fleet q.native.finalization .daemon
       (.delivery (.work 4) 3) t.native.duties t.fleet t.native.finalization :=
     .delivery _ _ _ _ _ key ⟨choiceOwed, rfl, rfl, rfl⟩ ⟨row, rfl, rfl, Or.inl rfl⟩
@@ -189,11 +193,11 @@ theorem configuredFirstWorkCommit (merge : OpaqueMerge.State) :
         subst stamp
         exact ⟨row, rfl, Or.inl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩,
           rfl, rfl, trivial⟩
-      · change (match put (fun _ => none) 4 (some authored) id with
-          | none => false
-          | some d => decide (0 = i ∧ d.key.issue = i ∧ d.request = request ∧
-            (world s).dispatch.decided id = none ∧ (world t).dispatch.decided id = some d.work)) = true at taken
-        simp [put, numbered] at taken
+      · have absent : (world s).agents.decisions id = none := by
+          change put (fun _ => none) 4 (some authored) id = none
+          simp [put, numbered]
+        have requestAt : s.fleet.fleet.workRequests 6 = some commitDuty := rfl
+        simp [NativeDrain.captureCommit, NativeDrain.world, act, absent, requestAt, commitDuty] at taken
   exact ⟨.fleet s (.native (.base _ _ _ _ fstep trivial trivial))
     (by intro _ impossible; cases impossible) rfl trivial (Or.inl rfl) ⟨trivial, trivial⟩ permit,
     rfl⟩
