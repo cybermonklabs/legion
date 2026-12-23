@@ -18,6 +18,8 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -58,6 +60,23 @@ func authCounts(t *testing.T, registry *metrics.Registry) map[authCredential]int
 		counts[authCredential(label)] = value
 	}
 	return counts
+}
+
+// authSum is the seconds the series holds under label, read from registry's /metrics body as
+// authCounts reads the counts, and zero for a label with none.
+func authSum(t *testing.T, registry *metrics.Registry, label authCredential) float64 {
+	t.Helper()
+	prefix := authSecondsMetric + `_sum{credential="` + string(label) + `"} `
+	for line := range strings.Lines(scrape(t, registry)) {
+		if value, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			sum, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("read the series' sum line %q: %v", line, err)
+			}
+			return sum
+		}
+	}
+	return 0
 }
 
 // requireAuthMoved fails unless the series' counts moved from before to after by want under each
@@ -373,12 +392,13 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 // its metrics on registry, and whose document socket's upgrade is timed where the API reads its
 // sign-in (refuseDocumentSocketCredential). The API's Identity is the cookie identity counting its
 // lookups (rig.logins), which is every socket check's once the setup's requests have answered;
-// the checks run on fake, the server's clock, every check. It has no broker: no row here presents
-// a broker-issued token.
-func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry) *documentSocketTokenRig {
+// the checks run on fake, the server's clock, every check. Its broker-token verifier asks a stub
+// broker (rig.broker) and reads fake, with verifier applied to its options after the rig's own.
+func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, registry *metrics.Registry, verifier ...func(*ciphertoken.Options)) *documentSocketTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
-	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool)}
+	rig := &documentSocketTokenRig{sessions: peoplestore.NewPgSessionStore(database.Pool), broker: ciphertokentest.NewStubBroker(t)}
+	rig.verifier = stubBrokerTokens(t, rig.broker, append([]func(*ciphertoken.Options){func(o *ciphertoken.Options) { o.Now = fake.Now }}, verifier...)...)(database)
 	person := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: rig.sessions}
 	rig.logins = &countedLogins{Identity: person}
 	broker := events.NewBroker()
@@ -386,7 +406,7 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	testcleanup.Add(t, func() { _ = documents.Shutdown(context.Background()) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
-		ServerURL: testServerURL, Docs: documents, Events: broker, CredentialCheck: check, Clock: fake,
+		ServerURL: testServerURL, Docs: documents, Events: broker, BrokerTokens: rig.verifier, CredentialCheck: check, Clock: fake,
 		Metrics: registry,
 	})
 	if err != nil {
@@ -395,8 +415,8 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
@@ -457,6 +477,67 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 
 			resolvedThrough(t, fake, opened.Add(check), 20, check, rig.logins)
 			requireAuthMoved(t, fmt.Sprintf("20 checks of %s", socket.name), upgraded, authCounts(t, registry), map[authCredential]int64{})
+		})
+	}
+}
+
+// A broker token's socket upgrade whose kept answer ended before it resolved its caller waits for
+// the broker's fresh answer (brokerTokenLiveAtUpgrade), and its one observation holds that wait:
+// the live socket's and the document socket's upgrade spends its proof while the server's clock
+// moves half a check past the end of the answer its verification read (heldProofStore), then asks
+// the broker afresh, and the broker holds that ask for half a second of the real clock, which
+// authTime reads (slowIntrospectTransport). The upgrade is answered 101 and observed once, under
+// broker_token, with at least that half second.
+//
+// Control: brokerTokenLiveAtUpgrade asking with no span of authTime leaves the held ask out of
+// both upgrades' observations, and both subtests fail at the observed time.
+func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
+	t.Parallel()
+	const check, hold = time.Second, 500 * time.Millisecond
+	for _, socket := range []struct {
+		name     string
+		document bool
+	}{{"the live socket", false}, {"the document socket", true}} {
+		t.Run(socket.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			spends, transport := newHeldProofStore(), &slowIntrospectTransport{}
+			rig := newAuthSocketRig(t, check, fake, registry, func(o *ciphertoken.Options) {
+				o.Replay = spends
+				o.HTTP = &http.Client{Transport: transport}
+			})
+			rig.served.socketCheckBound = time.Hour
+			caller := newBrokerCaller(t)
+			const token = "a-token-whose-upgrade-asks-the-broker-afresh"
+			answer, path := liveNamedTokenAt(caller.jkt, opened), liveSocketPattern
+			if socket.document {
+				rig.createSpec(t)
+				// The spec is in project TEST, which a token naming BRK alone does not read.
+				answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
+				path = "/ws/doc/" + rig.artifactID
+			}
+			rig.broker.Says(token, answer)
+			before, spent := authCounts(t, registry), authSum(t, registry, authBrokerToken)
+			releaseSpend := spends.holdNext(t)
+			upgrade := dialHeld(t, "ws"+strings.TrimPrefix(rig.server.URL, "http")+path,
+				presentedHeaders(caller.presenting(t, http.MethodGet, path, token, nil)))
+			testwait.Receive(t, "the upgrade's spend of its proof", spends.entered)
+			fake.Set(opened.Add(ciphertoken.AffirmativeCacheTTL + check/2))
+			started, release := transport.hold(t)
+			releaseSpend()
+			testwait.Receive(t, "the upgrade's fresh ask of the broker", started)
+			testwait.Span(t, hold, "authTime reads the real clock, which no fake clock moves, so the broker holds its fresh ask that long on it for the upgrade's observation to show the ask")
+			release()
+			testwait.Receive(t, "the upgrade's answer once the broker answered its fresh ask", upgrade.answered)
+			if upgrade.err != nil {
+				t.Fatalf("%s's upgrade that asked the broker afresh was answered %s (%v), want 101", socket.name, upgrade.answer(), upgrade.err)
+			}
+			requireAuthMoved(t, socket.name+"'s upgrade", before, authCounts(t, registry), map[authCredential]int64{authBrokerToken: 1})
+			if observed := authSum(t, registry, authBrokerToken) - spent; observed < hold.Seconds() {
+				t.Errorf("%s's upgrade was observed with %.3f s on authentication, want at least the %s the broker held its fresh ask", socket.name, observed, hold)
+			}
 		})
 	}
 }
