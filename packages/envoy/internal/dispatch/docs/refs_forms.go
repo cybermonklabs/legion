@@ -323,7 +323,8 @@ func (s *Service) drainFormsDocument(ctx context.Context, source refs.Owed, docu
 		return formsDocumentUnindexed, err
 	}
 	cold := s.srv.GetDoc(document.id) == nil
-	indexed, ahead, err := s.indexOwedDocument(ctx, document, &source)
+	// The roll-forward step's memo is the block-index loop's, which this drain does not hold.
+	indexed, ahead, _, err := s.indexOwedDocument(ctx, document, &source)
 	switch {
 	case err != nil:
 		return formsDocumentUnindexed, err

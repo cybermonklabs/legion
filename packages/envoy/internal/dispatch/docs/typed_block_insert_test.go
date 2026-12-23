@@ -96,6 +96,20 @@ func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 			},
 			old: "The read succeeds.\n:::\n\n", new: "The read succeeds.\n:::\n\nBeside it.\n\n",
 		},
+		{
+			name: "a heading after a requirement's paragraph, which the requirement's widened rule holds",
+			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "The read succeeds."), Markdown: "## Latency"}
+			},
+			old: "The read succeeds.\n:::\n", new: "The read succeeds.\n\n## Latency\n:::\n",
+		},
+		{
+			name: "a list before a check's paragraph, which the check's widened rule holds",
+			op: func(t *testing.T, tree *pmdoc.Node) model.EditOp {
+				return model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, tree, "The read returns 200."), Markdown: "- one more"}
+			},
+			old: "\nThe read returns 200.\n:::\n", new: "\n- one more\n\nThe read returns 200.\n:::\n",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tree, err := parseInput(typedInsertFixture)
@@ -129,6 +143,8 @@ func TestAnInsertLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 // writes the markdown beside the typed block instead. A paragraph after an ask's options is
 // anchored on the options list's own block: one anchored on an option's text lands in that
 // option's item, beside its text (TestAnInsertLandsInsideTheListItemOrQuoteHoldingItsAnchor).
+// The four types whose widened rule this build creates take any block
+// (TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold).
 func TestAnInsertATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -137,16 +153,6 @@ func TestAnInsertATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 		rule                         pmdoc.BlockContentRule
 		broken, says                 string
 	}{
-		{
-			name: "a heading in a requirement", text: "The read succeeds.", markdown: "## Latency",
-			holder: "r1", rule: pmdoc.BlockContentParagraphs, broken: "a heading",
-			says: `lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; write what that rule holds there, or anchor the insert on the requirement block itself (after: "block:r1") to write the markdown beside it`,
-		},
-		{
-			name: "a list in a check", text: "The read returns 200.", markdown: "- one more", before: true,
-			holder: "k1", rule: pmdoc.BlockContentParagraphs, broken: "a bullet list",
-			says: `(before: "block:k1")`,
-		},
 		{
 			name: "a paragraph after an ask's options", text: "HTTP", list: true, markdown: "Pick one by Friday.",
 			holder: "a1", rule: pmdoc.BlockContentParagraphsOptionalBulletList, broken: "a paragraph after its options",
@@ -426,21 +432,17 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 		{
 			name: "a heading inside the decision's last reading",
 			ops:  []model.EditOp{{Op: "insert", After: lastReadingText, Markdown: "## Latency"}},
-			want: "INSERT_DOES_NOT_FIT", main: outline(moved, decision, heading, theAsk, closing),
-			why:    "main writes the heading beside the decision, where the anchor the refusal names writes it too; R3 lands it in the reading, which holds paragraphs alone",
-			holder: "r2", rule: pmdoc.BlockContentParagraphs, broken: "a heading",
-			says:   `lands inside the reading block "r2", whose content rule, paragraph+, cannot hold a heading there; write what that rule holds there, or anchor the insert on the decision block holding it (after: "block:d1") to write the markdown beside that block`,
-			follow: []followed{{field: "after", block: "d1", want: outline(moved, decision, heading, theAsk, closing)}},
+			want: outline(moved, d1(decided, r1, "r2[The agent reads it as Monday. | "+heading+"]"), theAsk, closing),
+			main: outline(moved, decision, heading, theAsk, closing),
+			why:  "main writes the heading beside the decision; R3 lands it in the reading, whose widened rule holds any block (the refusal of a build that creates no widened content: TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold)",
 		},
 		{
 			name: "a heading moved into the decision's last reading",
 			tree: headed,
 			ops:  []model.EditOp{{Op: "move", Block: headingBlock, After: headedReadingText}},
-			want: "INSERT_DOES_NOT_FIT", main: outline(decision, heading),
-			why:    "main lands the heading beside the decision, where the anchor the refusal names lands it too; R3 lands it in the reading, which holds paragraphs alone",
-			holder: "r2", rule: pmdoc.BlockContentParagraphs, broken: "a heading",
-			says:   `lands inside the reading block "r2", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the decision block holding it (after: "block:d1") to land the block beside that block`,
-			follow: []followed{{field: "after", block: "d1", want: outline(decision, heading)}},
+			want: d1(decided, r1, "r2[The agent reads it as Monday. | "+heading+"]"),
+			main: outline(decision, heading),
+			why:  "main lands the heading beside the decision; R3 lands it in the reading, whose widened rule holds any block (the refusal of a build that creates no widened content: TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold)",
 		},
 		{
 			name: "a block moved before the decision's first reading",
@@ -688,6 +690,106 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 	}
 }
 
+// A build that creates no widened content - the shipped manifest with every content_versions
+// entry's creatable_since null, as a build of the release before reads it - places a write into
+// one of the four types by the type's base rule, paragraph+: a heading inserted or moved after a
+// requirement's paragraph, a list inserted before a check's paragraph, and a heading inserted or
+// moved into a decision's reading are refused, naming the block, its rule and what breaks it, and
+// the anchor that writes or lands the block beside it; an anchor inside a reading names the
+// decision holding it, and that anchor, followed, takes the write.
+//
+//nolint:paralleltest // the manifest is the whole process's (useUncreatableShapes).
+func TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold(t *testing.T) {
+	useUncreatableShapes(t)
+	inserts, err := parseInput(typedInsertFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readings, err := pmdoc.ParseRendering(readingFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headed, err := pmdoc.ParseRendering(readingHeadingFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moving, err := parseInput("## Latency\n\n" + typedInsertFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		tree   *pmdoc.Node
+		op     model.EditOp
+		holder string
+		broken string
+		says   string
+		// follow is the anchor the refusal names, "" where it names none in a block outside.
+		follow string
+	}{
+		{
+			name: "a heading in a requirement", tree: inserts,
+			op:     model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, inserts, "The read succeeds."), Markdown: "## Latency"},
+			holder: "r1", broken: "a heading",
+			says:   `lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; write what that rule holds there, or anchor the insert on the requirement block itself (after: "block:r1") to write the markdown beside it`,
+			follow: `after: "block:r1"`,
+		},
+		{
+			name: "a heading moved into a requirement", tree: moving,
+			op:     model.EditOp{Op: "move", Block: blockIDOfText(t, moving, "Latency"), After: "block:" + blockIDOfText(t, moving, "The read succeeds.")},
+			holder: "r1", broken: "a heading",
+			says:   `lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`,
+			follow: `after: "block:r1"`,
+		},
+		{
+			name: "a list in a check", tree: inserts,
+			op:     model.EditOp{Op: "insert", Before: "block:" + blockIDOfText(t, inserts, "The read returns 200."), Markdown: "- one more"},
+			holder: "k1", broken: "a bullet list",
+			says:   `(before: "block:k1")`,
+			follow: `before: "block:k1"`,
+		},
+		{
+			name: "a heading inside the decision's last reading", tree: readings,
+			op:     model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, readings, "The agent reads it as Monday."), Markdown: "## Latency"},
+			holder: "r2", broken: "a heading",
+			says:   `lands inside the reading block "r2", whose content rule, paragraph+, cannot hold a heading there; write what that rule holds there, or anchor the insert on the decision block holding it (after: "block:d1") to write the markdown beside that block`,
+			follow: `after: "block:d1"`,
+		},
+		{
+			name: "a heading moved into the decision's last reading", tree: headed,
+			op:     model.EditOp{Op: "move", Block: blockIDOfText(t, headed, "Latency"), After: "block:" + blockIDOfText(t, headed, "The agent reads it as Monday.")},
+			holder: "r2", broken: "a heading",
+			says:   `lands inside the reading block "r2", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the decision block holding it (after: "block:d1") to land the block beside that block`,
+			follow: `after: "block:d1"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := applyAlone(test.tree, test.op)
+			var refusal *ErrInsertDoesNotFit
+			if !errors.As(err, &refusal) || refusal.HolderID != test.holder || refusal.Rule != pmdoc.BlockContentParagraphs || refusal.Broken != test.broken {
+				t.Fatalf("%+v answers %v (%+v), want a refusal in %q under paragraph+, broken by %s", test.op, err, refusal, test.holder, test.broken)
+			}
+			if !isEditRefusal(err) || !strings.Contains(err.Error(), test.says) {
+				t.Fatalf("refusal = %q, want it to say %q", err.Error(), test.says)
+			}
+			named := namedAnchor.FindStringSubmatch(err.Error())
+			if named == nil || named[1]+`: "block:`+named[2]+`"` != test.follow {
+				t.Fatalf("refusal = %q names the anchor %v, want %s", err.Error(), named, test.follow)
+			}
+			followed := test.op
+			followed.After, followed.Before = "", ""
+			if named[1] == "after" {
+				followed.After = "block:" + named[2]
+			} else {
+				followed.Before = "block:" + named[2]
+			}
+			if _, err := applyAlone(test.tree, followed); err != nil {
+				t.Fatalf("the edit sent again on the anchor the refusal names (%s) is refused: %v", test.follow, err)
+			}
+		})
+	}
+}
+
 func listIDOfText(t *testing.T, tree *pmdoc.Node, text string) string {
 	t.Helper()
 	var id string
@@ -877,10 +979,11 @@ const insertParentsFixture = ":::callout{#c1 kind=\"note\"}\nFirst.\n\nSecond.\n
 // blockquote - writes the blocks its markdown holds and nothing else, before the first child,
 // after it or after a later one: that block's children grow by exactly the blocks the markdown
 // holds, in the place the anchor names; no empty paragraph stands anywhere; and the stored
-// markdown holds no line of indentation alone and reads back as itself. A block the parent's
-// content rule cannot hold there is refused: anything but a paragraph in a
-// requirement, whose rule is paragraph+, and anything but a paragraph ahead of a list item's
-// text, whose rule is paragraph block*.
+// markdown holds no line of indentation alone and reads back as itself. A requirement takes any
+// block, since this build creates its widened rule, block+; a block the parent's content rule
+// cannot hold there is refused: anything but a paragraph ahead of a list item's text, whose rule is
+// paragraph block*. A build that creates no widened content refuses a heading in a requirement
+// (TestABuildThatCreatesNoWidenedContentRefusesWhatTheTypesBaseRuleCannotHold).
 func TestAnInsertIntoATypedBlockAListItemOrAQuoteWritesOnlyItsBlocks(t *testing.T) {
 	t.Parallel()
 	parents := []struct {
@@ -889,7 +992,7 @@ func TestAnInsertIntoATypedBlockAListItemOrAQuoteWritesOnlyItsBlocks(t *testing.
 		broken   func(index int, noun string) string
 	}{
 		{name: "a callout", children: [2]string{"First.", "Second."}, broken: func(int, string) string { return "" }},
-		{name: "a requirement", children: [2]string{"The read succeeds.", "Within a second."}, broken: func(_ int, noun string) string { return noun }},
+		{name: "a requirement", children: [2]string{"The read succeeds.", "Within a second."}, broken: func(int, string) string { return "" }},
 		{name: "a list item", children: [2]string{"one", "more"}, broken: func(index int, noun string) string {
 			if index > 0 || noun == "" {
 				return ""
@@ -1127,17 +1230,17 @@ func TestAMoveLandsInsideTheTypedBlockHoldingItsAnchor(t *testing.T) {
 	}
 }
 
-const refusedMoveFixture = "## Latency\n\n:::requirement{#r1}\nThe read succeeds.\n:::\n\n- one\n- two\n"
+const refusedMoveFixture = "## Latency\n\n:::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nDoes the read succeed?\n:::\n\n- one\n- two\n"
 
 // A moved block the content rule of the block it lands in cannot hold there is refused as an
 // insert of it there is, with ErrInsertDoesNotFit naming the move, its anchor, the block it lands
 // in, that block's rule and what breaks it, and the anchor on that block itself, which lands the
-// moved block outside it: a heading beside a requirement's paragraph, by its block or by a quote of
-// it, after it or before it, and a heading before a list item's text, where the anchor on the item
+// moved block outside it: a heading beside an ask's question, by its block or by a quote of it,
+// after it or before it, and a heading before a list item's text, where the anchor on the item
 // lands it before the whole list. The refusal is the batch's, which writes nothing.
 func TestAMovedBlockATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 	t.Parallel()
-	requirement := func(*testing.T, *pmdoc.Node) string { return "r1" }
+	ask := func(*testing.T, *pmdoc.Node) string { return "a1" }
 	for _, test := range []struct {
 		name             string
 		anchor           func(*testing.T, *pmdoc.Node) string
@@ -1148,14 +1251,14 @@ func TestAMovedBlockATypedBlocksRuleCannotHoldIsRefused(t *testing.T) {
 		broken, outside  string
 	}{
 		{
-			name: "a heading after a requirement's paragraph, by its block", anchor: anchorOnBlock("The read succeeds."),
-			holder: requirement, holderType: "requirement", noun: "requirement block",
-			rule: pmdoc.BlockContentParagraphs, broken: "a heading", outside: "beside it",
+			name: "a heading after an ask's question, by its block", anchor: anchorOnBlock("Does the read succeed?"),
+			holder: ask, holderType: "ask", noun: "ask block",
+			rule: pmdoc.BlockContentParagraphsOptionalBulletList, broken: "a heading", outside: "beside it",
 		},
 		{
-			name: "a heading before a requirement's paragraph, by a quote of it", anchor: anchorAs("read succeeds"), before: true,
-			holder: requirement, holderType: "requirement", noun: "requirement block",
-			rule: pmdoc.BlockContentParagraphs, broken: "a heading", outside: "beside it",
+			name: "a heading before an ask's question, by a quote of it", anchor: anchorAs("read succeed"), before: true,
+			holder: ask, holderType: "ask", noun: "ask block",
+			rule: pmdoc.BlockContentParagraphsOptionalBulletList, broken: "a heading before its question", outside: "beside it",
 		},
 		{
 			name: "a heading before a list item's text", anchor: anchorOnBlock("two"), before: true,

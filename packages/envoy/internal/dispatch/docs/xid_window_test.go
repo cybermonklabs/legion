@@ -342,7 +342,7 @@ func TestXidWindowBlockIndexWindowArm(t *testing.T) {
 		t.Fatalf("write the comment: %v", err)
 	}
 	for range 5 {
-		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Fatalf("index the blocks of the document and the comment: %v", err)
 		}
@@ -375,7 +375,7 @@ func TestXidWindowBlockIndexWindowArm(t *testing.T) {
 	var tick BlockIndexTick
 	report := tracer.Measure(t, database.Pool, func() {
 		var err error
-		tick, err = service.ReconcileBlockIndex(xidwindowtest.MarkXid(ctx), BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err = service.ReconcileBlockIndex(xidwindowtest.MarkXid(ctx), BlockIndexCursors{}, nil)
 		if err != nil {
 			t.Errorf("window the owners whose blocks hold none: %v", err)
 		}

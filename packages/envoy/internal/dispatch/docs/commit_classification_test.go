@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http/httptest"
 	"reflect"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/cluster"
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
@@ -408,11 +410,13 @@ func commitPositionFor(service *Service, artifactID string) (uint64, error) {
 }
 
 type noteHook struct {
-	err    error
-	stream atomic.Pointer[commitStream]
+	err       error
+	stream    atomic.Pointer[commitStream]
+	rendering atomic.Pointer[roomRendering]
 
-	mu   sync.Mutex
-	seen []seenNote
+	mu    sync.Mutex
+	seen  []seenNote
+	facts []string
 }
 
 type seenNote struct {
@@ -436,8 +440,15 @@ func installNoteHook(t testing.TB, service *Service, artifactID string) *noteHoo
 		if stream := hook.stream.Load(); stream != nil {
 			logged = stream.logged()
 		}
+		facts := ""
+		if rendering := hook.rendering.Load(); rendering != nil {
+			facts = factsFoldError(rendering)
+		}
 		hook.mu.Lock()
 		hook.seen = append(hook.seen, seenNote{note: bytes.Clone(note), logged: logged})
+		if facts != "" {
+			hook.facts = append(hook.facts, fmt.Sprintf("after note %d: %s", len(hook.seen), facts))
+		}
 		hook.mu.Unlock()
 	}
 	if method.Type().NumIn() != 1 || !reflect.TypeOf(saw).AssignableTo(method.Type().In(0)) {
@@ -721,6 +732,7 @@ func (r *classifiedRoom) attach(t *testing.T) {
 	}
 	r.stream = newCommitStream(loads[len(loads)-1])
 	r.notes.stream.Store(r.stream)
+	r.notes.rendering.Store(r.service.renderingOf(r.live(t)))
 	r.touches = watchTouches(r.live(t))
 }
 
@@ -1014,6 +1026,13 @@ func (row classifiedRow) checkHeadOnly(t *testing.T) {
 	t.Helper()
 	room := row.room
 	room.stream.checkNotes(t, room.service, room.artifactID, room.record, room.notes)
+	t.Run("the room's facts are a fold of its blocks after each note", func(t *testing.T) {
+		room.notes.mu.Lock()
+		defer room.notes.mu.Unlock()
+		for _, facts := range room.notes.facts {
+			t.Error(facts)
+		}
+	})
 	t.Run("each note names the blocks its commit touched", func(t *testing.T) {
 		if row.touched == nil {
 			t.Error("the row names no touched blocks: want one list for each of its commits that takes a note")
@@ -1616,6 +1635,19 @@ func liveCommitRows() []liveCommitRow {
 						t.Errorf("%s, want a commit whose verdict is unknown", describeEntry(from, entry))
 					}
 				}}
+		}},
+		{name: "a relay that leaves a block this build cannot read", run: func(t *testing.T) classifiedRow {
+			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+			room.load(t)
+			from, touchesFrom := room.marks(t)
+			live := room.live(t)
+			unknown := pageChild("", "unknown_element_for_page_check")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 858))
+			if err := room.service.srv.Inject(context.Background(), cluster.Inbound{Room: room.artifactID, Kind: cluster.KindSync, Data: unknown}); err != nil {
+				t.Fatalf("relay the node this build does not know: %v", err)
+			}
+			room.stream.awaitEntries(t, from+1)
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touched: [][]touchedJSON{{{ID: "", Kind: "inserted"}}}}
 		}},
 		{name: "InjectEmptiedTaskForTest", exercises: []string{"Service.InjectEmptiedTaskForTest"}, run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
@@ -3090,5 +3122,58 @@ func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// A room whose commit note fails knows its facts again only once a whole render counts them: the
+// panic leaves the room holding no shape it knows (holdsShape), so the page apply check admits
+// beside it only the shapes this process creates. A frame that then inserts a list this process
+// creates applies, and its commit renders whole; a published write after it takes the note's taken
+// path with the facts known and a fold of the room's blocks.
+//
+//nolint:paralleltest // the page's list is one this process creates (stageCreation), which is the whole process's.
+func TestARoomWhoseCommitNoteFailedFailsClosed(t *testing.T) {
+	s, room, serverURL, logs := gateRoom(t, pageCheckSeed, slog.LevelError, nil)
+	p := dialPageAt(t, serverURL, room, listVersion(), true)
+	requireAdmitted(t, p, true)
+	live, rendering := s.srv.GetDoc(room), roomRenderingOf(t, s, room)
+	var panicking atomic.Bool
+	hook := func(string) {
+		if panicking.CompareAndSwap(true, false) {
+			panic("the room's commit note fails for the test")
+		}
+	}
+	s.commitHooks.beforeCommitClass.Store(&hook)
+	panicking.Store(true)
+	text := firstPageText(t, elementOfType(t, p.doc.GetXmlFragment(fragmentName), "check"))
+	p.sendSync(ygsync.EncodeUpdate(docspeer.Transact(p.doc, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })))
+	p.readUntil("the room's answer to the typing whose note fails", func() bool { return len(p.statuses) == 3 })
+	if p.statuses[2] != 1 || !strings.Contains(logs.Lines("dispatch: the room's commit note failed"), "room="+room) {
+		t.Fatalf("the typing whose note failed was answered %v, and the note's failure logged %q", p.statuses, logs.Lines("dispatch: the room's commit note failed"))
+	}
+	var holdsList, unknown bool
+	live.View(func(*crdt.ApplyView) {
+		holdsList, unknown = rendering.holdsShape(widenedShape("requirement")), rendering.factsUnknown
+	})
+	if !unknown || holdsList {
+		t.Fatalf("after the note's failure the room's facts are unknown %t and it holds a list %t; want true and false", unknown, holdsList)
+	}
+	stageCreation(t)
+	p.sendSync(ygsync.EncodeUpdate(listInto("requirement", "Listed once the note failed.")(t, p.doc)))
+	p.readUntil("the room's answer to the list", func() bool { return len(p.statuses) == 4 })
+	if p.statuses[3] != 1 {
+		t.Fatalf("the list was answered %v", p.statuses)
+	}
+	paths := readRenderPaths(s)
+	if _, err := joinedApplyOps(s, room, []model.EditOp{{Op: "replace", Find: "Checked.", With: "Checked again."}}, classifiedAgent, nil); err != nil {
+		t.Fatalf("the published write: %v", err)
+	}
+	if took := readRenderPaths(s).minus(paths); took.noteReused != 1 {
+		t.Errorf("the published write's commit took the note's paths %+v, want the taken path", took)
+	}
+	var fold string
+	live.View(func(*crdt.ApplyView) { fold, unknown = factsFoldError(rendering), rendering.factsUnknown })
+	if unknown || fold != "" {
+		t.Fatalf("after the published write the room's facts are unknown %t and differ from its blocks: %s", unknown, fold)
 	}
 }

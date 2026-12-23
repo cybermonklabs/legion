@@ -583,7 +583,7 @@ func declaredRespelledDocument(t *testing.T, database *store.Store, service *Ser
 func declaredOwedDocumentIndex(t *testing.T, v backgroundVariant) {
 	database, service := blockIndexService(t)
 	document, _ := declaredRespelledDocument(t, database, service, "owed-respelled", v)
-	indexed, liveAhead, err := service.indexOwedDocument(context.Background(), owedDocument{id: document, version: 1}, nil)
+	indexed, liveAhead, _, err := service.indexOwedDocument(context.Background(), owedDocument{id: document, version: 1}, nil)
 	if err != nil {
 		t.Fatalf("the owed-document pass over %s: %v", v.name, err)
 	}

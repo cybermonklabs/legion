@@ -188,7 +188,7 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 		killedDocuments = append(killedDocuments, artifactID)
 		return errors.New("kill the tick's transaction")
 	}
-	killed, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+	killed, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil)
 	if err != nil {
 		t.Fatalf("the killed tick: %v", err)
 	}
@@ -291,7 +291,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 		}
 		ticked := make(chan struct{})
 		go func() {
-			if _, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{}); err != nil {
+			if _, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, nil); err != nil {
 				t.Errorf("the tick waiting on %s: %v", step.name, err)
 			}
 			close(ticked)

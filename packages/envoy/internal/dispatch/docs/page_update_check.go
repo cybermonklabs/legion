@@ -33,14 +33,13 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
-func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *roomRendering) {
 	fragment := doc.GetXmlFragment(fragmentName)
-	holds := heldSizesOf(doc, fragment)
+	rendering.sizeHolds = heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, s.pageCheckJudged))
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, rendering.sizeHolds, rendering.holdsShape, s.pageCheckJudged))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
-	return holds
 }
 
 type heldSizes struct {
@@ -238,7 +237,7 @@ func (r *pageUpdateRefusal) Error() string {
 	return out.String()
 }
 
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
+func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, holdsShape func(pmdoc.Element) bool, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
 	return func(_ any, view *crdt.ApplyView) error {
 		if view.Drained() {
 			return nil
@@ -278,9 +277,9 @@ func insertedMembershipCheck(fragment *crdt.YXmlFragment, holds *heldSizes, judg
 						}
 						break
 					}
-					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item)
+					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item, holdsShape)
 				case *crdt.YXmlFragment:
-					inserted, rule = checkInsertedChild("", place.depth, item)
+					inserted, rule = checkInsertedChild("", place.depth, item, holdsShape)
 				case *crdt.YXmlText:
 					if item.Key != "" {
 						continue
@@ -367,7 +366,7 @@ func sameAttributeValue(a, b any) bool {
 	return false
 }
 
-func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
+func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds func(pmdoc.Element) bool) (string, error) {
 	var child string
 	switch node := item.Type.(type) {
 	case *crdt.YXmlElement:
@@ -377,7 +376,12 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	default:
 		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
 	}
-	if !pmdoc.AdmitsChild(parent, child) {
+	admission := pmdoc.AdmitsChildHolding(parent, child, holds)
+	if !admission.Admitted {
+		if admission.Shape != (pmdoc.Element{}) {
+			return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q holds child %q only as %s, which this Dispatch build reads but cannot create yet",
+				pmdoc.ErrSchema, parent, child, admission.Shape)
+		}
 		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
@@ -447,6 +451,10 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
+	var shapes []pmdoc.Element
+	if tree, err := pmdoc.Read(fragment); err == nil {
+		shapes = pmdoc.BlockFacts(tree)
+	}
 	var holds *heldSizes
 	if listed, ok := scratchSizes.Load(weak.Make(doc)); ok {
 		holds = listed.(*heldSizes)
@@ -459,6 +467,7 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		listResident(&scratchSizes, doc, holds)
 	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
+	holdsShape := func(e pmdoc.Element) bool { return slices.Contains(shapes, e) }
+	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, holdsShape, nil))
 	return doc.ApplyGuardedUpdateV1(guarded)
 }

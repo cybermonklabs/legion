@@ -444,10 +444,12 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // ErrInsertDoesNotFit names an insert whose markdown, or a move whose block, the block it lands in
 // cannot hold where the anchor puts it. An insert or a move anchored on a block lands beside that
 // block, inside its own parent: the innermost typed block, list item or blockquote holding it
-// (pmdoc.ValidDocument.BlockBoundary). That parent's content rule decides what may land there: a
-// requirement holds paragraphs alone, an ask no paragraph after its options, a list item no block
-// before its text, and a decision nothing after the readings it closes with. The fix is to write
-// what the rule holds there, or to anchor the operation where it writes elsewhere: on that parent
+// (pmdoc.ValidDocument.BlockBoundary). That parent's content rule decides what may land there: an
+// ask holds no paragraph after its options, a list item no block before its text, and a decision
+// nothing after the readings it closes with; a requirement, a check, a plan task and a reading hold
+// any block where this build creates their wider rule, block+, and paragraphs alone where it does
+// not (pmdoc.IntroducedContentBreak). The fix is to write what the rule holds there, or to anchor
+// the operation where it writes elsewhere: on that parent
 // itself, which lands the markdown or the block outside it; for a reading, on the decision or the
 // ask holding it, since an anchor on a reading lands among the readings that block closes with;
 // and, where it lands after those readings and the rule holds it ahead of them, on the first of
