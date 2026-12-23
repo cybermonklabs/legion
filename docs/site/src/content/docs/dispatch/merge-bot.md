@@ -547,17 +547,18 @@ under the merge-window lease. It waits for a window evaluation that matches the 
 input, then takes the staging's units in their staged order, a stack's layers bottom first. For
 each unit not merged yet it:
 
-1. Reads each of the unit's pull requests from GitHub, once in the step: whether it merged
-   already (see "A merge found done"), and otherwise that it is open, at its tested head and on its
-   base: the default branch, or the branch of the layer below it. It then reads the changed files
-   of each, which choose the merge's profile. A change list that cannot be read makes the landing
-   wait for the next step.
+1. Reads the changed files of each of the unit's pull requests, which choose the merge's profile,
+   then reads each pull request from GitHub: whether it merged already (see "A merge found done"),
+   and otherwise that it is open, at its tested head and on its base: the default branch, or the
+   branch of the layer below it. The pull requests come second, so a head, state or base that
+   changes while the change lists are read stops the unit. A change list that cannot be read makes
+   the landing wait for the next step.
 2. Before the step's first merge, rereads readiness, with linked issue acceptance, `before_merge`
    results and the design gate, for every member not merged yet, so no merge lands part of a group
    whose rest cannot follow. The step reads it once, not again before each later merge: the window
-   evaluation it judges by holds for the whole step. A member whose head, state or base changes
-   after that read is stopped before its own merge, by step 1's read of its pull request or by
-   GitHub's refusal of the merge pinned to its tested head.
+   evaluation it judges by holds for the whole step. A later member whose head, state or base
+   changed before step 1's read of its pull request is stopped there, before any post; one whose
+   head moves after that read is stopped by GitHub's refusal of the merge pinned to its tested head.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.

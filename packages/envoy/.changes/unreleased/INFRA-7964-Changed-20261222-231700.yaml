@@ -1,12 +1,13 @@
 kind: Changed
 body: |-
   The merge bot's landing reads the readiness of the members it has not merged yet once in each
-  step, before the step's first merge, not again before every merge, and reads each member's pull
-  request once in the step, not once to see whether it merged and again before its merge. Landing a
-  group of N members in one step now makes N issue reads instead of N(N+1)/2, and N pull request
-  reads instead of 2N. A member whose head, state or base changes after the step's readiness read
-  is still stopped before its own merge, by the read of its pull request or by GitHub's refusal of
-  the merge pinned to its tested head.
+  step, before the step's first merge, not again before every merge. It also reads each unit's pull
+  requests once in the step, after their change lists, not once to see whether they merged and
+  again before the merge. For a group whose members each have a Dispatch issue and that lands in
+  one step, the issue reads fall from N(N+1)/2 to N, and the pull request reads from 2N to N. A
+  member whose head, state or base changed before the step read its pull request is stopped there,
+  before any post; one whose head moves after that read is stopped by GitHub's refusal of the merge
+  pinned to its tested head.
 time: 2026-12-22T23:17:00Z
 custom:
   Issue: INFRA-7964
