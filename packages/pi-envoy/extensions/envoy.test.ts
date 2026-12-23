@@ -25597,13 +25597,27 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
 
   async function waitFor(
     condition: () => boolean | Promise<boolean>,
-    deadline: number,
+    deadline: number | undefined,
     what: string
   ): Promise<void> {
-    while (!(await condition())) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-      await Bun.sleep(100);
-    }
+    const doing = `waiting for ${what}`;
+    await until(what, async () => {
+      let held: boolean;
+      try {
+        held = await condition();
+      } catch (error) {
+        const exited = stack?.exited();
+        if (exited === undefined) throw error;
+        throw new Error(`${doing}: ${exited}`, { cause: error });
+      }
+      if (held) return true;
+      const exited = stack?.exited();
+      if (exited !== undefined) throw new Error(`${doing}: ${exited}`);
+      if (deadline !== undefined && Date.now() > deadline) {
+        throw new Error(`timed out waiting for ${what}`);
+      }
+      return false;
+    });
   }
 
   // If this test fails because it is brittle, delete it.

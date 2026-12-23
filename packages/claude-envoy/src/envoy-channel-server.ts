@@ -282,6 +282,7 @@ export interface ChannelNotification {
   readonly dispatchMessageId?: string
   readonly take?: TakenMessage
   readonly blocks?: readonly ModContentBlock[]
+  readonly carried?: string
 }
 
 export function terminalNotifier(claude: Pick<ModSession, "show">): ChannelNotifier {
@@ -2649,13 +2650,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
           firstTurnStarted: () => reportFirstTurn?.(),
           sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
+          readTask: (input, signal) => daemon.task(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
           reportActivity: (input, signal) => daemon.activity(input, { signal }),
           inbox:
             inbox === undefined
               ? undefined
-              : async (text) => {
-                  await inbox.notification({ content: text })
+              : async (text, carried) => {
+                  await inbox.notification({
+                    content: text,
+                    ...(carried === undefined ? {} : { carried }),
+                  })
                 },
           publish: client.publish,
           env: process.env,

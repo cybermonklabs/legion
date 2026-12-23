@@ -15,7 +15,7 @@
 
 - For Bazel in the pod, use the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
 
-- **Heavy runs outside the pod and CI.** Use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit. Read `legion-remote-test.md` beside it. Use that runner rather than writing a Job runner.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label. Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
 - **No test of a prompt's words.**
   Reject tests that compare the instruction text of a role prompt, a skill or a task agent. Keep tests of composition, structure and program behavior.

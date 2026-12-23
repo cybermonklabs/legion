@@ -395,6 +395,7 @@ type RequestTurnOutcome struct {
 	HTTPStatus int
 	Unprompted bool
 	Code       string
+	Carried    string
 }
 
 type RequestCompact struct{ Claim claim.Token }
@@ -1458,19 +1459,26 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
 	p := m.claim.Pending
+	m.askRetired = nil
 	news, basis := m.turnAnswers(ctx)
+	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
+		basis = turnNone
+	} else {
+		m.asked = askedTask{}
+	}
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	persist, task := m.persist, ""
 	if own {
 		confirm := m.confirmCarrying
-		if start.DeliveryID == "" {
-			switch basis {
-			case turnByQuestion:
-				confirm = m.confirmByQuestion
-			case turnByUnansweredPrompt:
-				confirm = func(ctx context.Context, news []byte) error {
-					return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
-				}
+		switch {
+		case basis == turnByAsk:
+			m.forgetOutstanding()
+			m.askConfirmed = p.ID
+		case start.DeliveryID == "" && basis == turnByQuestion:
+			confirm = m.confirmByQuestion
+		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
+			confirm = func(ctx context.Context, news []byte) error {
+				return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
 			}
 		}
 		if basis != turnBySend {
@@ -1566,6 +1574,7 @@ func (m *Machine) busyTurnBegun(delivery string) {
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
+	m.asked = askedTask{}
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
 	m.claim.SessionRun.Ends, m.claim.SessionRun.Endings, m.claim.SessionRun.TurnFinished = 0, nil, true

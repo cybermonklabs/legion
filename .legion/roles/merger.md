@@ -65,6 +65,6 @@ When a `required_status_checks` rule names the `merge-bot` context, Dispatch's m
 
 ### Other merge rules
 
-- **Heavy runs outside the pod and CI.** Use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit. Read `legion-remote-test.md` beside it. Use that runner rather than writing a Job runner.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label. Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 - **`bun.lock` after a merge of `main`.** If the merge touched `bun.lock`, start from either side's complete file. Compare the result of `bun install` with the side you chose. Commit it only if the pull request's change explains each difference, `lockfileVersion` stays unchanged and every named registry is npm's.
 - **Structural moves.** Use `legion-carry` (`tools/moves/`) for a base merge across a structural move. See `tools/moves/README.md` for move maps.

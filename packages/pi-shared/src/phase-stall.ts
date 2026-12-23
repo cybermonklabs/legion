@@ -72,6 +72,10 @@ export function quietReminderText(lastAssistantText: string): string | undefined
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
 }
 
+export function recordedTaskText(task: string): string {
+  return `You are between turns. This is the task Legion holds for your current step. Do it now:\n\n${task}`;
+}
+
 export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): PhaseStallStep {
   switch (input.kind) {
     case "inbound":

@@ -19,6 +19,6 @@
 
 - **CI lanes:** Pull request CI selects affected tests with short or moderate timeouts and without the `external` tag. The merge group or merge bot's train runs every required test before merging.
   For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
-  Give the step the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the test cannot run in the pod's environment, specify the deployment repository's `legion/remote-test/legion-remote-test.sh` instead.
+  Give the step the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
 
 - **Changelog fragment:** Plan one for each changed package that `.github/changelog-packages` lists.

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -786,6 +787,20 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), string(c.Token)) || !strings.Contains(err.Error(), "502") {
 			t.Fatalf("SpawnSpec = %v, want the read's failure naming the claim", err)
 		}
+		if errors.As(err, new(*runtime.CredentialRefused)) || errors.As(err, new(*runtime.CredentialWaits)) {
+			t.Fatalf("SpawnSpec = %v, want a failure of the read itself, which the launch is charged for", err)
+		}
+	})
+	t.Run("a read whose token GitHub refuses, with no copy kept, fails the launch as that refusal", func(t *testing.T) {
+		github := newRoleFileGitHub(t, nil)
+		branches := newDefaultBranches(roleTokens{}, nil, github.url, time.Minute, time.Now)
+		files := newRepositoryRoles(refusingRoleTokens{}, nil, github.url, branches, "S1", nil, time.Now, quietLogger())
+		s := specsOf(t)
+		s.roleFile = files.read
+		c, _, err := launch(t, s, "S1-2", claim.RoleTester)
+		if !errors.As(err, new(*runtime.CredentialRefused)) || !strings.Contains(err.Error(), string(c.Token)) {
+			t.Fatalf("SpawnSpec = %v, want GitHub's refusal of the read token, naming the claim, as a runtime.CredentialRefused", err)
+		}
 	})
 	t.Run("the controller reads its project's default repository", func(t *testing.T) {
 		reads, controllerReads = nil, 0
@@ -859,6 +874,16 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 			t.Fatalf("the unpinned designer: error %v, reads %+v; want a refusal without a repository read", err, reads)
 		}
 	})
+}
+
+type refusingRoleTokens struct{}
+
+func (refusingRoleTokens) Token(_ context.Context, _ appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{}, fmt.Errorf("%w: no installation on %s", appauth.ErrNotInstalled, owner)
+}
+
+func (t refusingRoleTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return t.Token(ctx, role, owner)
 }
 
 func TestASpecStampsTheIssueKeyOnlyOnARepositoryTheProjectNames(t *testing.T) {

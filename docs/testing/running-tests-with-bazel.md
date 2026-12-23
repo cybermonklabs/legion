@@ -44,6 +44,8 @@ The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
+Set `package_test_files = False` when the target's `data` names all the files it opens.
+A tagged test still gets the local Go test sources that its tag selector scans.
 Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
 An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
 One that lists the directory it runs in lists only the files it reads (`filepath.Glob("*.go")` for its Go files, which `test_files` holds), since a listing of everything would see fewer files there and could pass having read less.
@@ -73,6 +75,9 @@ bazel --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m run \
   --jobs=2 --local_resources=cpu=2 --local_resources=memory=2048 //:gazelle
 bazel --output_user_root="$TMPDIR/bazel" shutdown
 ```
+
+For an uncached full-suite run on a native build pod, use `legion-remote-test.sh --ref <commit> --class build-nosandbox --cpus <n> --mem <limit> --artifacts /work/mainwatch --keep-job --script bazel/full-suite.sh`.
+The script passes the pod's cgroup CPU quota and 67% of its memory limit to Bazel. It stops if the limits are missing or unlimited. Give it an explicit Bazel label to test the invocation without running the whole suite.
 
 ## How many tests an edit reruns
 

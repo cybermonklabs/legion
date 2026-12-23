@@ -21,8 +21,8 @@ Test prompt, skill and task-agent behavior, not their wording.
 - **In the pod:** Set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
   Under gVisor, tests in Envoy's `cmd/cipher`, `cmd/cipher-helper` and `internal/cipher/helper` fail. Cite CI's result at the head for each listed test that CI ran.
 
-- **Heavy runs outside the pod and CI:** Use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
-  Read `legion-remote-test.md` beside it. Do not write your own Job runner.
+- **Heavy runs outside the pod and CI:** Run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+  Use `"$LEGION_REMOTE_TEST" --help` for other modes instead of writing a Job runner.
 
 - **Daemon API change:** Add one contract entry for the pull request. Run `bash scripts/daemon-contract-entry.sh <slug>`, then `go test ./internal/api -update` in `packages/daemon`. Leave contract numbers unchanged.
 
@@ -35,7 +35,7 @@ Test prompt, skill and task-agent behavior, not their wording.
 - **CI lanes:** Pull request CI runs only reached tests with short or moderate timeouts and no `external` tag. See `.github/ci-notes/ci-job-targets.md`, “The pull-request selection”. The merge group or merge bot's train runs every required test before merging. `.github/workflows/ci.yaml` keeps its `private-names` job off pull request runs.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
   - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`), `private-names` and `ci-ok`.
-  - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. Use the pod unless its environment cannot run the test. Then use `legion-remote-test.sh`.
+  - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.
 
 - **Architecture records:** purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
   - If the change alters any of these, update the package's `ARCHITECTURE.md` in the same pull request.

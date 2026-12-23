@@ -178,7 +178,8 @@ bun run dispatch:local                                       # Dispatch, seeded 
 Roles in a Legion issue pod share a memory limit.
 Run targeted tests by name, and use the [Bazel pod bounds](docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod).
 Leave whole-module builds, vet and tests to CI.
-Use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit for heavy checks outside CI.
+For heavy checks outside CI, run `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+Use `"$LEGION_REMOTE_TEST" --help` for other modes. If the path is unset or not executable, ask the deployment operator for the runner.
 CI tests reached targets on the pull request when their timeout is short or moderate and they are not tagged `external`.
 The merge group or train runs the remaining required tests.
 The `pr-title` job runs the whole-tree Biome check on pull requests that are not drafts.
