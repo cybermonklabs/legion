@@ -169,21 +169,10 @@ func mergeMapWhole(ctx context.Context, r *gitx.Repo, m *manifest.Loaded, later 
 	return &wholeMerge{result: result, lo: lo, hi: hi, conflict: conflict}, "", nil
 }
 
-// writesInto reports whether later's writes hold a path under a literal destination, a path a
-// glob destination selects, or any of the precomputed candidate paths. Each later map keeps its
-// own manifest.Select call, and takes one more where destinations hold a glob.
+// writesInto reports whether a destination selects one of later's write patterns, each read as a
+// path, or one of those patterns selects one of the precomputed candidate paths.
 func writesInto(ctx context.Context, r *gitx.Repo, later manifest.Loaded, destinations, paths []string) (bool, error) {
-	var globs []string
-	for _, d := range destinations {
-		if manifest.IsGlob(d) {
-			globs = append(globs, d)
-			continue
-		}
-		if slices.ContainsFunc(later.Writes, func(w string) bool { return manifest.Under(w, d) }) {
-			return true, nil
-		}
-	}
-	selected, err := manifest.Select(ctx, r, globs, later.Writes)
+	selected, err := manifest.Select(ctx, r, destinations, later.Writes)
 	if err != nil || len(selected) > 0 {
 		return len(selected) > 0, err
 	}

@@ -1061,7 +1061,7 @@ func cutWalkArmOfSides(t *testing.T, database *store.Store, raw map[string]int, 
 }
 
 // cutWalkSides is what statement gives each retained meaning arm of kinds, by kind, as
-// cutWalkWindows and cutWalkRepresentatives read one arm: its walk and its representative windows
+// cutWalkWindows and cutWalkByOwner read one arm: its walk and its representative windows
 // (cutWalkArrays), every arm's read from one run of statement, since each run plans the whole
 // statement again.
 func cutWalkSides(t *testing.T, database *store.Store, statement explaintest.Statement, kinds []string) map[string]cutWalkSide {
@@ -1169,13 +1169,6 @@ func cutWalkHoisted(t *testing.T, sql, kind string) string {
 	}
 	sql = strings.Replace(sql, opener, walk+" as materialized (", 1)
 	return strings.Replace(sql, closer, "\n  ),\n  "+candidates+" as (\n  with "+issues+" as materialized (", 1)
-}
-
-// cutWalkRepresentatives is the representative window of each item of the meaning arm of kind in
-// statement (cutWalkRepresentativesOf), by its owner (cutWalkByOwner).
-func cutWalkRepresentatives(t *testing.T, database *store.Store, statement explaintest.Statement, kind string) map[string]string {
-	t.Helper()
-	return cutWalkByOwner(t, kind, cutReadStrings(t, database, cutReading(t, statement, cutWalkRepresentativesOf(kind))))
 }
 
 // cutWalkRepresentativesOf is the select that reads the representative window of each item of the
