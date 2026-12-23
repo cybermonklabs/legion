@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -112,7 +113,10 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	require.NoError(t, err)
 	go server.Start()
 	t.Cleanup(server.Shutdown)
-	require.True(t, server.ReadyForConnections(10*time.Second), "nats-server did not start")
+	testwait.Until(t, "nats-server to accept connections", func() (bool, bool) {
+		ready := server.ReadyForConnections(readinessProbe)
+		return ready, ready
+	})
 
 	service, err := testnats.ConnectSeed(t, server.ClientURL(), serviceSeed)
 	require.NoError(t, err, "the auth service's user, in auth_users, connects without a callout")
@@ -122,7 +126,7 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 	require.NoError(t, err)
 	require.NoError(t, service.Flush())
 
-	client, err := natsgo.Connect(server.ClientURL(), natsgo.Token("example-client-token"), natsgo.NoReconnect(), natsgo.Timeout(5*time.Second))
+	client, err := testnats.ConnectSeed(t, server.ClientURL(), "", natsgo.Token("example-client-token"))
 	if err == nil {
 		client.Close()
 	}
@@ -135,6 +139,11 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 		return nil
 	}
 }
+
+// readinessProbe is how long one ask of nats-server's own readiness (ReadyForConnections) may take:
+// it checks the listeners once and then every 25 ms within the span, so a millisecond is one check,
+// and testwait.Until repeats the ask until the test's give-up.
+const readinessProbe = time.Millisecond
 
 func refuseEachClient(curve, issuer nkeys.KeyPair, requests chan<- *jwt.AuthorizationRequestClaims, report func(format string, args ...any)) natsgo.MsgHandler {
 	return func(m *natsgo.Msg) {
