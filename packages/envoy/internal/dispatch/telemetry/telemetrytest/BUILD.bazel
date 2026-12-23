@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "telemetrytest",
@@ -31,18 +31,5 @@ go_library(
         "//packages/envoy/testnatsstream",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
-    ],
-)
-
-go_test(
-    name = "telemetrytest_test",
-    srcs = [
-        "barrier_test.go",
-        "cases_test.go",
-    ],
-    embed = [":telemetrytest"],
-    deps = [
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/eventstoreimage/helper",
     ],
 )

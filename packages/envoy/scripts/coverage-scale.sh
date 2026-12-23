@@ -10,7 +10,7 @@
 # indexes by their migrations' own statements, and fails when four times the fill at the largest
 # scale passes coverageFillTimeout or four times the longest whole recount there passes
 # coverageRecountTimeout, stating the corpus size at which the recount would reach its bound: it runs
-# TestCoverageStatementScale (internal/dispatch/embedqueue) on a Postgres of its own. It is what a
+# BenchmarkCoverageStatementScale (internal/dispatch/embedqueue) on a Postgres of its own. It is what a
 # Job in the cluster's builds namespace runs, from packages/envoy of a clone, on the worker image,
 # which carries Go, the PostgreSQL 18 server with pgvector and legion-testpg. Never run it in an
 # issue pod: the pod's own test server already holds 127.0.0.1:5433, and a corpus of production's
@@ -67,7 +67,7 @@ psql "$LEGION_TEST_PG_DSN" -X -A -t -c "select name || ' = ' || current_setting(
 # Each test's own status, read from PIPESTATUS: tee's would say only that the log was written.
 set +e
 DISPATCH_COVERAGE_SCALE_URL="$LEGION_TEST_PG_DSN" \
-  go test -count=1 -v -timeout 3h -run '^TestCoverageStatementScale$' ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"
+  go test -count=1 -v -timeout 3h -run '^$' -bench '^BenchmarkCoverageStatementScale$' -benchtime 1x ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 

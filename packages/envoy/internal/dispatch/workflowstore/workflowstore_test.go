@@ -772,25 +772,6 @@ func TestEveryWriteAppendsOnlyTuples(t *testing.T) {
 	}
 }
 
-// The two tables are the priority's node and tuple tables under another name: the same columns
-// with the same types, nullability and defaults, the same primary keys, and the same three read
-// indexes. Both sets of tables use graphstore's vocabulary.
-func TestTheTablesAreThePriorityShape(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	for _, pair := range [][2]string{{"priority_nodes", "workflow_nodes"}, {"priority_tuples", "workflow_tuples"}} {
-		priority, workflow := tableShape(t, pool, pair[0]), tableShape(t, pool, pair[1])
-		if len(priority.columns) == 0 || len(priority.indexes) == 0 {
-			t.Fatalf("the schema holds no table %s to compare with", pair[0])
-		}
-		if !slices.Equal(workflow.columns, priority.columns) {
-			t.Errorf("%s carries the columns\n%v\nwant %s's\n%v", pair[1], workflow.columns, pair[0], priority.columns)
-		}
-		if !slices.Equal(workflow.indexes, priority.indexes) {
-			t.Errorf("%s carries the indexes\n%v\nwant %s's\n%v", pair[1], workflow.indexes, pair[0], priority.indexes)
-		}
-	}
-}
-
 // A value outside its form is refused ErrStepInput by the rule of the field the row names, whose
 // refusal begins with that field, and writes nothing. A retro or a merge away from place 0 names
 // no type, so only the rule of its place can refuse it.

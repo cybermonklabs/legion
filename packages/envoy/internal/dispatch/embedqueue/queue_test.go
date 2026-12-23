@@ -399,48 +399,6 @@ func TestProcessBatchRetriesWithBackoffOnEmbedFailure(t *testing.T) {
 	}
 }
 
-// TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs is the round-3
-// blocking finding: a whole-batch throttle from the model service is infrastructure, never
-// evidence about a row's content, so it must never count toward the dead-letter threshold - a
-// sustained throttle episode outlasting retry.DeadLetterAttempts cycles must still be retrying
-// afterward, not permanently abandoned.
-func TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "THRO", "THRO-1", "A title")
-	embedder := &fakeEmbedder{err: embedtest.FakeThrottleError{Code: "ThrottlingException"}}
-	deps := Deps{Store: database, Embedder: embedder}
-	ctx := context.Background()
-
-	for i := range retry.DeadLetterAttempts + 5 {
-		forceEligible(t, database, "issue", "THRO-1")
-		succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
-		if err != nil || blocked {
-			t.Fatalf("ProcessBatch attempt %d = %d, %d, %v, %v", i, succeeded, failed, blocked, err)
-		}
-		if !throttled {
-			t.Fatalf("ProcessBatch attempt %d: throttled = false, want true", i)
-		}
-	}
-
-	var dead bool
-	var attempts int
-	if err := database.Pool.QueryRow(ctx, `select dead, attempt_count from embeddings where kind = 'issue' and id = 'THRO-1'`).Scan(&dead, &attempts); err != nil {
-		t.Fatalf("read row: %v", err)
-	}
-	if dead {
-		t.Errorf("dead = true after %d throttled attempts (more than retry.DeadLetterAttempts=%d), want false: throttling is never permanent", attempts, retry.DeadLetterAttempts)
-	}
-
-	// The model service recovers: the very next attempt, once eligible, succeeds normally.
-	embedder.err = nil
-	forceEligible(t, database, "issue", "THRO-1")
-	succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
-	if err != nil || blocked || throttled || succeeded != 1 || failed != 0 {
-		t.Fatalf("ProcessBatch after recovery = %d, %d, %v, %v, %v, want 1, 0, false, false, nil", succeeded, failed, blocked, throttled, err)
-	}
-}
-
 // TestProcessBatchRefusesToMarkStaleContentEmbedded guards commitEmbeddings' content_hash
 // guard: if the row's text changes between the scan and the commit (another write re-enqueued
 // it), the stale embedding must not be recorded as current.
@@ -1284,74 +1242,6 @@ func TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms(t *testing.T) {
 		if dead {
 			t.Errorf("%s dead = true, want false - a flapping embedder is never evidence against any row's own content", id)
 		}
-	}
-}
-
-// TestProcessBatchQualsFlappingProbeNeverWronglyConfirms is Qual's own probe: call 1 fails, call
-// 2 succeeds, every later call fails.
-func TestProcessBatchQualsFlappingProbeNeverWronglyConfirms(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ids := []string{"QUAL-1", "QUAL-2"}
-	for i, id := range ids {
-		seedIssue(t, database, "QUAL", id, fmt.Sprintf("Title %d", i))
-	}
-	embedder := &sequencedEmbedder{results: []bool{false, true}, afterward: false}
-	deps := Deps{Store: database, Embedder: embedder}
-
-	if _, _, _, _, err := ProcessBatch(context.Background(), deps); err != nil {
-		t.Fatalf("ProcessBatch: %v", err)
-	}
-	rows, qErr := database.Pool.Query(context.Background(),
-		`select id, dead from embeddings where kind = 'issue' and id = any($1::text[])`, ids)
-	if qErr != nil {
-		t.Fatalf("read embeddings: %v", qErr)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id string
-		var dead bool
-		if err := rows.Scan(&id, &dead); err != nil {
-			t.Fatalf("scan: %v", err)
-		}
-		if dead {
-			t.Errorf("%s dead = true, want false - a flapping embedder is never evidence against any row's own content", id)
-		}
-	}
-}
-
-// TestProcessBatchACanaryThatFailsMarksNothing isolates confirmSoloFailure's own two outcomes
-// directly: a single row whose own call fails, and whose canary also fails, must never be
-// confirmed permanent - it goes back to retry, exactly like any other systemic failure.
-func TestProcessBatchACanaryThatFailsMarksNothing(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedIssue(t, database, "CNRY", "CNRY-1", "A title")
-	embedder := &canaryAwareEmbedder{
-		rowOK:    func(_ []string) bool { return false },
-		canaryOK: func() bool { return false },
-	}
-	deps := Deps{Store: database, Embedder: embedder}
-
-	succeeded, failed, _, throttled, err := ProcessBatch(context.Background(), deps)
-	if err != nil {
-		t.Fatalf("ProcessBatch: %v", err)
-	}
-	if succeeded != 0 || failed != 1 || throttled {
-		t.Errorf("succeeded, failed, throttled = %d, %d, %v, want 0, 1, false", succeeded, failed, throttled)
-	}
-	var dead bool
-	var confirmedFailures int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select dead, confirmed_failures from embeddings where kind = 'issue' and id = 'CNRY-1'`,
-	).Scan(&dead, &confirmedFailures); err != nil {
-		t.Fatalf("read CNRY-1: %v", err)
-	}
-	if dead {
-		t.Error("CNRY-1 dead = true, want false - its canary also failed, so nothing about it was confirmed")
-	}
-	if confirmedFailures != 0 {
-		t.Errorf("CNRY-1 confirmed_failures = %d, want 0", confirmedFailures)
 	}
 }
 

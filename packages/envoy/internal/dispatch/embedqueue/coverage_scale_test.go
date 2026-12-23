@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// coverageScaleURLEnv names the Postgres server TestCoverageStatementScale builds its corpora on,
+// coverageScaleURLEnv names the Postgres server BenchmarkCoverageStatementScale builds its corpora on,
 // one database per scale, which it creates and drops: never a server that holds anything else of
 // value, and never CI's, which leaves it unset. Its database path is ignored, as storetest's
 // DISPATCH_TEST_DATABASE_URL's is. coverageScalesEnv lists the scales, space-separated; 1 is
@@ -255,89 +255,41 @@ type coverageScalePoint struct {
 	states []statePoint
 }
 
-// TestCoverageStatementScale times the coverage counts' fill and recount, the statements of the
-// counts that read every row they count, on a synthetic corpus at each scale
-// DISPATCH_COVERAGE_SCALES names, and judges them against the bounds the counts loop holds them
-// to: it fails when four times the fill at the largest scale passes coverageFillTimeout, or four
-// times the longest whole recount there passes coverageRecountTimeout. The route reads the kept
-// counts and never main's coverage statement (coverageRead), so the route's own time is held
-// elsewhere (TestCoverageReadsTheSameRowsAtTwiceTheCorpus) and not here. It also times the builds of
-// the two window indexes (rebuildWindowIndexes), which a deploy of their migrations waits for
-// before it serves. scripts/coverage-scale.sh runs it in a Job of its own, with a Postgres of its
-// own; a pod's test server is too small and too shared for corpora of production's size, and CI
-// never sets the URL that runs it.
-//
-// Each scale gets a database of its own, migrated by the store's own path (store.Migrate), with
-// autovacuum off on embeddings, so that nothing but the test sets its visibility map or its
-// statistics; the corpus loaded (testdata/coverage_corpus.sql over this repository's prose) with
-// its tables' triggers off, so no count holds anything of it, as at the first deploy of the counts;
-// the record step run to completion (recordSources) as the boot pass leaves a database; and the two
-// window indexes dropped and built again by their migrations' own statements, each build timed.
-// The fill (CountsDeps.fill) is then timed once, before any count, so its refresh computes every
-// issue's state row. The recount (CountsDeps.recount) is timed in each state of scaleStates in turn:
-// freshly vacuumed; about a third of embeddings' pages not all-visible after an ANALYZE; every page
-// not all-visible after an ANALYZE; every page not all-visible while the statistics still record
-// about half of them all-visible from an earlier ANALYZE; and, once the configured embedder has
-// changed and its identity step has dropped every vector the corpus held, with the statistics of
-// the state before and then after an ANALYZE. After each recount the report's three sides are
-// compared in one snapshot for the state's configured identity (requireMainsAnswerFor), so a time
-// is the time of counts that answer what main's statements answer. The database is dropped before
-// the next scale is built.
-//
-// Under COVERAGE_SCALE_SERVE=1 (coverageScaleServeEnv) the database of the largest scale, S, is
-// copied once the corpus is loaded, analyzed, recorded and checked, before the window indexes are
-// built again and before any count (copyForServerStart): the copy holds the corpus and no row of
-// the counts, done_at unset, as the first deploy of the counts finds production. The test prints
-// its name on a line that starts `coverage-scale-database:` and leaves it, and
-// scripts/coverage-scale.sh starts the server on it (cmd/dispatch's
-// TestTheServerFillsTheCoverageCountsAtScale) and drops it.
-//
-// The fill and each recount run under scaleMeasurementBound rather than their own bounds, through
-// the two fields of CountsDeps that only this test sets (fillBound, recountBound), so the
-// time read is their whole length, and on a pool whose statements a tracer times (statementTimer),
-// so each group statement's time is read too. In each state the size at which the whole recount
-// reaches coverageRecountTimeout is taken from the two smallest scales' points, fitted both
-// linearly and as a power law t = a × s^k; the smaller of the two is that state's, and the state
-// with the smallest is the slowest. Each scale prints a line that starts `coverage-scale:` with its
-// fill and its recounts, every group statement's time among them, and the last line it prints
-// starts `coverage-scale:` and names every number the verdict rests on, so a reader of the Job's
-// log judges it from its end.
-//
-//nolint:paralleltest // it times statements, and its verdict rests on those times.
-func TestCoverageStatementScale(t *testing.T) {
+func BenchmarkCoverageStatementScale(b *testing.B) {
 	server := os.Getenv(coverageScaleURLEnv)
 	if server == "" {
-		t.Skip(coverageScaleURLEnv + " is unset: it must name a Postgres server this test may create and drop " +
-			"databases on, which packages/envoy/scripts/coverage-scale.sh starts and names; CI never sets it")
+		b.Fatal("run scripts/coverage-scale.sh with a dedicated PostgreSQL server")
 	}
-	fillBound, recountBound := coverageFillTimeout, coverageRecountTimeout
-	scales := coverageScales(t)
+	if b.N != 1 {
+		b.Fatal("run the coverage measurement with -benchtime=1x")
+	}
+	scales := coverageScales(b)
 	serve := os.Getenv(coverageScaleServeEnv) == "1"
-	largest := slices.MaxFunc(scales, func(a, b coverageScale) int { return cmp.Compare(a.value, b.value) })
-	prose := repositoryProse(t)
+	largest := slices.MaxFunc(scales, func(a, c coverageScale) int { return cmp.Compare(a.value, c.value) })
+	prose := repositoryProse(b)
 	script, err := os.ReadFile(filepath.Join("testdata", "coverage_corpus.sql"))
 	if err != nil {
-		t.Fatalf("read the corpus script: %v", err)
+		b.Fatalf("read the corpus script: %v", err)
 	}
-	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, serverDatabaseURL(t, server, "postgres"))
+	admin, err := pgx.Connect(b.Context(), serverDatabaseURL(b, server, "postgres"))
 	if err != nil {
-		t.Fatalf("connect to %s's postgres database: %v", coverageScaleURLEnv, err)
+		b.Fatalf("connect to %s's postgres database: %v", coverageScaleURLEnv, err)
 	}
-	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	b.Cleanup(func() { _ = admin.Close(context.Background()) })
 
-	var points []coverageScalePoint
+	points := make([]coverageScalePoint, 0, len(scales))
 	for _, scale := range scales {
-		t.Run("scale="+scale.text, func(t *testing.T) {
-			points = append(points, measureCoverageAtScale(t, admin, server, scale, prose, string(script), serve && scale == largest))
-		})
+		if !b.Run("scale="+scale.text, func(b *testing.B) {
+			points = append(points, measureCoverageAtScale(b, admin, server, scale, prose, string(script), serve && scale == largest))
+		}) {
+			b.FailNow()
+		}
 	}
-	judgeCoverageScale(t, scales, points, fillBound, recountBound)
+	judgeCoverageScale(b, scales, points, coverageFillTimeout, coverageRecountTimeout)
 }
 
-// coverageScales reads DISPATCH_COVERAGE_SCALES, or its default, as scales above 0, each named
-// once.
-func coverageScales(t *testing.T) []coverageScale {
+// coverageScales reads DISPATCH_COVERAGE_SCALES, or its default, as scales above 0, each named once.
+func coverageScales(t testing.TB) []coverageScale {
 	t.Helper()
 	raw := os.Getenv(coverageScalesEnv)
 	if strings.TrimSpace(raw) == "" {
@@ -363,7 +315,7 @@ func coverageScales(t *testing.T) []coverageScale {
 // (n, line) a line, with no empty line. Real prose is what makes the texts compress and hash
 // as Dispatch's do. A line that is no valid UTF-8, or that holds a NUL, which Postgres text
 // cannot, is left out.
-func repositoryProse(t *testing.T) [][]any {
+func repositoryProse(t testing.TB) [][]any {
 	t.Helper()
 	moduleRoot := filepath.Join("..", "..", "..")
 	repository := filepath.Join(moduleRoot, "..", "..")
@@ -408,7 +360,7 @@ func repositoryProse(t *testing.T) [][]any {
 }
 
 // serverDatabaseURL is raw, the URL of a server, naming database instead of its own.
-func serverDatabaseURL(t *testing.T, raw, database string) string {
+func serverDatabaseURL(t testing.TB, raw, database string) string {
 	t.Helper()
 	server, err := url.Parse(raw)
 	if err != nil {
@@ -425,7 +377,7 @@ func serverDatabaseURL(t *testing.T, raw, database string) string {
 // scaleStates, comparing the counts with main's statements after each (requireMainsAnswerFor),
 // logging what it read and printing the scale's coverage-scale line; the database is dropped when
 // t ends, and the copy is left.
-func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale coverageScale, prose [][]any, script string, serve bool) coverageScalePoint {
+func measureCoverageAtScale(t testing.TB, admin *pgx.Conn, server string, scale coverageScale, prose [][]any, script string, serve bool) coverageScalePoint {
 	ctx := context.Background()
 	var suffix [4]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -571,7 +523,7 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 // first scan of the table would set them, writing every page of it, which no build over a
 // production table long since read and vacuumed does. It answers the builds in
 // coverageWindowIndexes' order.
-func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []windowIndexBuild {
+func rebuildWindowIndexes(t testing.TB, database *store.Store, stage string) []windowIndexBuild {
 	t.Helper()
 	ctx := context.Background()
 	mustExec(t, database.Pool, `vacuum embeddings`)
@@ -600,7 +552,7 @@ func rebuildWindowIndexes(t *testing.T, database *store.Store, stage string) []w
 // loadCoverageCorpus runs the corpus script at scale on one connection of databaseURL: the prose
 // copied into the temporary table the script reads (COPY FROM STDIN), the scale and the two
 // identities set, then the script as one simple-protocol statement, which commits once.
-func loadCoverageCorpus(t *testing.T, databaseURL string, scale coverageScale, prose [][]any, script string) {
+func loadCoverageCorpus(t testing.TB, databaseURL string, scale coverageScale, prose [][]any, script string) {
 	t.Helper()
 	ctx := context.Background()
 	config, err := store.ConnConfig(databaseURL)
@@ -713,7 +665,7 @@ func openSmallCoverageCorpus(t *testing.T) *store.Store {
 // counts times the scale, rounded as the script rounds them, of issues, document versions and
 // each window kind's rows; every issue's source recorded; and every issue's latest spec its
 // sampled size in turn, beginning `## Summary`. It logs the counts.
-func checkCoverageCorpus(t *testing.T, database *store.Store, scale coverageScale, recorded int64) {
+func checkCoverageCorpus(t testing.TB, database *store.Store, scale coverageScale, recorded int64) {
 	t.Helper()
 	ctx := context.Background()
 	scaled := func(rows int64) int64 {
@@ -844,7 +796,7 @@ func countsGroupName(group countsGroup) string {
 // statement of the refresh of the issues' state rows (staleIssueKeys, goneIssueKeys,
 // refreshIssues), summed as "refresh", then each group's statement (recountStatement over the
 // group's classes) in the order sent, which is countsGroups'.
-func timeCountsRun(t *testing.T, timer *statementTimer, what string, run func() error) countsRun {
+func timeCountsRun(t testing.TB, timer *statementTimer, what string, run func() error) countsRun {
 	t.Helper()
 	timer.take()
 	started := time.Now()
@@ -881,7 +833,7 @@ func inMilliseconds(d time.Duration) string {
 // dropScaleDatabase drops name once no session is connected to it (awaitNoSessionOn): a backend of
 // the closed pools can still be being torn down when t ends. The drop is made once, and an error it
 // answers fails t.
-func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
+func dropScaleDatabase(t testing.TB, admin *pgx.Conn, name string) {
 	awaitNoSessionOn(t, admin, name, "so Postgres drops it")
 	if _, err := admin.Exec(context.Background(), "drop database "+name); err != nil {
 		t.Errorf("drop %s: %v", name, err)
@@ -892,7 +844,7 @@ func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
 // no session connected to name but an autovacuum worker: Postgres drops no database, and copies
 // no template, while another session is connected to it, and it ends an autovacuum worker there
 // itself. why says what the wait is for; a failure names the sessions counted last.
-func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
+func awaitNoSessionOn(t testing.TB, admin *pgx.Conn, name, why string) {
 	t.Helper()
 	testwait.Until(t, "no session connected to "+name+", "+why+" (the sessions pg_stat_activity counted last)", func() (int, bool) {
 		var sessions int
@@ -924,7 +876,7 @@ func awaitNoSessionOn(t *testing.T, admin *pgx.Conn, name, why string) {
 // reads the tables with their hint bits and visibility map set, as the scale test's fill reads them
 // after rebuildWindowIndexes' vacuum and as a production table long since read and vacuumed is,
 // rather than writing every page it reads.
-func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
+func copyForServerStart(t testing.TB, admin *pgx.Conn, server, name string) {
 	t.Helper()
 	ctx := context.Background()
 	copied := name + "_serve"
@@ -971,7 +923,7 @@ func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 // record as all-visible there, the whole recount there and the fits and their multiple; then the
 // slowest state with the corpus size, in items, at which its whole recount would reach
 // recountBound and that size's multiple, or the states where no fit is defined.
-func judgeCoverageScale(t *testing.T, scales []coverageScale, points []coverageScalePoint, fillBound, recountBound time.Duration) {
+func judgeCoverageScale(t testing.TB, scales []coverageScale, points []coverageScalePoint, fillBound, recountBound time.Duration) {
 	t.Helper()
 	if len(points) < 2 {
 		fmt.Printf("coverage-scale: FAIL: %d of the %d scales were measured; the fit needs two\n", len(points), len(scales))

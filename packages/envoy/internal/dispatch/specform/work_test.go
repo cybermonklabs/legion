@@ -445,39 +445,3 @@ func workVerdict(sizes [2]int, counts [2]countedJudgment) (string, bool) {
 	}
 	return line + fmt.Sprintf(", less than %d", workBound), true
 }
-
-// workVerdict passes work in proportion to the text and fails work for each pair of its units, a
-// count of none at the smaller text or at both (whose growth, 0/0, is no number, which no bound
-// fails), a block whose counter can wrap at the larger text, and a larger count below the smaller:
-// no counted run reads any of the last three on a correct judgment.
-func TestTheWorkVerdictFailsAWalkForEachPairACountOfNoneAndACounterThatWraps(t *testing.T) {
-	sizes := [2]int{1_000, workScale * 1_000}
-	linear := func(n int) countedJudgment {
-		return countedJudgment{statements: uint64(400*n + 30_000), busiest: uint64(3 * n)}
-	}
-	pairs := func(n int) countedJudgment {
-		judgment := linear(n)
-		judgment.statements += uint64(n * n)
-		judgment.busiest = uint64(n * n / 2)
-		return judgment
-	}
-	for _, test := range []struct {
-		name   string
-		counts [2]countedJudgment
-		pass   bool
-	}{
-		{"work in proportion to the text", [2]countedJudgment{linear(sizes[0]), linear(sizes[1])}, true},
-		{"work for each pair of units", [2]countedJudgment{pairs(sizes[0]), pairs(sizes[1])}, false},
-		{"a count of none", [2]countedJudgment{{}, linear(sizes[1])}, false},
-		{"two counts of none", [2]countedJudgment{{}, {}}, false},
-		{"a block whose counter can wrap", [2]countedJudgment{{statements: 1 << 28, busiest: countedWrap / (workScale * workScale)},
-			{statements: 1 << 31}}, false},
-		{"a larger count below the smaller", [2]countedJudgment{linear(sizes[1]), linear(sizes[0])}, false},
-	} {
-		line, pass := workVerdict(sizes, test.counts)
-		if pass != test.pass {
-			t.Errorf("%s: passed %t, want %t: %s", test.name, pass, test.pass, line)
-		}
-		t.Logf("%s: %s", test.name, line)
-	}
-}

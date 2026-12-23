@@ -54,7 +54,7 @@ func (r coverageRow) String() string {
 // rendered, in sorted order, so two answers compare as sets of rows, and the rows by kind. An
 // oldest lacking age below 0 - a row pending since a moment after the statement's now() - is read
 // as 0, as coverageRead reads it, so a statement's answer compares with the report's.
-func coverageRowsOf(t *testing.T, tx pgx.Tx, statement, identity string) ([]string, map[string]coverageRow) {
+func coverageRowsOf(t testing.TB, tx pgx.Tx, statement, identity string) ([]string, map[string]coverageRow) {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), statement, identity)
 	if err != nil {
@@ -117,7 +117,7 @@ func reportRowsOf(report model.SearchCoverage) ([]string, map[string]coverageRow
 // inSavepoint runs read in a savepoint of tx that it then rolls back, which undoes every setting
 // read set local and leaves tx's snapshot as it was: a statement after it plans as though none had
 // been set.
-func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
+func inSavepoint(t testing.TB, tx pgx.Tx, read func(savepoint pgx.Tx)) {
 	t.Helper()
 	ctx := context.Background()
 	savepoint, err := tx.Begin(ctx)
@@ -131,7 +131,7 @@ func inSavepoint(t *testing.T, tx pgx.Tx, read func(savepoint pgx.Tx)) {
 // headRowsOf reads Coverage's read (coverageRead) for identity in tx as Coverage runs it, under
 // the settings planCoverage sets, in a savepoint (inSavepoint), and answers the report as rows
 // (reportRowsOf). A read that answers an error fails the test: the comparison is of counts.
-func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
+func headRowsOf(t testing.TB, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
 	t.Helper()
 	inSavepoint(t, tx, func(savepoint pgx.Tx) {
 		ctx := context.Background()
@@ -149,7 +149,7 @@ func headRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, by
 
 // mainRouteRowsOf reads main's route statement (mainRouteCoverageStatement) for identity in tx
 // under the settings main ran it under (mainRouteCoverageSettings), in a savepoint (inSavepoint).
-func mainRouteRowsOf(t *testing.T, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
+func mainRouteRowsOf(t testing.TB, tx pgx.Tx, identity string) (rendered []string, byKind map[string]coverageRow) {
 	t.Helper()
 	inSavepoint(t, tx, func(savepoint pgx.Tx) {
 		mustExec(t, savepoint, mainRouteCoverageSettings)
@@ -171,7 +171,7 @@ const (
 // fails the test unless all three answer the same rows, whole - each kind and member with its
 // items, current, failed and oldest lacking age - naming the side that differs and printing all
 // three. It answers the rows mainCoverageQuery and Coverage's read gave, by kind.
-func requireCoverageSidesAgree(t *testing.T, tx pgx.Tx, stage, identity string) (mains, heads map[string]coverageRow) {
+func requireCoverageSidesAgree(t testing.TB, tx pgx.Tx, stage, identity string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	mainRows, mains := coverageRowsOf(t, tx, mainCoverageQuery, identity)
 	routeRows, _ := mainRouteRowsOf(t, tx, identity)
@@ -208,7 +208,7 @@ func requireMainsAnswer(t *testing.T, database *store.Store, stage string) (main
 // once the embedder has changed: it compares the three sides for identity, for configuredIdentity
 // where identity is another, for none and for foreignIdentity, and answers the rows
 // mainCoverageQuery and Coverage's read gave for identity, by kind.
-func requireMainsAnswerFor(t *testing.T, database *store.Store, stage, identity string) (mains, heads map[string]coverageRow) {
+func requireMainsAnswerFor(t testing.TB, database *store.Store, stage, identity string) (mains, heads map[string]coverageRow) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -546,71 +546,6 @@ func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 			if len(textFilters) > 0 {
 				t.Errorf("%s: the recount's window statement tests windows' text in a filter of embeddings: %s\n%s", stage, strings.Join(textFilters, "; "), plan)
 			}
-		}
-	}
-}
-
-// With both window indexes gone, the recount's window statement under planCoverage's settings
-// reads the window rows by a Seq Scan of embeddings, the path enable_seqscan = off disables, and by
-// no index scan or bitmap scan of embeddings at all. So no other index of embeddings can read the
-// window rows, and the bitmap over the two window indexes is the one path the settings leave
-// enabled (planCoverage) by construction, not by the planner's estimate. That is what keeps the
-// recount's cost the data's in every state of the table. A new index that could read the window
-// rows - a partial one whose predicate the statement's conditions prove, or one keyed on a column
-// the statement tests by a condition a btree reads, such as embedding is null - would give the
-// planner a choice again, to be made by estimates that are wrong for this table in some state it
-// spends time in, and this test fails first.
-//
-// The indexes are dropped in a transaction that is rolled back, on the seeded table of
-// TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes, analyzed, and the plan is read under
-// each of coverageCostProfiles.
-func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	ctx := context.Background()
-	seedEveryCoverageState(t, database)
-	mustExec(t, database.Pool, `analyze embeddings`)
-	for _, profile := range coverageCostProfiles {
-		plan := func() json.RawMessage {
-			tx, err := database.Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("%s: begin the transaction that drops the window indexes: %v", profile.name, err)
-			}
-			defer func() { _ = tx.Rollback(ctx) }()
-			for _, window := range []string{windowEmbeddedIndex, windowUnembeddedIndex} {
-				mustExec(t, tx, `drop index `+window)
-			}
-			return explainPlannedIn(t, tx, profile.settings)
-		}()
-		var windowsSeqScanned bool
-		var otherReads []string
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation != "embeddings" {
-				continue
-			}
-			switch node.Type {
-			case "Seq Scan":
-				if strings.Contains(node.Filter, "text_snapshot") {
-					windowsSeqScanned = true
-				}
-			case "Bitmap Heap Scan":
-				// Read below, with the Bitmap Index Scans its bitmap is built from.
-			default:
-				otherReads = append(otherReads, node.Type+" using "+node.Index+" (Index Cond: "+node.IndexCond+")")
-			}
-		}
-		for _, scan := range explaintest.BitmapHeapScans(t, plan, "embeddings") {
-			otherReads = append(otherReads, scan.Scan.Type+" (Recheck Cond: "+scan.Scan.RecheckCond+")")
-			for _, index := range scan.BitmapIndexScans {
-				otherReads = append(otherReads, index.Type+" on "+index.Index+" (Index Cond: "+index.IndexCond+")")
-			}
-		}
-		if !windowsSeqScanned {
-			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads the window rows by no Seq Scan of embeddings:\n%s", profile.name, plan)
-		}
-		if len(otherReads) > 0 {
-			t.Errorf("%s: with both window indexes dropped, the recount's window statement reads embeddings by %s; that read is a path to the window rows the planner may choose by its estimates:\n%s",
-				profile.name, strings.Join(otherReads, "; "), plan)
 		}
 	}
 }

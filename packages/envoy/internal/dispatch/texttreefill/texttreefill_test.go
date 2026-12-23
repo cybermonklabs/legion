@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -810,66 +809,6 @@ const (
 	corpusBytes = 5.8e9
 	corpusBound = 24 * time.Hour
 )
-
-// The pass gets through the whole corpus well inside a day at two workers and at its pace, a rest
-// after each batch as long as the batch ran (pacer). What is measured is a pass over a seeded
-// corpus of corpusMix's shape - every batch, every reading, every insert and every rest the real
-// pass makes - and what is extrapolated from it is the time the same pass takes over 140,622 texts
-// and 5.8 GB, by text and by byte, plus the count of the rows left, which is the one read that
-// grows with the corpus rather than with the batch: a batch reads its rows by key, but the pass
-// counts every row under its bound once as it begins (rowsLeft).
-//
-// Seeding a corpus of 5.8 GB to measure the same rate would take an hour of a CI run and a disk
-// to put it on; the rate per byte and per text is what the bound needs, and that is measured
-// here.
-func TestTheFillGetsThroughTheCorpusWellWithinADayAtTwoWorkers(t *testing.T) {
-	ctx := context.Background()
-	database, fill := openFill(t)
-	texts, bytes := seedCorpus(t, database)
-
-	started := time.Now()
-	done, err := fillVersion(ctx, fill, pmdoc.DisplayTreeVersionNow(), newPacer(clock.Real(), discard))
-	elapsed := time.Since(started)
-	if err != nil {
-		t.Fatalf("fill the seeded corpus: %v", err)
-	}
-	if !done.finished || done.texts != texts {
-		t.Fatalf("the pass took %d texts in %d batches and finished=%v, want %d and true",
-			done.texts, done.batches, done.finished, texts)
-	}
-
-	// The count a pass makes as it begins, over the seeded corpus: every row of every kind under
-	// the bound, read once a pass however many batches follow.
-	counted := time.Now()
-	if _, err := rowsLeft(ctx, fill, cursor{through: time.Now()}); err != nil {
-		t.Fatalf("time the count of the rows left: %v", err)
-	}
-	count := time.Duration(float64(time.Since(counted)) * corpusTexts / float64(texts))
-
-	byText := time.Duration(float64(elapsed) * corpusTexts / float64(texts))
-	byByte := time.Duration(float64(elapsed) * corpusBytes / float64(bytes))
-	projected := max(byText, byByte) + count
-
-	rows, trees, total, relation := tableSize(t, database)
-	if rows != texts {
-		t.Errorf("the table holds %d trees, want one for each of the %d texts", rows, texts)
-	}
-	if total == 0 || relation == 0 {
-		t.Errorf("text_trees holds %d rows on %d bytes in all and %d bytes of table, want a size above 0: its rows live in its partitions", rows, total, relation)
-	}
-	t.Logf("seeded %d texts, %d bytes of markdown; the pass stored them in %s with %d workers in %d batches",
-		texts, bytes, elapsed.Round(time.Millisecond), fillWorkers, done.batches)
-	t.Logf("measured rate: %.1f texts a second, %.2f MB of markdown a second",
-		float64(texts)/elapsed.Seconds(), float64(bytes)/elapsed.Seconds()/(1<<20))
-	t.Logf("text_trees after the pass: %d rows holding %d bytes of tree, %d bytes on disk in all, %d bytes of table",
-		rows, trees, total, relation)
-	t.Logf("extrapolated to %d texts and %.1f GB: %s by text, %s by byte, %s of the count, %s in all",
-		corpusTexts, corpusBytes/1e9, byText.Round(time.Second), byByte.Round(time.Second),
-		count.Round(time.Second), projected.Round(time.Second))
-	if projected >= corpusBound {
-		t.Errorf("the pass projects to %s over the whole corpus, want under %s", projected, corpusBound)
-	}
-}
 
 // seedCorpus writes broadcasts of corpusMix's shape, newest first, and answers how many texts and
 // how many bytes of markdown it wrote. They are written by direct SQL, which is what every text

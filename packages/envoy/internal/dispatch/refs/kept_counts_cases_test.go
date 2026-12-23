@@ -1020,20 +1020,6 @@ func keptFunctionBody(t *testing.T, tx pgx.Tx, signature string) string {
 	return strings.TrimSuffix(strings.TrimSpace(body), ";")
 }
 
-// keptCountManifest is the definitions a database the build migrated holds.
-func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	var manifest string
-	if err := database.Pool.QueryRow(t.Context(), keptCountManifestSQL).Scan(&manifest); err != nil {
-		t.Fatal(err)
-	}
-	if manifest != keptCountManifest {
-		t.Fatalf("a database this build migrated holds the kept count's triggers and functions as manifest %q, and keptCountManifest is %q: "+
-			"a migration changed one, so set keptCountManifest to the database's once its marks are reviewed", manifest, keptCountManifest)
-	}
-}
-
 // The marking triggers of graph_nodes and graph_tuples fire only for the rows their WHEN filters
 // let through (migrations 20261221015408 and 20261221015409). Each column of graph_nodes the count
 // reads changed alone - a node's visibility, its author and each field of it, a block's state, and

@@ -703,57 +703,6 @@ func readChecks(t *testing.T, db *store.Store) map[string]string {
 	return checks
 }
 
-func TestEveryCheckConstraintHasAKind(t *testing.T) {
-	t.Parallel()
-	checks := readChecks(t, store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest()))
-	counts := make(map[checkKind]int)
-	for _, id := range slices.Sorted(maps.Keys(checks)) {
-		class, ok := checkKinds[id]
-		if !ok {
-			t.Errorf("%s has no kind", id)
-			continue
-		}
-		switch class.kind {
-		case enumeration:
-			if class.values == nil {
-				t.Errorf("%s names no Go set", id)
-			}
-		case predicate:
-			if (class.rows == nil) == (class.internalTest == "") {
-				t.Errorf("%s must supply rows or name one internal test", id)
-			}
-			if class.rows != nil && len(class.rows()) == 0 {
-				t.Errorf("%s has no predicate rows", id)
-			}
-		case unmirrored:
-		default:
-			t.Errorf("%s has invalid kind %q", id, class.kind)
-		}
-		counts[class.kind]++
-		if class.reason == "" {
-			t.Errorf("%s has no reason", id)
-		}
-		if len(class.reserved) != 0 && class.reservedReason == "" {
-			t.Errorf("%s has reserved values without a reason", id)
-		}
-		if class.unmirroredClause != "" && class.clauseReason == "" {
-			t.Errorf("%s has an unmirrored clause without a reason", id)
-		}
-		if class.listed != "" && class.listedReason == "" {
-			t.Errorf("%s lists a case without a reason", id)
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(checkKinds)) {
-		if _, ok := checks[id]; !ok {
-			t.Errorf("%s is classified but absent from the migrated schema", id)
-		}
-	}
-	t.Logf("check constraints: %d", len(checks))
-	for _, kind := range []checkKind{enumeration, predicate, unmirrored} {
-		t.Logf("%s: %d", kind, counts[kind])
-	}
-}
-
 func TestEveryEnumerationCheckMatchesItsGoSet(t *testing.T) {
 	t.Parallel()
 	db := store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())

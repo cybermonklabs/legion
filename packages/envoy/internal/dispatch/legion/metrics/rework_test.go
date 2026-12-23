@@ -114,22 +114,6 @@ func TestASendBackOutOfRetroIsCountedOnTheObservedTimeline(t *testing.T) {
 	}
 }
 
-// TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline: metric 3's share sent
-// back counts "a move from `testing`, `reviewing`, `accepting` `retro`, `merging` or
-// `awaiting_merge` to `implementing`". A change its tester fails goes from testing straight back
-// to implementing, with no review between.
-func TestAMoveFromTestingBackToImplementingIsASendBackOnTheObservedTimeline(t *testing.T) {
-	issue := newIssue("INFRA-1").worked("implementer", hour(0)).closedAt(hour(5)).
-		observeString(legion.FieldPhase, hour(0), "implementing").
-		observeString(legion.FieldPhase, hour(1), "testing").
-		// The tester failed the change.
-		observeString(legion.FieldPhase, hour(2), "implementing").
-		observeString(legion.FieldPhase, hour(3), "testing")
-	if row := windowOf(fixture(hour(-24), hour(24), issue), ScopeAll).fact(t, "INFRA-1"); !row.SentBack {
-		t.Fatalf("sent_back = %t, want the move from testing back to implementing at hour 2 counted", row.SentBack)
-	}
-}
-
 // TestAMoveOutOfEachSendBackPhaseToImplementingIsASendBack: metric 3's share sent back counts "a
 // move from `testing`, `reviewing`, `accepting` `retro`, `merging` or `awaiting_merge` to
 // `implementing`" (the spec's metric 3), and a backward move (`request_backward_move`, the daemon

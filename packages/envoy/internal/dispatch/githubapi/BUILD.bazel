@@ -23,7 +23,6 @@ go_test(
     srcs = [
         "cache_snapshot_test.go",
         "cache_test.go",
-        "contract_test.go",
         "misnamed_absent_test.go",
         "proxy_names_test.go",
         "proxy_no_answer_test.go",

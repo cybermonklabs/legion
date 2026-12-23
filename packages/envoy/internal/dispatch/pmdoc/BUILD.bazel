@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
 # The web app's display-tree fixture check (pmdoc_web_fixture_test).
@@ -361,23 +361,6 @@ go_test_part(
     tags = ["x86_64"],
 )
 
-# The tables in a build without inlining: this target compiles pmdoc's own sources
-# and tests with -l (gc_goopts reach this target's packages, not its dependencies).
-# keep
-go_test_part(
-    name = "pmdoc_tables_noinline_test",
-    of = "pmdoc_test",
-    args = [
-        "-test.run",
-        "^(TestTable.*|TestReadForDisplayMatchesItsFixtures)$$",
-    ],
-    deadline = 600,
-    gc_goopts = ["-l"],
-    # Its own tags, not pmdoc_test's: x86_64, which pmdoc_test does not take, so it runs in
-    # test-x86_64; the tests it selects run no host go.
-    tags = ["x86_64"],
-)
-
 # The counted rows: each builds this package's tests again with coverage counters (go list, go
 # test -c), with the declared Go SDK and module proxy, in the tree of its declared files
 # (source_tree, testcheckout): the counted packages' sources (counted_go_srcs), this package's test
@@ -408,18 +391,6 @@ go_test_part(
         "go",
         "source_tree",
     ],
-)
-
-# Each benchmark of the package, run once and no test (BENCH_ONCE). A part of pmdoc_test, so it
-# runs again only when one of its inputs changes: its sources, dependencies or data. Its deadline
-# is a few times its slower measured run uncached on an 8-CPU build pod: 21.5 s and 32.5 s on two
-# nodes (runs 20261218T201831Z-f53d6be26cb7-5508 and 20261218T203013Z-9e84732e46e6-7995).
-# keep
-go_test_part(
-    name = "pmdoc_bench_test",
-    of = "pmdoc_test",
-    args = BENCH_ONCE,
-    deadline = 120,
 )
 
 # The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the task form's

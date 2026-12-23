@@ -75,7 +75,7 @@ go_test(
         "poll_test.go",
         "pull_request_writes_test.go",
         "ratereading_test.go",
-        "real_github_test.go",
+        "read_rate_headers_test.go",
         "repository_token_cancel_test.go",
         "request_counter_test.go",
         "request_endpoint_test.go",
@@ -108,7 +108,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_google_go_github_v93//github",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
 

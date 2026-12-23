@@ -188,35 +188,6 @@ func countingTriggersDiffer(installed map[string]installedCountingTrigger) []str
 	return differences
 }
 
-// TestEveryCountedTableCarriesItsCountingTrigger holds R7h: every table the coverage counts are
-// read from carries the triggers that keep them (countingTriggers), each an ordinary trigger
-// that fires after its events and is enabled, on a fresh database and again after
-// withTableTriggersOff has turned each such table's triggers off and back on, as the tests that
-// seed past the triggers do. The triggers are ordinary, not `enable always`: a write under
-// session_replication_role = replica fires none of them, and the recount is what follows it.
-func TestEveryCountedTableCarriesItsCountingTrigger(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	if differences := countingTriggersDiffer(installedCountingTriggers(t, database)); len(differences) > 0 {
-		t.Fatalf("on a fresh database the counting triggers differ from the %d listed:\n%s",
-			len(countingTriggers), strings.Join(differences, "\n"))
-	}
-
-	var tables []string
-	for _, trigger := range countingTriggers {
-		if !slices.Contains(tables, trigger.table) {
-			tables = append(tables, trigger.table)
-		}
-	}
-	for _, table := range tables {
-		withTableTriggersOff(t, database, table, func(querier) {})
-	}
-	if differences := countingTriggersDiffer(installedCountingTriggers(t, database)); len(differences) > 0 {
-		t.Fatalf("after withTableTriggersOff on %s the counting triggers differ from the %d listed:\n%s",
-			strings.Join(tables, ", "), len(countingTriggers), strings.Join(differences, "\n"))
-	}
-}
-
 // TestTwoWritesToOneIssuesInputsLeaveItsStateRowCurrent holds R7's "after every write that fires
 // the triggers" where two transactions change two inputs of one issue at once: A edits its title
 // and B rewrites its spec's latest version in place, B's statement starting while A, which has

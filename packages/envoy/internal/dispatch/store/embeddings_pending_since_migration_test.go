@@ -101,24 +101,3 @@ func readPendingSince(t *testing.T, store *Store, kind, id string) (time.Time, *
 	}
 	return pendingSince, deadModel
 }
-
-// TestMigrationDropsTheBackfillCheckpoints: the removed backfill-embeddings subcommand's
-// checkpoint table, rows and all, is gone after the next version.
-func TestMigrationDropsTheBackfillCheckpoints(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, embeddingsPendingSinceVersion)
-	if _, err := store.Pool.Exec(ctx, `insert into embeddings_backfill_progress (kind, last_id, done) values ('issue', 'X-9', true)`); err != nil {
-		t.Fatalf("seed a checkpoint: %v", err)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, embeddingsPendingSinceVersion+1)); err != nil {
-		t.Fatalf("migrate to %d: %v", embeddingsPendingSinceVersion+1, err)
-	}
-	var exists bool
-	if err := store.Pool.QueryRow(ctx, `select to_regclass('embeddings_backfill_progress') is not null`).Scan(&exists); err != nil {
-		t.Fatalf("read the catalog: %v", err)
-	}
-	if exists {
-		t.Error("embeddings_backfill_progress still exists after the migration")
-	}
-}

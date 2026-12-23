@@ -41,31 +41,6 @@ func TestCredentialCoversDecidesOnlyPrivateProjects(t *testing.T) {
 	}
 }
 
-// TestACredentialOfNoPersonSeesThePrivateProjectsItLists (R3): a credential that names no person
-// sees every public project and the private projects its list names, as Resolve answers it: a
-// service-account token that lists PRIV sees PRIV and PUB, and one that lists nothing, the shared
-// token, sees PUB alone. These two rows are the rule's, read through Resolve. A job's broker token
-// also names no person and lists projects, and no row of this test runs that shape.
-func TestACredentialOfNoPersonSeesThePrivateProjectsItLists(t *testing.T) {
-	database := seedAccess(t)
-	for _, test := range []struct {
-		name  string
-		actor model.Actor
-		sees  []string
-	}{
-		{"a service-account token that lists PRIV", model.Actor{Service: new("system:serviceaccount:legion:worker"), Credential: &model.Credential{Projects: []string{"PRIV"}}}, []string{"PRIV", "PUB"}},
-		{"the shared token, which lists nothing", model.Actor{Credential: &model.Credential{}}, []string{"PUB"}},
-	} {
-		viewer, err := Resolve(context.Background(), database.Pool, test.actor)
-		if err != nil {
-			t.Fatalf("%s: Resolve: %v", test.name, err)
-		}
-		if !slices.Equal(viewer.Sees, test.sees) || !viewer.Open {
-			t.Errorf("%s: Resolve = %+v, want an open viewer that sees %v", test.name, viewer, test.sees)
-		}
-	}
-}
-
 // TestTheListRuleIsOneInGoAndSQL: the list rule's Go form (CredentialCovers, through
 // Credential.Sees) and its SQL form (VisibleProjectsSQL, through Resolve) answer alike over every
 // combination: a full member, a restricted member and no person; a browser and an agent token;

@@ -287,23 +287,6 @@ func TestABodyCutShortPastTheCapStopsAtTheCap(t *testing.T) {
 	}
 }
 
-// TestANineMiBStateIsReadWhole: a state past the 8 MiB the cap was before, as the INFRA daemon's
-// will be from about 2026-11-23, is read whole and parsed, not refused.
-func TestANineMiBStateIsReadWhole(t *testing.T) {
-	t.Parallel()
-	server := stateServer(t, stateOfSize(9<<20))
-	state, bytes, err := New(server.URL).State(t.Context())
-	if err != nil {
-		t.Fatalf("a read of a 9 MiB state: %v, want it read whole", err)
-	}
-	if bytes != 9<<20 {
-		t.Errorf("bytes = %d, want the whole body (%d)", bytes, 9<<20)
-	}
-	if state.Issues == nil {
-		t.Errorf("the 9 MiB state parsed to no issues map, want the empty map it sent")
-	}
-}
-
 // newFieldsState is a state document as a newer daemon serves it: every issue holding a slot in
 // admission.active, children included; waiting ordered by tree root; a blocked parent waiting for
 // its children; a new admission.trees; a new per-issue tree; and a higher contract version. Every

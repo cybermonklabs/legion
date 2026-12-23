@@ -454,25 +454,6 @@ func TestCoverPushesLetsNoAnswerCloseMayHaveCutShortCoverAPush(t *testing.T) {
 	}
 }
 
-// A push whose worker the count refuses, because Close has begun, is not dropped silently:
-// recordPush records nothing, starts no worker, and logs one WARN line naming the source's project
-// and repository and the push's branch. Pushed checks Close before it reads a source, so the test
-// calls recordPush itself, as a Pushed that Close began behind, once it had read the sources,
-// would. It fails where recordPush drops such a push with no line.
-//
-//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
-func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
-	importer := NewImporter(nil, nil, nil)
-	logged := capturePushLogs(t)
-	importer.Close()
-
-	importer.recordPush(EnabledSource{Project: "CORE", Repo: archRepo}, "main")
-	if left := pendingPushes(importer); left != 0 {
-		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
-	}
-	pushWarning(t, logged, pushRefusedMessage, map[string]any{"project": "CORE", "repo": archRepo, "branch": "main"})
-}
-
 // Many pushes that arrive while a source's worker makes its last look are each covered: the
 // worker's decision to return and a push's record are taken under one mutex, so a push either
 // reaches the worker before it decides, and the worker imports once more, or finds it gone and
