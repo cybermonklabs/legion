@@ -22,10 +22,12 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 		}
 	}
 
+	// A few draws under each prefix show that Whole takes what Mint draws:
+	// accepts/each-character-at-each-position already puts every Alphabet byte at every position.
 	t.Run("accepts/mint-draws", func(t *testing.T) {
 		longest := "abcdefghijklmnopqrstuvwxyz"[:placeholder.MaxMintedWord]
 		for _, under := range []string{placeholder.Prefix, prefix, placeholder.MintedPrefix("a"), placeholder.MintedPrefix(longest)} {
-			for range 20000 {
+			for range 4 {
 				drawn, err := placeholder.Mint(under)
 				if err != nil {
 					t.Fatal(err)
@@ -100,7 +102,6 @@ func TestWholeTakesThePrefixAndExactlyLengthCharactersOfTheAlphabet(t *testing.T
 			{"a three-byte letter", prefix + "Ａ" + body[:29]},
 			{"the Kelvin sign", prefix + body[:29] + "\u212a"},
 		} {
-			// A case of another length would break the length clause too.
 			if len(c.text) != len(prefix)+placeholder.Length {
 				t.Fatalf("%s: %q is %d bytes, not the form's %d", c.name, c.text, len(c.text), len(prefix)+placeholder.Length)
 			}

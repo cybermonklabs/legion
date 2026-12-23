@@ -283,17 +283,20 @@ func (p *StoredPlan) ReadStands(task PlanTask, evidence []Attestation) bool {
 // is a reviewer's completed read, not an approval. Only the round's approval changes it to pass.
 // A new entry or join attempt supersedes that step's earlier report, not another input's report.
 type Attestation struct {
-	Issue      string
-	Generation uint64
-	Task       string
-	Attester   string
-	Position   int
-	Entry      int64
-	Attempt    int
-	SourceHead string
-	ReadHead   string
-	Verdict    string
-	Report     string
+	Issue           string
+	Generation      uint64
+	Task            string
+	Attester        string
+	TaskBlockID     string
+	AttesterBlockID string
+	Step            string
+	Position        int
+	Entry           int64
+	Attempt         int
+	SourceHead      string
+	ReadHead        string
+	Verdict         string
+	Report          string
 }
 
 // NeededAttestationHeads lists the heads an ancestry read compares alongside the join's inputs.
@@ -398,50 +401,51 @@ func (s *Postgres) SharedReturnReports(ctx context.Context, tx pgx.Tx, run StepR
 
 // PutAttestation writes one attestation into task_attestations, replacing the row of its key only
 // with an attempt and entry not below the row's, and queues its write onto Dispatch
-// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds.
+// (AttestationRecord) in tx where the row changed, so Dispatch holds what the daemon holds. It
+// names the attesting run's step record: a carried run gives a verdict in a generation it did not
+// start in, so the run is read in a's generation or the latest earlier one that holds it.
 func (s *Postgres) PutAttestation(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	if a.SourceHead == "" || a.ReadHead == "" || a.Position < 1 || (a.Verdict != "pass" && a.Verdict != "fail" && a.Verdict != "read") {
 		return fmt.Errorf("record attestation of task %s by %s: missing head, step or verdict", a.Task, a.Attester)
 	}
-	tag, err := tx.Exec(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-		on conflict (issue, generation, task, attester, position) do update set entry = excluded.entry,
+	err := tx.QueryRow(ctx, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report,
+			task_block_id, attester_block_id, step_id)
+		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, target.block_id, attester.block_id,
+			coalesce((select r.record->>'id' from step_starts r
+				where r.issue = $1 and r.generation <= $2 and (r.task, r.kind, r.place, r.entry) = ($4,'step',$5,$6)
+					and (r.block_id = attester.block_id or r.block_id = '' and r.entry > 0)
+					and r.role = step.role and ($12 = '' or r.record->>'id' = $12)
+				order by (r.block_id = attester.block_id) desc, r.generation desc, r.starts desc limit 1), '')
+		from (values ($1::text, $2::bigint, $3::text, $4::text, $5::int)) as key(issue, generation, task, attester, position)
+		left join plan_tasks target on (target.issue, target.generation, target.task) = (key.issue, key.generation, key.task)
+		left join plan_tasks attester on (attester.issue, attester.generation, attester.task) = (key.issue, key.generation, key.attester)
+		left join plan_steps step on (step.issue, step.generation, step.task, step.position) = (key.issue, key.generation, key.attester, key.position)
+		on conflict (issue, generation, task, attester, position, task_block_id, attester_block_id) do update set entry = excluded.entry,
 		attempt = excluded.attempt, source_head = excluded.source_head, read_head = excluded.read_head,
-		verdict = excluded.verdict, report = excluded.report
-		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)`,
-		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report)
+		verdict = excluded.verdict, report = excluded.report, step_id = excluded.step_id
+		where (excluded.attempt, excluded.entry) >= (task_attestations.attempt, task_attestations.entry)
+		returning task_block_id, attester_block_id, step_id`,
+		a.Issue, int64(a.Generation), a.Task, a.Attester, a.Position, a.Entry, a.Attempt, a.SourceHead, a.ReadHead, a.Verdict, a.Report, a.Step).
+		Scan(&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
+	if err == pgx.ErrNoRows {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("record attestation of task %s by %s step %d: %w", a.Task, a.Attester, a.Position, err)
 	}
 	noteRecordWrite(ctx)
-	if tag.RowsAffected() == 0 {
-		return nil
-	}
 	return s.queueAttestationRecord(ctx, tx, a)
 }
 
-// queueAttestationRecord queues the write of attestation a onto Dispatch in tx (AttestationRecord),
-// due at tx's own time, naming the attesting run's step record: the run of a's attester at its
-// place whose start raised a's entry, the record its start kept (step_starts.record), of a's
-// generation or the latest earlier one that holds such a run. A carried attestation (CarryPlan) is
-// of a generation its run was not started in, so the earlier generations are read too, the latest
-// first; entry numbers count per issue and role, so the run of another role at the same place in
-// another generation could hold the same entry, and the latest generation's run wins over it. A
-// row for which no such run is found names no step ("") and is queued all the same: its
-// publication ends it with the line that says Dispatch does not hold that attestation
-// (internal/daemon's publishAttestationRecord), rather than the attester's completion failing on
-// a record of history.
 func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Attestation) error {
 	var due time.Time
-	var step string
-	err := tx.QueryRow(ctx, `select now(), coalesce((select record->>'id' from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4 and entry = $5 and generation <= $6
-		order by generation desc, starts desc limit 1), '')`, a.Issue, a.Attester, PlaceStep, a.Position, a.Entry, int64(a.Generation)).Scan(&due, &step)
+	err := tx.QueryRow(ctx, `select now()`).Scan(&due)
 	if err != nil {
-		return fmt.Errorf("read the run of the attestation of task %s by %s step %d of %s: %w", a.Task, a.Attester, a.Position, a.Issue, err)
+		return fmt.Errorf("read the queue time of the attestation of %s: %w", a.Issue, err)
 	}
 	payload := AttestationRecord{
-		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: step, Entry: a.Entry,
+		Generation: a.Generation, Task: a.Task, Attester: a.Attester, Place: a.Position, Step: a.Step, Entry: a.Entry,
+		TaskBlockID: a.TaskBlockID, AttesterBlockID: a.AttesterBlockID,
 		Attempt: a.Attempt, SourceHead: a.SourceHead, ReadHead: a.ReadHead, Verdict: a.Verdict, Report: a.Report,
 	}
 	row, err := NewOutboxRow(a.Issue, payload, due.UTC())
@@ -451,26 +455,77 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	return s.Enqueue(ctx, tx, row)
 }
 
+// currentAttestationTasks compares column by column, not as one row: the tree fence's read check
+// (sqlcheck) keys a joined table only by plain equalities, and would class a row comparison as a
+// read of every issue's plan tasks.
+const currentAttestationTasks = `
+	join plan_tasks target on target.issue = a.issue and target.generation = a.generation
+		and target.task = a.task and target.block_id = a.task_block_id
+	join plan_tasks attester on attester.issue = a.issue and attester.generation = a.generation
+		and attester.task = a.attester and attester.block_id = a.attester_block_id`
+
+// A legacy local verdict refers to live task rows through foreign keys. Registration deletes
+// replaced tasks before inserting new ones, so only surviving tasks can acquire block IDs here.
+// A missing step record cannot be recovered from those keys.
+func (s *Postgres) bindLegacyAttestationBlocks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error {
+	rows, err := tx.Query(ctx, `update task_attestations a
+		set task_block_id = target.block_id, attester_block_id = attester.block_id
+		from plan_tasks target, plan_tasks attester
+		where a.issue = $1 and a.generation = $2
+			and (target.issue, target.generation, target.task) = (a.issue, a.generation, a.task)
+			and (attester.issue, attester.generation, attester.task) = (a.issue, a.generation, a.attester)
+			and a.task_block_id in ('', target.block_id) and a.attester_block_id in ('', attester.block_id)
+			and (a.task_block_id, a.attester_block_id) <> (target.block_id, attester.block_id)
+		returning a.task, a.attester, a.position, a.entry, a.attempt, a.source_head, a.read_head, a.verdict, a.report,
+			a.task_block_id, a.attester_block_id, a.step_id`, issue, int64(generation))
+	if err != nil {
+		return fmt.Errorf("bind the plan's legacy attestations: %w", err)
+	}
+	defer rows.Close()
+	var publish []Attestation
+	for rows.Next() {
+		a, err := scanAttestation(rows, issue, generation)
+		if err != nil {
+			return fmt.Errorf("bind the plan's legacy attestations: %w", err)
+		}
+		if a.Step != "" {
+			publish = append(publish, a)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("bind the plan's legacy attestations: %w", err)
+	}
+	rows.Close()
+	for _, a := range publish {
+		if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // QueueOpenAttestations queues the write onto Dispatch (queueAttestationRecord) of each attestation
 // an open issue of project holds at its current generation, an issue whose phase is not done, that
-// no queued attestation_record row of the same key already writes, and answers how many it queued.
-// The boot runs it (workflowRuntime.openUncountedRuns): an earlier release wrote task_attestations
-// and queued no record, and this release queues one only on a change of a row (PutAttestation) or
-// a carry (CarryPlan), so without it such an attestation would reach Dispatch only when its step
-// ran again. A key whose row is still queued gets nothing more: that row goes out before any later
-// one of the key (outboxInOrder). A key whose rows have gone is queued again at each boot, which
-// Dispatch takes as the fact it holds and appends nothing for.
+// names the step record of its run and that no queued attestation_record row of the same key
+// already writes, and answers how many it queued. The boot runs it
+// (workflowRuntime.openUncountedRuns), so an attestation whose row left the queue reaches Dispatch
+// again without its step running again; Dispatch takes it as the fact it holds and appends nothing
+// for. A key whose row is still queued gets nothing more: that row goes out before any later one of
+// the key (outboxInOrder). A row an earlier release wrote names no step record, which Dispatch
+// cannot take, so it stays local and is not queued.
 func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err
 	}
 	rows, err := tx.Query(ctx, `select a.issue, a.generation, a.task, a.attester, a.position, a.entry, a.attempt,
-			a.source_head, a.read_head, a.verdict, a.report
-		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation
-		where i.project = $1 and i.phase <> 'done'
+			a.source_head, a.read_head, a.verdict, a.report, a.task_block_id, a.attester_block_id, a.step_id
+		from task_attestations a join issues i on i.key = a.issue and i.generation = a.generation`+currentAttestationTasks+`
+		where i.project = $1 and i.phase <> 'done' and a.step_id <> ''
 			and not exists (select 1 from outbox o where o.kind = $2 and o.issue = a.issue
 				and (o.payload->>'generation')::bigint = a.generation and o.payload->>'task' = a.task
-				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position)
+				and o.payload->>'attester' = a.attester and (o.payload->>'place')::int = a.position
+				and coalesce(o.payload->>'task_block_id', '') = a.task_block_id
+				and coalesce(o.payload->>'attester_block_id', '') = a.attester_block_id)
 		order by a.issue, a.generation, a.task, a.attester, a.position`, project, string(OutboxKindAttestationRecord))
 	if err != nil {
 		return 0, fmt.Errorf("read the attestations of %s's open runs: %w", project, err)
@@ -478,7 +533,8 @@ func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project
 	open, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attestation, error) {
 		var a Attestation
 		var generation int64
-		err := row.Scan(&a.Issue, &generation, &a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report)
+		fields := [14]any{&a.Issue, &generation}
+		err := row.Scan(a.appendScanFields(fields[:2])...)
 		a.Generation = uint64(generation)
 		return a, err
 	})
@@ -494,16 +550,27 @@ func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project
 }
 
 func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error) {
-	rows, err := tx.Query(ctx, `select task, attester, position, entry, attempt, source_head, read_head, verdict, report
-		from task_attestations where issue = $1 and generation = $2 order by task, attester, position`, issue, int64(generation))
+	rows, err := tx.Query(ctx, `select a.task, a.attester, a.position, a.entry, a.attempt, a.source_head, a.read_head, a.verdict, a.report,
+			a.task_block_id, a.attester_block_id, a.step_id from task_attestations a`+currentAttestationTasks+`
+		where a.issue = $1 and a.generation = $2 order by a.task, a.attester, a.position`, issue, int64(generation))
 	if err != nil {
 		return nil, fmt.Errorf("read attestations of %s run %d: %w", issue, generation, err)
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Attestation, error) {
-		a := Attestation{Issue: issue, Generation: generation}
-		err := row.Scan(&a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report)
-		return a, err
+		return scanAttestation(row, issue, generation)
 	})
+}
+
+func scanAttestation(row pgx.CollectableRow, issue string, generation uint64) (Attestation, error) {
+	a := Attestation{Issue: issue, Generation: generation}
+	var fields [12]any
+	err := row.Scan(a.appendScanFields(fields[:0])...)
+	return a, err
+}
+
+func (a *Attestation) appendScanFields(fields []any) []any {
+	return append(fields, &a.Task, &a.Attester, &a.Position, &a.Entry, &a.Attempt, &a.SourceHead, &a.ReadHead, &a.Verdict, &a.Report,
+		&a.TaskBlockID, &a.AttesterBlockID, &a.Step)
 }
 
 func (s *Postgres) TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error) {

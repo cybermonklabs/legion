@@ -326,35 +326,50 @@ func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod 
 	return roles
 }
 
-// configureFirstMessagePodModel points every pod's Oh My Pi at the model endpoint model, through a
-// relay on host: the rig's profile models.yml, with the rig's own stand-in endpoint replaced, and an
-// overlay naming the rig's model, mounted from a ConfigMap of the project.
+type kindPodModelFile struct {
+	name, mountPath, contents string
+}
+
+// configureFirstMessagePodModel points every pod's Oh My Pi at the model endpoint through a relay
+// on host. The shared setup replaces the rig's stand-in URL and mounts the model overlay.
 func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host, model string) {
+	t.Helper()
+	configureKindPodModel(t, r, client, podURLForward(t, host, model), "first-message")
+}
+
+func configureKindPodModel(t *testing.T, r *rig, client *kubernetes.Clientset, external, prefix string, files ...kindPodModelFile) {
 	t.Helper()
 	agent := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent")
 	models, err := os.ReadFile(filepath.Join(agent, "models.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := podURLForward(t, host, model)
 	if strings.Count(string(models), r.standin.url) != 1 {
 		t.Fatalf("stand-in endpoint not found once in %s", models)
 	}
 	models = []byte(strings.Replace(string(models), r.standin.url, external, 1))
-	name := "first-message-model-" + r.project
-	ns := r.cfg.Runtime.Kubernetes.Namespace
+	volume := prefix + "-model"
+	name, ns := volume+"-"+r.project, r.cfg.Runtime.Kubernetes.Namespace
+	overlay := "/etc/legion-" + prefix + "/overlay.yml"
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: map[string]string{"models.yml": string(models), "overlay.yml": "modelRoles:\n  default: " + r.model + "\n"}}
+	for _, file := range files {
+		cm.Data[file.name] = file.contents
+	}
 	if _, err := client.CoreV1().ConfigMaps(ns).Create(testwait.Context(t), cm, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
 	// The pod block already trusts the broker's CA and runs as the account the broker lets trade
-	// (firstMessagePodBroker); the model's files join it.
+	// (firstMessagePodBroker); the model's files join it, and each of files joins them at its own
+	// mount path.
 	pod := &r.cfg.Runtime.Kubernetes.Pod
-	pod.Env["PI_CONFIG_FILES"] = "/etc/legion-first-message/overlay.yml"
-	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "first-message-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
-	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: "first-message-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
-		corev1.VolumeMount{Name: "first-message-model", MountPath: "/etc/legion-first-message/overlay.yml", SubPath: "overlay.yml", ReadOnly: true})
+	pod.Env["PI_CONFIG_FILES"] = overlay
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
+	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
+		corev1.VolumeMount{Name: volume, MountPath: overlay, SubPath: "overlay.yml", ReadOnly: true})
+	for _, file := range files {
+		pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: file.mountPath, SubPath: file.name, ReadOnly: true})
+	}
 }
 
 // firstMessagePodBroker is the members of the proof's runtime.kubernetes block that put it on b,

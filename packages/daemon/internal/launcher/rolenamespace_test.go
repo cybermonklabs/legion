@@ -105,20 +105,19 @@ func skipOutsideCI(t *testing.T, format string, args ...any) {
 	t.Skipf(format, args...)
 }
 
-// namespaceScratch is a directory for a test whose role mounts its own /tmp over the container's:
-// a layout kept under /tmp would be hidden from role-init the moment it binds the role's own
-// temporary directory there, so the scratch sits outside it. A non-empty socket is the path,
-// relative to the directory, of a socket a generation binds or a role connects to under it. The
-// directory then comes from testtmp.Dir, with room for that path, and one made under HOME instead
-// takes testtmp's two-byte prefix and is held to the length a unix socket path holds
-// (testtmp.MaxSocketPath).
+// namespaceScratch stays outside the temporary mounts a role replaces. Under Bazel it uses the
+// test's own scratch through the short mount set up by the Linux test stage. Outside Bazel, use
+// TMPDIR where it fits and is outside /tmp, or HOME. socket is the longest relative socket path.
 func namespaceScratch(t *testing.T, socket string) string {
 	t.Helper()
-	dir, prefix := "", "legion-launcher-"
+	if root := os.Getenv(launcherScratchRoot); root != "" {
+		return namespaceScratchUnder(t, root, socket)
+	}
+	var dir string
 	if socket == "" {
 		dir = t.TempDir()
 	} else {
-		dir, prefix = testtmp.Dir(t, socket), "lg"
+		dir = testtmp.Dir(t, socket)
 	}
 	if !strings.HasPrefix(dir, "/tmp/") {
 		return dir
@@ -127,7 +126,18 @@ func namespaceScratch(t *testing.T, socket string) string {
 	if home == "" {
 		skipOutsideCI(t, "no directory outside /tmp for the role's layout: TMPDIR is under /tmp and HOME is unset")
 	}
-	dir, err := os.MkdirTemp(home, prefix)
+	return namespaceScratchUnder(t, home, socket)
+}
+
+const launcherScratchRoot = "LAUNCHER_TEST_SCRATCH_ROOT"
+
+func namespaceScratchUnder(t *testing.T, root, socket string) string {
+	t.Helper()
+	prefix := "legion-launcher-"
+	if socket != "" {
+		prefix = "lg"
+	}
+	dir, err := os.MkdirTemp(root, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}

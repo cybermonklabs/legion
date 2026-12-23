@@ -160,18 +160,6 @@ func installed(w http.ResponseWriter) {
 	fmt.Fprint(w, `[{"id":77,"account":{"login":"acme"}}]`)
 }
 
-// bootsOrExits runs the daemon until it answers /healthz or run returns, and says which.
-func bootsOrExits(t *testing.T, cfg config.Config, tokens appauth.Source, within time.Duration) error {
-	t.Helper()
-	return bootsOrExitsLogging(t, cfg, tokens, within, quietLogger())
-}
-
-// bootsOrExitsLogging is bootsOrExits with the daemon logging to log.
-func bootsOrExitsLogging(t *testing.T, cfg config.Config, tokens appauth.Source, within time.Duration, log *slog.Logger) error {
-	t.Helper()
-	return bootsOrExitsOn(t, cfg, tokens, repositoriesGitHub(t), within, log, nil)
-}
-
 // bootsOn is bootsOrExitsLogging with the daemon's start making its App calls on calls.
 func bootsOn(t *testing.T, cfg config.Config, tokens appauth.Source, calls *appCallBounds, within time.Duration, log *slog.Logger) error {
 	t.Helper()
