@@ -165,6 +165,7 @@ _API_ENV = {
 
 go_test(
     name = "api_test",
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
@@ -207,7 +208,7 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 300,  # keep
     embed = [":api"],
     embedsrcs = [
         "testdata/listing-main-8d354c25-paged.sql",
@@ -221,11 +222,11 @@ go_test(
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 8,  # keep
+    shards = 48,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
-        "bun_checkout",
+        "bun_checkout_lazy",
         "postgresql",
         "source_tree",
     ],  # keep
