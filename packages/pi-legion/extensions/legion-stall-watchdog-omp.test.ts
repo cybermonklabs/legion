@@ -115,6 +115,7 @@ afterEach(async () => {
  * per process (`packages/test-fixtures/src/temporary-directories.ts`). */
 const scratchDir = temporaryDirectories("legion-watch");
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a cell that ends when its child dies: the call is judged from its execution start, the evidence names the child, the owner is told, and the first step ends the child with no abort sent",
   async () => {
@@ -275,6 +276,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a call the abort does not end: the worker ends its own process, the count survives in the state directory, and the launch that reaches the cap ends nothing and tells its owner",
   async () => {
@@ -359,6 +361,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a counter file the worker cannot read ends no process: the ladder stops at its last step and tells its owner instead",
   async () => {
@@ -403,6 +406,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a cell that finishes inside its bound is left alone: no record, no notice, no process ended, and its result comes back as usual",
   async () => {
@@ -515,6 +519,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a steering delivery into the turn a wedged cell holds open takes nothing out of the watch's book, and the entry closes the run's calls at an end an extension could have told apart",
   async () => {
@@ -579,6 +584,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a shell call the host backgrounds leaves the watch's book with the host's own end, past the moment its own deadline would have had it judged, while the process it started runs on",
   async () => {

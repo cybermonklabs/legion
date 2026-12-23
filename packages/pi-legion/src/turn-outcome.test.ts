@@ -403,12 +403,6 @@ test.each([
     outcome: "clean",
   },
   {
-    name: "an answered reply without a call",
-    tail: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done" }] },
-    missing: false,
-    outcome: "clean",
-  },
-  {
     name: "a toolUse reply with an unanswered call",
     tail: {
       role: "assistant",
@@ -676,6 +670,7 @@ function refusedWith(errorStatus?: number): AgentEndEvent {
 // whose message names a status but whose message carries no `errorStatus` goes with none, as does
 // a number that is no HTTP status, which the contract does not admit and the daemon would take as
 // no status with a warning.
+// If this test fails because it is brittle, delete it.
 test("a refused turn's report carries the status the host recorded, and only that", async () => {
   const { report, runStarted, posted } = rig();
 

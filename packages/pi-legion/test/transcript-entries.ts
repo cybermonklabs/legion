@@ -1,7 +1,3 @@
-// How a case reads the transcript of a pane it drives, under this package's own shape: one
-// `.jsonl` under a sessions directory. The withholding rule itself is
-// `@legion/test-fixtures/transcript-lines`, shared with packages/pi-envoy. Nothing here starts a
-// pane, so `transcript-entries.test.ts` drives all of it in milliseconds and without the binary.
 import { readdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import { endsWhole, type Writer, writtenLines } from "@legion/test-fixtures/transcript-lines";
@@ -44,7 +40,7 @@ export async function transcriptEntries(
  * when the directory does not hold exactly one transcript — nothing half-written is there to wait
  * for, and `transcriptEntries` reads that directory as empty too.
  */
-export async function transcriptSettled(sessions: string): Promise<boolean> {
+async function transcriptSettled(sessions: string): Promise<boolean> {
   const file = await soleTranscript(sessions);
   if (file === undefined) return true;
   return endsWhole(await readFile(file, "utf8"));

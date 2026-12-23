@@ -990,6 +990,7 @@ const SWITCH_TARGETS = [
 // that boundary hands the task back to the session's own model, so the row whose switch names the
 // middle model is the one that shows the switch, not the return, chooses the next turn's model.
 for (const target of SWITCH_TARGETS) {
+  // If this test fails because it is brittle, delete it.
   test.skipIf(skip)(
     `a person's /model ${target.selector}, typed while a fallback run serves, takes effect at that run's next turn, in the same task with no new prompt`,
     async () => {

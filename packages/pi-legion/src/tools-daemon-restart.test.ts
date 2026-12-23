@@ -185,6 +185,7 @@ async function run(tool: RegisteredTool, parameters: Record<string, unknown>) {
   return { result, updates };
 }
 
+// If this test fails because it is brittle, delete it.
 test("handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once", async () => {
   const live = liveDaemon();
   const clock = virtualClock();
@@ -289,6 +290,7 @@ test("register_gate waits out a restarting daemon", async () => {
 // The owner's plan (contract 219): the daemon answers a registration it applied, given again, as
 // taken while that version is in force, and a stop of a task already stopped changes nothing, so
 // each waits out a restart.
+// If this test fails because it is brittle, delete it.
 test("register_plan and stop_task wait out a restarting daemon", async () => {
   const plan = "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11";
   for (const [parameters, route, answer] of [
@@ -318,6 +320,7 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("an aborted call stops waiting and sends nothing more, even with the daemon back up", async () => {
   // Three attempts are refused; the daemon is back for the fourth, and the agent aborts during
   // the third wait, so the cancelled sign_off must never reach it.
@@ -372,6 +375,7 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
   expect(updates).toEqual([]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried", async () => {
   const live = liveDaemon();
   const clock = virtualClock();

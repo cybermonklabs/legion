@@ -414,6 +414,7 @@ async function startRolePane(): Promise<RolePane> {
   };
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
   async () => {

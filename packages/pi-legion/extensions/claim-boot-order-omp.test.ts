@@ -593,6 +593,7 @@ test.skipIf(skip)(
 // the first assertion — the claim reached the listener after the ready, in the order the
 // stand-in took the two — fails there (the claim came 4 ms before the ready at 0c803aaa9 on
 // 2026-11-09).
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a role brought back with no task takes its name at the bound, and the message kept for it starts its turn",
   async () => {
@@ -627,6 +628,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a worker survives a lost role answer, but exits if another session takes the role",
   async () => {
@@ -662,6 +664,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a lost first claim retries while its predecessor still holds the role",
   async () => {
@@ -702,6 +705,7 @@ const RETRY_FIRST_DELAY_MS = 50;
 // (`claimRoleAgainOnBusy`), which makes the claim again after its first wait, read from the pane's
 // environment (LEGION_ROLE_CLAIM_RETRY_FIRST_DELAY_MS). The boot's own log line of that wait names
 // the wait it took, so the case reads that the pane took the wait it was given.
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a worker keeps its conditional claim when a 503 reaches the outer retry",
   async () => {

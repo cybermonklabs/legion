@@ -190,6 +190,7 @@ afterEach(() => {
     else process.env[key] = value;
   }
 });
+// If this test fails because it is brittle, delete it.
 test("keeps a Legion role claimant fresh regardless of extension initialization order", async () => {
   const handlers = new Map<string, Handler[]>();
   const intervals: (() => void)[] = [];

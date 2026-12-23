@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import type { SessionAnswer } from "@legion/contracts";
 import { renderSessionAnswers, sessionAnswersWindow } from "@legion/envoy-client/session-answers";
 import { userTextMessage } from "@legion/pi-shared/context-request";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   type CarriedAnswers,
   withSessionAnswers,
@@ -700,12 +701,29 @@ describe("a read of the open records", () => {
   test("a read that outlasts its deadline is a failed read that names the deadline", async () => {
     const dispatch = fakeDispatch([issue("ACME-1", "Raise ACME-7 to P1", "ses_old")]);
     dispatch.hang();
-    const started = performance.now();
-    const read = await readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
-      deadlineMs: 50,
-    });
-    expect(read).toEqual({ kind: "failed", reason: "Dispatch did not answer within 50 ms" });
-    expect(performance.now() - started).toBeLessThan(2_000);
+    jest.useFakeTimers();
+    try {
+      let finished = false;
+      const read = readOpenRecords(dispatch.client, PROJECT, iso(START - HOUR), {
+        deadlineMs: 50,
+      }).then((result) => {
+        finished = true;
+        return result;
+      });
+      expect(dispatch.calls[0]).toStartWith("/api/v1/issues?");
+      jest.advanceTimersByTime(49);
+      await turn();
+      expect(finished).toBe(false);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(finished).toBe(true);
+      expect(await read).toMatchObject({
+        kind: "failed",
+        reason: expect.stringContaining("50 ms"),
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("an answer that is no list fails the read", async () => {

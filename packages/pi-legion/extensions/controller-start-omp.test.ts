@@ -653,6 +653,7 @@ async function firstBusyWait(session: ControllerSession): Promise<number> {
   return Number(shown);
 }
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "a person's controller claim the listener keeps answering 503 shows each wait and then fails on screen",
   async () => {
@@ -679,6 +680,7 @@ test.skipIf(skip)(
   COLD_PANE_GUARD_MS
 );
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "control: a person's controller claim the listener answers 503 once and then takes claims the role",
   async () => {
@@ -1072,6 +1074,7 @@ test.skipIf(skip)(
 // fails within it.
 const STUCK_TURN_GUARD_MS = 25_000;
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
   "the daemon-launched controller continues its turn after a stuck tool reaches its deadline",
   async () => {

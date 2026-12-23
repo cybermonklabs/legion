@@ -49,6 +49,7 @@ afterEach(async () => {
 const recordsDirectories = useDispatchCliDirectories();
 const dispatchServer = useControllerDispatchServer();
 
+// If this test fails because it is brittle, delete it.
 test.skipIf(skip || !dispatchStackEnabled)(
   "a person's requests are labelled issues on a real Dispatch, and the first model request after a compaction, a resume and a new session holds the open one and the ones closed since the last read with their outcomes",
   async () => {

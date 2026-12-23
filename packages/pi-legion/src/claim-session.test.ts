@@ -44,6 +44,7 @@ beforeAll(() => {
 });
 
 describe("attributionInputs", () => {
+  // If this test fails because it is brittle, delete it.
   it("reads the session id, the state directory, the trailer key, the workspace's repository and the pane's identity", () => {
     expect(
       attributionInputs(ROOT_TRANSCRIPT, {
@@ -103,6 +104,7 @@ describe("attributionInputs", () => {
     ).toBeUndefined();
   });
 
+  // If this test fails because it is brittle, delete it.
   it("fails the pane that has no state directory", () => {
     expect(() => attributionInputs(ROOT_TRANSCRIPT, {})).toThrow(
       "LEGION_STATE_DIR is required for Legion"
@@ -314,6 +316,7 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
     }
   });
 
+  // If this test fails because it is brittle, delete it.
   it("exits at the bound where the stop does not end", async () => {
     const steps: string[] = [];
     const stop = hostStopRunning(steps);

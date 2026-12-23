@@ -67,6 +67,7 @@ async function probeReport(prepare: (workspace: string) => Promise<void>): Promi
 // v18.18.6-sami.20261124-152326, which returns entries too: the adapter that passed them on fails
 // this case, the row reading `The "paths[0]" property must be of type string, got object`, and the
 // one that takes each entry's path passes it.
+// If this test fails because it is brittle, delete it.
 test.skipIf(omp === undefined && !onActions)(
   "the production host hands the repository-extensions row each extension's path, and the row finds the repository's own extension and skill",
   async () => {

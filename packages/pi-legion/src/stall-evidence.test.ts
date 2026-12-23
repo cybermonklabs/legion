@@ -626,6 +626,7 @@ test("a root architect's ladder that stops short is reported on the daemon's typ
 
 // A report the daemon refuses, or a daemon that does not answer, stops nothing: the ladder goes
 // on, and the refusal is one warning naming the call.
+// If this test fails because it is brittle, delete it.
 test("a root architect's stopped ladder whose report the daemon refuses leaves one warning", async () => {
   const rig = rootArchitectRig();
   rig.reportAnswer = "404 the daemon predates the route";
@@ -691,6 +692,7 @@ test("a stopped report the daemon refuses leaves the stop untold, and the stop t
 // A daemon that predates the `stall/stopped` route answers it 404 with no code. Its warning says
 // so and names the order that avoids it: the daemon moves before the plugin, and a rollback takes
 // the plugin back before the daemon.
+// If this test fails because it is brittle, delete it.
 test("a stopped report a daemon that predates the route answers 404 names the daemon-first order", async () => {
   const rig = rootArchitectRig();
   rig.nextReportAnswers = [
@@ -818,6 +820,7 @@ test("a stall notice whose key another sender's message holds tells no owner", a
   expect(await told.teller.tellOverdue(evidenceOf())).toMatchObject({ ownerTold: true });
 });
 
+// If this test fails because it is brittle, delete it.
 test("a refused publish and a session with Envoy off leave a line in the log", async () => {
   const refused = tellerRig();
   refused.publishAnswer = 'listener returned 404 Not Found: {"reason":"unclaimed"}';
