@@ -153,6 +153,7 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(int64(s.Session))
 	w.Int64(int64(s.EndCode))
 	w.Bool(s.Lost)
+	w.Int64(s.Shown)
 }
 
 func GetState(r *leancodec.Reader) agentsession.State {
@@ -178,6 +179,7 @@ func GetState(r *leancodec.Reader) agentsession.State {
 		Session:    agentsession.SessionState(r.Int64()),
 		EndCode:    agentsession.TurnCode(r.Int64()),
 		Lost:       r.Bool(),
+		Shown:      r.Int64(),
 	}
 }
 
@@ -204,6 +206,7 @@ func MarkState(p int64, s agentsession.State) agentsession.State {
 		Session:    s.Session,
 		EndCode:    s.EndCode,
 		Lost:       leancodec.MarkBool(p+21, s.Lost),
+		Shown:      leancodec.MarkInt64(p+22, s.Shown),
 	}
 }
 

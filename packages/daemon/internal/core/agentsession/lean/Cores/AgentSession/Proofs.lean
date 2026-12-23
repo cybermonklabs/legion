@@ -105,8 +105,8 @@ private theorem addCalls_mem {t q : Int64} {cs : List Call} {tcs : List ToolCall
       · exact ⟨_, _, h⟩
       · exact ih h
 
-private theorem reply_benign (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool)
-    (fault : Fault) : ∀ x ∈ (reply s q t k calls final fault).2, x.benign = true := by
+private theorem reply_benign (s : State) (q t k r : Int64) (calls : List ToolCall) (final : Bool)
+    (fault : Fault) : ∀ x ∈ (reply s q t k r calls final fault).2, x.benign = true := by
   intro x hx
   unfold reply at hx
   split at hx
@@ -218,7 +218,7 @@ private theorem compactFailed_mem (s : State) :
 private theorem contextFull_mem (s : State) (m : String) :
     ∀ x ∈ (contextFull s m).2, x.benign = true ∨
       (x = .compact m (boundary s) ∧ s.floor < boundary s ∧ boundary s ≤ s.seq ∧
-        validBoundary s.calls (boundary s) = true) := by
+        boundary s ≤ s.shown ∧ validBoundary s.calls (boundary s) = true) := by
   unfold contextFull
   repeat' split
   all_goals simp_all [Effect.benign]
@@ -263,7 +263,7 @@ private theorem recovered_mem (s : State) (live exited : List String) :
     ∀ x ∈ (recovered s live exited).2, x.benign = true ∨ (∃ k, x = .killTool k) ∨
       (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true) ∨
       (x = .compact s.method s.coversTo ∧ s.floor < s.coversTo ∧ s.coversTo ≤ s.seq ∧
-        validBoundary s.calls s.coversTo = true) := by
+        s.coversTo ≤ s.shown ∧ validBoundary s.calls s.coversTo = true) := by
   intro x hx
   unfold recovered at hx
   simp only [List.mem_append] at hx
@@ -280,7 +280,7 @@ private theorem recovered_mem (s : State) (live exited : List String) :
     · rename_i hk
       simp only [keepCompact, Bool.and_eq_true, decide_eq_true_eq] at hk
       simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.1.1.2, hk.1.1.2, hk.2⟩))
+      exact Or.inr (Or.inr (Or.inr ⟨h, hk.1.1.1.1.2, hk.1.1.1.2, hk.1.1.2, hk.2⟩))
     · simp at h
   · split at h <;> simp_all [Effect.benign]
 
@@ -292,7 +292,8 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       (∃ id, x = .runTool id ∧ s.cancel = .none ∧ mayRun s.calls id = true ∧
         ∀ i, e.reports i = false) ∨
       (∃ k, x = .killTool k) ∨
-      (∃ m b, x = .compact m b ∧ s.floor < b ∧ b ≤ s.seq ∧ validBoundary s.calls b = true)) := by
+      (∃ m b, x = .compact m b ∧ s.floor < b ∧ b ≤ s.seq ∧ b ≤ s.shown ∧
+        validBoundary s.calls b = true)) := by
   unfold step at hx
   split at hx
   · simp at hx
@@ -310,10 +311,10 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       split at hx
       · exact Or.inl (turnStarted_benign _ _ x hx)
       · simp at hx
-    | reply q t k _ calls final fault =>
+    | reply q t k r calls final fault =>
       simp only [seqOfFresh] at hx
       split at hx
-      · exact Or.inl (reply_benign _ _ _ _ _ _ _ x hx)
+      · exact Or.inl (reply_benign _ _ _ _ _ _ _ _ x hx)
       · simp at hx
     | toolPlanned q id ends =>
       simp only [seqOfFresh] at hx
@@ -368,15 +369,15 @@ private theorem step_mem (s : State) (e : Event) (x : Effect) (hx : x ∈ (step 
       · exact Or.inl h
       · exact Or.inr (Or.inr (Or.inl h))
     | recovered live exited missing =>
-      rcases recovered_mem _ _ _ x hx with h | h | ⟨id, h1, h2, h3⟩ | ⟨h1, h2, h3, h4⟩
+      rcases recovered_mem _ _ _ x hx with h | h | ⟨id, h1, h2, h3⟩ | ⟨h1, h2, h3, h4, h5⟩
       · exact Or.inl h
       · exact Or.inr (Or.inr (Or.inl h))
       · exact Or.inr (Or.inl ⟨id, h1, h2, h3, fun _ => rfl⟩)
-      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3, h4⟩))
+      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3, h4, h5⟩))
     | contextFull m =>
-      rcases contextFull_mem _ _ x hx with h | ⟨h1, h2, h3, h4⟩
+      rcases contextFull_mem _ _ x hx with h | ⟨h1, h2, h3, h4, h5⟩
       · exact Or.inl h
-      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3, h4⟩))
+      · exact Or.inr (Or.inr (Or.inr ⟨_, _, h1, h2, h3, h4, h5⟩))
 
 /-! ## checkpointKeepsPairs -/
 
@@ -421,9 +422,9 @@ private theorem addCalls_planned (t q : Int64) (cs : List Call) (tcs : List Tool
         exact ⟨⟨tc.id, tc.placement, t, .planning, q, 0, false⟩, by simp, rfl, rfl, rfl⟩
       · exact ih _ h
 
-private theorem reply_planned (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool)
-    (u : Fault) (id : String) (p : Placement) (h : .planTool id p ∈ (reply s q t k cs f u).2) :
-    ∃ c ∈ (reply s q t k cs f u).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning := by
+private theorem reply_planned (s : State) (q t k r : Int64) (cs : List ToolCall) (f : Bool)
+    (u : Fault) (id : String) (p : Placement) (h : .planTool id p ∈ (reply s q t k r cs f u).2) :
+    ∃ c ∈ (reply s q t k r cs f u).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning := by
   unfold reply at h ⊢
   by_cases h1 : (s.phase == .running && s.calling && t == s.turn && k == s.step) = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h1)] at h ⊢
@@ -447,22 +448,22 @@ theorem checkpointKeepsPairs : CheckpointKeepsPairs step := by
   refine ⟨?_, ?_⟩
   · intro s e m b hx
     obtain ⟨-, h⟩ := step_mem s e _ hx
-    rcases h with h | ⟨_, h, -⟩ | ⟨_, h⟩ | ⟨m', b', h, h1, h2, h3⟩
+    rcases h with h | ⟨_, h, -⟩ | ⟨_, h⟩ | ⟨m', b', h, h1, h2, h3, h4⟩
     · simp [Effect.benign] at h
     · simp at h
     · simp at h
     · simp only [Effect.compact.injEq] at h
       obtain ⟨-, rfl⟩ := h
-      exact ⟨h1, h2, (validBoundary_iff _ _).mp h3⟩
+      exact ⟨h1, h2, h3, (validBoundary_iff _ _).mp h4⟩
   · intro s q t k r cs f u id p h
     by_cases hl : s.lost = true
     · simp [step, hl] at h
     · have hl' : s.lost = false := by simpa using hl
       by_cases hq : s.seq < q
-      · have hs : step s (.reply q t k r cs f u) = reply { s with seq := q } q t k cs f u := by
+      · have hs : step s (.reply q t k r cs f u) = reply { s with seq := q } q t k r cs f u := by
           simp [step, hl', seqOfFresh, hq]
         rw [hs] at h ⊢
-        exact reply_planned _ _ _ _ _ _ _ _ _ h
+        exact reply_planned _ _ _ _ _ _ _ _ _ _ h
       · simp [step, hl', seqOfFresh, hq] at h
 
 /-! ## noSecondRun -/
@@ -702,7 +703,7 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
         · split <;> exact keeps_of_eq (by simp)
         · exact keeps_refl _
       · exact keeps_refl _
-    | reply q t k _ calls final fault =>
+    | reply q t k r calls final fault =>
       simp only [seqOfFresh, reply, endTurn, callModel]
       split
       · split
@@ -712,7 +713,7 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
             · obtain ⟨d, hd⟩ := addCalls_append (s.turn) q s.calls calls
               simp only [hd]
               exact keeps_append _ _
-            · split <;> exact keeps_of_eq (by simp [replied])
+            · split <;> exact keeps_of_eq (by simp [replied, seen])
         · exact keeps_refl _
       · exact keeps_refl _
     | toolPlanned q id ends =>
@@ -973,15 +974,15 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
           · split <;> exact Or.inl (by simpa using hc)
           · exact Or.inl hc
         · exact Or.inl hc
-      | reply q t k _ calls final fault =>
+      | reply q t k r calls final fault =>
         simp only [seqOfFresh, reply, endTurn, callModel]
         split
         · split
           · split
-            · exact Or.inl (by simpa [replied] using hc)
+            · exact Or.inl (by simpa [replied, seen] using hc)
             · split
               · exact Or.inl hc
-              · split <;> exact Or.inl (by simpa [replied] using hc)
+              · split <;> exact Or.inl (by simpa [replied, seen] using hc)
           · exact Or.inl hc
         · exact Or.inl hc
       | toolPlanned q id ends =>
@@ -1219,6 +1220,8 @@ theorem limitKillsRunning : LimitKillsRunning step := by
 @[simp] private theorem pending_replied (s : State) : pending (replied s) = pending s := by
   simp [pending, replied, List.append_assoc]
 
+@[simp] private theorem pending_seen (s : State) (r : Int64) : pending (seen s r) = pending s := rfl
+
 @[simp] private theorem pending_afterClose (s : State) : pending (afterClose s).1 = pending s := by
   unfold afterClose
   split
@@ -1272,15 +1275,15 @@ private theorem pending_turnStarted (s : State) (t : Int64) :
   · split <;> simp only [pending_endTurn, pending_callModel] <;> simp [pending]
   · rfl
 
-private theorem pending_reply (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool)
-    (u : Fault) : pending (reply s q t k cs f u).1 = pending s := by
+private theorem pending_reply (s : State) (q t k r : Int64) (cs : List ToolCall) (f : Bool)
+    (u : Fault) : pending (reply s q t k r cs f u).1 = pending s := by
   unfold reply
   split
   · split
     · simp only [pending_endTurn, pending_replied]
     · split
-      · simp [pending, replied, List.append_assoc]
-      · split <;> simp only [pending_endTurn, pending_callModel, pending_replied]
+      · simp [pending, replied, seen, List.append_assoc]
+      · split <;> simp only [pending_endTurn, pending_callModel, pending_seen, pending_replied]
   · rfl
 
 private theorem pending_toolPlanned (s : State) (id : String) (ends : Bool) :
@@ -1476,9 +1479,9 @@ theorem noLostInput : NoLostInput step := by
     | turnStarted q t =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => pending_turnStarted s' t).symm
-    | reply q t k _ cs f u =>
+    | reply q t k r cs f u =>
       simpa [admits, listsAt] using
-        (pending_seqOfFresh s q _ fun s' => pending_reply s' q t k cs f u).symm
+        (pending_seqOfFresh s q _ fun s' => pending_reply s' q t k r cs f u).symm
     | toolPlanned q id ends =>
       simpa [admits, listsAt] using
         (pending_seqOfFresh s q _ fun s' => pending_toolPlanned s' id ends).symm

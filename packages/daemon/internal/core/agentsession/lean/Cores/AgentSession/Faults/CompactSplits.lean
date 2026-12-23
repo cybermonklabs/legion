@@ -22,7 +22,7 @@ def openCall : List Event :=
 
 theorem breaks_checkpointKeepsPairs : ¬ CheckpointKeepsPairs stepCompactAll := by
   intro h
-  have := (h.1 (runWith step default openCall).1 (.contextFull "shake") "shake" 4 (by decide)).2.2
+  have := (h.1 (runWith step default openCall).1 (.contextFull "shake") "shake" 4 (by decide)).2.2.2
     ⟨"a", .executor, 1, .planned, 3, 0, false⟩ (by decide)
   revert this
   decide

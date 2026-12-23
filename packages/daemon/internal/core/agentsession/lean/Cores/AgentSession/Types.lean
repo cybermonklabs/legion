@@ -87,6 +87,7 @@ structure State where
   session : SessionState
   endCode : TurnCode
   lost : Bool
+  shown : Int64
 deriving DecidableEq, Repr, Inhabited
 
 inductive Event where

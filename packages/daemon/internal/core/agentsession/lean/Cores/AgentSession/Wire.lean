@@ -113,7 +113,7 @@ instance : Wire State where
     Wire.put x.calls <|
     Wire.put x.floor <|
     Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <|
-    Wire.put x.endCode <| Wire.put x.lost rest
+    Wire.put x.endCode <| Wire.put x.lost <| Wire.put x.shown rest
   get bs := do
     let (seq, bs) ← Wire.get (α := Int64) bs
     let (parent, bs) ← Wire.get bs
@@ -136,8 +136,9 @@ instance : Wire State where
     let (session, bs) ← Wire.get bs
     let (endCode, bs) ← Wire.get bs
     let (lost, bs) ← Wire.get bs
+    let (shown, bs) ← Wire.get bs
     pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, started, taken, joined,
-      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost⟩, bs)
+      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost, shown⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- A constructor's number, written as an `Int64` in front of its fields. -/
@@ -371,7 +372,7 @@ instance : Mark State where
     Mark.mark (p + 13) x.waiting, Mark.mark (p + 14) x.calls,
     Mark.mark (p + 15) x.floor, Mark.mark (p + 16) x.compacting, Mark.mark (p + 17) x.method,
     Mark.mark (p + 18) x.coversTo, Mark.mark (p + 19) x.session, Mark.mark (p + 20) x.endCode,
-    Mark.mark (p + 21) x.lost⟩
+    Mark.mark (p + 21) x.lost, Mark.mark (p + 22) x.shown⟩
 
 /-- A constructor's fields are marked as a record's: its first field at `p + 1`. -/
 instance : Mark Event where

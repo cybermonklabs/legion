@@ -169,7 +169,7 @@ func TestLongTurnCompacts(t *testing.T) {
 	if !ok {
 		t.Fatal("UNKNOWN: the saved schedule long-turn-compacts.sched is missing, so the check saw nothing")
 	}
-	const want = 14
+	const want = 10
 	if got := compactsTo(agentsession.Step, r); got != want {
 		t.Errorf("the last context_full asks for a checkpoint covering %d, want %d", got, want)
 	}

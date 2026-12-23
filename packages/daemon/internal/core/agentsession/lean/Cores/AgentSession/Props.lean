@@ -89,12 +89,14 @@ instance (c : Call) (b : Int64) : Decidable (Splits c b) := by unfold Splits; in
 
 /-- `checkpointKeepsPairs`: no `Compact.CoversTo` between the reply that made a call (the last
 `Reply` before its `ToolPlanned`) and the call's result, none at or below the newest checkpoint's,
-and none above the newest event applied. The second half ties a call's `opened` to that reply: the
-step of a reply records each call it plans with `opened` = the reply's seq, before its
-`ToolPlanned`. -/
+none above the newest event applied, and none above the newest request an answered reply held
+(`shown`), so no result the model has not read is covered. The second half ties a call's `opened`
+to that reply: the step of a reply records each call it plans with `opened` = the reply's seq,
+before its `ToolPlanned`. -/
 def CheckpointKeepsPairs (st : State → Event → State × List Effect) : Prop :=
   (∀ (s : State) (e : Event) (m : String) (b : Int64),
-    .compact m b ∈ (st s e).2 → s.floor < b ∧ b ≤ s.seq ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
+    .compact m b ∈ (st s e).2 →
+      s.floor < b ∧ b ≤ s.seq ∧ b ≤ s.shown ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
   (∀ (s : State) (q t k r : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
       (p : Placement),
     .planTool id p ∈ (st s (.reply q t k r cs f u)).2 →

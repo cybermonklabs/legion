@@ -221,6 +221,9 @@ type State struct {
 	EndCode TurnCode
 	// Lost is true once the lease is lost: Step emits nothing more.
 	Lost bool
+	// Shown is the newest request seq of an answered model reply: the model has read the log up to
+	// it, and no further. A compaction covers nothing above it.
+	Shown int64
 }
 
 // Event is one input of Step: an event of the session's log, as ids, or one of the driver's own

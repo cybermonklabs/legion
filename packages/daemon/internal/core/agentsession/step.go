@@ -203,6 +203,8 @@ func reply(s State, e Reply) (State, []Effect) {
 	if e.Fault != FaultNone {
 		return endTurn(s, e.Fault.Code())
 	}
+	// The model read the log up to the request this reply answers.
+	s.Shown = max(s.Shown, e.RequestSeq)
 	calls, plans := s.Calls, []Effect(nil)
 	for _, tc := range e.Calls {
 		if known(calls, tc.ID) {
@@ -472,7 +474,7 @@ func contextFull(s State, method string) (State, []Effect) {
 		return s, nil
 	}
 	b := boundary(s)
-	if b <= s.Floor || b > s.Seq || !validBoundary(s.Calls, b) {
+	if b <= s.Floor || b > s.Seq || b > s.Shown || !validBoundary(s.Calls, b) {
 		return s, []Effect{CompactSkipped{Reason: ReasonNothingToCompact}}
 	}
 	s.Compacting = true
@@ -517,11 +519,13 @@ func unanswered(s State) int64 {
 	return oldest
 }
 
-// boundary is the newest seq that splits no call and covers no input the open model call's reply
-// has not answered, found by moving below each call that splits it until none does; one pass per
-// call is enough, since each pass that moves leaves one more call above the boundary for good.
+// boundary is the newest seq that the model has read (Shown), splits no call and covers no input
+// the open model call's reply has not answered, found by moving below each call that splits it
+// until none does; one pass per call is enough, since each pass that moves leaves one more call
+// above the boundary for good. So a result the model has not read yet, a may_have_run warning
+// included, stays after the checkpoint word for word.
 func boundary(s State) int64 {
-	b := s.Seq
+	b := min(s.Seq, s.Shown)
 	if q := unanswered(s); q > 0 && q-1 < b {
 		b = q - 1
 	}
@@ -571,7 +575,7 @@ func recovered(s State, e Recovered) (State, []Effect) {
 		calls = nil
 	}
 	q := unanswered(s)
-	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq &&
+	keep := s.Compacting && s.Floor < s.CoversTo && s.CoversTo <= s.Seq && s.CoversTo <= s.Shown &&
 		(q == 0 || s.CoversTo < q) && validBoundary(s.Calls, s.CoversTo)
 	s.Calls = calls
 	var effects []Effect

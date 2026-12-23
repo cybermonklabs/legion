@@ -44,6 +44,7 @@ func EncodeState(s State) []byte {
 	w.int64(int64(s.Session))
 	w.int64(int64(s.EndCode))
 	w.bool(s.Lost)
+	w.int64(s.Shown)
 	return w.buf
 }
 
@@ -82,6 +83,7 @@ func Init(state []byte) (State, error) {
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
 	s.EndCode = TurnCode(r.enum(uint64(CodeClosed)))
 	s.Lost = r.bool()
+	s.Shown = r.int64()
 	if s.Code == reservedTurnCode || s.EndCode == reservedTurnCode {
 		r.fail(fmt.Errorf("reserved turn code %d", reservedTurnCode))
 	}

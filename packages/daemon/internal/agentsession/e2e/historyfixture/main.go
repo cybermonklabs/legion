@@ -8,9 +8,10 @@
 // output chunks. The session is a root of the agent --agent, owned by --owner, idle with no
 // lease, and with the workspace D on executor ID when --executor-id names one: closed turns of
 // a bash call and its output, a soft checkpoint each --checkpoint-mib of history, and after the
-// newest checkpoint one more turn. Every checkpoint has the same summary, and the core state it
-// holds covers the same number of turns, so sessions of any size resume from a checkpoint and
-// tail of the same size.
+// newest checkpoint its turn's closing reply and one more turn (a checkpoint covers only what a
+// reply's request held, so it ends at the result the closing reply read). Every checkpoint has
+// the same summary, and the core state it holds covers the same number of turns, so sessions of
+// any size resume from a checkpoint and tail of the same size.
 // With --compressible-prefix, only the payloads before the newest checkpoint use repeated
 // bytes. The logical size and the checkpoint format are unchanged.
 //
@@ -179,6 +180,9 @@ type writer struct {
 	epoch int64
 	rng   *rand.Rand
 	state core.State
+	// read is the core state after the newest event a closing reply's request held: a checkpoint
+	// covers to it, since the model has read nothing after it.
+	read  core.State
 	bytes int64
 	text  []byte
 	raw   []byte
@@ -273,12 +277,13 @@ func (w *writer) turn() error {
 
 	callID := fmt.Sprintf("t%ds%d_toolu_1", call.Turn, call.Step)
 	args := fmt.Sprintf(`{"command":"cat build-part-%d.log"}`, n)
-	reply := w.reply(call, string(w.slice(w.text, replyText)), w.slice(w.raw, replyRaw),
+	reply := w.reply(call, seqs[0], string(w.slice(w.text, replyText)), w.slice(w.raw, replyRaw),
 		event.Item{Type: event.ItemFunctionCall, CallID: callID, Name: "bash", Arguments: args, Status: "completed"})
+	requestSeq := seqs[0]
 	if seqs, err = w.write(reply); err != nil {
 		return err
 	}
-	plan, err := effect[core.PlanTool](w.feed(core.Reply{Seq: seqs[0], Turn: call.Turn, Step: call.Step,
+	plan, err := effect[core.PlanTool](w.feed(core.Reply{Seq: seqs[0], Turn: call.Turn, Step: call.Step, RequestSeq: requestSeq,
 		Calls: []core.ToolCall{{ID: core.CallID(callID), Placement: core.PlaceExecutor}}, Final: true}), "a reply with a call")
 	if err != nil {
 		return err
@@ -320,16 +325,19 @@ func (w *writer) turn() error {
 		return err
 	}
 	w.count(results)
-	next, err := effect[core.CallModel](w.feed(core.ToolResult{Seq: resultSeqs[len(resultSeqs)-1], Call: plan.Call, Status: core.ResultOK}), "the call's result")
+	resultSeq := resultSeqs[len(resultSeqs)-1]
+	next, err := effect[core.CallModel](w.feed(core.ToolResult{Seq: resultSeq, Call: plan.Call, Status: core.ResultOK}), "the call's result")
 	if err != nil {
 		return err
 	}
+	w.read = w.state
 
-	closing := w.reply(next, string(w.slice(w.text, closingText)), w.slice(w.raw, closingText))
+	closing := w.reply(next, resultSeq, string(w.slice(w.text, closingText)), w.slice(w.raw, closingText))
 	if seqs, err = w.write(closing); err != nil {
 		return err
 	}
-	end, err := effect[core.EndTurn](w.feed(core.Reply{Seq: seqs[0], Turn: next.Turn, Step: next.Step, Final: true}), "a final reply")
+	end, err := effect[core.EndTurn](w.feed(core.Reply{Seq: seqs[0], Turn: next.Turn, Step: next.Step, RequestSeq: resultSeq,
+		Final: true}), "a final reply")
 	if err != nil {
 		return err
 	}
@@ -342,31 +350,32 @@ func (w *writer) turn() error {
 	return nil
 }
 
-// reply is the model_reply of call: prose, then items.
-func (w *writer) reply(call core.CallModel, text string, raw []byte, items ...event.Item) event.Event {
+// reply is the model_reply of call, whose request held the log up to requestSeq: prose, then
+// items.
+func (w *writer) reply(call core.CallModel, requestSeq int64, text string, raw []byte, items ...event.Item) event.Event {
 	all := append([]event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Status: "completed",
 		Content: event.Parts{{Type: "output_text", Text: text}}}}, items...)
 	ev := newEvent(event.KindModelReply, event.AuthorDriver, event.ModelReply{
 		Turn: int(call.Turn), Step: int(call.Step), Provider: "mock", API: "anthropic-messages", Model: "mock-model",
 		APIVersion: "2023-06-01", Items: all, Usage: event.Usage{Input: 1000, Output: len(text) / 4}, Finish: "stop",
+		RequestSeq: requestSeq,
 	})
 	ev.Raw = raw
 	return ev
 }
 
 // checkpoint asks the core for a soft compaction and writes the checkpoint it chooses, holding the
-// core's state after the event it covers to.
+// core's state after the event it covers to: the result the newest closing reply's request held.
 func (w *writer) checkpoint() error {
-	before := w.state
 	compact, err := effect[core.Compact](w.feed(core.ContextFull{Method: string(event.MethodSoft)}), "a full context")
 	if err != nil {
 		return err
 	}
-	if compact.CoversTo != before.Seq {
-		return fmt.Errorf("the core covers to seq %d, not the newest event %d, which ends a turn", compact.CoversTo, before.Seq)
+	if compact.CoversTo != w.read.Seq {
+		return fmt.Errorf("the core covers to seq %d, not %d, the newest event a closing reply's request held", compact.CoversTo, w.read.Seq)
 	}
 	seqs, err := w.write(newEvent(event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
-		Method: event.MethodSoft, CoversToSeq: compact.CoversTo, CoreState: core.EncodeState(before),
+		Method: event.MethodSoft, CoversToSeq: compact.CoversTo, CoreState: core.EncodeState(w.read),
 		WindowItems: []event.Item{event.Text(event.RoleDeveloper, summary)},
 	}))
 	if err != nil {
