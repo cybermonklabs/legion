@@ -1145,6 +1145,7 @@ func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(
 func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 	js, err := JetStreamOn(conn, nats.MaxWait(c.jetStreamWait()))
 	if err == nil {
+		c.streamEnsureJetStreamBuiltForTest(conn, js)
 		err = c.ensureStreamReported(lookOnce(), ctx, conn, requestsUnder(ctx, unwatchedJetStream(js)), atReconnect)
 	}
 	if err != nil {

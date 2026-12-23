@@ -1,6 +1,10 @@
 package bus
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+)
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
 
@@ -92,6 +96,16 @@ func AfterRequestReadUpForTest(readUp func(*Client)) (restore func()) {
 func (c *Client) requestReadUpForTest() {
 	if hook := requestReadUpHook.Load(); hook != nil {
 		(*hook)(c)
+	}
+}
+
+// Client.ensureStreamOn builds a fresh JetStream context for each reconnect ensure and never
+// stores it on the Client, so tests observe that context here right after it is constructed.
+var streamEnsureJetStreamHook atomic.Pointer[func(*Client, *nats.Conn, nats.JetStreamContext)]
+
+func (c *Client) streamEnsureJetStreamBuiltForTest(conn *nats.Conn, js nats.JetStreamContext) {
+	if hook := streamEnsureJetStreamHook.Load(); hook != nil {
+		(*hook)(c, conn, js)
 	}
 }
 

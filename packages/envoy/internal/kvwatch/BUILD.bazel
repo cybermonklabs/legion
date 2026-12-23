@@ -40,6 +40,7 @@ go_test(
         "export_test.go",
         "keys_test.go",
         "kvwatch_test.go",
+        "long_lived_create_test.go",
         "main_test.go",
         "newest_read_loss_test.go",
         "previous_stop_test.go",
