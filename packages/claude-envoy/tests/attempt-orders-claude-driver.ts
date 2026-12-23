@@ -55,7 +55,7 @@
  */
 
 import { jest, setSystemTime } from "bun:test"
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
@@ -117,6 +117,7 @@ import { createUserTurnRouter, type UserTurnRouter } from "../src/user-turn-rout
 import {
   readUserTurnState,
   restoredNativeCandidates,
+  STOP_SAVE_RETRY_MS,
   UNKNOWN_SEND_BOUND_MS,
   type UserTurnState,
   userTurnState,
@@ -582,6 +583,9 @@ export class ClaudeOrderDriver implements HostDriver {
   #now = 1_760_000_000_000
   #stopping: Promise<void> | undefined
   #stopFailure: unknown
+  /** A directory takes the turn file's path, so no save renames a file over it
+   *  (`stopSaveFails`). */
+  #savesRefused = false
   #acknowledged = false
   /** The continuations settlement already ran from the state it stands in. */
   readonly #continuations = new Continuations<`frame#${number}` | "heartbeat">()
@@ -827,6 +831,26 @@ export class ClaudeOrderDriver implements HostDriver {
     return Promise.resolve()
   }
 
+  /** The disk refuses every save of the turn file, and the person presses Stop: the save of its
+   *  records fails, and goes again after `STOP_SAVE_RETRY_MS`, a timer the fake clock holds. */
+  stopSaveFails(): Promise<void> {
+    const file = userTurnStateFile(this.#directory, SESSION)
+    rmSync(file, { force: true })
+    mkdirSync(file)
+    this.#savesRefused = true
+    return this.stop()
+  }
+
+  /** The disk takes the turn file's saves again, and the clock runs to the Stop's next save. */
+  savesLand(): Promise<void> {
+    rmSync(userTurnStateFile(this.#directory, SESSION), { recursive: true })
+    this.#savesRefused = false
+    this.#now += STOP_SAVE_RETRY_MS
+    jest.advanceTimersByTime(STOP_SAVE_RETRY_MS)
+    setSystemTime(this.#now)
+    return Promise.resolve()
+  }
+
   /** As the bridge path of `createClaudeStop` (../src/claude-stop.ts): the channel's marks, the
    *  bridge's stopped answer, and the answer naming each withdrawal the channel recorded, the
    *  bridge's and the waiting messages'. */
@@ -1026,7 +1050,8 @@ export class ClaudeOrderDriver implements HostDriver {
       () =>
         this.#writes.settled(this.#live.state.idle()) &&
         this.#live.transcriptSync.inFlight() === 0 &&
-        this.#stopping === undefined,
+        // A Stop whose save failed waits for its retry on a timer the fake clock holds.
+        (this.#stopping === undefined || this.#savesRefused),
       "the Claude Code session to reach its next external gate",
       () => this.#describe(),
     )

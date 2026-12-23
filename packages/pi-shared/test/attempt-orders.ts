@@ -1326,6 +1326,10 @@ export interface HostDriver {
   passBound?(): Promise<void>;
   /** End the host's write of the plain Send it was handed with no answer. A named event. */
   writeUnanswered?(): Promise<void>;
+  /** Refuse every save of the session's state, then press Stop as `stop` does. A named event. */
+  stopSaveFails?(): Promise<void>;
+  /** Take the session's saves again, so the Stop's next save lands. A named event. */
+  savesLand?(): Promise<void>;
   /**
    * Call the host's public recovery entry (its heartbeat pass) once, even while another pass
    * runs: the host's own guard decides whether this pass coalesces into the earlier one.
@@ -1479,6 +1483,16 @@ export async function runOrder(order: AttemptOrder, driver: HostDriver): Promise
           if (driver.writeUnanswered === undefined)
             throw new Error("The host has no write that ends unanswered");
           await driver.writeUnanswered();
+          break;
+        case "stop-save-fails":
+          if (driver.stopSaveFails === undefined)
+            throw new Error("The host has no Stop whose save fails");
+          dispatch.pressStop();
+          await driver.stopSaveFails();
+          break;
+        case "saves-land":
+          if (driver.savesLand === undefined) throw new Error("The host has no saves that land");
+          await driver.savesLand();
           break;
         case "stop":
           dispatch.pressStop();
