@@ -100,5 +100,5 @@ go_coverage_test_binary(
         ":counted_go_srcs",
         "//:go_work",
     ],
-    coverpkg = [],
+    modules = "specform_counted_modules.txt",
 )
