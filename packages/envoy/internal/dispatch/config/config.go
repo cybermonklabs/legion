@@ -157,7 +157,7 @@ func moveFix(oldPath, newPath string, deviceOf func(string) (uint64, bool)) stri
 	if oldKnown && newKnown && oldDevice != newDevice {
 		return oldPath + " is not read, and is on another filesystem than " + newPath + " (a mount): create " + newPath + ", and move " + oldPath + " on the machine that owns it"
 	}
-	return oldPath + " is not read: mkdir -p " + ShellQuote(filepath.Dir(newPath)) + " && mv " + ShellQuote(oldPath) + " " + ShellQuote(newPath)
+	return oldPath + " is not read: mkdir -p " + filepath.Dir(newPath) + " && mv " + oldPath + " " + newPath
 }
 
 func refuseOpenCodeUserFile(oldPath, userPath string, deviceOf func(string) (uint64, bool)) error {
