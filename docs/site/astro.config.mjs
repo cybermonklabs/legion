@@ -89,6 +89,8 @@ function thirdPartyNotices() {
 export default defineConfig({
   site: repoPaths.docs_site,
   base: repoPaths.docs_base,
+  cacheDir: "./.astro/cache",
+  vite: { cacheDir: "./.astro/vite" },
   integrations: [
     mermaid({ autoTheme: true, enableLog: false }),
     starlight({

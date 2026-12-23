@@ -21,7 +21,9 @@ import { anyPendingMutation } from "../../api/pending-writes";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { UserState } from "../../api/types";
+import { firstFocusableIn } from "../../components/focus-place";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -256,14 +258,41 @@ export const ConversationTab = memo(function ConversationTab({
     onClose: phone.leave,
     open: phoneThread !== undefined,
   });
+  // The thread composer's own close - Cancel reply, Escape, Discard - takes it off the thread
+  // view, which stays on the comment: the focus goes to that comment's Reply there, the control
+  // that opened the composer. A send of the tab's holds that Reply, so the focus goes to Back
+  // then, and to the thread's list while the card's own reply holds Back as well. A send that
+  // lands hands the focus on itself (its held Send), so only the reader's own close is noted.
+  const threadComposerClosed = useRef(false);
+  const phoneThreadBack = useRef<HTMLButtonElement>(null);
+  const phoneThreadList = useRef<HTMLOListElement>(null);
+  const threadComposerLeft = useFocusHandOff(() => {
+    const view = phoneThreadDialog.containerRef.current;
+    if (view === null) return undefined;
+    const reply = firstFocusableIn(view, (control) => control.hasAttribute("data-comment-reply"));
+    if (reply !== undefined) return reply;
+    const back = phoneThreadBack.current;
+    if (back !== null && !back.disabled) return back;
+    return phoneThreadList.current;
+  }, threadComposerClosed);
   const commentActions = useCommentActionQueue({
     issue: issueKey,
+    // Resolving a comment, or accepting or rejecting its suggestion, is the reader done with its
+    // thread: once the server takes it, the thread closes. A refusal leaves the thread and the
+    // reply the reader was writing as they were, and a thread whose own reply is out stays open,
+    // which closing would unmount.
+    // Accept and Reject are still drawn on the collapsed card until this re-read answers.
+    // Keep the action pending through that read so the pressed button can hand its focus on.
     onSuccess: ({ id, kind }) => {
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
-      if (kind === "reopen") return;
-      if (anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })) return;
-      setThreadOpen(id, false);
-      if (phone.id === id) phone.hide();
+      const read = queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
+      if (
+        kind !== "reopen" &&
+        !anyPendingMutation(queryClient, { mutationKey: threadReplySendKey(sendKey, id) })
+      ) {
+        setThreadOpen(id, false);
+        if (phone.id === id) phone.hide();
+      }
+      return read;
     },
   });
   const [ownSendCount, setOwnSendCount] = useState(0);
@@ -614,13 +643,18 @@ export const ConversationTab = memo(function ConversationTab({
                   className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
                   disabled={phone.cardReplySending}
                   onClick={phone.leave}
+                  ref={phoneThreadBack}
                   type="button"
                 >
                   Back
                 </button>
               </header>
               {phoneThread === undefined ? null : (
-                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
+                <ol
+                  className="min-h-0 flex-1 overflow-y-auto px-4 pb-32"
+                  ref={phoneThreadList}
+                  tabIndex={-1}
+                >
                   <CommentTurn
                     actionFailure={
                       commentActions.actionFailure?.id === phoneThread.root.id
@@ -658,7 +692,14 @@ export const ConversationTab = memo(function ConversationTab({
                 </ol>
               )}
               {phone.replyTo === null ? null : (
-                <div hidden={!phoneReplyTargetsThread}>
+                // Over a docked draft of its own, the reader's close puts the reply away and leaves
+                // this box mounted, hidden. The ref lets go while the box is hidden, so the give-back
+                // answers that close as it answers a removal: React detaches a ref before it writes
+                // the element's `hidden`, while the focus is still inside the box.
+                <div
+                  hidden={!phoneReplyTargetsThread}
+                  ref={phoneReplyTargetsThread ? threadComposerLeft : undefined}
+                >
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
@@ -666,8 +707,14 @@ export const ConversationTab = memo(function ConversationTab({
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}
-                    onCancelReply={phone.cancelReply}
-                    onClose={phone.endReply}
+                    onCancelReply={(draft) => {
+                      threadComposerClosed.current = true;
+                      phone.cancelReply(draft);
+                    }}
+                    onClose={(byReader) => {
+                      threadComposerClosed.current = byReader;
+                      phone.endReply();
+                    }}
                     onSent={() => {
                       phone.endReply();
                       setOwnSendCount((count) => count + 1);

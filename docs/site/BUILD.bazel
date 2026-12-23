@@ -29,6 +29,7 @@ bun_script_test(
     ],
     overlay = API_GENERATED,
     tags = ["x86_64"],
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -96,6 +97,7 @@ bun_script_test(
     ],
     tools = [
         "git",
+        "node",
         "playwright_chromium",
         "postgresql",
     ],

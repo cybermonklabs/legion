@@ -30,7 +30,6 @@ case $mode in
     command=(run "$(jq -r .model <<<"$leg")")
     name=$(jq -r .leg <<<"$leg")
     [[ -z $name ]] || command+=(--leg "$name")
-    # The runner's default sees all CPUs on the node, not the test's cgroup quota.
     jobs=$("$models" cpus)
     if [[ -n ${MODELS_JOB_LIMIT:-} && $jobs -gt $MODELS_JOB_LIMIT ]]; then
       jobs=$MODELS_JOB_LIMIT

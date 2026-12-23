@@ -902,6 +902,10 @@ interface LivePress {
   readonly reach?: (user: UserEvent) => Promise<void>;
   /** The reader's press in X's column or view, until its write is out. */
   readonly press: (user: UserEvent, pane: HTMLElement) => Promise<void>;
+  /** Where that press stays live while its write is out, where that is not X's column or view: a
+   *  press in a confirm dialog moves, as the dialog closes, to the control that opened it
+   *  (`useDialog`), which for an Unfollow or an Unsubscribe stands in the Recipients section. */
+  readonly pressedIn?: () => Element;
   /** Dispatch's refusal of the press's write, in a commit of its own just before the live read: a
    *  refused press is live only until a frame and a task after its refusal, and a Snooze, an
    *  Assign to me or a hand-on out is the reader's own record of taking X. */
@@ -1092,6 +1096,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
         await removeRecipient(user, pane, "Followers", "Unfollow");
         await waitFor(() => expect(removeAskFollower).toHaveBeenCalledTimes(1));
       },
+      pressedIn: () => screen.getByRole("region", { name: "Recipients" }),
       restore: () => {
         getAsk.mockRestore();
         removeAskFollower.mockRestore();
@@ -1126,6 +1131,7 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
         await removeRecipient(user, pane, "Via issue subscription", "Unsubscribe");
         await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
       },
+      pressedIn: () => screen.getByRole("region", { name: "Recipients" }),
       restore: () => {
         getAsk.mockRestore();
         unsubscribe.mockRestore();
@@ -1413,7 +1419,7 @@ async function livePressThenTakenElsewhere(
       }
       await act(async () => {
         await live.refuseWithRead?.();
-        expect(pressMadeIn(pane)).toBe(true);
+        expect(pressMadeIn(live.pressedIn?.() ?? pane)).toBe(true);
         await queryClient.invalidateQueries({ queryKey: ["inbox"] });
         await queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
       });
@@ -1686,3 +1692,49 @@ test.each(
     }
   }
 );
+
+// Below 1280 px the same question back from X's reading view, with Y listed below X: its landing
+// takes X out of the reader's Inbox, which is their own act, so the view moves on to Y, as after
+// an Assign to me or a hand-on, rather than bringing the list back to say X left, and the focus
+// their press left in the view goes to Y's scroller.
+test("below 1280 px the reader's own question back from the reading view with another row listed moves the view to that row and hands the focus to its scroller", async () => {
+  const user = userEvent.setup();
+  const take = OWN_TAKES["a question back"](true);
+  let served = take.asks;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
+  const getIssue = mockIssueReads();
+  const { queryClient, unmount } = renderInbox(take.route, { main: true });
+  const readsSettled = () => expect(queryClient.isFetching({ queryKey: ["inbox"] })).toBe(0);
+  try {
+    expect(window.innerWidth).toBeLessThan(1280);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    await user.click(shortRow("ask-a"));
+    await waitFor(() => expect(address()).toBe("/?item=ask-a"));
+    const pane = await within(screen.getByTestId("inbox-reading-view")).findByTestId("inbox-pane");
+    await take.press(user, pane);
+    await afterFrameAndTasks();
+    expect(pane.contains(document.activeElement)).toBe(true);
+
+    served = take.after;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["inbox"] });
+    });
+    await waitFor(readsSettled);
+    expect(rowIds()).toContain("ask-a");
+    await act(take.land);
+    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    await waitFor(readsSettled);
+    await afterFrameAndTasks();
+    expect(address()).toBe("/?item=ask-b");
+    expect({
+      focused: document.activeElement?.getAttribute("data-testid"),
+      left: screen.queryByText("This item left your Inbox.") !== null,
+      shows: within(screen.getByTestId("inbox-pane")).queryByTestId("ask-ask-b") !== null,
+    }).toEqual({ focused: "inbox-pane-scroller", left: false, shows: true });
+  } finally {
+    unmount();
+    take.restore();
+    getIssue.mockRestore();
+    getInbox.mockRestore();
+  }
+});

@@ -104,6 +104,7 @@ bun_test(
         "//packages/envoy/going:reads_proof_editor",
     ],
     tags = ["resources:memory:1200"],
+    tools = ["tar"],
 )
 
 bun_test(
@@ -247,6 +248,7 @@ bun_script_test(
         "//packages/contracts:srcs",
         "//packages/test-fixtures:srcs",
     ],
+    tools = ["node"],
 )
 
 filegroup(

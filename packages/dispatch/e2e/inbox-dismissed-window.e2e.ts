@@ -7,7 +7,7 @@ import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dism
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { pressDone } from "./inbox-filter";
-import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
+import { backToList, inboxList, paneScroller, readingView, readingViewOf } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
 import { boxesApart } from "./layout";
 import { expect, type Locator, type Page, test } from "./test";
@@ -40,13 +40,17 @@ async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator,
   return assigned;
 }
 
-// SLOW(>=2s): 1,000 threads seeded and dismissed, three scrollers, and a live update.
-test("a focused row scrolled out of the window is no loss of focus", async ({ browser }) => {
-  test.setTimeout(180_000);
+async function seedThousandDismissed(): Promise<void> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
   await seedDismissedThreads({ count: 1_000, issueKey: pile.key, prefix: "Mirror" });
+}
+
+// SLOW(>=2s): 1,000 threads seeded and dismissed, three scrollers, and a live update.
+test("a focused row scrolled out of the window is no loss of focus", async ({ browser }) => {
+  test.setTimeout(180_000);
+  await seedThousandDismissed();
   expect(await countDismissedThreads()).toBe(1_000);
 
   const alice = await asUser(browser, "alice");
@@ -176,6 +180,39 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     const after = (await readWindow(box)).drawn;
     const others = before.filter((id) => id !== third);
     expect(after.slice(0, others.length)).toEqual(others.slice(0, after.length));
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): 1,000 threads seeded and dismissed.
+test("Back after j in the reading view hands the focus to the row it was reading once drawn", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await seedThousandDismissed();
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: WIDE.height, width: 1000 });
+    const opened = await openDismissed(page);
+    const deep = opened.ids[100] ?? "";
+    const next = opened.ids[101] ?? "";
+    await page.goto(`/?show=dismissed&item=${encodeURIComponent(deep)}`);
+    await expect(readingViewOf(page, deep)).toBeVisible();
+    await paneScroller(page).focus();
+    await page.keyboard.press("j");
+    await expect(readingViewOf(page, next)).toBeVisible();
+    await expect(paneScroller(page)).toBeFocused();
+    await expect(row(page, next)).toHaveCount(0);
+
+    await readingView(page)
+      .getByRole("button", { exact: true, name: "Back to the Inbox list" })
+      .evaluate((back) => (back as HTMLElement).click());
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(row(page, next)).toBeFocused();
+    await expect(row(page, next)).toBeInViewport();
   } finally {
     await alice.close();
   }
