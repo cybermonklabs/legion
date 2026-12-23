@@ -7,7 +7,7 @@ This page says how that pin moves, how a new import of a fork module reaches the
 
 1. Run `bun run build-upstream-tarball <full 40-character sha>`, which needs GNU tar.
 
-2. Delete the old tarball: `tests/one-upstream-tarball.test.ts` fails while two are present.
+2. Delete the old tarball, so that the package holds one.
 
 3. Set `package.json`'s `proof-sdk-upstream` to `file:./proof-sdk-<new commit>.tgz`.
 
@@ -50,7 +50,7 @@ No TypeScript program may open the fork's sources, which do not type-check, and 
 
 ## Editor and parser patches
 
-Nine of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other five (`nats`, `playwright`, `@assistant-ui/react`, `@biomejs/biome`, `vite`) change neither.
+Nine of the root `package.json`'s `patchedDependencies` change the editor or its markdown parsers; the other seven (`nats`, `nats.ws`, `playwright`, `@assistant-ui/react`, `@base-ui/react`, `@biomejs/biome`, `vite`) change neither.
 Each row of the table below names a patch's key, the hunks it holds, and the test rows that fail without it.
 A row of `tests/heavy-bodies.test.ts` is named for its engine and its shape, `the read-only engine parses <shape> at a cost proportional to its length` and `the default mode parses <shape> at a cost proportional to its length` (`refuses` for the typed fence), so the table names the shapes.
 

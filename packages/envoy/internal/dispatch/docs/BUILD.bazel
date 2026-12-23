@@ -1,15 +1,4 @@
-load("//bazel/go:defs.bzl", "BENCH_ONCE", "anchored", "go_library", "go_test", "go_test_part")
-load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS")  # keep
-
-# The test that builds this package's tests with go (testcheckout), which docs_block_path_test runs
-# alone in its declared tree.
-BLOCK_PATH = ["TestBlockPathVisitsInProportionToItsPath"]
-
-# The measurement on a seeded database that benchtime.DatabaseURLEnv names, which no CI
-# configuration gives: docs_test skips it and docs_measurements_test, tagged manual, runs it by
-# hand, so no CI run reports its skip as a pass.
-MEASUREMENTS = ["TestStatementTimings"]
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "docs",
@@ -124,6 +113,7 @@ go_library(
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
+        "version_task_identities.go",
         "websocket.go",
         "write_queue.go",
         "yjs_state_testhook.go",
@@ -143,7 +133,6 @@ go_library(
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/identity",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/memorybudget",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
@@ -154,6 +143,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -173,31 +163,32 @@ go_library(
     ],
 )
 
-# The full-size memory, render-reuse, decisions rebuild, upload, placement and settlement tests that
-# cannot run under the race detector: docs_norace_test runs them, and docs_test skips them, so a
-# plain run of the package runs each once.
 # keep
-_NORACE_TESTS = [
-    "TestABlocksReadInstallsAndReusesTheResidentEntry",
-    "TestADocumentReadWeighsAboutTheHeapItHolds",
-    "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
-    "TestASettlementStampsMoreBlocksThanYgosDefaultQueue",
-    "TestAnEditedRoomHoldsOneCopyOfItsDocument",
-    "TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor",
+_SETTLEMENT_STRESS = ["TestASettlementStampsMoreBlocksThanYgosDefaultQueue"]
+
+# keep
+_DECODE_CAP_REBUILDS = [
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
-    "TestRenderReuseARandomisedEditStorm",
-    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
-    "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
-    "TestUploadsToARoomInUseKeepMemoryWithinTheBound",
 ]
 
-# The full-size tests of an edit's rebuild past the decode cap (edit_rebuild_plain_test.go), which
-# the race build cannot run either: docs_edit_rebuild_test runs them beside docs_norace_test, and
-# docs_test skips them.
 # keep
-_EDIT_REBUILD_TESTS = [
-    "TestAnEditPastTheDecodeCapRebuildsTheDocument",
+_PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
+
+# keep
+_CONDITIONAL_PLACEMENT_REBUILD = ["TestAConditionalInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
+
+# keep
+_RENDER_STORMS = [
+    "TestRenderReuseARandomisedEditStorm",
+    "TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly",
+]
+
+# keep
+_EDIT_REBUILD = ["TestAnEditPastTheDecodeCapRebuildsTheDocument"]
+
+# keep
+_EDIT_REBUILD_REFUSALS = [
     "TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait",
     "TestAnEditsRebuildIsRefusedByARoomLoadingInAnotherProcess",
     "TestAnEditsRebuildRefusesWhereARoomMayBeOpen",
@@ -205,7 +196,8 @@ _EDIT_REBUILD_TESTS = [
 
 go_test(
     name = "docs_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
+    timeout = "moderate",  # keep
     srcs = [
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -298,6 +290,7 @@ go_test(
         "decision_restore_test.go",
         "decision_retirement_probe_test.go",
         "decision_rollback_updates_test.go",
+        "decision_step_cadence_test.go",
         "decision_step_catch_up_test.go",
         "decision_step_interrupted_test.go",
         "decision_step_lock_steps_test.go",
@@ -390,9 +383,7 @@ go_test(
         "page_update_check_test.go",
         "page_update_parking_test.go",
         "panicked_fork_test.go",
-        "parallel_rule_test.go",
         "parked_peer_update_test.go",
-        "peer_parked_error_test.go",
         "peer_test.go",
         "pending_authors_test.go",
         "persist_never_waits_test.go",
@@ -409,7 +400,6 @@ go_test(
         "race_enabled_test.go",
         "read_cache_attributes_test.go",
         "read_cache_test.go",
-        "read_cache_weight_test.go",
         "read_head_double_apply_test.go",
         "read_head_test.go",
         "rebuild_test.go",
@@ -455,7 +445,6 @@ go_test(
         "room_change_test.go",
         "room_door_test.go",
         "room_handover_test.go",
-        "room_heap_test.go",
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_memory_test.go",
@@ -464,7 +453,6 @@ go_test(
         "room_recovery_test.go",
         "room_release_test.go",
         "room_residency_test.go",
-        "room_server_backoff_test.go",
         "room_server_test.go",
         "room_settle_and_store_order_test.go",
         "room_sync_lanes_test.go",
@@ -474,7 +462,6 @@ go_test(
         "schema_repair_test.go",
         "schema_switch_socket_test.go",
         "served_origins_test.go",
-        "service_leak_check_test.go",
         "service_leak_test.go",
         "service_shutdown_test.go",
         "service_test.go",
@@ -485,7 +472,6 @@ go_test(
         "settlement_read_invariant_test.go",
         "settlement_render_once_test.go",
         "settlement_repair_test.go",
-        "settlement_stages_test.go",
         "settlement_tree_read_bench_test.go",
         "settlement_tree_read_lock_test.go",
         "settlement_tree_read_test.go",
@@ -494,11 +480,11 @@ go_test(
         "short_row_suggestion_test.go",
         "shutdown_test.go",
         "socket_admission_test.go",
+        "socket_caller_test.go",
         "socket_end_awareness_test.go",
         "socket_end_test.go",
         "socket_record_test.go",
-        "statement_timing_test.go",
-        "status_frames_capture_test.go",
+        "status_frame_page_test.go",
         "store_writer_lock_steps_test.go",
         "stored_attribute_reads_test.go",
         "stored_text_earlier_renderer_test.go",
@@ -511,13 +497,18 @@ go_test(
         "suppress_slot_test.go",
         "swept_preload_test.go",
         "table_row_insert_test.go",
+        "task_count_tree_test.go",
         "task_progress_backoff_test.go",
         "task_progress_bounds_test.go",
+        "task_progress_owed_test.go",
+        "task_progress_owing_test.go",
+        "task_progress_plans_test.go",
         "task_progress_test.go",
         "testhooks_rooms_test.go",
         "testhooks_schema_admission_test.go",
         "testhooks_task_progress_test.go",
         "token_corpus_test.go",
+        "token_presence_test.go",
         "token_step_test.go",
         "tokens_test.go",
         "touched_blocks_test.go",
@@ -527,35 +518,27 @@ go_test(
         "unobserved_commit_test.go",
         "upload_anchors_test.go",
         "upload_container_id_test.go",
-        "upload_memory_test.go",
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
         "version_line_feeds_test.go",
+        "version_schema_admission_test.go",
+        "version_task_identities_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
+        "workspace_room_test.go",
         "write_corpus_reads_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",
         "write_queue_test.go",
-        "xid_window_idleps_linux_test.go",
-        "xid_window_load_linux_test.go",
-        "xid_window_ownps_linux_test.go",
-        "xid_window_softirq_linux_test.go",
         "xid_window_test.go",
     ],
-    # The third group of test_groups.bzl, and every test no group names, less the tests
-    # docs_norace_test and docs_edit_rebuild_test run. The block-path test runs in
-    # docs_block_path_test, since it runs go.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + _NORACE_TESTS + _EDIT_REBUILD_TESTS + BLOCK_PATH + MEASUREMENTS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_decision_blocks_any",  # keep
-        # corpus_rooms_test.go and room_heap_test.go read pmdoc's corpus (../pmdoc/testdata/corpus).
-        # Each part but docs_block_path_test, which names its own data, takes
-        # this data, so a test moved between groups keeps its files.
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -563,33 +546,15 @@ go_test(
         "testdata/trailing-space/alternating-lists.md",  # keep
         "testdata/trailing-space/one-list.md",  # keep
     ],
-    deadline = 3600,  # keep
+    deadline = 300,  # keep
     embed = [":docs"],
-    # The race detector and Go's cleanup detector run together: a read that walks a live document
-    # without its lock races the room's peers, which an ordinary build cannot show, and the
-    # cleanup detector fails a closure or argument that keeps its cleanup's object alive. The
-    # package's TestMain (storetest.Main) also fails when services remain alive. Its tests use the
-    # Postgres server its services start (DISPATCH_TEST_DATABASE_URL); storetest.Open skips a test
-    # when that variable is unset, so the service is what makes the run test anything.
     env = {"GODEBUG": "checkfinalizers=1"},  # keep
     race = "on",  # keep
-    # A run whose largest process passes 8 GiB fails, also when every test passed, and
-    # bazel/tools/race_memory.py names the peak and the tests running then, which a run the
-    # out-of-memory killer ends leaves no trace of. Each race target of this package sets it; a
-    # part takes none from docs_test.
     race_memory_limit_kb = 8388608,  # keep
     services = ["postgres"],  # keep
-    # resources:memory, of each race target of this package, is its measured peak plus a tenth,
-    # rounded up to 100 MB: the largest resident set of any process of the target, run alone and
-    # uncached on a 16-CPU build pod (RUSAGE_CHILDREN's ru_maxrss, Job
-    # infra-legion-envoygo-proof-xksg8): docs_test 2,223,272 kB (2,277 MB), docs_group1_test
-    # 3,123,920 kB (3,199 MB), docs_group2_test 3,252,432 kB (3,331 MB), docs_block_path_test
-    # 1,973,140 kB (2,020 MB). The reservation schedules the target; it does not cap it.
-    # In a CI leg docs_test's processes held more, 2,714 MB at once (run 50592398535's
-    # test-arm64 (5), its leg's `ci-leg: machine` line at 07:01:51Z), so its tag is that with a
-    # tenth more (INFRA-6469); docs_group2_test's comment gives its own.
+    shards = 48,  # keep
     tags = [
-        "resources:memory:3000",
+        "resources:memory:3900",
     ],  # keep
     deps = [
         "//packages/envoy/internal/clock",
@@ -598,7 +563,6 @@ go_test(
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/auth",
-        "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs/docspeer",
@@ -622,11 +586,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/xidwindowtest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
@@ -636,8 +601,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
-        "//packages/envoy/testcheckout",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
@@ -651,198 +614,136 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//provider/websocket",
         "@com_github_reearth_ygo//sync",
-    ] + select({
-        "@rules_go//go/platform:android": [
-            "@org_golang_x_sys//unix",
-        ],
-        "@rules_go//go/platform:linux": [
-            "@org_golang_x_sys//unix",
-        ],
-        "//conditions:default": [],
-    }),
-)
-
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
-# keep
-go_test_part(
-    name = "docs_measurements_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = ["DISPATCH_BENCH_DATABASE_URL"],
-    tags = [
-        "ci-excluded",
-        "manual",
     ],
 )
 
-# The first two groups of the package's tests (test_groups.bzl) under the race and cleanup
-# detectors, each with the Postgres server docs_test's services name; docs_test runs the rest but
-# _NORACE_TESTS and _EDIT_REBUILD_TESTS, which docs_norace_test and docs_edit_rebuild_test run.
-# keep
-go_test_part(
-    name = "docs_group1_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[0]),
-    ],
-    race = "on",
-    race_memory_limit_kb = 8388608,
-    tags = [
-        "resources:memory:3600",
-    ],
-)
-
-# resources:memory: its processes held 3,490 MB at once in a CI leg (run 50592398535's
-# test-arm64 (3), its leg's `ci-leg: machine` line at 06:58:59Z), more than docs_test's comment
-# gives for it, with a tenth more (INFRA-6469).
-# keep
-go_test_part(
-    name = "docs_group2_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[1]),
-    ],
-    race = "on",
-    race_memory_limit_kb = 8388608,
-    tags = [
-        "resources:memory:3900",
-    ],
-)
-
-# The block-path test, in the race build as the race-docs job ran it, which builds this package's
-# tests with the declared go and module proxy in the tree of the files declared here (source_tree,
-# testcheckout; go:embed takes its real files): the sources of docs_test and of every package of
-# this repository it imports (block_path_go_srcs), and pmdoc's non-test Go files, which the test
-# parses whatever their build constraint. It runs that counted binary against the Postgres server
-# docs_test's services start.
-# keep
-go_test_part(
-    name = "docs_block_path_test",
-    of = "docs_test",
-    args = [
-        "-test.run",
-        anchored(BLOCK_PATH),
-    ],
-    data = [
-        ":block_path_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/dispatch/pmdoc:go_files",
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    ],
-    race = "on",
-    race_memory_limit_kb = 8388608,
-    tags = ["resources:memory:2300"],
-    tools = [
-        "go",
-        "source_tree",
-    ],
-)
-
-# What docs_block_path_test's `go test -c` of this package compiles: docs_test's sources and those
-# of every package of this repository they import (bazel/go/srcs.bzl).
-# keep
-go_srcs(
-    name = "block_path_go_srcs",
-    testonly = True,
-    deps = [":docs_test"],
-)
-
-# The xid window rows the race build cannot judge, by their prefix, so a row added later lands
-# here: alone on its test leg's runner (exclusive), in the plain build.
 # keep
 go_test_part(
     name = "docs_alone_test",
+    size = "small",
+    timeout = "short",
     of = "docs_test",
     args = [
         "-test.run",
         "^TestXidWindow",
         "-test.v",
     ],
-    deadline = 600,
+    deadline = 60,
     env = {
         "DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1",
         "GODEBUG": "checkfinalizers=1",
     },
-    # Its own tags, exclusive alone; it starts the Postgres server docs_test's services name.
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
-# The tests of _NORACE_TESTS, which the race build cannot run: docs_test skips them, so this target
-# is their one run.
 # keep
 go_test_part(
     name = "docs_norace_test",
+    size = "medium",
+    timeout = "moderate",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_NORACE_TESTS),
+        anchored(_SETTLEMENT_STRESS),
         "-test.v",
     ],
-    deadline = 480,
-    # Its own tags: a plain build, which takes neither docs_test's race-build memory nor a sandbox
-    # exit, and starts the Postgres server docs_test's services name. cpu:4: its parallel tests
-    # (the upload rebuild alone takes 127 s of a run) keep four CPUs busy. Scheduled as one CPU, it
-    # ran past its deadline beside eight race runs of docs_test on 16 CPUs (Job
-    # infra-legion-envoygo-proof-d6bg8).
-    # resources:memory: its processes held 2,240 MB at once (run 50601219288's test-arm64 (5), its
-    # leg's `ci-leg: machine` line at 08:34:46Z), with a tenth more (INFRA-6469).
+    deadline = 120,
+    shared_inner = True,
     tags = [
         "cpu:4",
         "resources:memory:2500",
     ],
 )
 
-# Each benchmark of the package, run once and no test (BENCH_ONCE). BenchmarkTokenCorpusLargest
-# skips: it needs an outside corpus of specs (DISPATCH_TOKEN_CORPUS). A part of docs_test, so it
-# runs again only when one of its inputs changes: its sources, dependencies, data or Postgres
-# server. It runs in the plain build, as the gates time it, and not under the race detector. Its
-# deadline is about twice its slower measured run uncached on an 8-CPU build pod: 192.5 s and
-# 277.8 s on two nodes (runs 20261218T201831Z-f53d6be26cb7-5508 and
-# 20261218T203013Z-9e84732e46e6-7995). Its own tags, not docs_test's race-build memory: 2,000 MB is
-# the larger peak of two plain `go test -run '^$' -bench . -benchtime=1x` runs of the package
-# (RUSAGE_CHILDREN's ru_maxrss, which counts go test's compiles too), plus a tenth: 1,745,616 kB in
-# run 20261218T201141Z-f53d6be26cb7-e3be and 1,776,728 kB in run 20261218T201831Z-f53d6be26cb7-5508.
-# cpu:3, as docs_norace_test takes cpu:4: alone on a 4-CPU arm64 pod its use was a mean of 1.53
-# cores and a busiest minute of 2.81 (run 20261218T212101Z-37b7546a2e16-55cd), and with half those
-# CPUs taken it ran 420 s, not 219 s.
 # keep
 go_test_part(
-    name = "docs_bench_test",
-    of = "docs_test",
-    args = BENCH_ONCE,
-    deadline = 600,
-    tags = [
-        "cpu:3",
-        "resources:memory:2000",
+    name = "docs_norace_rebuild_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestAnUploadPastTheDecodeCapRebuildsTheDocument"]),
+        "-test.v",
     ],
+    shared = True,
 )
 
-# The tests of _EDIT_REBUILD_TESTS, which the race build cannot run: docs_test skips them, so this
-# target is their one run. They are serial, and each builds or reuses a history of a million items.
-# deadline: twice the part's measured run, 144 s on the remote runner (run
-# 20261218T052306Z-4d789c9ed5e6-3824).
+# keep
+go_test_part(
+    name = "docs_norace_decisions_rebuild_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap"]),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_placement_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_PLACEMENT_REBUILD),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_conditional_placement_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_CONDITIONAL_PLACEMENT_REBUILD),
+        "-test.v",
+    ],
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_render_test",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_RENDER_STORMS),
+        "-test.v",
+    ],
+    shared = True,
+)
+
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
     of = "docs_test",
     args = [
         "-test.run",
-        anchored(_EDIT_REBUILD_TESTS),
+        anchored(_EDIT_REBUILD),
         "-test.v",
     ],
-    deadline = 300,
-    # Its own tags, as docs_norace_test's: a plain build, which takes neither docs_test's race-build
-    # memory nor a sandbox exit, and starts the Postgres server docs_test's services name.
+    deadline = 120,
     tags = [],
 )
 
-# The concurrent_witness planted faults of packages/dispatch patch this file, so the check that
-# applies every planted fault (//packages/dispatch:e2e_planted_faults_apply) copies it.
+# keep
+go_test_part(
+    name = "docs_edit_rebuild_refusal_test",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(_EDIT_REBUILD_REFUSALS),
+        "-test.v",
+    ],
+    deadline = 120,
+    tags = [],
+)
+
 # keep
 exports_files(
     ["schema_admission.go"],

@@ -1,41 +1,26 @@
 """The real-stack browser spec groups of packages/dispatch/BUILD.bazel."""
 
-# Each group's specs, and their measured seconds at four workers: a spec's test time over every
-# project of the full lane, divided by the four workers its group runs (run 49665275330's
-# full-lane reports, at #9750's head 185e3273). The specs were packed longest first onto the
-# group with the fewest seconds so far, into the fewest groups none of which passes 365 s, so each
-# group's full-lane target, with its start, stays well under ten minutes. A real-stack spec this
-# list does not name joins group hash(path) %% len(BROWSER_REAL_GROUPS), and a named spec that
-# is gone is passed over, so a pull request that adds or removes a spec changes only that spec's
-# group and edits no line here. Pack the groups again from a newer full-lane run when they drift
-# apart.
-#
-# A group added at the end changes len(BROWSER_REAL_GROUPS), and with it the group of every spec
-# placed by its hash, so every real-stack spec is named here: the six that had joined by hash are
-# named in the group their hash gave them. Group 20 had grown to 3,119 row-seconds (809 to 877 s a
-# target, against the 900 s of its timeout) once textarea-undo (1,109) and done (312) joined it by
-# hash, and e2e_full_shard_20 timed out at 904 s in run 50223462540. It is split in two, by its
-# specs' mean row-seconds in the merge-group runs 50219707080, 50219709875, 50224189061 and
-# 50224193973 at 06c9f950db: group 20 keeps 1,564 (391 s at four workers), and the last group, 24,
-# takes textarea-undo, done, issue-page-g, document-delete and reading-inbox-threads, 1,555 (389 s).
 BROWSER_REAL_GROUPS = [
     {
-        "seconds": 359,
+        "seconds": 175,
         "specs": [
             "e2e/agent-shell-command.e2e.ts",
             "e2e/asked-of-cli.e2e.ts",
             "e2e/attribution-move.e2e.ts",
             "e2e/block-references.e2e.ts",
+            "e2e/board-roots.e2e.ts",
             "e2e/create-document.e2e.ts",
             "e2e/document-delete-refused-typing.e2e.ts",
             "e2e/email-links.e2e.ts",
+            "e2e/phone-conversation.e2e.ts",
             "e2e/pipeline.e2e.ts",
-            "e2e/table-controls-interactions.e2e.ts",
+            "e2e/signin-next.e2e.ts",
+            "e2e/whole-text-input.e2e.ts",
             "e2e/writer-spelling.e2e.ts",
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 172,
         "specs": [
             "e2e/agent-skill-completion.e2e.ts",
             "e2e/agents-search.e2e.ts",
@@ -44,20 +29,20 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-read-state.e2e.ts",
             "e2e/inbox-thread-type.e2e.ts",
             "e2e/inbox-threads.e2e.ts",
+            "e2e/issue-page-m.e2e.ts",
             "e2e/keyboard.e2e.ts",
             "e2e/signins.e2e.ts",
-            "e2e/table-controls.e2e.ts",
             "e2e/tester-held-reply-preference-probe.e2e.ts",
             "e2e/traffic.e2e.ts",
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 156,
         "specs": [
             "e2e/activity.e2e.ts",
             "e2e/agent-codex-kinds.e2e.ts",
+            "e2e/agent-live-box.e2e.ts",
             "e2e/agent-name-band.e2e.ts",
-            "e2e/agent-workspace.e2e.ts",
             "e2e/ask-answer-area.e2e.ts",
             "e2e/claim-refilling.e2e.ts",
             "e2e/copy-selected-cells.e2e.ts",
@@ -67,7 +52,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/emptied-task-item.e2e.ts",
             "e2e/going-key-forms.e2e.ts",
             "e2e/inbox-range-select.e2e.ts",
-            "e2e/inbox-reading-pane.e2e.ts",
             "e2e/issue-page-switch.e2e.ts",
             "e2e/keyboard-issue.e2e.ts",
             "e2e/mention-composer.e2e.ts",
@@ -78,29 +62,27 @@ BROWSER_REAL_GROUPS = [
             "e2e/shell.e2e.ts",
             "e2e/spec-suggestion-decoration.e2e.ts",
             "e2e/table-alignment-loaders.e2e.ts",
-            "e2e/task-form.e2e.ts",
             "e2e/tester-askback-remount-probe.e2e.ts",
             "e2e/writes.e2e.ts",
         ],
     },
     {
-        "seconds": 360,
+        "seconds": 175,
         "specs": [
-            "e2e/agent-shell-help.e2e.ts",
             "e2e/architecture.e2e.ts",
             "e2e/broadcast.e2e.ts",
             "e2e/close-withdraws-asks.e2e.ts",
             "e2e/code-line-replace.e2e.ts",
             "e2e/conversation-page-boundary.e2e.ts",
             "e2e/create-issue-related.e2e.ts",
+            "e2e/decision-change-key.e2e.ts",
             "e2e/decisions-view-defect-one.e2e.ts",
             "e2e/delivery.e2e.ts",
             "e2e/directive-like-text.e2e.ts",
             "e2e/going-new-issue.e2e.ts",
             "e2e/inbox-answer-dismisses.e2e.ts",
-            "e2e/inbox.e2e.ts",
             "e2e/issue-page-k.e2e.ts",
-            "e2e/issue-page-m.e2e.ts",
+            "e2e/issue.e2e.ts",
             "e2e/machines.e2e.ts",
             "e2e/margin-composer-hold.e2e.ts",
             "e2e/margin-thread-reply.e2e.ts",
@@ -111,12 +93,11 @@ BROWSER_REAL_GROUPS = [
             "e2e/settings.e2e.ts",
             "e2e/stored-text-reading.e2e.ts",
             "e2e/tester-details-collaborators-address-probe.e2e.ts",
-            "e2e/textarea-list-tab.e2e.ts",
             "e2e/typed-block-content-rule.e2e.ts",
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 174,
         "specs": [
             "e2e/agent-attach-file.e2e.ts",
             "e2e/agent-tokens.e2e.ts",
@@ -127,49 +108,40 @@ BROWSER_REAL_GROUPS = [
             "e2e/autolink-backslash.e2e.ts",
             "e2e/broker-approval.e2e.ts",
             "e2e/claim.e2e.ts",
-            "e2e/conversation.e2e.ts",
             "e2e/create-issue-decision-claim.e2e.ts",
             "e2e/going-bar.e2e.ts",
             "e2e/inbox-compose.e2e.ts",
             "e2e/inbox-thread-pane.e2e.ts",
             "e2e/issue-page-look.e2e.ts",
             "e2e/keyboard-agents.e2e.ts",
-            "e2e/keyed-writes.e2e.ts",
-            "e2e/markdown-table-width.e2e.ts",
             "e2e/overlapping-marks.e2e.ts",
             "e2e/poll-cut-quiet-tab.e2e.ts",
             "e2e/reading-conversation.e2e.ts",
-            "e2e/reference-picker.e2e.ts",
             "e2e/reset.e2e.ts",
-            "e2e/spec-form.e2e.ts",
             "e2e/steps.e2e.ts",
             "e2e/subject-extent.e2e.ts",
+            "e2e/textarea-list-tab-selection.e2e.ts",
             "e2e/unread-caret-keys.e2e.ts",
         ],
     },
     {
-        "seconds": 360,
+        "seconds": 173,
         "specs": [
             "e2e/agent-rail.e2e.ts",
-            "e2e/agent-view.e2e.ts",
             "e2e/ask-card-badge-notooltips.e2e.ts",
             "e2e/ask-card-hidden-refresh.e2e.ts",
             "e2e/authored-input-rules.e2e.ts",
             "e2e/closed-issue-posting.e2e.ts",
+            "e2e/code-highlighting.e2e.ts",
             "e2e/comment-edit-changed.e2e.ts",
-            "e2e/deep-links.e2e.ts",
             "e2e/delivery-groups.e2e.ts",
             "e2e/delivery-queued.e2e.ts",
             "e2e/dialog-owned-panel-focus.e2e.ts",
-            # Unmeasured (it came after run 49665275330): in the shortest measured group, 16
-            # (322 s cold in run 49682871017), not group 21 (502 s), where its path hashes.
             "e2e/github-snippet-places.e2e.ts",
             "e2e/header-only-table.e2e.ts",
             "e2e/held-sends.e2e.ts",
-            "e2e/inbox-phone.e2e.ts",
             "e2e/inbox-reads.e2e.ts",
             "e2e/issue-dashboard-today.e2e.ts",
-            "e2e/issue-page-i.e2e.ts",
             "e2e/keyboard-inbox.e2e.ts",
             "e2e/keyboard-session-pickers.e2e.ts",
             "e2e/keyed-send.e2e.ts",
@@ -184,25 +156,21 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 174,
         "specs": [
             "e2e/agents-groups.e2e.ts",
-            "e2e/approval.e2e.ts",
             "e2e/ask-card-rewrite.e2e.ts",
-            "e2e/bare-references.e2e.ts",
             "e2e/board.e2e.ts",
             "e2e/composer-body-cap.e2e.ts",
             "e2e/control-floor.e2e.ts",
             "e2e/decision-card-first-line.e2e.ts",
             "e2e/doc-reload-line.e2e.ts",
-            "e2e/foot-sweep.e2e.ts",
             "e2e/gated-step-approvals.e2e.ts",
             "e2e/graph-store.e2e.ts",
             "e2e/hover-preview.e2e.ts",
             "e2e/inbox-quoted-range.e2e.ts",
             "e2e/inbox-stability.e2e.ts",
             "e2e/inbox-thread-error.e2e.ts",
-            "e2e/issue-page-j.e2e.ts",
             "e2e/issue-page-n-dialog-return.e2e.ts",
             "e2e/issue-page-n-header.e2e.ts",
             "e2e/issue-page-v.e2e.ts",
@@ -214,14 +182,15 @@ BROWSER_REAL_GROUPS = [
             "e2e/reference-kinds.e2e.ts",
             "e2e/reference-link-marks.e2e.ts",
             "e2e/result-commit.e2e.ts",
+            "e2e/selection-bar-scrollbars.e2e.ts",
+            "e2e/textarea-list-controls.e2e.ts",
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 154,
         "specs": [
             "e2e/agent-view-settings.e2e.ts",
             "e2e/answers.e2e.ts",
-            "e2e/ask-header-sweep.e2e.ts",
             "e2e/check-state-line.e2e.ts",
             "e2e/decision-records.e2e.ts",
             "e2e/delivery-kept-role.e2e.ts",
@@ -233,43 +202,38 @@ BROWSER_REAL_GROUPS = [
             "e2e/inbox-answer-stays.e2e.ts",
             "e2e/inbox-dismissed-window.e2e.ts",
             "e2e/inbox-thread-order.e2e.ts",
-            "e2e/issue-page-d.e2e.ts",
-            "e2e/issue-page-h.e2e.ts",
-            "e2e/issue.e2e.ts",
             "e2e/labels-escape-focus.e2e.ts",
             "e2e/labels.e2e.ts",
             "e2e/live.e2e.ts",
             "e2e/outliner.e2e.ts",
             "e2e/popover-escape.e2e.ts",
             "e2e/progress.e2e.ts",
-            "e2e/rich-list-tab.e2e.ts",
             "e2e/task-items.e2e.ts",
             "e2e/text-typed-blocks.e2e.ts",
+            "e2e/textarea-undo-reveal.e2e.ts",
             "e2e/unread-caret-remote.e2e.ts",
             "e2e/verification.e2e.ts",
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 175,
         "specs": [
             "e2e/agent-context-ring.e2e.ts",
             "e2e/agent-live-layout.e2e.ts",
             "e2e/artifacts.e2e.ts",
-            "e2e/ask-card-badge.e2e.ts",
             "e2e/ask-concurrent-edit.e2e.ts",
             "e2e/attention.e2e.ts",
             "e2e/collab-cursor.e2e.ts",
             "e2e/credential-expired.e2e.ts",
             "e2e/doc-links.e2e.ts",
-            "e2e/document-table-edit.e2e.ts",
             "e2e/document-way-back.e2e.ts",
             "e2e/failed-room.e2e.ts",
             "e2e/followers.e2e.ts",
             "e2e/inbox-cold-loads.e2e.ts",
             "e2e/inbox-drawer.e2e.ts",
             "e2e/inbox-pane-scroll.e2e.ts",
+            "e2e/inbox-phone.e2e.ts",
             "e2e/inbox-view.e2e.ts",
-            "e2e/insert-menu-items.e2e.ts",
             "e2e/issue-map.e2e.ts",
             "e2e/list-item-heading.e2e.ts",
             "e2e/poll-cut-fresh.e2e.ts",
@@ -281,24 +245,20 @@ BROWSER_REAL_GROUPS = [
             "e2e/refresh-freshness.e2e.ts",
             "e2e/tester-details-subscribers-probe.e2e.ts",
             "e2e/threads-order.e2e.ts",
-            "e2e/whole-text-input.e2e.ts",
-            "e2e/writing-surfaces.e2e.ts",
         ],
     },
     {
-        "seconds": 391,
+        "seconds": 174,
         "specs": [
-            "e2e/accessibility.e2e.ts",
             "e2e/agent-list-refilling.e2e.ts",
             "e2e/agent-native-question.e2e.ts",
+            "e2e/agent-workspace.e2e.ts",
             "e2e/ask-blocks-paste.e2e.ts",
-            "e2e/ask-body-today.e2e.ts",
             "e2e/document-and-comment-read-alike.e2e.ts",
             "e2e/document-picture.e2e.ts",
             "e2e/document-table.e2e.ts",
             "e2e/inbox-dismiss.e2e.ts",
-            "e2e/issue-page-dashboard.e2e.ts",
-            "e2e/issue-page-threads.e2e.ts",
+            "e2e/install.e2e.ts",
             "e2e/keyboard-document.e2e.ts",
             "e2e/keyboard-palette.e2e.ts",
             "e2e/machine-login.e2e.ts",
@@ -316,13 +276,11 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 160,
         "specs": [
             "e2e/agent-workspace-state.e2e.ts",
             "e2e/agents-window.e2e.ts",
             "e2e/anchors.e2e.ts",
-            "e2e/artifact-dry-run.e2e.ts",
-            "e2e/ask-card-badge-narrow-phone.e2e.ts",
             "e2e/ask-header-at-width.e2e.ts",
             "e2e/build-typing.e2e.ts",
             "e2e/collaborators.e2e.ts",
@@ -332,15 +290,12 @@ BROWSER_REAL_GROUPS = [
             "e2e/going-handoff.e2e.ts",
             "e2e/inbox-cli.e2e.ts",
             "e2e/inbox-decline.e2e.ts",
-            "e2e/issue-page-p.e2e.ts",
             "e2e/judged-grant.e2e.ts",
             "e2e/legion.e2e.ts",
-            "e2e/list-tab.e2e.ts",
             "e2e/machine-logins-person-pod.e2e.ts",
             "e2e/margin-card-stack.e2e.ts",
             "e2e/margin-kind-switch.e2e.ts",
             "e2e/offline-edits.e2e.ts",
-            "e2e/phone-conversation.e2e.ts",
             "e2e/poll-cut-drawn-read.e2e.ts",
             "e2e/recipients-claim.e2e.ts",
             "e2e/reference-titles.e2e.ts",
@@ -349,16 +304,14 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 166,
         "specs": [
             "e2e/address-links.e2e.ts",
-            "e2e/ask-back-one-press.e2e.ts",
             "e2e/ask-blocks.e2e.ts",
             "e2e/ask-card-define-ends.e2e.ts",
             "e2e/ask-part-references.e2e.ts",
             "e2e/capture-editor-frames.e2e.ts",
             "e2e/claim-unresponsive.e2e.ts",
-            "e2e/code-highlighting.e2e.ts",
             "e2e/coverage.e2e.ts",
             "e2e/inbox-approval-message.e2e.ts",
             "e2e/inbox-mark-all.e2e.ts",
@@ -367,24 +320,22 @@ BROWSER_REAL_GROUPS = [
             "e2e/margin.e2e.ts",
             "e2e/mermaid.e2e.ts",
             "e2e/message-agent.e2e.ts",
+            "e2e/model-aid-latency.e2e.ts",
             "e2e/parent-status-choice.e2e.ts",
             "e2e/paste-recovery.e2e.ts",
             "e2e/polish.e2e.ts",
             "e2e/prefix-links.e2e.ts",
-            "e2e/priorities.e2e.ts",
             "e2e/project.e2e.ts",
             "e2e/reference-cards.e2e.ts",
             "e2e/reference-status.e2e.ts",
             "e2e/resolved-priority.e2e.ts",
-            "e2e/scroll-box-names.e2e.ts",
             "e2e/smoke.e2e.ts",
-            "e2e/task-comment-drawing.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
             "e2e/visual-guard.e2e.ts",
         ],
     },
     {
-        "seconds": 359,
+        "seconds": 171,
         "specs": [
             "e2e/agent-live-views.e2e.ts",
             "e2e/agent-name.e2e.ts",
@@ -394,14 +345,11 @@ BROWSER_REAL_GROUPS = [
             "e2e/asked-of.e2e.ts",
             "e2e/btw.e2e.ts",
             "e2e/conversation-refresh-retention.e2e.ts",
-            "e2e/csp.e2e.ts",
             "e2e/delivery-live.e2e.ts",
             "e2e/inbox-turn-heads.e2e.ts",
             "e2e/issue-due-date.e2e.ts",
             "e2e/issue-page-g-view.e2e.ts",
-            "e2e/issue-page-l.e2e.ts",
             "e2e/issue-page-q.e2e.ts",
-            "e2e/issues-table.e2e.ts",
             "e2e/keyboard-agents-picker.e2e.ts",
             "e2e/keyboard-agents-pin.e2e.ts",
             "e2e/margin-order.e2e.ts",
@@ -417,28 +365,148 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 389,
+        "seconds": 174,
         "specs": [
             "e2e/document-delete.e2e.ts",
             "e2e/done.e2e.ts",
+            "e2e/first-load-record.e2e.ts",
+            "e2e/issue-page-d.e2e.ts",
             "e2e/issue-page-g.e2e.ts",
             "e2e/reading-inbox-threads.e2e.ts",
-            "e2e/textarea-undo.e2e.ts",
+            "e2e/textarea-box-heights.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 163,
+        "specs": [
+            "e2e/markdown-table-width.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 175,
+        "specs": [
+            "e2e/foot-sweep.e2e.ts",
+            "e2e/issue-page-threads.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 167,
+        "specs": [
+            "e2e/issue-page-i.e2e.ts",
+            "e2e/priorities.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 163,
+        "specs": [
+            "e2e/artifact-dry-run.e2e.ts",
+            "e2e/issue-page-p.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 175,
+        "specs": [
+            "e2e/agent-view.e2e.ts",
+            "e2e/issue-page-h.e2e.ts",
+            "e2e/task-comment-drawing.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 174,
+        "specs": [
+            "e2e/ask-body-today.e2e.ts",
+            "e2e/csp.e2e.ts",
+            "e2e/keyed-writes.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 175,
+        "specs": [
+            "e2e/ask-card-badge.e2e.ts",
+            "e2e/task-form.e2e.ts",
+            "e2e/writing-surfaces.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 170,
+        "specs": [
+            "e2e/issue-page-j.e2e.ts",
+            "e2e/textarea-list-continue.e2e.ts",
+            "e2e/textarea-list-tab.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 164,
+        "specs": [
+            "e2e/ask-header-sweep.e2e.ts",
+            "e2e/issue-page-l.e2e.ts",
+            "e2e/issues-table.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 123,
+        "specs": [
+            "e2e/inbox-reading-pane.e2e.ts",
+            "e2e/spec-form.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 175,
+        "specs": [
+            "e2e/accessibility.e2e.ts",
+            "e2e/ask-card-badge-narrow-phone.e2e.ts",
+            "e2e/deep-links.e2e.ts",
+            "e2e/inbox.e2e.ts",
+            "e2e/reference-picker.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 158,
+        "specs": [
+            "e2e/approval.e2e.ts",
+            "e2e/ask-back-one-press.e2e.ts",
+            "e2e/inbox-reply-focus.e2e.ts",
+            "e2e/issue-page-dashboard.e2e.ts",
+            "e2e/list-tab.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 110,
+        "specs": [
+            "e2e/bare-references.e2e.ts",
+            "e2e/conversation.e2e.ts",
+            "e2e/document-table-edit.e2e.ts",
+            "e2e/file-views-base.e2e.ts",
+            "e2e/rich-list-tab.e2e.ts",
+        ],
+    },
+    {
+        "seconds": 105,
+        "specs": [
+            "e2e/insert-menu-items.e2e.ts",
+            "e2e/scroll-box-names.e2e.ts",
         ],
     },
 ]
 
-# Specs that run as several targets, each a part of the spec's rows (Playwright's --shard), with
-# the spec's measured seconds at four workers. The concurrent-edit witness is the longest spec of
-# the lane: 2,873 s of test time on main (718 s at four workers), 1,460 s (365 s) once #9750 stops
-# its 17 s sleep a row; in two parts each stays well under ten minutes either way.
 BROWSER_SPLIT_SPECS = {
     "e2e/concurrent-witness.e2e.ts": {
         "parts": 2,
         "seconds": 718,
     },
+    "e2e/table-controls-interactions.e2e.ts": {
+        "parts": 2,
+        "seconds": 273,
+    },
+    "e2e/table-controls.e2e.ts": {
+        "parts": 2,
+        "seconds": 229,
+    },
+    "e2e/textarea-undo.e2e.ts": {
+        "parts": 2,
+        "seconds": 265,
+    },
 }
 
-# The stub specs run as one group, the layout rows among them on one worker of its four: about
-# 239 s of stub rows at four workers and 212 s of layout rows at one (run 49665275330).
-BROWSER_STUB_SECONDS = 292
+BROWSER_STUB_LAYOUT_SECONDS = 166
+BROWSER_STUB_SECONDS = 138

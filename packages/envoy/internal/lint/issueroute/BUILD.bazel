@@ -14,15 +14,11 @@ go_library(
 
 go_analysis_test(
     name = "issueroute_test",
+    size = "small",
     srcs = ["issueroute_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deps = [
         ":issueroute",
-        "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

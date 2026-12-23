@@ -401,6 +401,13 @@ func commitOf(t *testing.T, dir, rev string) string {
 // returns the commit's id.
 func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 	t.Helper()
+	return pushRemoteCommit(t, remote, branch, file, "pushed from another clone to "+branch)
+}
+
+// pushRemoteCommit is pushRemoteBranch with the commit's message chosen by the caller, and env
+// added to the environment of the commit alone, not of the clone or the push.
+func pushRemoteCommit(t *testing.T, remote, branch, file, message string, env ...string) string {
+	t.Helper()
 	scratch := t.TempDir()
 	runSetup(t, scratch, "git", "clone", "--quiet", remote, "other")
 	other := filepath.Join(scratch, "other")
@@ -419,7 +426,7 @@ func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 		t.Fatal(err)
 	}
 	runSetup(t, other, "git", "add", file)
-	runSetup(t, other, "git", "commit", "--quiet", "-m", "pushed from another clone to "+branch)
+	runSetupWith(t, other, env, "git", "commit", "--quiet", "-m", message)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }
@@ -802,12 +809,19 @@ func TestProvisionRefusesALocalConflictAndItsWaysOutHold(t *testing.T) {
 // forgotten there (`jj bookmark forget`, which leaves <branch>@origin untracked), and a conflicted
 // one are refused, naming the branch as GitHub names it and the commits that state involves, every
 // time, with nothing added; the last three print a way out, which, run as printed, lets the next
-// provisioning start at origin's branch. Each holds for main and for a default branch whose name
-// holds a slash.
+// provisioning start at origin's branch, even if a tag of the same name points elsewhere.
 func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolve(t *testing.T) {
 	t.Parallel()
-	for _, branch := range []string{"main", "release/v7.1"} {
-		remoteRow := branch + "@origin"
+	for _, scenario := range []struct {
+		branch  string
+		withTag bool
+	}{
+		{branch: "main", withTag: true},
+		{branch: "main"},
+		{branch: "release/v7.1"},
+	} {
+		branch := scenario.branch
+		localBranch := `bookmarks(exact:"` + branch + `")`
 		for _, tc := range []struct {
 			name string
 			// unresolve leaves the default branch unresolvable in clone and returns the commits the
@@ -821,19 +835,19 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 				return nil
 			}, ""},
 			{"deleted in the shared clone", func(t *testing.T, run *recordingRunner, clone string) []string {
-				origin := commitOf(t, clone, remoteRow)
+				origin := commitOf(t, clone, localBranch)
 				runSetup(t, clone, "jj", "bookmark", "delete", branch, "--ignore-working-copy", "-R", clone)
 				return []string{origin}
 			}, "jj bookmark set"},
 			{"forgotten in the shared clone", func(t *testing.T, run *recordingRunner, clone string) []string {
-				origin := commitOf(t, clone, remoteRow)
+				origin := commitOf(t, clone, localBranch)
 				runSetup(t, clone, "jj", "bookmark", "forget", branch, "--ignore-working-copy", "-R", clone)
 				return []string{origin}
 			}, "jj bookmark track"},
 			{"conflicted by two local moves", func(t *testing.T, run *recordingRunner, clone string) []string {
-				named := []string{commitOf(t, clone, branch)}
+				named := []string{commitOf(t, clone, localBranch)}
 				for _, label := range []string{"first", "second"} {
-					runSetup(t, clone, "jj", "new", "--no-edit", branch, "-m", label, "--ignore-working-copy", "-R", clone)
+					runSetup(t, clone, "jj", "new", "--no-edit", localBranch, "-m", label, "--ignore-working-copy", "-R", clone)
 					named = append(named, strings.TrimSpace(runSetup(t, clone, "jj", "log", "-r", `latest(description(exact:"`+label+`\n"))`, "--no-graph", "-T", "commit_id", "--ignore-working-copy", "--color=never", "-R", clone)))
 				}
 				op := strings.TrimSpace(runSetup(t, clone, "jj", "op", "log", "-n1", "--no-graph", "-T", "id", "--ignore-working-copy", "-R", clone))
@@ -843,14 +857,38 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 				return named
 			}, "jj bookmark set"},
 		} {
-			t.Run(branch+"/"+tc.name, func(t *testing.T) {
+			name := branch + "/" + tc.name
+			if scenario.withTag {
+				if tc.wayOut != "jj bookmark set" {
+					continue
+				}
+				name = branch + "/same-name tag/" + tc.name
+			}
+			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				run := newLocalRunnerOnBranch(t, branch)
 				req := provisionRequest(t)
 				req.DefaultBranch = branch
+				ref := "refs/heads/" + branch
+				origin := strings.TrimSpace(runSetup(t, filepath.Dir(run.remote), "git", "--git-dir="+run.remote, "rev-parse", ref))
+				var tag string
+				if scenario.withTag {
+					tag = origin
+					origin = pushRemoteBranch(t, run.remote, branch, "branch-tip.txt")
+					if origin == tag {
+						t.Fatal("the tag and origin branch must point at different commits")
+					}
+					runSetup(t, filepath.Dir(run.remote), "git", "--git-dir="+run.remote, "update-ref", "refs/tags/"+branch, tag)
+				}
 				first, err := Provision(context.Background(), run, req)
 				if err != nil {
 					t.Fatalf("initial provision: %v", err)
+				}
+				if scenario.withTag {
+					fromOrigin(t, run, first.Clone, "jj", "git", "fetch", "--remote", "origin", "--ignore-working-copy")
+					if got := commitOf(t, first.Clone, `tags(exact:"`+branch+`")`); got != tag {
+						t.Fatalf("fixture tag %s points at %s, want %s", branch, got, tag)
+					}
 				}
 				named := tc.unresolve(t, run, first.Clone)
 				req.Issue = "WIDGETS-43"
@@ -878,11 +916,14 @@ func TestProvisionRefusesAWorkspaceWithNoBranchWhenTheDefaultBranchDoesNotResolv
 				}
 				l := lostWorkspace{run: run, req: req, first: first, clone: first.Clone}
 				command := l.runWayOut(t, refusal, tc.wayOut, "")
+				if at := commitOf(t, first.Clone, localBranch); at != origin {
+					t.Errorf("after %q, %s points at %s (tag commit %s), want origin's branch commit %s", command, branch, at, tag, origin)
+				}
 				working, err := Provision(context.Background(), run, req)
 				if err != nil {
 					t.Fatalf("provision after %q: %v", command, err)
 				}
-				if at, origin := commitOf(t, working.Dir, "@-"), commitOf(t, first.Clone, remoteRow); at != origin {
+				if at := commitOf(t, working.Dir, "@-"); at != origin {
 					t.Errorf("after %q the workspace starts at %s, want origin's %s %s", command, at, branch, origin)
 				}
 			})

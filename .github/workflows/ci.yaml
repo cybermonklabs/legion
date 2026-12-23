@@ -47,9 +47,8 @@ on:
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       migration-base:
         description: >-
-          The commit main pointed at before the push this run tests. A dispatch of main must name
-          it. With none, a run of another ref measures its change against the ref's merge base with
-          main.
+          The commit a main dispatch compares against; required on main. If omitted for another
+          ref, the run compares against the ref's merge base with main.
         type: string
         required: false
       two-builds-previous:
@@ -66,10 +65,11 @@ on:
 # A pull request's runs group by head (gate cancels older heads' runs), and a newer event of a head
 # cancels its older run; a draft's run, which tests nothing, has a group of its own, so neither it
 # nor a re-run of it cancels the head's ready run (#10405); a newer dispatch of the same ref, job
-# and release cancels the one before; groups, the bot's staging push, schedule and main never cancel.
+# and release cancels the one before; groups, the bot's staging push and schedule never cancel.
+# Main dispatches share a group per job input, so a newer one replaces only a waiting run there.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && format('{0}-draft', github.event.pull_request.head.sha) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && 'main' || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -466,7 +466,7 @@ jobs:
           POSTGRES_PASSWORD: ci
         ports: ["5432:5432"]
         # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1055 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1255 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
         options: >-
           --shm-size=1g
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
@@ -811,12 +811,9 @@ jobs:
       - *selection
       - *restores
       - *setup-go
-      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go:
-      # forced_order_daemon_test's `go test -C packages/daemon` (go-daemon), and the two-build
-      # wrappers' Dispatch builds (go-envoy-test). pi-legion's lanes run the declared go, with
-      # caches of their own, or no go. Restored before setup-bazel and any module download;
-      # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests (.bazelrc's
-      # test:ci --test_env=GOCACHE).
+      # go-daemon, then go-envoy-test, for the tests that run the host go, before setup-bazel and
+      # any module download; setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the
+      # tests (.bazelrc's test:ci --test_env=GOCACHE).
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
       - if: steps.restores.outputs.host-go == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -829,7 +826,8 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
+      # go-envoy-infra, as on the arm64 legs, where the part holds a reader of it (ci-leg.sh
+      # restores' go-envoy-infra).
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
@@ -895,8 +893,7 @@ jobs:
       - name: Hand the live tests the docker provider plugin
         if: steps.restores.outputs.docker-plugin == 'true'
         run: echo "ENVOY_INFRA_DOCKER_PLUGIN=${{ steps.docker-plugin.outputs.tarball }}" >> "$GITHUB_ENV"
-      # The deploy tests' URL cases run under en_US.UTF-8, and the launcher's tests of legion-testpg
-      # (TestPGDisk) make its cluster in that locale (packages/daemon/docker/legion-testpg).
+      # For the tests that run in the en_US.UTF-8 locale.
       - name: Generate en_US.UTF-8 where the runner lacks it
         if: steps.restores.outputs.empty != 'true'
         run: LC_ALL=en_US.UTF-8 bash -c '[[ "ä" =~ ^[a-z]$ ]]' 2>/dev/null || sudo locale-gen en_US.UTF-8
@@ -930,9 +927,8 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testnats/nats.go LegacyImage
-      # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
-      # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
-      # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
+      # The tests that inherit LEGION_PREPUSH_STRACE read the recorder this step builds from the
+      # pinned archive, before setup-bazel so runtime-inputs hashes it into LEGION_RUNNER_TOOLS.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
       - name: Install the prepush strace recorder
         if: steps.restores.outputs.empty != 'true'

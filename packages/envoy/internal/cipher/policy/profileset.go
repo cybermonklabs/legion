@@ -333,11 +333,11 @@ func servesAny(set *Set, match func(Secret) bool) bool {
 }
 
 // scopedOnlyByProxy reports whether a credential of secretType is one a profile cannot narrow at a
-// mint, so only Cipher's proxy scopes it: a stored token (no type), a google-login, an azure-login
-// or an anthropic-federation secret's.
+// mint, so only Cipher's proxy scopes it: a stored token (no type), a google-login, an azure-login,
+// an anthropic-federation or a slack-login secret's.
 func scopedOnlyByProxy(secretType string) bool {
 	switch secretType {
-	case "", TypeGoogleLogin, TypeAzureLogin, TypeAnthropicFederation:
+	case "", TypeGoogleLogin, TypeAzureLogin, TypeAnthropicFederation, TypeSlackLogin:
 		return true
 	}
 	return false
@@ -625,14 +625,18 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 	return faults
 }
 
-// RowWords is an allow row as a refusal names it: its method and path prefix, and " on " and its
-// host where it names one. It is the one wording of a row, the load's refusals' and `envoy-broker
-// profiles check`'s alike.
+// RowWords is an allow row as a refusal names it: its method and path prefix, " on " and its host
+// where it names one, and " of a GraphQL " and its operation where it names one. It is the one
+// wording of a row, the load's refusals' and `envoy-broker profiles check`'s alike.
 func RowWords(row proxyrules.Allow) string {
-	if row.Host == "" {
-		return row.Method + " " + row.PathPrefix
+	words := row.Method + " " + row.PathPrefix
+	if row.Host != "" {
+		words += " on " + row.Host
 	}
-	return row.Method + " " + row.PathPrefix + " on " + row.Host
+	if row.Operation != "" {
+		words += " of a GraphQL " + row.Operation
+	}
+	return words
 }
 
 // sourceMissing is the refusal of profile, whose source set does not serve, with the source's own

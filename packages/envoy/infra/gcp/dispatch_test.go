@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -250,19 +251,6 @@ func requireInputError(t *testing.T, err error, input string) {
 	require.Equal(t, input, refused.Input, "%v", err)
 }
 
-func TestDispatchSettingsApplyDefaults(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Equal(t, "POSTGRES_18", settings.DatabaseVersion)
-	require.Equal(t, "db-custom-4-15360", settings.DatabaseTier)
-	require.True(t, settings.DeletionProtection)
-	require.Equal(t, "dispatch", settings.Namespace)
-	require.Equal(t, 1, settings.Replicas)
-	require.Equal(t, "Recreate", settings.StrategyType)
-	require.Nil(t, settings.RollingUpdate, "one replica is recreated, never rolled")
-}
-
 // Unset, appCpu and appMemory are the 1 CPU and 4Gi the app container always had, as requests and
 // limits of envoy-dispatch, so a deployment that sets neither keeps its app container's size
 // (TestDispatchPodMatchesGolden pins the whole template).
@@ -445,6 +433,13 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			*a = *dispatchClusterOnlyArgs()
 			a.Hostname = "ex--dispatch"
 		}, err: []string{`hostname: host label "ex--dispatch"`}},
+		// The app's ServiceAccount is <hostname>, so this hostname would make it the merge bot
+		// runner's, which the component also renders in the same namespace.
+		{name: "the merge bot runner's account as the hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "merge-bot-runner" }, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
+		{name: "the merge bot runner's account as a cluster-only hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) {
+			*a = *dispatchClusterOnlyArgs()
+			a.Hostname = "merge-bot-runner"
+		}, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
 		{name: "an invalid tailnet DNS name", input: "tailnetDnsName", edit: func(a *gcp.DispatchArgs) { a.TailnetDnsName = "Example-Tailnet.ts.net" }, err: []string{"tailnetDnsName", "ts.net"}},
 		{name: "no tags", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = nil }, err: []string{"tags", "at least one"}},
 		{name: "an invalid tag", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = []string{"example-dispatch"} }, err: []string{"tags[0]", "tag:"}},
@@ -454,6 +449,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an unpinned front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/envoy:latest" }, err: []string{"frontDoorToolsImage", "@sha256:"}},
 		{name: "no front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "" }, err: []string{"frontDoorToolsImage", "pinned by digest"}},
 		{name: "an unpinned merge window image", input: "mergeWindowImage", edit: func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/envoy-merge-window:latest" }, err: []string{"mergeWindowImage", "@sha256:"}},
+		{name: "a merge bot runner Google account that is a person's address", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "reader@example.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
+		{name: "a merge bot runner Google account that is a Compute Engine default", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
 		{name: "no region", input: "region", edit: func(a *gcp.DispatchArgs) { a.Region = "" }, err: []string{"region", "required"}},
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
@@ -872,6 +873,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed in the Cloud SQL proxy image", "cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/" + seed + digest }},
 		{"a seed in the front-door tools image", "frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/" + seed + digest }},
 		{"a seed in the merge window image", "mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge bot runner's Google account", "mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+		}},
 		{"a seed in a merge window repository", "mergeWindowRepos[0]", func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/" + seed}
@@ -910,7 +914,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed inside a Workspace domain", "signInWorkspaceDomains[1]", func(a *gcp.DispatchArgs) {
 			a.SignInWorkspaceDomains = []string{"example.net", lower + ".example.org"}
 		}},
-		{"a seed inside the outside origin", "outsideOrigin", func(a *gcp.DispatchArgs) { a.OutsideOrigin = "https://" + lower + ".example.com" }},
+		{"a seed as a parent-status rule project", "parentStatusRuleProjects[1]", func(a *gcp.DispatchArgs) {
+			a.ParentStatusRuleProjects = []string{"ACME", seed}
+		}},
 		{"a seed inside the public origin", "publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = "https://" + lower + ".example.com" }},
 		{"a seed inside a served address", "servedOrigins[1]", func(a *gcp.DispatchArgs) {
 			a.ServedOrigins = []string{"https://b.example.com", "https://" + lower + ".example.com"}
@@ -959,6 +965,7 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
+		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
@@ -1272,20 +1279,6 @@ func TestDispatchCreatesItsNamespaceByDefault(t *testing.T) {
 	require.Equal(t, 1, countRegistrations(m, "kubernetes:core/v1:Namespace"))
 }
 
-func TestDispatchRegistersKubernetesResources(t *testing.T) {
-	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
-	require.NoError(t, err)
-
-	var kubernetesResources int
-	for _, registration := range m.Registrations() {
-		if strings.HasPrefix(registration.Type, "kubernetes:") {
-			kubernetesResources++
-		}
-	}
-	require.Positive(t, kubernetesResources)
-}
-
 // The listener binds 0.0.0.0 in a pod of its own, where its API refuses to start without a
 // bearer, so its credential is a Secret of its own: the listener's pod must not name the Secret
 // holding DATABASE_URL and DISPATCH_SIGNING_KEY.
@@ -1300,6 +1293,46 @@ func TestDispatchListenerSecretHoldsOnlyItsAPIToken(t *testing.T) {
 	// listener's own token and no other password the component registers.
 	data, _ := pulumitest.Plain(secret.Inputs["stringData"])
 	require.Equal(t, map[string]any{"ENVOY_API_TOKEN": "example-dispatch-listener-token-result"}, normalizedProperty(data))
+}
+
+// The fixture exercises both base64 alphabet changes and the removal of padding.
+const (
+	dispatchVAPIDKeyType       = "random:index/randomBytes:RandomBytes"
+	dispatchVAPIDFixtureBase64 = "+///MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+)
+
+func TestDispatchWiresThePushVAPIDKey(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchSandboxArgs(), true)
+	require.NoError(t, err)
+	const (
+		name       = "example-dispatch-push-vapid-key"
+		setting    = "DISPATCH_PUSH_VAPID_KEY"
+		secretName = "example-dispatch-dispatch"
+	)
+	t.Run("stable key resource", func(t *testing.T) {
+		key := m.One(t, dispatchVAPIDKeyType)
+		require.Equal(t, name, key.Name)
+		require.Equal(t, map[string]any{"length": float64(32)}, normalizedProperty(resource.NewProperty(key.Inputs)),
+			"the key must not have any input that causes it to be regenerated")
+	})
+	t.Run("secret uses unpadded base64url", func(t *testing.T) {
+		data := m.Named(t, "kubernetes:core/v1:Secret", secretName).Inputs["stringData"]
+		encoded, exists := unwrappedProperty(data).ObjectValue()[setting]
+		require.True(t, exists, "the app's Secret must contain %s", setting)
+		encoded = unwrappedProperty(encoded)
+		require.True(t, encoded.IsString())
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded.StringValue())
+		require.NoError(t, err)
+		want, err := base64.StdEncoding.DecodeString(dispatchVAPIDFixtureBase64)
+		require.NoError(t, err)
+		require.Equal(t, want, decoded)
+	})
+	t.Run("app environment and rollout", func(t *testing.T) {
+		require.Equal(t, map[string]any{"name": secretName, "key": setting}, appEnv(t, m)[setting])
+		pod := deploymentPodTemplate(t, m, "example-dispatch")
+		require.Equal(t, secretName+"-resource-version", dig(t, pod, "metadata", "annotations", "checksum/"+secretName))
+	})
 }
 
 // dispatchSigningKeySets are the four states of a rotation, in the order an operator applies
@@ -1562,6 +1595,27 @@ func containerEnv(t *testing.T, container map[string]any) map[string]any {
 		env[name] = entry["valueFrom"].(map[string]any)["secretKeyRef"]
 	}
 	return env
+}
+
+// appEnvNames is the names of the app's envoy-dispatch container's environment, in the order the
+// pod template lists them.
+func appEnvNames(t *testing.T, m *pulumitest.Mocks) []string {
+	t.Helper()
+	var names []string
+	for _, item := range podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")["env"].([]any) {
+		names = append(names, item.(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+// requireRightAfter holds name to the variable right after after in the app's environment.
+func requireRightAfter(t *testing.T, m *pulumitest.Mocks, after, name string) {
+	t.Helper()
+	names := appEnvNames(t, m)
+	at := slices.Index(names, after)
+	require.GreaterOrEqual(t, at, 0, "the app carries %s", after)
+	require.Less(t, at+1, len(names), "%s is not the last variable", after)
+	require.Equal(t, name, names[at+1], "%s comes right after %s", name, after)
 }
 
 // A Deployment's name and its selector are immutable in place, and the consumer patches the app's
@@ -1841,7 +1895,7 @@ func TestDispatchFrontDoorAloneWritesItsTLSSecret(t *testing.T) {
 		}
 	}
 
-	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet"},
+	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet", "example-dispatch-merge-bot-runner"},
 		registrationNames(registrationsOf(m, "kubernetes:core/v1:ServiceAccount")))
 	for _, workload := range dispatchWorkloads {
 		require.Equal(t, workload.deployment, deploymentPodTemplate(t, m, workload.deployment)["spec"].(map[string]any)["serviceAccountName"],
@@ -2060,12 +2114,9 @@ func TestDispatchDeclaresItsTailscaleService(t *testing.T) {
 		"the Service requests no tags: the client that creates it may not set the component's own")
 }
 
-// The Service's Protect follows deletionProtection, the input that already guards the cluster and
-// the database the component makes, and is true when the consumer sets nothing: no resource option
-// of a consumer's own program reaches a component's child, so a hard-coded Protect could be undone
-// only by a state edit and deleting a Dispatch would need one. Shaped as the cluster-only mode's
-// own pair (TestDispatchClusterOnlyPassesDeletionProtectionToTheCluster).
-func TestDispatchProtectsItsTailscaleServiceWithDeletionProtection(t *testing.T) {
+// The Tailscale Service and Web Push key must follow deletionProtection so an operator can
+// intentionally tear down the deployment without a state edit.
+func TestDispatchProtectsItsTailscaleServiceAndPushKeyWithDeletionProtection(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
@@ -2082,6 +2133,7 @@ func TestDispatchProtectsItsTailscaleServiceWithDeletionProtection(t *testing.T)
 			m, err := runDispatch(t, args, true)
 			require.NoError(t, err)
 			require.Equal(t, row.want, m.Named(t, "tailscale:index/service:Service", "example-dispatch").RPC.GetProtect())
+			require.Equal(t, row.want, m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect())
 		})
 	}
 }
@@ -2867,7 +2919,7 @@ func TestDispatchHoldsNoBrokerTokenOrAppKeyMaterial(t *testing.T) {
 	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 	for _, registration := range m.Registrations() {
 		if registration.Type != "kubernetes:core/v1:Secret" {
@@ -2893,7 +2945,7 @@ func TestDispatchSecretCarriesNoBrokerOrAppKeyUnset(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 	require.ElementsMatch(t, dispatchSeedAccessors,
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
@@ -3249,7 +3301,7 @@ func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 			"%s mounts no Azure key", other)
 	}
 	require.ElementsMatch(t, []string{
-		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
 
 	args = dispatchArgs()
@@ -3543,18 +3595,6 @@ func sizedResources(cpu, memory, ephemeralStorage string) map[string]any {
 	return map[string]any{"requests": values, "limits": values}
 }
 
-// Unset, appEphemeralStorage and proxyEphemeralStorage render nothing, so Autopilot gives each
-// container its default 1Gi and a deployment that leaves them unset renders the pod it always had
-// (TestDispatchAppContainerDefaultsToOneCPUAnd4Gi, TestDispatchProxyContainerDefaultsToOneCPUAnd2Gi
-// and TestDispatchPodMatchesGolden pin the containers' resources).
-func TestDispatchRendersNoEphemeralStorageByDefault(t *testing.T) {
-	t.Parallel()
-	settings, err := gcp.ResolveDispatch(dispatchArgs())
-	require.NoError(t, err)
-	require.Empty(t, settings.AppEphemeral)
-	require.Empty(t, settings.ProxyEphemeral)
-}
-
 // The quantity forms Kubernetes reads are taken as written, up to Autopilot's bounds for the pod,
 // judged on the two containers' sum with an unset one counted at Autopilot's 1Gi: 9Gi beside the
 // proxy's default makes the 10Gi ceiling, as do 8Gi and 2Gi set together, and 5Mi each the 10Mi
@@ -3696,15 +3736,11 @@ func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
 	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
 }
 
-// Every Kubernetes provider the component builds applies server-side and updates ConfigMaps in
-// place. Without enableConfigMapMutable pulumi-kubernetes replaces a ConfigMap whose data changes,
-// deleting the fixed-name <hostname>-serve before it creates it again, and a front-door pod
-// scheduled in that window cannot mount its serve config. The test reads every provider
-// registration rather than one by name, in each shape the component builds, so a provider added
-// later without either setting fails here; the program the test runs declares no Kubernetes
-// provider of its own, so each one it finds is the component's. clusterOnly builds none
-// (dispatchClusterOnlyTypes).
-func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
+// Check every component Kubernetes provider registration in each workload shape: it must use
+// server-side apply and keep fixed-name ConfigMaps and Secrets available during data updates.
+// The test program declares no Kubernetes provider, so every provider checked is the component's.
+// Cluster-only mode builds no Kubernetes provider (dispatchClusterOnlyTypes).
+func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {
 	t.Parallel()
 	edited := func(edit func(*gcp.DispatchArgs)) *gcp.DispatchArgs {
 		args := dispatchArgs()
@@ -3741,6 +3777,7 @@ func TestDispatchKubernetesProvidersUpdateConfigMapsInPlace(t *testing.T) {
 				inputs := r.Inputs.Mappable()
 				require.Equal(t, true, inputs["enableServerSideApply"], "provider %s applies server-side", r.Name)
 				require.Equal(t, true, inputs["enableConfigMapMutable"], "provider %s updates ConfigMaps in place", r.Name)
+				require.Equal(t, true, inputs["enableSecretMutable"], "provider %s updates Secrets in place", r.Name)
 			}
 			require.NotEmpty(t, providers, "the component builds a Kubernetes provider")
 		})

@@ -47,7 +47,7 @@ func TestServicesCommandMatchesPythonStdout(t *testing.T) {
 }
 
 // browser prints what services prints for the maps runtimeinputs.BrowserService returns, from the
-// shard job's environment and the lane it is given.
+// shard job's environment.
 func TestBrowserCommandPrintsTheServicesIdentitiesOfItsMaps(t *testing.T) {
 	images := map[string]any{"dispatch-browser": "example/browser@sha256:aaaa"}
 	settings := map[string]any{"dispatch-browser": map[string]any{
@@ -110,8 +110,6 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, templates+"/description", "Unnamed repository\n", 0o644)
-	// No tool is on PATH but ldd: the runner reads this machine's PostgreSQL, where it has one,
-	// with its libraries.
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -128,7 +126,6 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := runnerIdentity(t, host)
-	// The golden is of a runner with no program and no PostgreSQL, which this machine may have.
 	bare := host
 	bare.Path = root
 	bare.PostgreSQLPrefix = ""
@@ -136,7 +133,6 @@ func TestRunnerCommandAssignments(t *testing.T) {
 		t.Errorf("bare runner identity %s differs from Python's", got)
 	}
 	var stdout, stderr bytes.Buffer
-	// runner, like the Python CLI, does not parse JSON options it does not use.
 	code := run([]string{"runner", "--services-json", "invalid", "--images-json", "invalid", "--settings-json", "invalid"}, &stdout, &stderr)
 	want := "LEGION_RUNNER_TOOLS=" + identity + "\n" + emptyServicesOutput
 	if code != 0 || stdout.String() != want || stderr.Len() != 0 {
@@ -286,7 +282,6 @@ func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
 	}{
 		{"BROWSER_IMAGE is not set", []string{"BROWSER_IMAGE"}},
 		{"BROWSER_CONTAINER_OPTIONS is not set", []string{"BROWSER_CONTAINER_OPTIONS"}},
-		// Every variable is set; the empty working directory holds none of the prepared contracts.
 		{"browser runtime input is missing or empty: packages/contracts/dist", nil},
 	} {
 		t.Run(c.want, func(t *testing.T) {
@@ -367,7 +362,6 @@ func TestBazelrcFailuresLeaveTheFileAsItWas(t *testing.T) {
 	if got, err := os.ReadFile(path); err != nil || string(got) != old {
 		t.Errorf("%s holds %q, %v after a failed run; want %q", path, got, err, old)
 	}
-	// A directory at the path, and a path whose directory is missing.
 	taken := filepath.Join(directory, "taken")
 	if err := os.Mkdir(taken, 0o755); err != nil {
 		t.Fatal(err)
@@ -378,7 +372,6 @@ func TestBazelrcFailuresLeaveTheFileAsItWas(t *testing.T) {
 	assertOnlyEntries(t, taken)
 }
 
-// assertOnlyEntries fails unless directory holds exactly names: no stray file of a rename.
 func assertOnlyEntries(t *testing.T, directory string, names ...string) {
 	t.Helper()
 	entries, err := os.ReadDir(directory)

@@ -54,13 +54,11 @@ type RemovalEvent struct {
 	At     time.Time
 }
 
-// FailedJob keeps a job's evidence and classification together. A nil TargetsFile
-// is unexplained work; SetupOnly identifies a known setup step with no artifact.
 type FailedJob struct {
-	CheckRunID  int64
-	Name        string
-	TargetsFile []byte
-	SetupOnly   bool
+	CheckRunID int64
+	Name       string
+	Evidence   FailedTargetEvidence
+	SetupOnly  bool
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.
@@ -145,7 +143,6 @@ type Bot struct {
 	Builder       StagingBuilder
 	Tokens        StagingTokens
 	Teller        Teller
-	Flaky         FlakyRecord
 	Writes        LandWrites
 	// WindowLease runs a landing step under the merge window's lease, so no window pass and no
 	// other process's step writes the repository's merges at the same time.
@@ -206,24 +203,6 @@ type StagingAccess struct {
 // Teller tells the issue why a member left a staging, once per staging and head.
 type Teller interface {
 	Tell(ctx context.Context, left StagingLeft) (told bool, err error)
-}
-
-// FailureContext is the staging's first red run, stored once and kept across retries.
-// StartedAt is GitHub's start of that attempt, or its created_at when no start is given.
-// merge_bot_stagings.first_failure stores it under these exact keys; a renamed field must keep them.
-type FailureContext struct {
-	Run       int64     `json:"Run"`
-	Attempt   int       `json:"Attempt"`
-	StartedAt time.Time `json:"StartedAt"`
-}
-
-// FlakyRecord reads confirmations of flaky targets at complete input keys.
-type FlakyRecord interface {
-	// Confirmed admits an exact target/key only when its record's confirmation is no later than
-	// failedAt and its excluded runs do not contain failureRun. These identify the original
-	// failed attempt and stay unchanged across staging retries. Missing, unreadable, incomplete
-	// or unsupported records answer false and an error.
-	Confirmed(ctx context.Context, repo, target, key string, failureRun int64, failedAt time.Time) (bool, error)
 }
 
 // evaluated is one evaluation the window handed the bot, at the moment it handed it.
@@ -451,23 +430,9 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			return false
 		}
 	}
-	orders, orderResults, err := b.readPersonOrders(ctx, repo, seen)
-	if err != nil {
-		log.Error("dispatch: merge bot: read person orders", "error", err)
-		return false
-	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
-		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen, orders), Size: b.GroupSizes[repo], Excluded: excluded, PersonOrders: orders,
+		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
 		StacksProven: b.Stacks[repo]})
-	outcome := func(number int) (bool, string, bool) {
-		if slices.ContainsFunc(group.Members, func(m Member) bool { return m.Number == number && m.OrderLink != "" }) {
-			return true, "", true
-		}
-		if i := slices.IndexFunc(group.LeftOut, func(l LeftOut) bool { return l.Number == number }); i >= 0 {
-			return false, "left out of the group: " + string(group.LeftOut[i].Reason), true
-		}
-		return false, "", false
-	}
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -475,13 +440,6 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 	}
 	if !inserted {
 		return true
-	}
-	// The journal says an order was followed only once the group that follows it is recorded: a
-	// failed or rejected group write journals nothing. A journal write that fails after the group is
-	// recorded leaves the order unjournalled, never journalled as followed by a group that is not.
-	if err := b.journalPersonOrders(ctx, repo, orderResults, orders, outcome); err != nil {
-		log.Error("dispatch: merge bot: journal person orders", "error", err)
-		return false
 	}
 	members := make([]int, len(group.Members))
 	for k, m := range group.Members {
@@ -515,22 +473,19 @@ func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission
 // verification, they hold the issue's design gate, so a held head stays out of the group rather
 // than ending each staging it enters not_ready (readIssue).
 // One whose read fails is left out of the map, which Build reads as results not read, and logged.
-func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated, orders map[int]PersonOrderPlacement) map[int]IssueResults {
+func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p
 	}
 	results := map[int]IssueResults{}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	for _, admission := range heldAdmissions(seen.evaluation, orders) {
+	for _, admission := range seen.evaluation.Admissions {
 		pr, held := prs[admission.Number]
-		if order, ok := orders[admission.Number]; ok && liftsHold(seen.evaluation, admission, order) {
-			admission.Kind = mergewindow.Free
-		}
-		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
+		if !held || !Ready(pr, admission, IssueResults{Read: true}, seen.snapshot.RequiredChecks, seen.snapshot.Rules.CheckApps, seen.snapshot.DefaultBranch, seen.snapshot.ApprovalCheck).Ready {
 			continue
 		}
-		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef], seen.snapshot.RequiredChecks)
+		read, err := b.readIssue(ctx, repo, pr, pr.Head, bases[pr.BaseRef])
 		// readIssue reads nothing for a pull request with no issue, a design gate that is not open
 		// or a bot with no results reader, so the step counts none of those answers.
 		if pr.Rank.HasIssue && !read.DesignGateNotOpen && b.Results != nil {
@@ -549,11 +504,10 @@ func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, s
 // decision times. A rank does not matter beside the member's resulting place.
 func SameGroup(a, b Group) bool {
 	return a.Mode == b.Mode && a.BaseSHA == b.BaseSHA && a.Size == b.Size && a.Waits == b.Waits &&
-		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool {
-			return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower && x.OrderLink == y.OrderLink && slices.Equal(x.OrderHolders, y.OrderHolders)
-		}) &&
+		slices.EqualFunc(a.Members, b.Members, func(x, y Member) bool { return x.Number == y.Number && x.Head == y.Head && x.Lower == y.Lower }) &&
 		slices.EqualFunc(a.LeftOut, b.LeftOut, func(x, y LeftOut) bool {
-			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind && x.Fact == y.Fact
+			return x.Number == y.Number && x.Reason == y.Reason && x.Check == y.Check && x.Behind == y.Behind &&
+				x.Fact == y.Fact && x.OwnReadiness == y.OwnReadiness
 		})
 }
 

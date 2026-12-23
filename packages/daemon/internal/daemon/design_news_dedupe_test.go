@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -11,9 +10,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The cases here put the shim's own delivery dedupe (shimwire.Dedupe) between the daemon and the
@@ -32,28 +33,26 @@ import (
 // lose is set, the agent takes the prompt and its answer is lost on the way back to the daemon.
 type shimConn struct {
 	*fake.Conn
-	dedupe   shimwire.Dedupe
-	requests atomic.Int64
-	lose     atomic.Bool
+	dedupe shimwire.Dedupe
+	lose   atomic.Bool
 }
 
-func (s *shimConn) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	request := fmt.Sprintf("request-%d", s.requests.Add(1))
-	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: request, DeliveryID: deliveryID, Message: message})
+func (s *shimConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	forward, replies := s.dedupe.DaemonFrame(shimwire.Prompt{ID: send.ID, DeliveryID: send.Delivery, Message: message})
 	if !forward {
 		for _, reply := range replies {
 			if answer, ok := reply.(shimwire.Response); ok && answer.Success {
-				return request, nil
+				return nil
 			}
 		}
-		return request, errors.New("the shim holds the send until the agent answers the first one")
+		return errors.New("the shim holds the send until the agent answers the first one")
 	}
-	_, err := s.Conn.Prompt(ctx, deliveryID, message)
-	s.dedupe.AgentFrame(shimwire.Response{ID: request, Command: shimwire.TypePrompt, Success: err == nil})
+	err := s.Conn.Prompt(ctx, send, message)
+	s.dedupe.AgentFrame(shimwire.Response{ID: send.ID, Command: shimwire.TypePrompt, Success: err == nil})
 	if err == nil && s.lose.Load() {
-		return request, errors.New("the connection closed before the agent's answer came back")
+		return errors.New("the connection closed before the agent's answer came back")
 	}
-	return request, err
+	return err
 }
 
 // sentToTheAgent is each prompt the shim forwarded to the agent, in order.
@@ -70,7 +69,7 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 	if err := machine.Handle(r.ctx, supervise.StreamPromptResult{Claim: token, DeliveryID: earlier, AgentInvoked: true}); err != nil {
 		t.Fatalf("the earlier prompt's result: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 }
 
 // theReopeningIsToldByTheNextNewsTask ends the earlier prompt's turn, whose result settled the
@@ -81,7 +80,7 @@ func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *
 	t.Helper()
 	shim.FailPrompt(nil)
 	endTurn(r.ctx, t, machine, machine.Claim().Token)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if held := machine.Claim().Pending; held != nil {
 		t.Fatalf("the reviewer holds %+v after the earlier prompt's turn, want the task that turn ran settled", held)
 	}
@@ -159,7 +158,7 @@ func TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgent
 	shim.lose.Store(true)
 	r.conns.Register(token, shim)
 	r.queueNewsTask(pathRoot)
-	reviewer.Wait()
+	testwait.Returns(t, "the reviewer's machine's decisions in flight to end", reviewer.Wait)
 	first := reviewer.Claim().Pending
 	if first == nil || !first.ConfirmedAt.IsZero() || !first.DeliveredAt.IsZero() {
 		t.Fatalf("the reviewer holds %+v after the lost answer, want its news task waiting, unread", first)

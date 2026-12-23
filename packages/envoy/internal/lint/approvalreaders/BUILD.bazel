@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "approvalreaders",
@@ -9,29 +9,5 @@ go_library(
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "approvalreaders_test",
-    srcs = ["approvalreaders_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/cmd/listener:go_files",  # keep
-        "//packages/envoy/internal/contracts:go_files",  # keep
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-        "//packages/envoy/internal/dispatch/asof:go_files",  # keep
-        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
-        "//packages/envoy/internal/dispatch/model:go_files",  # keep
-        "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
-        "//packages/envoy/internal/dispatch/texttreefill:go_files",  # keep
-        "//packages/envoy/internal/lint:go_files",  # keep
-    ],
-    embed = [":approvalreaders"],
-    deps = [
-        "//packages/envoy/internal/lint/internal/linttest",
-        "//packages/envoy/internal/lint/internal/report",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

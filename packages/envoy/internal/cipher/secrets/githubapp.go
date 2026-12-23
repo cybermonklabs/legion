@@ -357,14 +357,6 @@ func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token strin
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
 	_, err = mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusNoContent, mintResponseLimit, true, nil)
-	// GitHub answers a request made as a token it has revoked 401, and one made as a token it no
-	// longer knows 404. Nothing in this revoke can have revoked a token minted moments before, so
-	// either status at the first attempt is GitHub refusing the request, and stays the refusal
-	// Mint logs revokedWiderMessage for. At a later attempt either may follow an earlier attempt
-	// that revoked the token and lost its answer, past mintAttemptTimeout or on a connection that
-	// dropped, so it reads as the revoke done. mintCall's error is its last attempt's alone, so an
-	// earlier attempt that was a rate limit, which revoked nothing, cannot be told apart from that
-	// and reads the same. A rate limit itself is no verdict on the token at any attempt.
 	var status *mintStatusError
 	if MintAttempts(err) > 1 && errors.As(err, &status) && !status.rateLimited &&
 		(status.code == http.StatusUnauthorized || status.code == http.StatusNotFound) {
@@ -534,7 +526,8 @@ type installationMint struct {
 // Each token request names the profile's permissions cut to what that installation holds (cut),
 // so GitHub never grants a permission the request did not name, and the scope's repositories of
 // that installation's account alone, by name, as GitHub's body takes them (repositoriesOf); the
-// release names each entry the cut left out (Minted.LeftOut). A cut that leaves no permission, or
+// release names each entry the cut left out (Minted.LeftOut) and, in either value form, the
+// installation each account's token is of (Minted.Scopes). A cut that leaves no permission, or
 // metadata alone of a profile that names more (emptyCut), refuses the release (ErrMintEmptyCut)
 // before any token request, for every account, since GitHub answers a request naming none with
 // every permission the installation holds, and a token of metadata alone does nothing the
@@ -572,14 +565,6 @@ type installationMint struct {
 func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	scope := req.GitHub
 	if scope == nil {
-		// A programming error in the broker: every github-app name it serves is a profile's, and
-		// the release builds the profile's scope (requests' mintRequest). ErrMintRefused is the
-		// class for a release the minter itself refuses before any upstream is asked, as it is
-		// for the Azure login that is not human tier; ErrMintUpstream would send an operator to
-		// GitHub's status and the broker's egress, which this fault has nothing to do with, and
-		// ErrMintStoredValue would blame the secret's owner for code the broker holds. It is not
-		// ErrMintNoInstallation, so the check reads it as trouble and lets the request through,
-		// which is right: the broker's own code is at fault and the caller's scope is not.
 		return Minted{}, errMintNoScope
 	}
 	parsed, err := ParseValue(typeGitHubApp, req.Value)
@@ -590,8 +575,6 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if err := scope.refusal(secret.AppID); err != nil {
 		return Minted{}, err
 	}
-	// Mint signs its own JWT, at its own clock's now: ParseValue has signed one with this key
-	// already, so this signature fails only where that one would have, and as the same class.
 	signedAt := m.now()
 	jwt, err := githubappjwt.Sign(secret.AppID, secret.Key, signedAt)
 	if err != nil {
@@ -658,17 +641,11 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 	if err != nil {
 		return Minted{}, err
 	}
-	// Every installation's cut first, so an empty one refuses the release before any token is
-	// asked for, rather than after a token the release would then hand to nobody.
 	var each []installationMint
 	for _, installation := range installations {
-		// JSON decoding leaves a missing or null id 0: no installation GitHub mints for, so the
-		// record is left out rather than failing the release before a valid one is reached.
 		if installation.SuspendedAt != nil || installation.ID <= 0 {
 			continue
 		}
-		// An account with neither a login nor a slug names nothing a scope can name, so the
-		// accounts filter leaves it out like any account the scope does not name.
 		owner := cmp.Or(installation.Account.Login, installation.Account.Slug)
 		account := strings.ToLower(owner)
 		if !slices.Contains(scope.Accounts, account) {
@@ -681,16 +658,9 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 		each = append(each, installationMint{installation: installation, owner: owner, account: account, repositories: scope.repositoriesOf(account), asked: asked, leftOut: leftOut})
 	}
 	if len(each) == 0 {
-		// ErrMintNoInstallation, not the ErrMintRefused it wraps: this is one of the two refusals
-		// the broker's check refuses a request for, and it is told apart from every other 4xx by
-		// this sentinel alone.
 		return Minted{}, fmt.Errorf("%w: github app %s has no installation on %s", ErrMintNoInstallation, appID, strings.Join(scope.Accounts, " or "))
 	}
 	if scope.Value == githubname.ValueToken && len(each) > 1 {
-		// The caller holds a value-token scope to one account (requests' gitHubScope), so these
-		// are that account's installations, whose logins differ only in case: the release hands
-		// over one bare token, and minting each would leave the others live with nobody holding
-		// them. A scope of several accounts that came here anyway is refused the same way.
 		owners := make([]string, 0, len(each))
 		for _, one := range each {
 			owners = append(owners, fmt.Sprintf("%s (installation %d)", one.owner, one.installation.ID))
@@ -698,17 +668,14 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 		return Minted{}, fmt.Errorf("%w: github app %s: its installations on %s: %s", ErrMintSeveralInstallations, appID, each[0].account, strings.Join(owners, ", "))
 	}
 	minted := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(each))}
-	// A release that fails at an installation after minting for an earlier one hands over none of
-	// its tokens, so it gives back every one it holds before it answers (revokeUnreleased).
 	defer func() {
 		if err != nil {
 			m.revokeUnreleased(ctx, mint, minted, "app", appID)
 		}
 	}()
-	// accounts is every account minted for so far, and leftOut what each one's cut left out.
 	var accounts []string
 	var leftOut map[string][]string
-	// expires is the earliest expiry of the installations minted so far, zero until the first.
+	scopes := make(map[string]TokenScope, len(each))
 	var expires time.Time
 	for _, one := range each {
 		body := accessTokensBody(one.repositories, one.asked)
@@ -719,17 +686,9 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			token, err = m.installationToken(ctx, mint, jwt.token, appID, one.installation.ID, body, req.Check)
 		}
 		if err != nil {
-			// installationToken has given back to GitHub any token it minted in an answer this
-			// mint cannot use (giveBackUnusable).
 			return Minted{}, refusal(err, appID, one.owner, one.repositories, one.asked)
 		}
 		if req.Check {
-			// A check releases nothing, so the token goes back to GitHub the moment GitHub
-			// answers with it: before heldBy judges it, since a check revokes what heldBy accepts
-			// as readily as what it refuses, and under the caller's own context (revokeToken),
-			// which is waiting on this answer. Blanking it leaves no token held past this point;
-			// heldBy reads what GitHub says the token holds and never the token itself, so the
-			// verdict below is still the one the release would get.
 			if revokeErr := m.revokeToken(ctx, mint, token.Token); revokeErr != nil {
 				slog.Warn(revokedCheckMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 			}
@@ -737,7 +696,6 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 		}
 		if err := heldBy(token, one.repositories, one.asked); err != nil {
 			if !req.Check {
-				// A check revoked this token already, and holds none to revoke here.
 				if revokeErr := m.revokeInstallationToken(ctx, mint, token.Token); revokeErr != nil {
 					slog.Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 				}
@@ -750,38 +708,30 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			ExpiresAt:      token.ExpiresAt,
 		}
 		accounts = append(accounts, one.account)
+		scopes[one.account] = TokenScope{Account: one.account, InstallationID: one.installation.ID}
 		if len(one.leftOut) > 0 {
 			if leftOut == nil {
 				leftOut = map[string][]string{}
 			}
 			leftOut[one.account] = one.leftOut
 		}
-		// An answer that carried no expires_at leaves the token's zero, which says nothing about
-		// when it ends and so never becomes the release's expiry.
 		if !token.ExpiresAt.IsZero() && (expires.IsZero() || token.ExpiresAt.Before(expires)) {
 			expires = token.ExpiresAt
 		}
 	}
 	if req.Check {
-		// Every token this check minted is revoked and none is held, so there is nothing to
-		// encode and the answer is the verdict alone: the release this check stood for would
-		// have succeeded. Marshalling a map of strings and times cannot fail, so the encode
-		// below holds no verdict a check could miss by returning here.
 		return Minted{}, nil
 	}
-	// Installations whose logins differ only in case are of one account.
 	slices.Sort(accounts)
 	accounts = slices.Compact(accounts)
 	if scope.Value == githubname.ValueToken {
-		// The check above has refused a value-token scope of more than one installation, so the
-		// one installation minted is the release.
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Scopes: scopes}, nil
 	}
 	encoded, err := json.Marshal(minted)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, Scopes: scopes}, nil
 }
 
 func (m GitHubApp) base() string {
@@ -885,8 +835,6 @@ func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, 
 		return githubInstallationToken{}, err
 	}
 	var token githubInstallationToken
-	// encoding/json's syntax errors quote the offending byte, so this decode does not wrap its
-	// error: GitHub's token is a secret.
 	if json.Unmarshal(payload, &token) != nil {
 		err := fmt.Errorf("%w: decode GitHub App installation token: not a JSON object of its fields", ErrMintUpstream)
 		m.giveBackUnusable(ctx, mint, appID, installationID, answeredToken(payload), err)

@@ -649,13 +649,14 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	if IsIssueEvent(event.Type) {
 		var issue struct {
-			Key          string          `json:"key"`
-			Status       string          `json:"status"`
-			Title        string          `json:"title"`
-			Parent       *string         `json:"parent"`
-			Rank         string          `json:"rank"`
-			RankRevision *int64          `json:"rank_revision"`
-			Priority     json.RawMessage `json:"priority"`
+			Key          string                     `json:"key"`
+			CreatedAt    dispatch.IssueCreationTime `json:"created_at"`
+			Status       string                     `json:"status"`
+			Title        string                     `json:"title"`
+			Parent       *string                    `json:"parent"`
+			Rank         string                     `json:"rank"`
+			RankRevision *int64                     `json:"rank_revision"`
+			Priority     json.RawMessage            `json:"priority"`
 			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
 			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
 			// before it carries neither, and its resolved priority reads as unknown
@@ -716,7 +717,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),
@@ -1315,13 +1316,6 @@ func isJSONObject(raw json.RawMessage) bool {
 // githubSubjectPrefix is what every GitHub subject Envoy and cipher publish begins with.
 const githubSubjectPrefix = "notifications.github."
 
-// streamKind is the fifth token of every subject cipher's GitHub Event Streams subscriber publishes
-// on, notifications.github.<owner>.<name>.stream.<number>.<type>. No webhook kind is spelled so
-// (Envoy's contracts normalize.go names each kind the listener publishes), so the token alone tells
-// a stream message from a webhook event, and a webhook event's payload on a stream subject is never
-// read as a webhook's.
-const streamKind = "stream"
-
 // streamTypeSources is the envelope source of each type cipher publishes on a stream subject: GitHub's
 // five event types, which cipher relays with source github and GitHub's CloudEvent as the payload,
 // and cipher's own read of the pull request and its notice that it stopped watching it, with source
@@ -1335,8 +1329,8 @@ var streamTypeSources = map[string]string{
 // with no leading zero, so it reads as an int on every platform (pullRequestURL's rule).
 var streamNumber = regexp.MustCompile(`^[1-9][0-9]{0,8}$`)
 
-// isStreamSubject says whether subject is a GitHub subject whose fifth token is streamKind, read with
-// no allocation, since every GitHub message the daemon hears passes here.
+// isStreamSubject separates cipher's Event Streams from webhooks without allocating on the
+// daemon's GitHub intake path.
 func isStreamSubject(subject string) bool {
 	rest, ok := strings.CutPrefix(subject, githubSubjectPrefix)
 	if !ok {
@@ -1348,7 +1342,7 @@ func isStreamSubject(subject string) bool {
 		}
 	}
 	kind, _, _ := strings.Cut(rest, ".")
-	return kind == streamKind
+	return kind == subjectforms.GithubEventStreamsKind
 }
 
 // decodeStream decodes one message on a stream subject (isStreamSubject) into its fact, with each
@@ -1697,7 +1691,7 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || (action != "submitted" && action != "dismissed") {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
@@ -1715,6 +1709,12 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 			return nil, nil, fmt.Errorf("review_id %q is not a positive integer", text)
 		}
 		id = parsed
+	}
+	if action == "dismissed" {
+		if id == 0 {
+			return nil, nil, fmt.Errorf("dismissed review has no review_id")
+		}
+		state = "dismissed"
 	}
 	// submitted_at is GitHub's RFC 3339 time; a listener that predates it carries none. One that
 	// cannot be read is taken as none, and reported: a review without a time is ordered by its id,

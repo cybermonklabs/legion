@@ -216,7 +216,6 @@ func TestTheFederationExchangeSendsTheRequiredFields(t *testing.T) {
 // TestTheFederationGrantRefusesAnotherTokenShape: an answer whose access_token is no
 // sk-ant-oat01- token, or that holds none, releases nothing, and the error quotes no token.
 func TestTheFederationGrantRefusesAnotherTokenShape(t *testing.T) {
-	// An Anthropic API key's shape, which the exchange never answers: no federated token.
 	const apiKeyShape = "sk-ant-api03-" + "a-key-not-a-federated-token"
 	r := newFederationRig(t)
 	for _, answer := range []map[string]any{

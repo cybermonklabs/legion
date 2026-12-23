@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// excerptVersionOf is the excerpt_version of the mention document writes, or nil while it is owed.
 func excerptVersionOf(t *testing.T, database *store.Store, document string) *int {
 	t.Helper()
 	var version *int
@@ -33,8 +32,6 @@ func excerptVersionOf(t *testing.T, database *store.Store, document string) *int
 	return version
 }
 
-// excerptFreshnessOf is the version recorded in reference_excerpt_freshness for document, or nil
-// when it has no row.
 func excerptFreshnessOf(t *testing.T, database *store.Store, document string) *int {
 	t.Helper()
 	var version int
@@ -143,9 +140,6 @@ func TestAStaleExcerptLeftByABuildThatStoresNoneIsMarkedAndCutAgain(t *testing.T
 	}
 }
 
-// unreadableDocumentStore fails every read of the documents in unreadable with an error that is
-// neither of the two the reconciliation records as no block (ErrDocumentUnloadable,
-// ErrDocOutsideSchema), and records when each such read was made.
 type unreadableDocumentStore struct {
 	VersionedStore
 	unreadable map[string]bool
@@ -192,7 +186,6 @@ func (s unreadableDocumentStore) LoadDocument(ctx context.Context, room string) 
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-// failedReads is when each read of an unreadable document failed.
 type failedReads struct {
 	mu sync.Mutex
 	at map[string][]time.Time
@@ -207,8 +200,6 @@ func (r *failedReads) record(room string) {
 	r.at[room] = append(r.at[room], time.Now())
 }
 
-// attempts is when the reconciliation tried to read room: the failed reads, with the reads one
-// attempt makes (a stamp, then a load) taken together.
 func (r *failedReads) attempts(room string) []time.Time {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -221,8 +212,6 @@ func (r *failedReads) attempts(room string) []time.Time {
 	return attempts
 }
 
-// owedDocuments commits n project documents, each with one mention owed an excerpt, and returns
-// them in the id order the reconciliation reads them in.
 func owedDocuments(t *testing.T, database *store.Store, n int) []string {
 	t.Helper()
 	documents := make([]string, n)
@@ -237,7 +226,6 @@ func owedDocuments(t *testing.T, database *store.Store, n int) []string {
 	return documents
 }
 
-// owedMentions lists, in id order, the documents with a mention still owed an excerpt.
 func owedMentions(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select distinct from_id from refs where excerpt_version is null order by from_id`)
@@ -259,7 +247,6 @@ func owedMentions(t *testing.T, database *store.Store) []string {
 	return owed
 }
 
-// isOwed reports whether the document has a mention still owed an excerpt.
 func isOwed(t *testing.T, database *store.Store, document string) bool {
 	t.Helper()
 	var owed bool
@@ -271,8 +258,6 @@ func isOwed(t *testing.T, database *store.Store, document string) bool {
 	return owed
 }
 
-// backoffAttempts is how many failures the document's backoff row counts, at which version; zero
-// attempts when it has none.
 func backoffAttempts(t *testing.T, database *store.Store, document string) (version, attempts int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -283,8 +268,6 @@ func backoffAttempts(t *testing.T, database *store.Store, document string) (vers
 	return version, attempts
 }
 
-// backoffRetryAt is when the document's backoff row falls due (next_attempt_at); the row has to be
-// there.
 func backoffRetryAt(t *testing.T, database *store.Store, document string) time.Time {
 	t.Helper()
 	var retry time.Time
@@ -295,15 +278,11 @@ func backoffRetryAt(t *testing.T, database *store.Store, document string) time.T
 	return retry
 }
 
-// newExcerptService is a document service on database reading documents through persistence (the
-// database's own when nil).
 func newExcerptService(t *testing.T, database *store.Store, persistence VersionedStore) *Service {
 	t.Helper()
 	return newExcerptServiceTo(t, database, persistence, nil)
 }
 
-// newExcerptServiceTo is newExcerptService writing its lines to logger (Deps.Logger), its loop's
-// lease lines among them; nil writes them where the default logger points as each is written.
 func newExcerptServiceTo(t *testing.T, database *store.Store, persistence VersionedStore, logger *slog.Logger) *Service {
 	t.Helper()
 	service := New(Deps{Store: database, Persistence: persistence, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour, Logger: logger})
@@ -311,8 +290,6 @@ func newExcerptServiceTo(t *testing.T, database *store.Store, persistence Versio
 	return service
 }
 
-// runExcerpts runs the reconciliation loop until the test ends, then waits for it to return once
-// its context has ended.
 func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -327,10 +304,6 @@ func runExcerpts(t *testing.T, run func(ctx context.Context)) {
 	})
 }
 
-// runRestingExcerpts runs service's reconciliation loop with no wake until the test ends
-// (runExcerpts), its passes at least 50 ms apart and its retries based at 200 ms (excerptSchedule),
-// and answers a channel that takes the loop's report that it rests (excerptSchedule.idle) without
-// blocking it, so neither the loop nor its cleanup waits on it.
 func runRestingExcerpts(t *testing.T, database *store.Store, service *Service) <-chan struct{} {
 	t.Helper()
 	rested := make(chan struct{}, 1)
@@ -370,8 +343,6 @@ func TestAnUnreadableDocumentIsDeferredAndDoesNotHoldBackItsExcerptBatch(t *test
 	if reconciled != referenceExcerptBatch-1 || !full {
 		t.Fatalf("reconciled %d documents, full %v; want the %d the store can read, and a full batch that moved", reconciled, full, referenceExcerptBatch-1)
 	}
-	// These documents have a version row and no stored Yjs state, so the reconciliation reads no
-	// blocks and records each mention with no excerpt: recorded is excerpt_version set, owed null.
 	if owed := owedMentions(t, database); len(owed) != 1 || owed[0] != first {
 		t.Fatalf("owed mentions = %v; want only the unreadable document %q's", owed, first)
 	}
@@ -446,10 +417,9 @@ func TestADocumentTheExcerptReconciliationCannotRecordIsDeferredAndStaysOwed(t *
 // A document that keeps failing is tried again when its retry falls due, each wait twice the one
 // before - not on every pass, which here may run every 50 ms - and the pass that defers it
 // returns that due time as the loop's one timer.
+//
+//nolint:paralleltest // it holds each retry to its 400 ms base doubled, no more than 20 ms early and a fifth plus a second late, and among the package's parallel tests the first retry came 4.42 s after the attempt (envoy-go-docs-finalizers job 137379091221).
 func TestAFailingDocumentsExcerptsAreRetriedAtGrowingIntervals(t *testing.T) {
-	// Not parallel: it holds each retry to its 400 ms base doubled, no more than 20 ms early and a
-	// fifth plus a second late, and among the package's parallel tests the first retry came 4.42 s
-	// after the attempt (envoy-go-docs-finalizers job 137379091221).
 	database := storetest.Open(t)
 	failing := owedDocuments(t, database, 1)[0]
 	persistence := newUnreadableDocumentStore(database, failing)
@@ -532,10 +502,9 @@ func TestTheExcerptReconciliationMakesNoStatementOnceDrained(t *testing.T) {
 // real pglisten.Hub, and its excerpt is stored within 3 seconds: one ClearExcerpts leaves, and
 // one an old-style direct update leaves, as the previous release's code and rebuild-refs write
 // them, with no call in Go to announce them.
+//
+//nolint:paralleltest // it holds the excerpt each owed mention leaves to being stored within 3 s of the wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job 137379091221).
 func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
-	// Not parallel: it holds the excerpt each owed mention leaves to being stored within 3 s of the
-	// wake, and among the package's parallel tests it was not (envoy-go-docs-finalizers job
-	// 137379091221).
 	database := storetest.Open(t)
 	document := owedDocuments(t, database, 1)[0]
 	hub := &pglisten.Hub{Owner: "reference excerpts test", Dial: database.Pool.Listener}
@@ -560,8 +529,6 @@ func TestAMentionOwedAnExcerptWakesTheReconciliation(t *testing.T) {
 	runExcerpts(t, func(ctx context.Context) { service.RunReferenceExcerptReconciliation(ctx, leases, wake) })
 	testwait.Receive(t, "the hub to connect", connected)
 	waitFor(t, 10*time.Second, "the boot pass to store the excerpt", func() bool { return !isOwed(t, database, document) })
-	// The hub's signal after its LISTEN earns one more pass, no sooner than the gap after the
-	// boot pass began; after it the loop is idle.
 	time.Sleep(time.Until(started.Add(referenceExcerptSchedule.minGap + time.Second)))
 	storetest.AwaitQuiet(t, counter, 500*time.Millisecond, 10*time.Second)
 

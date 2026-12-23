@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -109,24 +108,32 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsRole(req.Role) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
-		return
-	}
-	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(string(req.Role)) {
-		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
-			req.Role, s.deploymentRoleNames()))
+	if !claim.IsBuiltin(req.Role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one the operator spawns (%s)", req.Role, runtime.JoinRoles(claim.Roles)))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role, req.PlanTask)
 	var several *tasksOfRole
 	var notOfRole *planTaskNotOfRole
-	switch {
-	case errors.As(err, &several):
-		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
-		return
-	case errors.As(err, &notOfRole):
+	if errors.As(err, &notOfRole) {
 		s.refuse(w, r, http.StatusConflict, "spawn refused: "+notOfRole.Error()+". This request launched no agent and sent no task.")
+		return
+	}
+	if req.PlanTask == "" {
+		tokens, readErr := s.ambiguousRoleClaims(r.Context(), req.Issue, req.Role)
+		if readErr != nil {
+			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, readErr)
+			return
+		}
+		if len(tokens) > 0 {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
+				"spawn refused: role %s of %s has claims %s; name the task with planTask, or act on one claim with `legion claims retry --claim <token>`. This request launched no agent and sent no task.",
+				req.Role, req.Issue, strings.Join(tokens, ", ")))
+			return
+		}
+	}
+	if errors.As(err, &several) {
+		s.refuse(w, r, http.StatusConflict, "spawn refused: "+several.Error()+". This request launched no agent and sent no task.")
 		return
 	}
 	if err != nil {
@@ -135,7 +142,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
-	if s.stopped(w, r, "spawn") {
+	if s.stopped(w, r, "spawn") || s.releaseRefused(w, r, "spawn") {
 		return
 	}
 	c := supervise.Claim{
@@ -182,7 +189,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Task != "" {
-		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
+		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task, Reason: operatorTaskReason}); err != nil {
 			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
 			return
 		}
@@ -209,28 +216,6 @@ func waitsForPodRound(m *supervise.Machine, err error) bool {
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
 }
 
-// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
-// the deployment's settings define that runs as the phase step and is none of Legion's six. The
-// plan's built-in steps, including owner acceptance, are not deployment roles.
-func (s *server) spawnableDeploymentRole(role string) bool {
-	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
-}
-
-// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
-func (s *server) deploymentRoleNames() string {
-	var names []string
-	for role := range s.deployment.Roles {
-		if s.spawnableDeploymentRole(role) {
-			names = append(names, role)
-		}
-	}
-	if len(names) == 0 {
-		return "none"
-	}
-	sort.Strings(names)
-	return strings.Join(names, ", ")
-}
-
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open
 // that creates the tree's lifecycle row to run in its own transaction
 // (store.Store.OpenOperatorTreeLifecycle, experiment.DrawAndRecord): one answer per experiment,
@@ -241,7 +226,7 @@ func (s *server) deploymentRoleNames() string {
 // nothing is refused and no record is invented.
 func (s *server) drawExperiments(tree string) func(ctx context.Context, tx pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now())
+		return experiment.DrawAndRecord(ctx, tx, s.records, tree, s.experiments, config.ExperimentTree, s.source, s.now(), time.Time{})
 	}
 }
 
@@ -439,19 +424,30 @@ func wasClosed(ch <-chan struct{}) bool {
 
 // logStartEnded writes the end of a start whose route answered while it ran (startUnderWay): the
 // answer said the start was under way, so this line and the claim's state are where its end is
-// read. A start that ended in an error is logged as a failure (logFailure), at Info once the
-// daemon's stop has begun, since the stop is what ends a start at the drain.
+// read. A start that ended in an error is logged at Info once the daemon's stop has begun, since
+// the stop is what ends a start at the drain (logFailureAt), and otherwise at the level of a
+// decision's error that goes back to no caller (supervise.DecisionErrorLevel): Debug for an error
+// made of nothing but routine waits, such as the runtime's refusal of a start the project release
+// marked after the route's own check let it through (supervise's startWaitsForRelease), which
+// nobody has to act on, and Error for every other, a routine wait joined to a fault included.
 func (s *server) logStartEnded(token claim.Token, request string, err error) {
 	if err != nil {
-		s.logFailure("api: a start answered while it ran ended in an error", "request", request, "claim", token, "error", err)
+		s.logFailureAt(supervise.DecisionErrorLevel(err), "api: a start answered while it ran ended in an error",
+			"request", request, "claim", token, "error", err)
 		return
 	}
 	s.log.Info("api: a start answered while it ran ended", "request", request, "claim", token)
 }
 
+// operatorTaskReason is why the daemon sends the operator's task (supervise.RequestDeliver.Reason).
+const operatorTaskReason = "operator task"
+
 // deliverEvent is the operator's task for a claim, which starts a turn the pause holds for every
 // claim but the controller's (refusedWhilePaused).
 func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
+	if s.releaseRefused(w, r, "deliver") {
+		return nil, false
+	}
 	var req DeliverRequest
 	if !s.readBody(w, r, &req, nil) || !s.requireFields(w, r, field{"task", req.Task}) {
 		return nil, false
@@ -459,7 +455,7 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 	if s.refusedWhilePaused(w, r, "deliver", c) {
 		return nil, false
 	}
-	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task}, true
+	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task, Reason: operatorTaskReason}, true
 }
 
 func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
@@ -469,6 +465,9 @@ func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (su
 // resumeEvent is the operator's resume of a suspended claim, a launch the pause holds for every
 // claim but the controller's (refusedWhilePaused).
 func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
+	if s.releaseRefused(w, r, "resume") {
+		return nil, false
+	}
 	if s.refusedWhilePaused(w, r, "resume", c) {
 		return nil, false
 	}
@@ -566,7 +565,7 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	var req RetryRequest
-	if !s.readOptionalBody(w, r, &req) {
+	if !s.readOptionalBody(w, r, &req) || s.releaseRefused(w, r, "retry") {
 		return
 	}
 	var (
@@ -696,7 +695,8 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The confirmation commits outside any fact, so no fact owes the admission pass a workflow
-		// root waiting for this tree needs (record.PassedTreeCleanup): the handlers are told, and
+		// root waiting for this tree needs (record.PassedOperatorTree while the operator held it,
+		// record.PassedTreeCleanup once its close reserved the cleanup): the handlers are told, and
 		// admission owes it.
 		intake.TellCleanupConfirmed(s.handlers...)
 	}

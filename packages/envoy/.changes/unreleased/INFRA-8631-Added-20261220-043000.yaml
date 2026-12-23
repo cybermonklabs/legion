@@ -1,0 +1,24 @@
+kind: Added
+body: |-
+  `listenerwire/native`'s `RoleCatchupRequest` carries two required page bounds, `MaxFrames`, from 1
+  to `StoredReadPageMaxItems` (100), and `MaxBytes`, from `RoleServiceFrameMaxBytes` to
+  `JSONSequenceMax`, and `DecodeRoleCatchupAnswer` refuses gap evidence above `LastSeq`.
+  `RoleServiceFrameMaxBytes`, 101,821 bytes, is the largest role service frame with its wire
+  overhead: `RoleServiceFrameHeaderMaxBytes`, a body at `NotificationsSourceLimitMinBytes`, one NATS
+  control line at `NatsMaxControlLineBytes` and the CRLF after the payload.
+  `RoleDeadLetterSubject` builds a role's dead letters, `notifications.envoy.deadletter.r.<project>.<role>`
+  (`RoleDeadLetterPrefix`), under `RoleMailboxSubject`'s grammar. A role-form `DeadLetter` carries
+  the holder pair of the refusal (`DeadLetterHolder`), `DeadLetterIdentity` of a role-form record is
+  its mailbox stream identity, mailbox subject and sequence, and `DecodeDeadLetter` and
+  `EncodeDeadLetter` refuse a recipient that `RoleDeadLetterSubject` refuses.
+  `CatchupVisibilitySubject`, `notifications.envoy.catchup.visibility`, and
+  `AuthorityIndexSubject`, `notifications.envoy.authority.index`, are native families that answer
+  no project. A session catch-up frame can stand as a withheld gap (`GapKindWithheld`,
+  `ServiceFrame.Withheld`) in the place of a copy that catch-up withholds, with no copy header and no
+  body. `ContextSlotKey` and `ContextReadFenceKey` build a session's slot key `s.<sid>` and
+  read-fence key `r.<sid>` in `envoy_context_records`, and `ContextSlotKeySubject` and
+  `ContextReadFenceKeySubject` their subjects; the head source's filters take neither, and each is
+  shorter than the session's head key.
+time: 2026-12-20T04:30:00Z
+custom:
+    Issue: INFRA-8631

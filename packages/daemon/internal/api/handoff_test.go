@@ -124,11 +124,11 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 				return
 			}
 		}
-		switch {
-		case path == "pulls/42":
+		switch path {
+		case "pulls/42":
 			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
 				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
-		case path == "pulls":
+		case "pulls":
 			owner, _, _ := strings.Cut(g.repo, "/")
 			var listed []string
 			if g.fork {
@@ -142,7 +142,7 @@ func newHandoffGitHub(t *testing.T) *handoffGitHub {
 					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
 			}
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
-		case path == "pulls/42/files":
+		case "pulls/42/files":
 			_, _ = io.WriteString(w, g.pullFiles)
 		default:
 			http.NotFound(w, r)
@@ -1130,8 +1130,7 @@ func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *te
 // The implementer's retro writes no handoff, so it reports the commit the workspace stands on, the
 // one its implementing round already reported: the completion is retro's own, not a repeat. Retro
 // ends with no handoff record, and the workflow core refuses a completion carrying a report. Each
-// completion rates the plan, as a retro from a plugin at PlanRatingContract must
-// (handoff_rating_test.go).
+// completion rates the plan, as a production retro's does (handoff_rating_test.go).
 func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
 	github, facts := newHandoffGitHub(t), &factRecorder{}
 	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) { o.Handlers = append(o.Handlers, facts) })
@@ -1497,7 +1496,7 @@ func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *t
 // The commit is a phase completion's field, read once the grant is redeemed and the record says
 // the call is one: an expired grant is refused before the missing commit is, a phase completion
 // without a commit is still refused for it, and an implementer's verdict on a phase completion is
-// still a field of the tester's and of a role of the deployment's alone.
+// still a field of the tester's and of a role of the issue's plan's alone.
 func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)

@@ -4,7 +4,7 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 # gazelle:build_tags moto
 # gazelle:build_tags onepasswordlive
 
-# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive).
+# The rows whose bound is on time, which cipher_alone_test runs alone on a runner (exclusive-if-local).
 # keep
 ALONE = [
     "TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown",
@@ -37,6 +37,20 @@ MODULES = [
     "TestTheBrokerBinaryLinksItsListedModules",
 ]
 
+# The relay tests run the agent-secrets binary when the fixture's outer owners pass its checks.
+# Otherwise the Bazel fixture starts the same command body in the Go test binary and supplies
+# root's UID only for untrusted owners outside the fixture. The directory modes, fixture
+# ownership, socket and launcher pipes are still real.
+# keep
+GITHUB_SESSION = [
+    "TestGitHubSessionDoesNotStartWithoutAnAirlockGrant",
+    "TestGitHubSessionFixtureRejectsUnsafeTempBase",
+    "TestGitHubSessionRenewsOrStopsAtExpiry",
+    "TestGitHubSessionReportsUnreleasedGrantDecisions",
+    "TestGitHubSessionRequiresAPrivateRuntimeDirectory",
+    "TestGitHubSessionStockCLI",
+]
+
 # The release tag version_test.go stamps into agent-secrets, which cipher_test_stamped carries.
 _STAMPED_TAG = "legion-envoy-v9.9.9"
 
@@ -56,6 +70,7 @@ go_library(
         "container.go",
         "enroll.go",
         "files.go",
+        "github_session.go",
         "grant.go",
         "identity.go",
         "identity_version_linux.go",
@@ -258,8 +273,8 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
-# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec
-# tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
+# The builds of agent-secrets that tests run besides :cipher (ENVOY_TEST_BINARIES): the exec and
+# chain tests' hooked build, whose tag adds backoff_test_hook.go; the build stamped with a release tag;
 # and, for cmd/cipherd's outage tests, the build with the test-only time unit, whose tag adds
 # renew_test_unit.go. Gazelle reads both tags as false, so cipher_lib holds neither file.
 # keep
@@ -309,6 +324,20 @@ _CIPHER_BINARIES = [
     },
 ]
 
+_CIPHER_TEST_DATA = glob(["testdata/**"]) + [
+    ":cipher",
+    ":cipher_test_backoff",
+    ":cipher_test_stamped",
+    "//packages/contracts:fixtures/short-thumbprint.json",
+    "//packages/envoy/internal/cipher/api:all_files",
+]
+
+# cmdtest takes agent-secrets from these binaries rather than building it with the host go.
+_CIPHER_TEST_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "agent-secrets",
+    "binaries": _CIPHER_BINARIES,
+})}
+
 go_test(
     name = "cipher_test",
     timeout = "long",  # keep
@@ -337,6 +366,8 @@ go_test(
         "enroll_draining_test.go",
         "exec_wait_retry_test.go",
         "exec_wait_test.go",
+        "github_session_stock_test.go",
+        "github_session_test.go",
         "grant_test.go",
         "hostmode_linux_test.go",
         "hostmode_test.go",
@@ -359,7 +390,7 @@ go_test(
         "out_printed_test.go",
         "pending_join_linux_test.go",
         "pending_join_test.go",
-        "pending_note_unix_test.go",
+        "pending_sessions_linux_test.go",
         "pod_broker_test.go",
         "pod_concurrent_e2e_test.go",
         "pod_enroll_test.go",
@@ -368,6 +399,7 @@ go_test(
         "pod_renew_command_test.go",
         "pod_test.go",
         "pod_token_test.go",
+        "policy_retry_test.go",
         "proofkinds_test.go",
         "proxy_trust_command_test.go",
         "proxy_trust_fifo_linux_test.go",
@@ -432,14 +464,17 @@ go_test(
         "secret_tty_linux_test.go",
         "secret_type_test.go",
         "secret_value_refused_test.go",
+        "session_cancel_linux_test.go",
         "session_key_test.go",
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
         "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
+        "slack_login_test.go",
         "slowbroker_linux_test.go",
         "source_test.go",
+        "status_requester_test.go",
         "store_printed_test.go",
         "store_read_words_test.go",
         "store_registry_test.go",
@@ -457,25 +492,15 @@ go_test(
         "waits_test.go",
         "writer_options_test.go",
     ],
-    # The alone, backend-count and modules rows are cipher_alone_test's, cipher_backend_count_test's
-    # and cipher_modules_test's.
+    # The alone, backend-count, modules and github-session rows are cipher_alone_test's,
+    # cipher_backend_count_test's, cipher_modules_test's and cipher_github_session_test's.
     args = [
         "-test.skip",
-        anchored(ALONE + BACKEND_COUNT + MODULES),
+        anchored(ALONE + BACKEND_COUNT + MODULES + GITHUB_SESSION),
     ],  # keep
-    data = glob(["testdata/**"]) + [
-        ":cipher",  # keep
-        ":cipher_test_backoff",  # keep
-        ":cipher_test_stamped",  # keep
-        "//packages/contracts:fixtures/short-thumbprint.json",  # keep
-        "//packages/envoy/internal/cipher/api:all_files",  # keep
-    ],
+    data = _CIPHER_TEST_DATA,  # keep
     embed = [":cipher_lib"],
-    # cmdtest takes agent-secrets from these binaries rather than building it with the host go.
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "agent-secrets",
-        "binaries": _CIPHER_BINARIES,
-    })},  # keep
+    env = _CIPHER_TEST_ENV,  # keep
     # Its rig tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
     deps = [
@@ -487,6 +512,7 @@ go_test(
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/helper",
+        "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/placeholder",
@@ -524,6 +550,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/tlsalert/tlsalerttest",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
@@ -643,7 +670,10 @@ go_test_part(
         "-test.parallel=1",
     ],
     deadline = 600,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
 )
 
 # After its tests pass, the store-form count over this run's log: each test of BACKEND_COUNT must
@@ -685,6 +715,52 @@ go_test_part(
         "go",
         "source_tree",
     ],
+)
+
+# keep
+alias(
+    name = "github_session_gh_298",
+    actual = select({
+        "@platforms//cpu:aarch64": "@gh_linux_arm64//:gh",
+        "@platforms//cpu:x86_64": "@gh_linux_amd64//:gh",
+    }),
+)
+
+# keep
+alias(
+    name = "github_session_gh_2106",
+    actual = select({
+        "@platforms//cpu:aarch64": "@gh_session_2106_arm64//:bin/gh",
+        "@platforms//cpu:x86_64": "@gh_session_2106_amd64//:bin/gh",
+    }),
+)
+
+# GITHUB_SESSION runs in the sandbox with cipher_test's PostgreSQL service and both pinned
+# GitHub CLI binaries for the test platform. The clients talk only to the test's relay and
+# loopback fixtures.
+# keep
+go_test_part(
+    name = "cipher_github_session_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "cipher_test",
+    args = [
+        "-test.run",
+        anchored(GITHUB_SESSION),
+    ],
+    data = _CIPHER_TEST_DATA + [
+        ":github_session_gh_2106",
+        ":github_session_gh_298",
+    ],
+    # The wrapper and testwait reserve 35 seconds for diagnostics. The stock clients run before
+    # the renewal cases, which still need time to open their databases.
+    deadline = 120,
+    env = dict(
+        _CIPHER_TEST_ENV,
+        GH_PILOT_TEST_RUNFILES = "$(rlocationpath :github_session_gh_298):$(rlocationpath :github_session_gh_2106)",
+        GITHUB_SESSION_BAZEL_FIXTURE = "1",
+    ),
+    tags = [],
 )
 
 # The commands cipher_modules_test lists and builds with the declared go (this package and

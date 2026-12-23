@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "session",
+    srcs = ["change.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/workflow/session",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "session_test",
+    srcs = ["change_test.go"],
+    embed = [":session"],
+)

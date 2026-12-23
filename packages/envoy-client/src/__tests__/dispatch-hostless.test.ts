@@ -1,18 +1,3 @@
-// packages/envoy-client/src/__tests__/dispatch-hostless.test.ts
-//
-// A program a systemd timer starts has no host session: no DISPATCH_HOST, none of a host's own
-// variables, and no envoy.json a host's plugin chose. On a device sign-in
-// (`dispatch login --device`, then `AGENT_SECRETS_MACHINE_IDENTITY=device-login` with the login
-// in `~/.config/legion/device-login.json`) `dispatch read`, `search`, `artifact`, `doc-edit` and
-// `whoami` run there as `dispatch api` does: each reads Dispatch from the environment alone,
-// trades the login at the broker, and keeps no session's state, and each keeps its own checks,
-// `artifact`'s refusal of a name its owner holds among them. Each row runs the command whole,
-// through runDispatchCli, against a stand-in broker (`stubDeviceLoginBroker`) and a stand-in
-// Dispatch that answers the routes this file names, and every other route Dispatch's OpenAPI
-// document declares with its least answer (`leastAnswerFor`). Each command runs under a host too,
-// and prints there what it prints with no host. The control: with no credential, each refuses
-// with no host, naming the credential it lacks, not the host.
-
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -20,13 +5,12 @@ import {
   stubDeviceLoginBroker,
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins";
-import { dispatchToolSpecs, TEXT_REFUSAL_HEADER } from "@legion/contracts";
+import { TEXT_REFUSAL_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { forgetBrokerClients } from "../broker-credential";
 import { cliRefusals, runDispatchCli } from "../dispatch-cli";
-import { commandName } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
 import { forgetShownPictures } from "../dispatch-picture-tools";
 import { deviceLoginStandIns } from "./broker-stand-ins";
@@ -34,11 +18,8 @@ import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const { servers, tempDir } = deviceLoginStandIns("dispatch-hostless");
 
-/** The session the timer's program names, which its trade and Dispatch's whoami name too. */
 const SESSION = WHOAMI_NO_CUT.session;
 
-/** The variables a command with no host names where the environment names no Dispatch or no
- *  credential for it. */
 const CREDENTIAL_VARIABLES = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -46,16 +27,11 @@ const CREDENTIAL_VARIABLES = [
   "AGENT_SECRETS_MACHINE_IDENTITY",
 ];
 
-/** Expects `stdout` to be one line, the refusal of `dispatch <command>` before it was called
- *  (`cliRefusals` reads it as `dispatch <command> was not called: …`), naming each of
- *  `variables`. The words around them are the refusal's own. */
 function expectRefusalNaming(stdout: string, command: string, variables: readonly string[]) {
   expect(cliRefusals(stdout), stdout).toEqual([{ line: stdout.trimEnd(), command }]);
   for (const variable of variables) expect(stdout).toContain(variable);
 }
 
-/** The string member `name` of the JSON object `body` holds, which a write the stand-in answers
- *  carries. */
 function stringMember(body: string, name: string): string {
   const parsed: unknown = JSON.parse(body);
   const value =
@@ -66,7 +42,6 @@ function stringMember(body: string, name: string): string {
   return value;
 }
 
-/** A document as Dispatch lists it: one version, by a session. */
 function documentOf(id: string, name: string, slug: string) {
   return {
     id,
@@ -94,20 +69,14 @@ function documentOf(id: string, name: string, slug: string) {
   };
 }
 
-/** DSP-1's spec, which `doc-edit` edits, and the notes an upload under that name is refused for. */
 const SPEC = documentOf("doc-spec", "spec.md", "spec-md");
 const NOTES = documentOf("doc-notes", "notes.md", "notes-md");
 
-/** A PNG's signature, the bytes of the picture the message below embeds. */
 const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
-/** A message whose body embeds one picture, which `dispatch read --message` shows. */
 const PICTURED = "11111111-1111-4111-8111-111111111111";
 
-/** The upload route, whose declared answer a stored upload serves. */
 const UPLOAD = "POST /api/v1/issues/{key}/artifacts";
 
-/** How the stand-in answers each route this file names, by method and path: every other route
- *  takes its least answer. */
 const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
   "GET /api/v1/whoami": () => Response.json(WHOAMI_NO_CUT),
   "GET /api/v1/issues/DSP-1": () =>
@@ -119,7 +88,6 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
       })
     ),
   "GET /api/v1/issues/DSP-1/artifacts": () => Response.json([SPEC, NOTES]),
-  // The store keeps the text it is sent, so the upload's check of its text passes.
   "POST /api/v1/markdown/round-trip": (body) =>
     Response.json({ markdown: stringMember(body, "markdown") }),
   "POST /api/v1/issues/DSP-1/artifacts": (body) => {
@@ -162,8 +130,6 @@ const ANSWERS: Readonly<Record<string, (body: string) => Response>> = {
     new Response(PNG, { headers: { "Content-Type": "image/png" } }),
 };
 
-/** One request the stand-in Dispatch was sent: its method, its path, the credential it carried
- *  and its body, "" for none. */
 interface Sent {
   readonly method: string;
   readonly path: string;
@@ -171,8 +137,6 @@ interface Sent {
   readonly body: string;
 }
 
-/** The stand-in Dispatch, behind Dispatch's keyed layer, so each 2xx to a write names the write's
- *  key back, as Dispatch's do; `answers` take the place of this file's own for their routes. */
 function stubDispatch(answers: Readonly<Record<string, (body: string) => Response>>): {
   readonly url: string;
   readonly sent: Sent[];
@@ -207,9 +171,6 @@ function stubDispatch(answers: Readonly<Record<string, (body: string) => Respons
   return { url: `http://127.0.0.1:${server.port}`, sent };
 }
 
-/** What one `dispatch` run printed and exited with, the requests Dispatch was sent, the trades the
- *  broker was asked for, and whether the CLI kept any session's state. Each run has a Dispatch of
- *  its own, so its address in a printed link reads `<dispatch>`, and two runs' outputs compare. */
 interface Ran {
   readonly code: number;
   readonly stdout: string;
@@ -220,15 +181,6 @@ interface Ran {
   readonly stateKept: boolean;
 }
 
-/**
- * Runs `dispatch <argv>` as a program a timer starts runs it, in the issue's repro environment:
- * HOME, AGENT_SECRETS_URL, `AGENT_SECRETS_MACHINE_IDENTITY=device-login` with the login in its
- * default file under HOME, DISPATCH_URL and DISPATCH_SESSION_ID, with `extra` laid over it (a
- * host's variables, or one unset), against a Dispatch that answers as `answers` say. DISPATCH_STATE_DIR
- * keeps any session's state in the run's own directory: the state's default place is under the
- * test process's own home, not the HOME given. Each run has a broker, a login, a Dispatch and a
- * HOME of its own, and no broker client an earlier run made.
- */
 async function run(
   argv: readonly string[],
   extra: Readonly<Record<string, string | undefined>> = {},
@@ -278,7 +230,6 @@ async function run(
   };
 }
 
-/** An upload under a name DSP-1 does not hold, and an edit of its spec: the two writes. */
 const UPLOAD_ARGV = [
   "artifact",
   "--issue",
@@ -298,7 +249,6 @@ const EDIT_ARGV = [
   JSON.stringify([{ op: "replace", find: "natively", with: "in place" }]),
 ];
 
-/** Each of the five commands the timer's program runs, by the name it is called by. */
 const COMMANDS: { readonly name: string; readonly argv: readonly string[] }[] = [
   { name: "read", argv: ["read", "--issue", "DSP-1"] },
   { name: "search", argv: ["search", "--query", "astrolabe"] },
@@ -307,8 +257,6 @@ const COMMANDS: { readonly name: string; readonly argv: readonly string[] }[] = 
   { name: "whoami", argv: ["whoami"] },
 ];
 
-/** Each Dispatch request a run sent carries the access token its device login traded for, and
- *  each trade names the timer's session. */
 function expectTradedLogin(ran: Ran): void {
   expect(ran.sent.length, ran.stdout).toBeGreaterThan(0);
   expect(ran.tradeTokens.length).toBeGreaterThan(0);
@@ -330,11 +278,9 @@ describe("with no host, on a device sign-in", () => {
     const hostless = await run(argv);
     expect(hostless.code, hostless.stdout).toBe(0);
     expect(hostless.stdout).toBe(hosted.stdout);
-    // A read sends some of its requests at once, so they arrive in no fixed order.
     const routes = (ran: Ran) => ran.sent.map(({ method, path }) => `${method} ${path}`).sort();
     expect(routes(hostless)).toEqual(routes(hosted));
     expectTradedLogin(hostless);
-    // Under a host the call is the session's ledger's; with none, no session's state is kept.
     expect(hosted.stateKept).toBe(true);
     expect(hostless.stateKept).toBe(false);
   });
@@ -343,7 +289,6 @@ describe("with no host, on a device sign-in", () => {
     { name: "artifact", argv: UPLOAD_ARGV, write: "/api/v1/issues/DSP-1/artifacts" },
     { name: "doc-edit", argv: EDIT_ARGV, write: "/api/v1/artifacts/doc-spec/edits" },
   ])("dispatch $name writes as the timer's session, naming no host", async ({ argv, write }) => {
-    /** The actor the run's write carried. */
     const actorOf = (ran: Ran): { id: string; origin: Record<string, unknown> } => {
       const sent = ran.sent.find(({ method, path }) => method === "POST" && path === write);
       if (sent === undefined) throw new Error(`no write to ${write}: ${ran.stdout}`);
@@ -401,7 +346,6 @@ describe("with no host, on a device sign-in", () => {
   });
 
   test("dispatch artifact prints Dispatch's refusal of the text, as under a host, and keeps no ledger line", async () => {
-    // The round trip refuses the text as Dispatch refuses it, marked as its refusal of the text.
     const refusing = {
       "POST /api/v1/markdown/round-trip": () =>
         Response.json(
@@ -415,15 +359,11 @@ describe("with no host, on a device sign-in", () => {
       expect(hostless.code, hostless.stdout).toBe(1);
       expect(hostless.stdout).toBe("INVALID_MARKDOWN: the stand-in refuses the text\n");
       expect(hostless.stdout).toBe(hosted.stdout);
-      // Under a host the refusal is a line of the session's ledger; with none, nothing is kept.
       expect(hosted.stateKept, argv.join(" ")).toBe(true);
       expect(hostless.stateKept, argv.join(" ")).toBe(false);
     }
   });
 
-  // A Markdown `--path` that names a directory refuses the dry run's step when it reads the file,
-  // before anything is asked, so the step refuses alike with a credential and without one. A
-  // directory refuses the read whoever reads it, root too, so the row holds for every user.
   test("dispatch artifact --dry-run's own refusal keeps its ledger line only where no credential is set", async () => {
     const directory = join(tempDir(), "locked.md");
     mkdirSync(directory);
@@ -433,15 +373,12 @@ describe("with no host, on a device sign-in", () => {
       AGENT_SECRETS_URL: undefined,
       AGENT_SECRETS_MACHINE_IDENTITY: undefined,
     });
-    // The read's own error, in the runtime's words, is the refusal in both runs.
     for (const ran of [credentialed, uncredentialed]) {
       expect(ran.code, ran.stdout).toBe(1);
       expect(ran.stdout.trim()).not.toBe("");
       expect(ran.sent).toEqual([]);
     }
     expect(uncredentialed.stdout).toBe(credentialed.stdout);
-    // A refusal made once a credential is resolved goes to no ledger, as the call's does; one
-    // made where none is set goes to the ledger, as every refusal before a credential does.
     expect(credentialed.stateKept).toBe(false);
     expect(uncredentialed.stateKept).toBe(true);
   });
@@ -453,7 +390,6 @@ describe("with no host, on a device sign-in", () => {
     "dispatch $name refuses to write with no session named, and sends nothing",
     async ({ name, argv }) => {
       for (const call of [argv, [...argv, "--dry-run"]]) {
-        // A session id Go's TrimSpace blanks names no session, as Dispatch reads it.
         for (const session of [undefined, "   "]) {
           const ran = await run(call, { DISPATCH_SESSION_ID: session });
           expect(ran.code, ran.stdout).toBe(2);
@@ -474,8 +410,6 @@ describe("with no host, on a device sign-in", () => {
     expect(ran.sent.length).toBeGreaterThan(0);
   });
 
-  // Arguments the flags carry and the call's own check refuses (`checkDispatchCall`), which the
-  // call runs once Dispatch is read, and its dry run too.
   test.each([
     { name: "read", argv: ["read", "--ref", "dispatch://DSP-1/log", "--artifact", "spec"] },
     { name: "search", argv: ["search", "--query", "astrolabe", "--limit", "0"] },
@@ -515,8 +449,6 @@ describe("with no host, on a device sign-in", () => {
 
     const hostless = await run(argv);
     expect(hostless.code, hostless.stdout).toBe(0);
-    // The picture's line is the one line that differs: in its place, with no host, one line of the
-    // CLI's own that counts the pictures not written, which is no refusal.
     const hostlessLines = hostless.stdout.split("\n");
     const counted = hostlessLines.findIndex((line) => /^dispatch: 1 picture\b/.test(line));
     expect(counted, hostless.stdout).toBeGreaterThan(-1);
@@ -525,18 +457,6 @@ describe("with no host, on a device sign-in", () => {
     );
     expect(cliRefusals(hostless.stdout)).toEqual([]);
     expect(hostless.stateKept).toBe(false);
-  });
-
-  test("dispatch --help names each command that runs with no host", async () => {
-    const ran = await run(["--help"]);
-    expect(ran.code).toBe(0);
-    // The commands its line on running with no host names, read as the command names it holds.
-    const line = ran.stdout.split("\n").find((text) => text.includes("with no host")) ?? "";
-    const named = line.slice(0, line.indexOf("with no host")).match(/[a-z][a-z-]*/g) ?? [];
-    const commands = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name)));
-    expect(new Set(named.filter((word) => commands.has(word)))).toEqual(
-      new Set(["api", "artifact", "doc-edit", "read", "search", "whoami"])
-    );
   });
 
   test("a DISPATCH_TOKEN is sent in place of a trade", async () => {

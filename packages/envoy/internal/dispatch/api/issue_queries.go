@@ -20,12 +20,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // issueStatusOrderSQL derives the SQL ordering from Dispatch's canonical lifecycle, over column, a
@@ -1346,7 +1347,7 @@ func normalizeLabels(values []string, limit labelLimit) ([]string, error) {
 	for _, value := range values {
 		label := strings.TrimSpace(value)
 		units, _ := limit(strings.ToLower(label))
-		if length := itemblocks.Units16(label); length == 0 || (units > 0 && length > units) {
+		if length := text.Units16(label); length == 0 || (units > 0 && length > units) {
 			return nil, errorf(apicode.LabelsInput, "each label must be 1 to %d characters", units)
 		}
 		key := labelKey(label)
@@ -1453,7 +1454,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	// issues alone: the owner audit is every open issue whose route reaches nobody.
 	open := query.Get("open") == "true" || routeStatus != ""
 	// The move into `backlog` or `icebox` is read only when the request asks for it, and a row
-	// carries its two cells only then (model.IssueSummary's MovedAt and MovedBy).
+	// carries its two cells only then (displaymodel.IssueSummary's MovedAt and MovedBy).
 	moved := query.Get("moved") == "true"
 	// `own` narrows the `advances` filter to the issues that originate a matched priority
 	// (advancesOriginTerms); without an `advances` value it filters nothing.
@@ -1529,15 +1530,19 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if inSQL {
+		s.shapeComponentsReasons(r, issues)
 		WriteJSON(w, http.StatusOK, page.holding(issues, total))
 		return
 	}
 	// A route_status page is cut from the listing every filter has narrowed, that one included,
 	// so total counts what the caller's filters match.
 	if page != nil {
-		WriteJSON(w, http.StatusOK, page.of(issues))
+		answer := page.of(issues)
+		s.shapeComponentsReasons(r, answer.Issues)
+		WriteJSON(w, http.StatusOK, answer)
 		return
 	}
+	s.shapeComponentsReasons(r, issues)
 	WriteJSON(w, http.StatusOK, issues)
 }
 
@@ -1545,11 +1550,12 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 // query into a statement and its arguments: the rows listQuery answers - one page and the count
 // of every row the filters match where inSQL, the statement cutting the page, and every matching
 // row otherwise - finished as finishIssueListing finishes them. It writes a refusal itself and
-// answers false.
+// answers false. The reason an attachment of mode `none` gives is read by the caller, over the
+// rows it answers (shapeComponentsReasons).
 func (s *server) readIssueListing(
 	w http.ResponseWriter, r *http.Request, listQuery string, arguments []any, inSQL bool, routeStatus string, listed *routeRoster,
-) ([]model.IssueSummary, int, bool) {
-	var issues []model.IssueSummary
+) ([]displaymodel.IssueSummary, int, bool) {
+	var issues []displaymodel.IssueSummary
 	total := 0
 	var err error
 	if inSQL {
@@ -1571,8 +1577,8 @@ func (s *server) readIssueListing(
 // stood then. A route_status read cuts its page itself from what is left, since that filter runs
 // here, after the read. It writes a refusal itself and answers false.
 func (s *server) finishIssueListing(
-	w http.ResponseWriter, r *http.Request, issues []model.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
-) ([]model.IssueSummary, bool) {
+	w http.ResponseWriter, r *http.Request, issues []displaymodel.IssueSummary, inSQL bool, routeStatus string, listed *routeRoster,
+) ([]displaymodel.IssueSummary, bool) {
 	var err error
 	if _, atCut := asof.CutFrom(r.Context()); atCut {
 		// At a cut the listing reads no route roster, and the request carries no route_status
@@ -1617,11 +1623,29 @@ func (s *server) finishIssueListing(
 		}
 	}
 	if routeStatus != "" {
-		issues = slices.DeleteFunc(issues, func(issue model.IssueSummary) bool {
+		issues = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
 	}
 	return issues, true
+}
+
+// shapeComponentsReasons reads the tree of the reason each row whose components attachment
+// touches none gives, for a caller that asked for the trees. The reason is a stored text, read
+// as the issue's own read reads it (issueDetail.ComponentsReasonTree): every row's reason is one
+// query of the stored trees, and what it did not hold is stored beside the rest of the request.
+//
+// Each listing calls it on the rows its answer carries, after every filter and the page have cut
+// them (listIssues, listPriorityPage, listIssuesV2), so a row no reader is answered carries no
+// tree and costs no reading.
+func (s *server) shapeComponentsReasons(r *http.Request, rows []displaymodel.IssueSummary) {
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	for index := range rows {
+		if rows[index].Components.Mode == "none" {
+			reader.textOf(&rows[index].ComponentsReasonTree, rows[index].Components.Reason)
+		}
+	}
+	reader.resolve()
 }
 
 // actorDecodeCache decodes each distinct raw JSONB actor payload once per listing response and
@@ -1700,7 +1724,7 @@ func cloneActor(src *model.Actor) *model.Actor {
 	return &buf.actor
 }
 
-func issueSummariesRouted(issues []model.IssueSummary) bool {
+func issueSummariesRouted(issues []displaymodel.IssueSummary) bool {
 	for index := range issues {
 		if issues[index].Route != nil {
 			return true
@@ -1711,9 +1735,9 @@ func issueSummariesRouted(issues []model.IssueSummary) bool {
 
 // writeIssueSummariesJSON encodes issues identically to WriteJSON(w, status, issues) without
 // reflect-based struct marshaling on each row, reusing entryJSON and appendJSONString from
-// legion_board_json.go so every string, timestamp, field order and omitempty matches
+// entry_json.go so every string, timestamp, field order and omitempty matches
 // encoding/json byte-for-byte.
-func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []model.IssueSummary) {
+func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []displaymodel.IssueSummary) {
 	if issues == nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -1847,6 +1871,16 @@ func appendActorJSON(out []byte, actor *model.Actor) []byte {
 			out = append(out, `"scopes":`...)
 			out = appendJSONStringSlice(out, a.Scopes)
 		}
+		if a.Agent != "" {
+			comma()
+			out = append(out, `"agent":`...)
+			out = appendJSONString(out, a.Agent)
+		}
+		if a.Run != "" {
+			comma()
+			out = append(out, `"run":`...)
+			out = appendJSONString(out, a.Run)
+		}
 		out = append(out, '}')
 	}
 	if actor.Proven {
@@ -1866,7 +1900,7 @@ func appendProgressCountJSON(out []byte, p *model.ProgressCount) []byte {
 	return append(out, '}')
 }
 
-func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
+func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 	w.out = append(w.out, `{"key":`...)
 	w.out = appendJSONString(w.out, issue.Key)
 	w.out = append(w.out, `,"title":`...)
@@ -1976,14 +2010,27 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Tasks)
 	w.out = append(w.out, `,"children":`...)
 	w.out = appendProgressCountJSON(w.out, issue.Progress.Children)
-	w.out = append(w.out, "}}"...)
+	w.out = append(w.out, '}')
+	// The tree of the components reason stands last and is left out when empty, as its
+	// omitempty tag has encoding/json leave it out. A tree is a stored JSON text, so it is
+	// written as encoding/json writes the value: compacted, with its HTML characters escaped.
+	if len(issue.ComponentsReasonTree) > 0 {
+		tree, err := json.Marshal(issue.ComponentsReasonTree)
+		if err != nil {
+			w.err = err
+			return
+		}
+		w.out = append(w.out, `,"components_reason_tree":`...)
+		w.out = append(w.out, tree...)
+	}
+	w.out = append(w.out, '}')
 }
 
 // issueSummaryRow holds one listing row as the statement answers it. Scanning and resolving are
 // two steps because a paged read answers one row that is no part of its page (issueSummaryQuery
 // says why), and resolving that row would refuse a page over a parent chain of its own.
 type issueSummaryRow struct {
-	issue      model.IssueSummary
+	issue      displaymodel.IssueSummary
 	createdBy  []byte
 	movedBy    []byte
 	advances   advancesScan
@@ -2010,22 +2057,22 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 
 // resolveWith turns the scanned row into the summary the response carries, refusing an issue whose
 // parent chain the repository walk could not finish (repoScan.resolve).
-func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (model.IssueSummary, error) {
+func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.IssueSummary, error) {
 	issue := r.issue
 	model.NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	var err error
 	if issue.CreatedBy, err = actors.decode(r.createdBy); err != nil {
-		return model.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
+		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s created_by actor: %w", issue.Key, err)
 	}
 	if issue.MovedBy, err = actors.decode(r.movedBy); err != nil {
-		return model.IssueSummary{}, fmt.Errorf("decode issue %s moved_by actor: %w", issue.Key, err)
+		return displaymodel.IssueSummary{}, fmt.Errorf("decode issue %s moved_by actor: %w", issue.Key, err)
 	}
 	if issue.Repo, issue.ResolvedRepo, err = r.repo.resolve(issue.Key); err != nil {
-		return model.IssueSummary{}, err
+		return displaymodel.IssueSummary{}, err
 	}
 	claim, err := r.claim.resolveWith(issue.Key, actors)
 	if err != nil {
-		return model.IssueSummary{}, err
+		return displaymodel.IssueSummary{}, err
 	}
 	issue.Claim = claim
 	issue.Advances = r.advances.resolve()
@@ -2068,8 +2115,8 @@ func (s *server) queryListing(ctx context.Context, listQuery string, arguments [
 
 // scanIssueSummaries runs an unpaged list query and returns its rows with the pooled connection
 // already released, so the listener read that follows holds nothing.
-func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, error) {
-	issues := []model.IssueSummary{}
+func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
+	issues := []displaymodel.IssueSummary{}
 	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
@@ -2098,8 +2145,8 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 // answers for an empty page carries that count alone: it is dropped before it is resolved, so a
 // parent chain of an issue off the page refuses nothing. No row at all is an empty filtered set,
 // whose count is 0.
-func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]model.IssueSummary, int, error) {
-	issues := []model.IssueSummary{}
+func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
 	total := 0
 	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
@@ -2228,7 +2275,7 @@ type issueDetail struct {
 	// issue_links rows blocked_by reads, read by their target (issueBlocksStatement, or
 	// issueBlocksStatementAtCut at a cut). It is this read's alone. model.Issue is also an issue
 	// event's payload and a write's answer, which a write of another issue never updates, and a
-	// listing row (model.IssueSummary) carries none.
+	// listing row (displaymodel.IssueSummary) carries none.
 	// It comes before the lists below, so a reader that keeps only the start of a long read - an
 	// agent whose context cuts the rest, say - still has it. readIssue always sets it, so the read
 	// always writes it; omitzero leaves out only a nil list, and makes the field optional in the
@@ -2244,10 +2291,11 @@ type issueDetail struct {
 	// (issuePullRequestStatement). omitzero leaves a nil pointer out. The OpenAPI emitter marks
 	// the field optional, so a value typed before the field still type-checks.
 	// It comes before the lists below, so a reader that keeps only the start of a long read still
-	// has it.
+	// has it: merge-bot-check's verdict-time stops reading at artifacts
+	// (TestIssueDetailWritesThePullRequestBeforeTheArtifacts).
 	PullRequest *issuePullRequest `json:"pull_request,omitzero"`
 	// ApprovalGate lists this issue's document approvals in the order its project gates them.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	// CommentCount is how many comments the issue holds, each one its comment list (GET
 	// /api/v1/issues/{key}/comments) answers, so a reader of the issue alone knows it has comments
 	// to read. An issue with none leaves it out. It comes before the lists below, so a reader that
@@ -2385,6 +2433,7 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 	// texts and the attachment's reason are one query of the stored trees, and what it did not
 	// hold is stored on a goroutine of its own, beside the rest of the request.
 	reader := s.readDisplayTrees(ctx, trees)
+	registerApprovalGateTrees(reader, read.ApprovalGate)
 	read.Artifacts = artifactReads(parts.artifacts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
@@ -2708,34 +2757,54 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 	if progress != "" {
 		progressColumns = issueProgressColumns
 	}
-	return `
-		with recursive subjects as (` + subjects + `),
+	columns := issueRowLiveColumns
+	if atCut {
+		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
+	}
+	return issueRowCTEsStart + subjects + `),
 		` + advances + `,
-		` + components + `,
+		` + components + issueRowCTEsEnd + columns + progressColumns +
+		issueRowColumnsAfterProgress + links + issueRowFrom + progress + issueRowJoins + where + "\n\t"
+}
+
+const issueRowCTEsStart = `
+		with recursive subjects as (`
+
+var issueRowCTEsEnd = `,
 		` + refs.IssueRepoTerms + `,
-		` + refs.IssuePriorityTerms + `
+		` + refs.IssuePriorityTerms
+
+var issueRowColumnsBeforeDecisions = `
 		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 		       ` + issueAdvancesColumns + `,
 		       ` + refs.IssuePriorityColumns + `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
-		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
+		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
-		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
+		       coalesce((select a.id::text `
+
+var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
-		       ` + progressColumns + `,
+		       `
+
+var issueRowLiveColumns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", false) + issueRowColumnsAfterDecisions
+
+var issueRowColumnsAfterProgress = `,
 		       ` + issueComponentsColumns + `,
-		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
+		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')`
+
+const issueRowFrom = `
 		from issues i
-		` + progress + `
+		`
+
+var issueRowJoins = `
 		` + issueAdvancesJoin + `
 		` + issueComponentsJoin + `
 		` + refs.IssueRepoJoin + `
 		` + refs.IssuePriorityJoin + `
-		where ` + where + `
-	`
-}
+		where `
 
 // issueExternalLinksStatement reads an issue's external links, $1 its key, in the order the
 // response lists them; scanExternalLinks decodes them.
@@ -2985,8 +3054,9 @@ func issueChildrenStatementAt(ctx context.Context) string {
 // the filter of the walk's first issues, $1's direct children, whose key, status and updated_at it
 // reads unqualified; step is the from list of the walk's recursive term, which joins each walked
 // issue, aliased s, to its own children, aliased i; answers is the from list of the direct
-// children the statement answers, aliased i, each joined to its rollup, aliased r; and answered is
-// the statement's where clause with a space after it ("" for none).
+// children the statement answers, aliased i, each joined to its rollup, aliased r; answered is
+// the statement's where clause with a space after it ("" for none). The blocker lookup reads
+// issues, which is shadowed at a cut. The lateral fences each lookup.
 func issueChildrenSelect(children, step, answers, answered string) string {
 	return `
 		with recursive subtree as (
@@ -3005,12 +3075,19 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 		)
 		select i.key, i.title, i.status, r.done, r.total, r.active_at,
 		       ` + issueRowLinksColumn + `,
-		       blockers.keys,
+		       blockers.keys, blockers.details,
 		       ` + issueClaimColumns + `
 		from ` + answers + `
 		left join lateral (
-			select array_agg(l.target_key order by l.target_key) as keys
-			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+			select array_agg(l.target_key order by l.target_key) as keys,
+			       coalesce(json_agg(json_build_object('key', b.key, 'title', b.title, 'status', b.status)
+			                         order by b.key) filter (where b.key is not null), '[]') as details
+			from issue_links l
+			left join lateral (
+				select b.key, b.title, b.status from issues b
+				where b.key = l.target_key offset 0
+			) b on true
+			where l.issue_key = i.key and l.kind = 'blocked_by'
 		) blockers on true
 		` + answered + `order by i.key
 	`
@@ -3018,21 +3095,24 @@ func issueChildrenSelect(children, step, answers, answered string) string {
 
 // scanIssueChildren reads the rows issueChildrenStatement and issueChildrenStatementAtCut return.
 // An issue with no child keeps a non-nil empty list, which the response carries as []. A child
-// waiting on nothing scans a null array, so its Needs stays nil and the answer leaves it out, as
-// it does a claim nobody holds.
+// waiting on nothing scans a null array for Needs and [] for Blockers. The answer leaves Needs
+// out, as it does a claim nobody holds.
 func scanIssueChildren(rows pgx.Rows) ([]model.IssueChild, error) {
 	children := []model.IssueChild{}
 	for rows.Next() {
 		var child model.IssueChild
-		var links []byte
+		var links, blockers []byte
 		var claim claimScan
 		targets := []any{&child.Key, &child.Title, &child.Status,
-			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs}
+			&child.SubtreeDone, &child.SubtreeTotal, &child.ActiveAt, &links, &child.Needs, &blockers}
 		if err := rows.Scan(append(targets, claim.targets()...)...); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(links, &child.ExternalLinks); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(blockers, &child.Blockers); err != nil {
+			return nil, fmt.Errorf("decode issue %s blockers: %w", child.Key, err)
 		}
 		claimed, err := claim.resolve(child.Key)
 		if err != nil {

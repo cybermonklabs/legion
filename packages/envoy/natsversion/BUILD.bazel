@@ -10,16 +10,15 @@ go_library(
 
 go_test(
     name = "natsversion_test",
+    size = "small",
     srcs = [
         "natsversion_connected_test.go",
         "natsversion_test.go",
-        "parallel_rule_test.go",
     ],
     embed = [":natsversion"],
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

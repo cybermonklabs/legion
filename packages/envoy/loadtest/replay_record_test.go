@@ -11,15 +11,15 @@ import (
 	"time"
 )
 
-func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+func replayNearlyEqual(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 
 func TestReplayCoresArithmetic(t *testing.T) {
 	// 468 CPU-s over a 2,340 s window at F=0.1: 0.2 cores here, 2 at the full rate.
-	if got := replayCoresFullRate(468, 2340, 0.1); !near(got, 2) {
+	if got := replayCoresFullRate(468, 2340, 0.1); !replayNearlyEqual(got, 2) {
 		t.Fatalf("cores at full rate %v, want 2", got)
 	}
 	// Idle 0.05 cores takes 117 CPU-s off first: (468-117)/2340/0.1 = 1.5.
-	if got := replayIdleCorrected(468, 0.05, 2340, 0.1); !near(got, 1.5) {
+	if got := replayIdleCorrected(468, 0.05, 2340, 0.1); !replayNearlyEqual(got, 1.5) {
 		t.Fatalf("idle-corrected %v, want 1.5", got)
 	}
 }
@@ -41,11 +41,11 @@ func TestReplayRecordFromReads(t *testing.T) {
 	rec := rr.record(nil, 99)
 	check := func(name string, p *float64, want float64) {
 		t.Helper()
-		if p == nil || !near(*p, want) {
+		if p == nil || !replayNearlyEqual(*p, want) {
 			t.Fatalf("%s %v, want %v", name, p, want)
 		}
 	}
-	if rec.CPUSource != "proc" || !near(rec.WindowS, 100) || rec.Roster != 7 {
+	if rec.CPUSource != "proc" || !replayNearlyEqual(rec.WindowS, 100) || rec.Roster != 7 {
 		t.Fatalf("source %s window %v roster %d", rec.CPUSource, rec.WindowS, rec.Roster)
 	}
 	check("dispatch_cpu_s", rec.DispatchCPUS, 50)
@@ -63,15 +63,35 @@ func TestReplayRecordFromReads(t *testing.T) {
 	if rec.CPUSource != "none" || rec.DispatchCPUS != nil || rec.CoresFullRate != nil || rec.WindowS != 99 {
 		t.Fatalf("without /proc: %+v", rec)
 	}
-	b, _ := json.Marshal(rec)
-	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	for _, k := range []string{"inputs", "window_s", "cpu_source", "dispatch_cpu_s", "cores_full_rate", "idle_cores_before", "cores_full_rate_idle_corrected",
-		"drain_cpu_s", "writes", "skipped_missing_dep", "substitutes", "edits", "inflight_at_end", "timeouts", "saturated", "saturated_reasons",
-		"saturation_cores", "saturation_cores_from", "roster"} {
-		if _, ok := m[k]; !ok {
-			t.Fatalf("summary.json replay block lacks %s", k)
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"inputs", "window_s", "cpu_source", "dispatch_cpu_s", "cores_full_rate", "idle_cores_before",
+		"cores_full_rate_idle_corrected", "drain_cpu_s", "writes", "skipped_missing_dep", "substitutes",
+		"edits", "inflight_at_end", "timeouts", "saturated", "saturated_reasons", "saturation_cores",
+		"saturation_cores_from", "roster",
+	} {
+		if _, present := fields[field]; !present {
+			t.Errorf("the replay JSON record omits %q", field)
 		}
+	}
+	var got struct {
+		Source string   `json:"cpu_source"`
+		CPU    *float64 `json:"dispatch_cpu_s"`
+		Cores  *float64 `json:"cores_full_rate"`
+		Window float64  `json:"window_s"`
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Source != "none" || got.CPU != nil || got.Cores != nil || got.Window != 99 {
+		t.Errorf("replay record invents measurements without a process: %+v", got)
 	}
 }
 
@@ -94,11 +114,11 @@ func TestReplaySaturationRules(t *testing.T) {
 	}{
 		{"idle", cores(0, 20), 0, 0, []string{}},
 		{"9% of samples high", cores(9, 91), 0, 0, []string{}},
-		{"10% of samples high", cores(10, 90), 0, 0, []string{saturatedCPU}},
-		{"a timeout", cores(0, 20), 1, 0, []string{saturatedTimeouts}},
+		{"10% of samples high", cores(10, 90), 0, 0, []string{"dispatch_cpu"}},
+		{"a timeout", cores(0, 20), 1, 0, []string{"timeouts"}},
 		{"20 in flight", cores(0, 20), 0, 20, []string{}},
-		{"21 in flight", cores(0, 20), 0, 21, []string{saturatedInflight}},
-		{"all three", cores(5, 5), 2, 30, []string{saturatedCPU, saturatedTimeouts, saturatedInflight}},
+		{"21 in flight", cores(0, 20), 0, 21, []string{"inflight_at_end"}},
+		{"all three", cores(5, 5), 2, 30, []string{"dispatch_cpu", "timeouts", "inflight_at_end"}},
 	} {
 		sat, reasons := replaySaturation(c.cores, 2, c.timeouts, c.inflight)
 		if sat != (len(c.want) > 0) || !slices.Equal(reasons, c.want) {
@@ -137,7 +157,7 @@ func TestReplaySaturationRules(t *testing.T) {
 		{"no v1 quota", 3, 2, v1(-1, 100000), 2, "nproc"},
 	} {
 		cores, from := saturationCores(c.gomaxprocs, c.nproc, c.cgroup)
-		if !near(cores, c.wantCores) || from != c.wantFrom {
+		if !replayNearlyEqual(cores, c.wantCores) || from != c.wantFrom {
 			t.Fatalf("%s: %v cores from %s, want %v from %s", c.name, cores, from, c.wantCores, c.wantFrom)
 		}
 	}
@@ -154,7 +174,7 @@ func TestReplaySaturationRules(t *testing.T) {
 		}
 		return out
 	}
-	if sat, reasons := replaySaturation(at19(10, 90), satCores, 0, 0); !sat || !slices.Equal(reasons, []string{saturatedCPU}) {
+	if sat, reasons := replaySaturation(at19(10, 90), satCores, 0, 0); !sat || !slices.Equal(reasons, []string{"dispatch_cpu"}) {
 		t.Fatalf("1.9 cores in 10%% of samples at nproc 2: %v %v", sat, reasons)
 	}
 	if sat, _ := replaySaturation(at19(9, 91), satCores, 0, 0); sat {
@@ -164,7 +184,7 @@ func TestReplaySaturationRules(t *testing.T) {
 		t.Fatalf("1.9 cores against GOMAXPROCS 3: saturated")
 	}
 	// The 5 s samples: Dispatch's cores between consecutive in-window samples.
-	t0 := time.Now()
+	t0 := time.Unix(1_700_000_000, 0)
 	ss := []sample{
 		{At: t0, CPUTicks: map[string]float64{"dispatch": 0}},
 		{At: t0.Add(5 * time.Second), CPUTicks: map[string]float64{"dispatch": 100}, InWindow: true},
@@ -178,13 +198,17 @@ func TestReplaySaturationRules(t *testing.T) {
 
 func TestCollectReplayMeta(t *testing.T) {
 	root := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(root, "replay"), 0o755)
-	_ = os.MkdirAll(filepath.Join(root, "bin"), 0o755)
-	_ = os.WriteFile(filepath.Join(root, "replay", "last-reset.json"), []byte(`{"seed_dump_sha256":"abc","checksum":{"md5":"def"}}`), 0o644)
-	_ = os.WriteFile(filepath.Join(root, "bin", "envoy-dispatch.json"), []byte(`{"dispatch_commit":"35efd326","go_version":"go1.27.1"}`), 0o644)
+	writeReplayAccountingFixture(t, root, "replay/last-reset.json", `{"seed_dump_sha256":"abc","checksum":{"md5":"def"}}`)
+	writeReplayAccountingFixture(t, root, "bin/envoy-dispatch.json", `{"dispatch_commit":"fixture-commit","go_version":"go1.27.1"}`)
 	t.Setenv("LOADTEST_GOMAXPROCS", "3")
 	m := collectReplayMeta(replayInputs{RateFactor: 0.1}, 0, root)
-	if m.Inputs.SeedDumpSHA256 != "abc" || m.Inputs.DispatchCommit != "35efd326" || m.Inputs.GOMAXPROCS != 3 || m.Inputs.RateFactor != 0.1 || !strings.Contains(string(m.LastReset), `"def"`) {
+	var reset struct {
+		Checksum map[string]string `json:"checksum"`
+	}
+	if err := json.Unmarshal(m.LastReset, &reset); err != nil {
+		t.Fatal(err)
+	}
+	if m.Inputs.SeedDumpSHA256 != "abc" || m.Inputs.DispatchCommit != "fixture-commit" || m.Inputs.GOMAXPROCS != 3 || m.Inputs.RateFactor != 0.1 || reset.Checksum["md5"] != "def" {
 		t.Fatalf("meta %+v", m)
 	}
 	m = collectReplayMeta(replayInputs{}, 0, t.TempDir())
@@ -193,15 +217,31 @@ func TestCollectReplayMeta(t *testing.T) {
 	}
 }
 
+func writeReplayAccountingFixture(t *testing.T, root, name, contents string) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestReadCgroupCPUQuota: the quota is read from whichever hierarchy the box mounts, cgroup v2's
 // cpu.max or cgroup v1's cpu.cfs_quota_us and cpu.cfs_period_us, and cgroup_cpu_max holds the v2
 // text alone.
 func TestReadCgroupCPUQuota(t *testing.T) {
 	v2Root := func(t *testing.T, cpuMax string) string {
-		return cgroupFiles(t, map[string]string{"cpu.max": cpuMax + "\n"})
+		root := t.TempDir()
+		writeReplayAccountingFixture(t, root, "cpu.max", cpuMax+"\n")
+		return root
 	}
 	v1Root := func(t *testing.T, quota, period string) string {
-		return cgroupFiles(t, map[string]string{"cpu/cpu.cfs_quota_us": quota + "\n", "cpu/cpu.cfs_period_us": period + "\n"})
+		root := t.TempDir()
+		writeReplayAccountingFixture(t, root, "cpu/cpu.cfs_quota_us", quota+"\n")
+		writeReplayAccountingFixture(t, root, "cpu/cpu.cfs_period_us", period+"\n")
+		return root
 	}
 	for _, c := range []struct {
 		name       string
@@ -227,7 +267,7 @@ func TestReadCgroupCPUQuota(t *testing.T) {
 			t.Fatalf("%s: %+v %q %v, want %+v %q %v", c.name, q, cpuMax, ok, c.want, c.wantCPUMax, c.wantOK)
 		}
 		cores, haveQuota := q.cores()
-		if haveQuota != (c.wantCores > 0) || (haveQuota && !near(cores, c.wantCores)) {
+		if haveQuota != (c.wantCores > 0) || (haveQuota && !replayNearlyEqual(cores, c.wantCores)) {
 			t.Fatalf("%s: %v cores (quota %v), want %v", c.name, cores, haveQuota, c.wantCores)
 		}
 	}
@@ -243,21 +283,44 @@ func TestReplayTable(t *testing.T) {
 		{name: "routes"},
 		{name: "replay-f0.1", sum: summary{Replay: &replayRecord{
 			Inputs: replayInputs{RateFactor: 0.1, ReadsPerWrite: 1, UploadShare: 0.25}, WindowS: 2340, DispatchCPUS: &cpu, CoresFullRate: &cores,
-			CoresFullRateIdleCorrected: &corrected, Saturated: true, SaturatedReasons: []string{saturatedTimeouts},
+			CoresFullRateIdleCorrected: &corrected, Saturated: true, SaturatedReasons: []string{"timeouts"},
 			Writes:      map[string]replayWriteCount{rkReply: {Planned: 10, Sent: 9, Failed: 1}, rkEdit: {Planned: 5, Sent: 5}},
 			Substitutes: replaySubstitutes{Quote: 3, Edit: 2},
 		}}},
 	}
-	md := renderTables(steps)
-	// The Replay table alone: a step that replayed nothing has a row in every other table, the
-	// Pools and admission table's `| routes | 0 / 0 | ...` among them.
-	replay := ""
-	if at := strings.Index(md, "## Replay"); at >= 0 {
-		replay = md[at:]
+	_, replay, found := strings.Cut(renderTables(steps), "\n## Replay\n")
+	if !found {
+		t.Fatal("report does not contain a Replay table")
 	}
-	want := "| replay-f0.1 | 0.100 | 1.00 | 0.25 | 2,340 | 468.0 | 2.00 | 1.50 | yes (timeouts) | 14 / 15 | 1 | 3 / 2 |"
-	if !strings.Contains(replay, want) || strings.Contains(replay, "| routes |") {
-		t.Fatalf("Replay table:\n%s", replay)
+	replay, _, _ = strings.Cut(replay, "\n## ")
+	var headers []string
+	var rows [][]string
+	for line := range strings.SplitSeq(replay, "\n") {
+		if !strings.HasPrefix(line, "|") {
+			continue
+		}
+		cells := runEvidenceCells(line)
+		if headers == nil {
+			headers = cells
+		} else if strings.Trim(cells[0], ":-") != "" {
+			rows = append(rows, cells)
+		}
+	}
+	if len(rows) != 1 || len(rows[0]) != len(headers) {
+		t.Fatalf("Replay table has headers %v, rows %v, want one complete row", headers, rows)
+	}
+	got := make(map[string]string, len(headers))
+	for i, name := range headers {
+		got[name] = rows[0][i]
+	}
+	for col, want := range map[string]string{
+		"step": "replay-f0.1", "F": "0.100", "rho": "1.00", "U": "0.25", "window s": "2,340",
+		"Dispatch CPU s": "468.0", "cores at full rate": "2.00", "idle-corrected": "1.50",
+		"saturated": "yes (timeouts)", "writes sent / planned": "14 / 15", "failures": "1", "substitutes quote / edit": "3 / 2",
+	} {
+		if got[col] != want {
+			t.Errorf("Replay column %q = %q, want %q", col, got[col], want)
+		}
 	}
 	if strings.Contains(renderTables(steps[:1]), "## Replay") {
 		t.Fatal("a Replay table without a replay step")

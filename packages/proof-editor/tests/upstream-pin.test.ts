@@ -51,7 +51,7 @@ import { viewDouble } from "./view-double";
 const packageDir = join(import.meta.dir, "..");
 const upstreamSrc = join(packageDir, "node_modules", "proof-sdk-upstream", "src");
 
-// This package's own manifest, written in this tree, as one-upstream-tarball.test.ts reads it.
+// This package's own manifest, written in this tree.
 const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
   dependencies: Record<string, string>;
 };

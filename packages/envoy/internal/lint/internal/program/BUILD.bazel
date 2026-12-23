@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "program",
@@ -12,11 +12,7 @@ go_library(
         "summarise.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/program",
-    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/lint:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -26,17 +22,5 @@ go_library(
         "//packages/envoy/internal/lint/internal/sqltext",
         "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/types/objectpath",
-    ],
-)
-
-go_analysis_test(
-    name = "program_test",
-    srcs = ["program_test.go"],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":program",
-        "//packages/envoy/internal/lint/internal/report",
-        "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

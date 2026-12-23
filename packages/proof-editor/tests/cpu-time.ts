@@ -24,7 +24,7 @@ import process from "node:process";
  * 17.20 for the read-only engine's chain of 15,999 list markers on one line. A cost that grows
  * with the square of its input reads about 64 at this step, on the other side of the bound.
  */
-export const growthStep = 8;
+const growthStep = 8;
 
 /**
  * How many times past the size step a cost may grow and still read as linear.
@@ -78,7 +78,7 @@ const parseCpuBudgetMs = 12_000;
  * blank lines", took 64.4 s of wall time, and the next three took 61.3 s, 54.8 s and 52.4 s, so
  * this ceiling is about 4.7 times the slowest (bun's junit reporter, one loaded run of the two
  * files, 2026-11-09). In CI it decides a row only when that one row runs past 5 minutes while
- * //packages/proof-editor:bun_test, which ci.yaml's test-arm64 legs run, is still inside Bazel's
+ * //packages/proof-editor:bun_test_markdown is still inside Bazel's
  * `long` timeout of 900 s. The 24 rows that carry it, 16 in tests/heavy-bodies.test.ts, 4 in
  * tests/nested-directive.test.ts, 3 in tests/parser-patches-cost.test.ts and 1 in
  * tests/parse-order.test.ts, hold 120 minutes of it between them, so a slowdown spread over many

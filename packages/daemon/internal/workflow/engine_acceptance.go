@@ -32,8 +32,55 @@ const endChildWords = record.StatusNotTakenYet + " " + record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
 // (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
-// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
+// (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase). A merge into
+// a join branch ends with joinMergeWords instead.
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
+
+// joinMergeWords is what a merge into a join branch, the issue's own, a task's or another issue's,
+// means for the issue's end: its change is on no base of the issue, so the merge ends nothing, and
+// only a later merge that carries the task's branch to the default branch takes the change there.
+// It ends the notice of that merge (otherIssueBaseReason), a carried root's task in merging
+// (writeCarriedPhase) and the retro beside such a merge (retroStackedMergeTask), in place of the
+// words that end a root or a child.
+const joinMergeWords = "This change is on no base of the issue, so do not end the issue for this merge: the change reaches the default branch only by a later merge that carries the task's branch to the default branch."
+
+// mergeEnding is how the words of a merge that moves no phase end: the notice of that merge
+// (otherIssueBaseReason) and a carried root's task in merging after it (writeCarriedPhase) both
+// end by it (mergeEndingOf, words).
+type mergeEnding int
+
+const (
+	// endChild: a child's architect ends it with its own status write (endChildWords).
+	endChild mergeEnding = iota
+	// endRoot: a person closes the root (endRootWords).
+	endRoot
+	// noEndJoin: the merge put the change on a join branch, no base of the issue, so the issue is
+	// not to be ended for it (joinMergeWords).
+	noEndJoin
+)
+
+// mergeEndingOf is the ending of the words of a merge into base of a root (root) or a child:
+// noEndJoin for a join branch (claim.JoinedBranch), else endRoot or endChild.
+func mergeEndingOf(base string, root bool) mergeEnding {
+	switch {
+	case claim.JoinedBranch(base) != base:
+		return noEndJoin
+	case root:
+		return endRoot
+	}
+	return endChild
+}
+
+// words is the sentence the ending is said with.
+func (m mergeEnding) words() string {
+	switch m {
+	case noEndJoin:
+		return joinMergeWords
+	case endRoot:
+		return endRootWords
+	}
+	return endChildWords
+}
 
 // childrenLeave is what the awaiting-children notice (awaitingChildrenNotice) and the
 // children-first notice (ChildrenFirstNotice) say of ending a child: a child of another project is
@@ -102,16 +149,15 @@ const (
 
 // architectAct is an act a hold on an issue refuses, named as the request that makes it names it:
 // the sign-off (signOff) and the close of a root (closeRoot), which an acceptance hold refuses
-// (acceptanceHold.refusal), and the move back (backward, an architect's or a worker's) and the
-// owner's stop of a task (taskStopped), which a parent's wait on its children refuses with the
-// sign-off (waitingRefusal).
+// (acceptanceHold.refusal), and the owner's stop of a task (taskStopped), which a parent's wait on
+// its children refuses with the sign-off (waitingRefusal). The move back is the workflow core's to
+// refuse (its backward event).
 type architectAct string
 
 const (
-	actSignOff      architectAct = "sign_off"
-	actCloseRoot    architectAct = "close_root"
-	actBackwardMove architectAct = "request_backward_move"
-	actStopTask     architectAct = "stop_task"
+	actSignOff   architectAct = "sign_off"
+	actCloseRoot architectAct = "close_root"
+	actStopTask  architectAct = "stop_task"
 )
 
 // holdTexts is what one hold acceptanceHeld answers says wherever it is named. holding is the
@@ -206,13 +252,8 @@ func (e *Engine) acceptanceHeldOver(ctx context.Context, tx pgx.Tx, issue record
 // issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
 // that runs as a tree of its own is open while it is in the workflow there, and a child filed and
 // never released is open until it is closed or in icebox. The judgement is the admission pass's
-// own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own
-// tree that the daemon itself holds at admitted under an accepted ancestor, as OpenBeneath leaves
-// it out: otherwise the sign-off's hold would wait on a child that the daemon's own hold keeps
-// from starting while that ancestor stands in retro or merging (record.HeldUnderAccepted,
-// record.AcceptedPhase). members is issue's tree where the caller has read it already
-// (acceptanceHeld), and nil for one to read it only when Dispatch shows a child under issue at
-// all, which is what the guard on every phase start reads (childrenHolding).
+// own of every started parent (record.OpenChildWaits). members is issue's tree if the caller
+// already read it for acceptance; otherwise the tree is read only if Dispatch has a child here.
 func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue, members []record.Issue) ([]record.OpenChild, error) {
 	mirrored, err := e.store.DispatchChildren(ctx, tx, []string{issue.Key})
 	if err != nil {
@@ -234,8 +275,9 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // signOff is the architect's acceptance of the step before it: it moves the issue from accepting
 // to the task's next step, or to merging, with the retro beside it, where the acceptance is the task's last step (the default
 // steps), and starts that step's role told the report of the step the owner accepted: the handoff
-// on the phases row of the role of the step before accepting, with the pull request. An issue with
-// no plan rows walks today's line, where that step is the review, so its retro is told the
+// on the phases row of the role of the step before accepting, with the pull request; a task whose
+// first step is the acceptance accepts no step's report and tells none (acceptedRoleOn). An issue
+// with no plan rows walks today's line, where that step is the review, so its retro is told the
 // review's handoff, as the approval told it before acceptance existed. Outside accepting it
 // changes nothing and says so.
 //
@@ -275,7 +317,9 @@ func (e *Engine) childrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // the one task at accepting, read on that task's scope, whatever the plan's count
 // of tasks; a call naming no task while two or more stand there is refused TASK_REQUIRED, and one
 // naming a task not at accepting, or any task of a run with no plan rows, is refused
-// TASK_NOT_AT_PHASE, each changing nothing.
+// TASK_NOT_AT_PHASE, each changing nothing. A task at accepting whose step waits for the join of its
+// needs is refused SIGNOFF_JOIN_WAITING, changing nothing, and is signed off once the join lands
+// (signOffRefusal).
 func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -291,11 +335,7 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	}
 	view, w := s.issue, s.walk
 	issue = &view
-	accepted, err := acceptedRoleOn(*issue, w)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	report, err := e.phaseRowOn(ctx, tx, *issue, w, accepted)
+	place, report, _, err := e.acceptedReport(ctx, tx, *issue, w)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -316,24 +356,43 @@ func (e *Engine) signOff(ctx context.Context, tx pgx.Tx, fact intake.SignOff) (i
 	// The move into merging this sign-off owes takes the obligation (followsSignOff), wherever it
 	// comes: the next move, one past later steps, or a held parent's release. The obligation keeps
 	// this fact's moment, which the workflow core reads as the moment the acceptance step's work
-	// completed (the adapter's rows).
-	place, _ := w.PlaceOf(phase.Accepting)
+	// completed (the adapter's rows), at the acceptance's place (acceptedReport).
 	if err := e.store.MarkSignedOff(ctx, tx, s.taskID, place, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerSignOff, record.TaskPlace{}, report, pr, "")
 }
 
-// acceptedRoleOn is the role of the step the owner's acceptance of issue accepts on w, the walk of
-// its run: the step before the acceptance's place on the task of w, by place and never by type, so
-// the step after the sign-off reads the report the owner read. An issue with no plan rows walks
-// today's line on today's steps (todaysWalk), where the review stands before accepting.
-func acceptedRoleOn(issue record.Issue, w Walk) (claim.Role, error) {
+// acceptedReport is the place of the owner's acceptance on w, the walk of issue's run, the report
+// it accepts, and whether a step stands before the acceptance (acceptedRoleOn): the phases row of
+// the accepted step's role, or, where the acceptance is the task's first step, a row of no role
+// stamped with the issue alone, so the next step is told no report. A line that holds no
+// acceptance is an error, never a first step: the caller's task stands at accepting, so such a line
+// is a broken record, and a sign-off marked at no place binds no move.
+func (e *Engine) acceptedReport(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.TaskPlace, record.PhaseRow, bool, error) {
 	place, ok := w.PlaceOf(phase.Accepting)
-	if !ok || place.Position < 2 {
-		return "", fmt.Errorf("sign off %s: task %s of its line %v has no step before its acceptance", issue.Key, w.Task, w.Line)
+	if !ok {
+		return record.TaskPlace{}, record.PhaseRow{}, false, fmt.Errorf("accept %s: task %s of its line %v has no acceptance", issue.Key, w.Task, w.Line)
 	}
-	return claim.Role(w.Steps[place.Position-2].Role), nil
+	accepted, ok := acceptedRoleOn(w, place)
+	if !ok {
+		return place, record.PhaseRow{Issue: issue.Key}, false, nil
+	}
+	report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
+	return place, report, true, err
+}
+
+// acceptedRoleOn is the role of the step the owner's acceptance at place, its place on w, accepts:
+// the step before that place, by place and never by type, so the step after the sign-off reads the
+// report the owner read. An issue with no plan rows walks today's line on today's steps
+// (todaysWalk), where the review stands before accepting. It is false where the acceptance is the
+// task's first step, as on the line of a task that implements nothing whose one step is the owner's
+// acceptance: the sign-off then accepts no step's report.
+func acceptedRoleOn(w Walk, place record.TaskPlace) (claim.Role, bool) {
+	if place.Position < 2 {
+		return "", false
+	}
+	return claim.Role(w.Steps[place.Position-2].Role), true
 }
 
 // SignOffRefusal is the refusal the architect's sign_off fact meets as the daemon records its
@@ -395,6 +454,18 @@ func signOffAccepts(s TaskScope, pr *record.PullRequest) bool {
 // (actScope, which refuses TASK_REQUIRED where two or more do, and TASK_NOT_AT_PHASE for a named
 // task elsewhere or any task of a run with no plan rows), whose standing the holds are read on.
 // The wait's refusal reads the walk of the task the issue stands in on stored (standingScopeOn).
+// A task that stands at accepting while its step waits for the join of
+// its needs (record.StepWaitJoin: the first start of an acceptance-first task, which moveTask puts
+// there, and the rejoin of a task that implements nothing after a need passed again, which the
+// workflow core's rejoinAttester puts at its first attesting place: the acceptance never attests
+// (record.AttestingStep), so the rejoin lands there only through firstAttesting's place 1 on a line
+// with no attesting step, where the acceptance is the first step)
+// is refused SIGNOFF_JOIN_WAITING before the holds, changing nothing and writing no sign-off mark:
+// the move would clear the wait (moveTask), so the join's row would finish without acting and the
+// merge and the retro would start on a branch that never took the needs' work. The owner signs
+// it off once the join lands (LEGION, 2026-12-19 11:10:53Z). Each such refusal writes one log line
+// naming the issue and the task once its transaction commits, the route's read-only judgement or
+// the fact's, so the refused calls can be counted.
 func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string) (TaskScope, *intake.Refusal, error) {
 	if issue.Phase == phase.AwaitingChildren {
 		standing, err := standingScopeOn(issue, stored)
@@ -411,6 +482,12 @@ func (e *Engine) signOffRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	}
 	if !ok {
 		return TaskScope{}, refused("SIGNOFF_OUTSIDE_ACCEPTING", fmt.Sprintf("%s is in phase %s, not accepting; this sign-off changed nothing", issue.Key, issue.Phase)).Refusal, nil
+	}
+	if s.walk.Wait == record.StepWaitJoin {
+		e.logOnCommit(ctx, "workflow: refused a sign-off of a task that waits for the join of its needs",
+			"issue", s.issue.Key, "tree", s.issue.Tree, "task", s.walk.Task, "code", "SIGNOFF_JOIN_WAITING")
+		return TaskScope{}, refused("SIGNOFF_JOIN_WAITING", fmt.Sprintf("task %s of %s stands at accepting, and the task waits for the join of its needs; sign it off once that join lands; this sign-off changed nothing",
+			s.walk.Task, s.issue.Key)).Refusal, nil
 	}
 	held, err := e.acceptanceHeld(ctx, tx, s.issue)
 	if err != nil {

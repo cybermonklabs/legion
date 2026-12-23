@@ -249,7 +249,6 @@
 # expect: //packages/envoy/internal/dispatch/agentstream:agentstream_test
 # expect: //packages/envoy/internal/dispatch/api/apicode:apicode_test
 # expect: //packages/envoy/internal/dispatch/api:api_alone_test
-# expect: //packages/envoy/internal/dispatch/api:api_claim_model_test
 # expect: //packages/envoy/internal/dispatch/api:api_group1_test
 # expect: //packages/envoy/internal/dispatch/api:api_group2_test
 # expect: //packages/envoy/internal/dispatch/api:api_norace_test
@@ -382,7 +381,6 @@
 # expect: //packages/envoy/internal/session:session_test
 # expect: //packages/envoy/internal/shellword:shellword_test
 # expect: //packages/envoy/internal/smoke:smoke_test
-# expect: //packages/envoy/internal/stacktest:stacktest_test
 # expect: //packages/envoy/internal/store:store_test
 # expect: //packages/envoy/internal/testcleanup:testcleanup_test
 # expect: //packages/envoy/internal/testnats/cmd/natsd:natsd_test
@@ -1032,7 +1030,6 @@
 //packages/envoy/internal/dispatch/api/apitest:apitest
 //packages/envoy/internal/dispatch/api:api
 //packages/envoy/internal/dispatch/api:api_alone_test
-//packages/envoy/internal/dispatch/api:api_claim_model_test
 //packages/envoy/internal/dispatch/api:api_group1_test
 //packages/envoy/internal/dispatch/api:api_group2_test
 //packages/envoy/internal/dispatch/api:api_norace_test
@@ -1313,7 +1310,6 @@
 //packages/envoy/internal/smoke/systemroots:systemroots_lib
 //packages/envoy/internal/smoke:smoke_test
 //packages/envoy/internal/stacktest:stacktest
-//packages/envoy/internal/stacktest:stacktest_test
 //packages/envoy/internal/store:store
 //packages/envoy/internal/store:store_test
 //packages/envoy/internal/testbaseline:testbaseline

@@ -62,8 +62,6 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	}
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(read, overtaking))
 	defer release()
-	// holdPeerEdit returned once the commit's update observer reached its hook: the commit's note
-	// ran under the live document's write lock before that.
 	service.OnResidentBuildForTest(nil)
 	unhold()
 	got, ok := testwait.Received(t, overtaken)
@@ -91,23 +89,21 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	if left != nil {
 		t.Error("the overtaken build left a resident entry in the room")
 	}
-	// Every later read answers the overtaking commit's version, though its observer is still held.
 	overtakingVersion.check(t, service, id)
 }
 
 // A commit that changes the fragment drops the rendering the room kept for the version before
 // it, with that version's entry: a read after a browser edit whose update observer has not
 // drained answers the edit, not the agent edit before it whose rendering the room had kept.
+//
+//nolint:paralleltest // countRenders installs documentRenders.
 func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.T) {
-	// Not parallel: countRenders installs documentRenders.
 	const agent = "The agent changed the target."
 	const browser = "The browser then changed the agent's target."
 	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	// The agent's write hands the room a whole rendering with its block offsets, which the
-	// room keeps for the version it wrote.
 	if err := joinedWrite(service, applyOps(service, id, reuseAgent,
 		model.EditOp{Op: "replace", Find: residentTarget, With: agent})); err != nil {
 		t.Fatal(err)

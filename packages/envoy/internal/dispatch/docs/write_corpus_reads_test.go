@@ -15,9 +15,9 @@ import (
 // margin write take the write's rendering in place of reading the fork, and every rendering the
 // write hands on is a fresh read and render of its fork (checkRendering). The test skips unless
 // DISPATCH_TOKEN_CORPUS names the directory.
+//
+//nolint:paralleltest // it sets pmdoc's block ID generator, which every parse in the process draws from (pmdoc.SetBlockIDGenerator in runWriteCorpus).
 func TestWriteCorpusReadsOnce(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator in runWriteCorpus).
 	dir := os.Getenv("DISPATCH_TOKEN_CORPUS")
 	if dir == "" {
 		t.Skip("DISPATCH_TOKEN_CORPUS unset; set it to a directory of markdown specs to count the writes' reads on them")
@@ -46,8 +46,6 @@ func TestWriteCorpusReadsOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			service := newWriteCorpusService(t)
 			checks := checkRenderings(service)
-			// Each step's reads are the counts' move since the call before it, which for a
-			// transaction's first operation is its begin.
 			got := map[string]forkReads{}
 			last := readForkReads(service)
 			observe := func(step string) {
