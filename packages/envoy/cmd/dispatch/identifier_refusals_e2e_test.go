@@ -3061,6 +3061,7 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 		env["DISPATCH_APP_CLIENT_ID"] = idRefGitHubAppClientID
 		env["DISPATCH_APP_PEM_B64"] = s.Rig.githubPEM
 	}
+	launched := time.Now()
 	proc := s.launchHoldingFill(t, func() *dispatchProcess {
 		return startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
 			Binary:        s.Input.DispatchBin,
@@ -3072,6 +3073,7 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 		})
 	})
 	proc.waitHealthy(t)
+	identifierRecordLaunchSpan(s.DatabaseURL, s.Input.Role, identifierTimeWindow{Start: launched, End: time.Now()})
 	identifierServesDatabase(proc.url(""), s.DatabaseURL)
 	identifierRecordLaunch(s.DatabaseURL, proc.Output)
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
@@ -3089,6 +3091,42 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 	s.FrontDoor = startTLSFrontDoor(t, s.Rig.serving, backendURL)
 	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
 	s.countRequests(s.HTTPClient)
+}
+
+// identifierLaunchSpans is, by identifierDatabaseKey, each Dispatch process a stack launched on the
+// database: the role of its build and the span from its launch to its first healthy answer, inside
+// which it ran each migration of its build that the database did not hold.
+var (
+	identifierLaunchSpansMu sync.Mutex
+	identifierLaunchSpans   = map[string][]identifierLaunchSpan{}
+)
+
+type identifierLaunchSpan struct {
+	role string
+	span identifierTimeWindow
+}
+
+func identifierRecordLaunchSpan(databaseURL, role string, span identifierTimeWindow) {
+	identifierLaunchSpansMu.Lock()
+	defer identifierLaunchSpansMu.Unlock()
+	key := identifierDatabaseKey(databaseURL)
+	identifierLaunchSpans[key] = append(identifierLaunchSpans[key], identifierLaunchSpan{role: role, span: span})
+}
+
+// identifierMigrationSpan is the span of the first process a stack launched on the database at
+// databaseURL whose build is neither W's nor a historical seed's, zero where none was: W's build
+// lacks the migrations of B's that W's schema lacks, and B's and the head's builds hold them, so
+// that process ran them, and each column they add took its default, once, into every row the
+// database held before it.
+func identifierMigrationSpan(databaseURL string) identifierTimeWindow {
+	identifierLaunchSpansMu.Lock()
+	defer identifierLaunchSpansMu.Unlock()
+	for _, launch := range identifierLaunchSpans[identifierDatabaseKey(databaseURL)] {
+		if launch.role != "W" && !strings.HasPrefix(launch.role, "HISTORICAL-") {
+			return launch.span
+		}
+	}
+	return identifierTimeWindow{}
 }
 
 // relaunch stops the stack's Dispatch process by its own shutdown, calls beforeLaunch with it once
@@ -10181,6 +10219,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 				s.logWindowSpan(t, identifierWindowSpan{label: "inventory capture", span: closedAt.Sub(capture.readyAt), bound: capture.bound})
 			}
 			*req.inventoryEffects = *delta
+			req.inventoryEffects.MigratedAt = identifierMigrationSpan(s.DatabaseURL)
 			if req.FreshBrokerToken != "" && identifierRequestEffectsObserved(delta) {
 				if err := identifierFreshBrokerAnswer(delta, req.FreshBrokerToken); err != nil {
 					t.Errorf("%s %s %s (%s): %v", s.Role, req.Method, req.Path, req.UserAgent, err)

@@ -237,8 +237,10 @@ func wtobWB55Body(named *time.Time) func(left, right any) (any, any, bool, error
 }
 
 // wtobWB55Image takes expires_at out of B's image of a row of table, where W's image lacks it,
-// held to wtobWB55Expiry: 90 days after the row's created_at, or the time the window's mint named.
-func wtobWB55Image(table string, named *time.Time) func(left, right any) (any, any, bool, error) {
+// held to wtobWB55Expiry: 90 days after the row's created_at, or the time the window's mint named;
+// or, for a row the database held before B's migrations ran on it, to wtobWB55Migrated with
+// migrated, the span of the process that ran them (identifierRequestEffectDelta.MigratedAt).
+func wtobWB55Image(table string, named *time.Time, migrated identifierTimeWindow) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
 		r, rok := right.(map[string]any)
@@ -254,6 +256,13 @@ func wtobWB55Image(table string, named *time.Time) func(left, right any) (any, a
 		err := wtobWB55Expiry(r, nil)
 		if err != nil && named != nil && wtobWB55Expiry(r, named) == nil {
 			err = nil
+		}
+		if err != nil {
+			if migratedErr := wtobWB55Migrated(r, migrated); migratedErr == nil {
+				err = nil
+			} else {
+				err = fmt.Errorf("%w; nor %w", err, migratedErr)
+			}
 		}
 		if err != nil {
 			return nil, nil, false, fmt.Errorf("B's %s row: %w", table, err)
@@ -282,6 +291,35 @@ func wtobWB55ComparedRows(w, b []r4TableRow) []r4TableRow {
 	return slices.DeleteFunc(slices.Clone(b), func(row r4TableRow) bool {
 		return identifierTokenUseOnly(row) && !changed[token(row)]
 	})
+}
+
+// wtobWB55Migrated holds the expires_at of a token row the database held before B's migration
+// 20261222114300 ran on it to the column's default as the migration took it: its own now() + 90
+// days, the same instant for every row (store/migrations/20261222114300_agent_token_expiry.up.sql:28,30
+// at B ccd91893). That instant lies inside migrated, from the launch of the process that ran the
+// migration to its first healthy answer, and after the row's created_at.
+func wtobWB55Migrated(object map[string]any, migrated identifierTimeWindow) error {
+	if migrated.Start.IsZero() || migrated.End.IsZero() {
+		return errors.New("no process is recorded migrating the database")
+	}
+	at, err := time.Parse(time.RFC3339Nano, wtobFxText(object["expires_at"]))
+	if err != nil {
+		return fmt.Errorf("expires_at %s is no RFC 3339 time", wtobFxShownJSON(object["expires_at"]))
+	}
+	created, err := time.Parse(time.RFC3339Nano, wtobFxText(object["created_at"]))
+	if err != nil {
+		return fmt.Errorf("created_at %s is no RFC 3339 time", wtobFxShownJSON(object["created_at"]))
+	}
+	ran := at.UTC().AddDate(0, 0, -wtobWB55Days)
+	switch {
+	case !migrated.contains(ran):
+		return fmt.Errorf("expires_at %s is not %d days after an instant of the migration, from %s to %s",
+			wtobFxText(object["expires_at"]), wtobWB55Days, migrated.Start.UTC().Format(time.RFC3339Nano), migrated.End.UTC().Format(time.RFC3339Nano))
+	case ran.Before(created):
+		return fmt.Errorf("expires_at %s is %d days after %s, before the row's created_at %s", wtobFxText(object["expires_at"]), wtobWB55Days,
+			ran.Format(time.RFC3339Nano), wtobFxText(object["created_at"]))
+	}
+	return nil
 }
 
 // wtobWB55Stored takes expires_at out of the token B's keyed agent-token write stored in its key's
@@ -337,7 +375,7 @@ func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	}
 	if w, b, ok := wtobFxObserved(c); ok {
 		for _, table := range identifierTokenTables {
-			wtobFxRowPaths(out, "WB-55", table, wtobWB55ComparedRows(w.Tables[table], b.Tables[table]), wtobWB55Image(table, named))
+			wtobFxRowPaths(out, "WB-55", table, wtobWB55ComparedRows(w.Tables[table], b.Tables[table]), wtobWB55Image(table, named, b.MigratedAt))
 		}
 	}
 	return nil
@@ -346,7 +384,7 @@ func wtobWB55Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 // wtobWB55Observation permits B's expires_at in an R4 observation's own token rows.
 func wtobWB55Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, table := range identifierTokenTables {
-		wtobFxRowPaths(out, "WB-55", table, c.B.Tables[table], wtobWB55Image(table, nil))
+		wtobFxRowPaths(out, "WB-55", table, c.B.Tables[table], wtobWB55Image(table, nil, identifierTimeWindow{}))
 	}
 	return nil
 }

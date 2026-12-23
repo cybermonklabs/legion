@@ -13482,6 +13482,11 @@ type identifierRequestEffectDelta struct {
 	// the row's after image, as the snapshot that read the image read it
 	// (identifierEffectSnapshot.TokenLifetimeEnds).
 	TokenLifetimeEnds map[string]string
+	// MigratedAt is the span, from its launch to its first healthy answer, of the first process of a
+	// build other than W's that a stack launched on the window's database (identifierMigrationSpan),
+	// zero where none is recorded: each column a migration of that build added took its default into
+	// every row the database held before it.
+	MigratedAt identifierTimeWindow
 	// XMins is, by table, row key and image ("before", "after"), the text of the xmin of the row
 	// each image is, as the snapshot that read the image read it (identifierSnapshotTable.XMin): the
 	// transaction that last wrote the row, by which an entry tells a row a write's own transaction

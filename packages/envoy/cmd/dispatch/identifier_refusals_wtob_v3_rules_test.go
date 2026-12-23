@@ -75,6 +75,7 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-55", wtobV3TestWB55)
 	t.Run("WB-55-head", wtobV3TestWB55Head)
 	t.Run("WB-55-stored", wtobV3TestWB55Stored)
+	t.Run("WB-55-migrated", wtobV3TestWB55Migrated)
 	t.Run("WB-56", wtobV3TestWB56)
 	t.Run("WB-57", wtobV3TestWB57)
 	t.Run("WB-58", wtobV3TestWB58)
@@ -3243,4 +3244,48 @@ func wtobV3TestWB55Stored(t *testing.T) {
 		wtobFxAnswers(compareWToB, write(token(""), token(expires), token("2027-03-16T12:01:00.5Z")), wtobWB55Answer))
 	wtobV3ExpectNamed(t, "the stored member on W", "W's token carries expires_at",
 		wtobFxAnswers(compareWToB, write(token(expires), token(expires), token(expires)), wtobWB55Answer))
+}
+
+// wtobV3TestWB55Migrated holds WB-55 on a token row the database held before B's migration ran on
+// it, as keyed recorded legacy-refusal-replay/T33/s3-label-backslash-r at H 3d119549 (run
+// 20261223T061908Z-3d1195491db5-0b13): the row W created at 06:35:19.13921 holds expires_at
+// 2027-03-23T07:01:18.955291, 90 days after an instant of the migrating process's launch.
+func wtobV3TestWB55Migrated(t *testing.T) {
+	created := time.Date(2026, 12, 23, 6, 35, 19, 139210000, time.UTC)
+	ran := time.Date(2026, 12, 23, 7, 1, 18, 955291000, time.UTC)
+	migrated := identifierTimeWindow{Start: ran.Add(-2 * time.Second), End: ran.Add(time.Second)}
+	image := func(expiry string) map[string]any {
+		row := map[string]any{"id": "t-1", "owner": wtobFxPersonLogin, "name": "fam replay", "created_at": created.Format(time.RFC3339Nano), "last_used_at": nil}
+		if expiry != "" {
+			row["expires_at"] = expiry
+		}
+		return row
+	}
+	stamped := func(bExpiry string, span identifierTimeWindow) identifierWToBCase {
+		row := func(expiry string) r4TableRow {
+			return wtobFxRow("id=t-1", "changed", image(expiry), image(expiry))
+		}
+		b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"agent_tokens": {row(bExpiry)}}, nil, nil)
+		b.MigratedAt = span
+		return identifierWToBCase{Mode: compareWToB,
+			W: wtobFxNeutral(wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"agent_tokens": {row("")}}, nil, nil), nil),
+			B: wtobFxNeutral(b, nil)}
+	}
+	expiry := func(at time.Time) string { return at.AddDate(0, 0, 90).Format(time.RFC3339Nano) }
+	recorded := stamped(expiry(ran), migrated)
+	wtobFxExpect(t, "a row older than the migration, its expiry 90 days after the migration", true, wtobFxEffects(compareWToB, recorded, wtobWB55Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB55Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	for name, tc := range map[string]struct {
+		c    identifierWToBCase
+		want string
+	}{
+		"an expiry before the migration's launch": {stamped(expiry(migrated.Start.Add(-time.Millisecond)), migrated), "is not 90 days after an instant of the migration"},
+		"an expiry after its first ready answer":  {stamped(expiry(migrated.End.Add(time.Millisecond)), migrated), "is not 90 days after an instant of the migration"},
+		"no migration recorded":                   {stamped(expiry(ran), identifierTimeWindow{}), "no process is recorded migrating the database"},
+		"a migration before the row's creation": {stamped(expiry(created.Add(-time.Second)), identifierTimeWindow{Start: created.Add(-time.Minute), End: created.Add(time.Minute)}),
+			"before the row's created_at"},
+	} {
+		wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, tc.c, wtobWB55Answer))
+	}
 }
