@@ -1,6 +1,3 @@
-// The reads of a consumer's info and a stream's info that also return the time the server wrote
-// on that same answer, its "ts", which nats.go's legacy ConsumerInfo and StreamInfo types leave out.
-
 package bus
 
 import (
@@ -44,14 +41,6 @@ func (c *Client) StreamInfoTime(stream string, opts ...nats.JSOpt) (time.Time, e
 	return at, err
 }
 
-// stampedRead runs read on a legacy JetStream context of c's connection built as c's own is
-// (jetStreamOn's MaxWait, JetStreamOn's names, readsOwnRefusals), with a trace that keeps the bytes
-// of the last answer nats.go received, and returns read's answer with the "ts" those bytes carry.
-// The context is the call's own, so the trace hears no other call's answer. The bytes are read
-// only once read has returned its answer with no error: nats.go hands them to the trace on the
-// goroutine that then returns that answer, which reaches this one through the waits that carried
-// it (Bounded, refusedBy), so the read of them follows the write. A read whose ctx ended or whose
-// grant refused it first returns its error and leaves them unread.
 func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) (T, time.Time, error) {
 	var none T
 	var answer []byte

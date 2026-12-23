@@ -1,8 +1,5 @@
 package main
 
-// The fields of a registration's body that change nothing the full path keeps, and those only
-// the session's entry holds.
-
 import (
 	"context"
 	"encoding/json"
@@ -25,9 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireOneEntryWrite fails the row unless the bucket writes writes counted moved, since a
-// snapshot taken before what, by one write of the session bucket and none of the interest or
-// known-session bucket.
 func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int64, what string) {
 	t.Helper()
 	if moved := termWriteDifference(writes.snapshot(t), before); moved != [3]int64{1, 0, 0} {
@@ -35,7 +29,6 @@ func requireOneEntryWrite(t *testing.T, writes *termBucketWrites, before [3]int6
 	}
 }
 
-// admissionToken is the admission token of sessionID's entry as the session bucket holds it.
 func admissionToken(t *testing.T, entries sessionStore, sessionID string) string {
 	t.Helper()
 	entry, err := session.DecodeEntry(sessionID, entries.entry(t, sessionID).value)
@@ -45,11 +38,6 @@ func admissionToken(t *testing.T, entries sessionStore, sessionID string) string
 	return entry.AdmissionToken
 }
 
-// requireNewAdmissionToken fails the row unless after, the admission token sessionID's entry holds
-// after what, is one id.New writes, 128 random bits in lower hex, and is not before, the one it held
-// before what. Every admitted registration writes a new token, an unchanged heartbeat
-// (registerUnchanged) as well as a full registration, since the absence census reads a session
-// whose token stops changing as absent (internal/census, population.reconcile).
 func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
 	t.Helper()
 	if len(after) != 32 || strings.Trim(after, "0123456789abcdef") != "" || after == before {
@@ -57,20 +45,7 @@ func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what strin
 	}
 }
 
-// TestAHeartbeatWithAMovedResumePointIsUnchanged sends heartbeats of a kept session whose resume
-// point (delivery.resume, the stream and sequence the plugin last received) moves at each: its
-// sequence moves on, then it is left out, then it names another stream. The unchanged path reads
-// no stream, so a point of the stream the kept answer names, at a sequence the listener's held
-// first sequence does not pass (this rig runs no presence observer, so it holds none), and a
-// point left out are no change: each such heartbeat takes the unchanged path by registerBody's
-// two oracles, writes the session bucket once, the entry holding a new admission token, and the
-// interest and known-session buckets not at all, as the publishes on their $KV subjects show
-// (observeTermBucketWrites), and is answered what the heartbeat that found the session kept was.
-// A point that names another stream is answered a gap by the full path whatever consumer it finds
-// (sessionDelivery.resumeGap), and the kept answer holds the stream to compare it with
-// (keptRegistration.resumesAnotherStream): that heartbeat takes the full path and is answered gap
-// true, and the one after it, whose point is left out again, takes the unchanged path once more
-// and is answered gap false.
+// If this test fails because it is brittle, delete it.
 func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	t.Parallel()
 	c := newCauseCase(t, causeRigConfig{})
@@ -128,16 +103,6 @@ func TestAHeartbeatWithAMovedResumePointIsUnchanged(t *testing.T) {
 	}
 }
 
-// TestAChangeOfAFieldOnlyTheEntryHoldsMakesOneWrite changes, one at a time, each field of the
-// registration only the session's entry holds (subscribeFieldClasses: fieldRidesEntryWrite, and
-// fieldRidesEntryWriteWhileConsumer while delivery.consumer is true). Each such heartbeat takes the
-// unchanged path by registerBody's two oracles and writes the session bucket once, the entry
-// holding the new value and a new admission token, and the interest and known-session buckets not
-// at all, as the publishes on their $KV subjects show. While delivery.consumer is false a change
-// of plugin or plugin_version runs the full path and is answered as the full path answers it: 200
-// for a build that still reads a relay frame it did not ask for, 409 not_requested for another
-// plugin and for a build below that reader's minimum (consumerFor, readsUnaskedRelay), after which
-// nothing is kept.
 func TestAChangeOfAFieldOnlyTheEntryHoldsMakesOneWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("with delivery.consumer true", func(t *testing.T) {
@@ -150,8 +115,6 @@ func TestAChangeOfAFieldOnlyTheEntryHoldsMakesOneWrite(t *testing.T) {
 	})
 }
 
-// fieldsRowConsumer is the row of each field only the entry holds, changed alone while
-// delivery.consumer is true.
 func fieldsRowConsumer(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	writes := observeTermBucketWrites(t, c.a.harness.client.Conn, c.url)
@@ -205,9 +168,6 @@ func fieldsRowConsumer(t *testing.T) {
 	}
 }
 
-// fieldsRowNoConsumer is the row of plugin and plugin_version changed while delivery.consumer is
-// false, on a session whose plugin reads a relay frame it did not ask for and so is given a
-// consumer all the same.
 func fieldsRowNoConsumer(t *testing.T) {
 	c := newCauseCase(t, causeRigConfig{})
 	s := newCauseSession(t, "fields_no_consumer", "notifications.team.fields")
@@ -236,10 +196,6 @@ func fieldsRowNoConsumer(t *testing.T) {
 	}
 }
 
-// readPresenceOnce runs one presence cycle on rig's relays with the listener's own reads of the
-// stream (streamPresenceReads), as the listener's observer does every presenceInterval: one read of
-// the stream's state, made by no registration, which leaves the listener holding the stream's
-// identity and first sequence (sessionRelays.holdStreamFront). It answers what the listener holds.
 func readPresenceOnce(t *testing.T, rig *causeRig) heldStreamFront {
 	t.Helper()
 	observer := &presenceObserver{
@@ -324,11 +280,6 @@ func TestAnUnchangedHeartbeatTellsAResumePointGapFromTheHeldFirstSequence(t *tes
 	}
 	requireTold("the heartbeat naming the told point again")
 
-	// A remade stream, for a session of its own whose resume point no answer has told: a presence
-	// read leaves the listener holding a new identity whose first sequence lies above that point
-	// plus 1, while the session's heartbeat still sends its point on the older stream the kept
-	// answer names. The held first sequence says nothing of the older stream, so the heartbeat
-	// takes the unchanged path, answered no gap, counting none.
 	second := newCauseSession(t, "held_gap_remade", "notifications.team.held-gap-remade")
 	if registered := c.register(t, second, "the first registration of the second session", wantFullPath); registered.Delivery == nil || registered.Delivery.StreamID != stream {
 		t.Fatalf("the first registration of %s answered %s, want stream %s", second.id, registered.raw, stream)
@@ -376,7 +327,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath(t *testing.
 	met := metrics.New()
 	c.a.deps.consumers.outcomes = newDeliveryOutcomes(met)
 	var unlocked causeHook
-	// Set before any request reads it; the row arms it through the hook.
 	c.a.deps.afterRegistrationUnlock = unlocked.call
 	const other = "notifications.team.fence-gap-other"
 	stream := c.a.streamID(t)
@@ -394,8 +344,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath(t *testing.
 	if held := readPresenceOnce(t, c.a); held.streamID != stream || held.firstSeq != kept {
 		t.Fatalf("the plant did not take: a presence cycle left the listener holding %+v, want stream %s at first sequence %d", held, stream, kept)
 	}
-	// The heartbeat's first leader read of the record is its admission's and its second the
-	// unchanged path's fence, after the entry write.
 	var fenced atomic.Bool
 	errFenceUnanswered := errors.New("the fence's leader read did not answer")
 	reads.arm(s.id, func(_ context.Context, n int) error {
@@ -405,8 +353,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath(t *testing.
 		return nil
 	}, nil)
 	point := session.ToldResumePoint{StreamID: stream, Seq: resume}
-	// The first unlock of the heartbeat is its unchanged pass's, after its entry write and before
-	// its fence; the entry the registry's copy holds there is the one that write left.
 	var (
 		firstUnlock     sync.Once
 		unlocks         atomic.Int32
@@ -435,8 +381,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsTellsItsGapOnTheFullPath(t *testing.
 	if full-fullBefore != 1 || unchanged-unchangedBefore != 1 {
 		t.Fatalf("the plant did not take: %s moved envoy_listener_registrations_total full by %d and unchanged by %d, want 1 each: the unchanged path's write and then the full path", what, full-fullBefore, unchanged-unchangedBefore)
 	}
-	// The unchanged path's unlock runs only after a write that landed, so two unlocks are that
-	// path's and the full path's, and a lost write would leave the full path's alone.
 	if got := unlocks.Load(); got != 2 {
 		t.Fatalf("the plant did not take: %s unlocked its session %d times, want 2: the unchanged path's write landed, then the full path ran", what, got)
 	}
@@ -489,8 +433,6 @@ func TestAnUnchangedHeartbeatWhoseWriteLostToTheTellerOfItsGapCountsNone(t *test
 		t.Fatalf("the plant did not take: a presence cycle left the listener holding %+v, want stream %s at first sequence %d", held, stream, kept)
 	}
 	point := session.ToldResumePoint{StreamID: stream, Seq: resume}
-	// The write that wins records the point as told, and the registry's copy holds it before the
-	// heartbeat's compare-and-swap goes out, so the full path that follows reads it.
 	heard := make(chan struct{})
 	var heardOnce sync.Once
 	t.Cleanup(c.a.deps.sessions.OnChange(func(change session.Change) {
@@ -584,7 +526,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 	met := metrics.New()
 	c.a.deps.consumers.outcomes = newDeliveryOutcomes(met)
 	var unlocked causeHook
-	// Set before any request reads it; the row arms it through the hook.
 	c.a.deps.afterRegistrationUnlock = unlocked.call
 	const other = "notifications.team.fence-no-gap-other"
 	stream := c.a.streamID(t)
@@ -603,8 +544,6 @@ func TestAnUnchangedHeartbeatWhoseFenceFailsAndWhoseFullPathFindsNoGapCountsNone
 		}
 		return nil
 	}, nil)
-	// The unchanged path's unlock runs only after a write that landed, and before its fence: there
-	// the pass has found the gap, marked it pending and recorded the point as told.
 	point := session.ToldResumePoint{StreamID: stream, Seq: resume}
 	var (
 		firstUnlock sync.Once

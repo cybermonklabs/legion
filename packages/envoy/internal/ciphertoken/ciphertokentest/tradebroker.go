@@ -29,13 +29,10 @@ import (
 // broker tokens asks it, with the same binding, and keeps each answer it gave there (Presented).
 // Each binding expires an hour past the present of the clock it stamps on.
 type TradeBroker struct {
-	// Server is the stub's own server: its URL is the broker URL a client trades at
-	// (cipherclient.BrokerURLVar), and the one a listener introspects at.
 	Server *httptest.Server
 
-	mu    sync.Mutex
-	bound map[string]ciphertoken.Introspection
-	// presented is every answer the introspection route gave, in the order it gave them.
+	mu        sync.Mutex
+	bound     map[string]ciphertoken.Introspection
 	presented []ciphertoken.Introspection
 	now       clock.Clock
 }
@@ -49,8 +46,6 @@ func NewTradeBroker(t testing.TB, now clock.Clock) *TradeBroker {
 	return b
 }
 
-// serve answers a POST of the introspection route as the broker's introspection does, and every
-// other request as a trade.
 func (b *TradeBroker) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && r.URL.Path == ciphertoken.IntrospectPath {
 		b.introspect(w, r)
@@ -59,9 +54,6 @@ func (b *TradeBroker) serve(w http.ResponseWriter, r *http.Request) {
 	b.trade(w, r)
 }
 
-// introspect answers the form's token with the binding the broker minted it with, or the inactive
-// answer of a token it never minted, as RFC 7662's JSON, and keeps the answer. A form it cannot
-// read is answered 400.
 func (b *TradeBroker) introspect(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		http.Error(w, "unreadable form", http.StatusBadRequest)
@@ -83,9 +75,6 @@ func (b *TradeBroker) Presented() []ciphertoken.Introspection {
 	return slices.Clone(b.presented)
 }
 
-// trade answers one trade: a token bound to the thumbprint of the key the DPoP proof's header
-// embeds, for the session the form names. A trade it cannot read is answered 400, naming what it
-// lacked.
 func (b *TradeBroker) trade(w http.ResponseWriter, r *http.Request) {
 	header, _, _ := strings.Cut(r.Header.Get("DPoP"), ".")
 	raw, err := base64.RawURLEncoding.DecodeString(header)

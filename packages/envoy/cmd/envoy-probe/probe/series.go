@@ -39,7 +39,6 @@ const (
 	PathRole   = "role"
 )
 
-// paths is the path label's fixed list, indexed as the probe indexes its paths (direct, role).
 var paths = [...]string{PathDirect, PathRole}
 
 // The results of a send, SendsMetric's result label: the listener answered it with success
@@ -55,12 +54,8 @@ var (
 	resultLabel = metrics.Label{Name: "result", Values: []string{ResultAccepted, ResultRefused, ResultFailed}}
 )
 
-// receiptBuckets are the send-to-receipt histogram's bounds, in seconds: tight below a second,
-// where a healthy receipt lands, and on each side of the default receipt bound of 60 s, so a
-// receipt at 58 s and one at 62 s fall in different buckets.
 var receiptBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30, 45, 60, 90, 120, 300, 600}
 
-// series is the probe's served series.
 type series struct {
 	lastSend         *metrics.FixedGauge
 	oldestUnreceived *metrics.FixedGauge
@@ -71,8 +66,6 @@ type series struct {
 	duplicates       *metrics.FixedCounter
 }
 
-// newSeries registers the probe's series on registry, the histogram's maximum gauge over a window
-// on clk, the probe's clock.
 func newSeries(registry *metrics.Registry, clk clock.Clock) *series {
 	return &series{
 		lastSend: registry.NewFixedGauge(LastSendMetric,

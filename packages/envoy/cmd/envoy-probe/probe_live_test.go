@@ -46,9 +46,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 		require(t, body, series(probe.LastSendMetric, path), 0)
 	}
 
-	// tick moves the clock to the n-th send, waits for both paths' sends, accepted at its moment,
-	// and for the receipt of each path of receive, at its send, and answers the probe's series
-	// then, each path's last send at the send.
 	tick := func(n int, receive ...string) string {
 		t.Helper()
 		p.step(t, at(n))
@@ -69,7 +66,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 		return body
 	}
 
-	// Two minutes of sends.
 	for n := 1; n <= 8; n++ {
 		body := tick(n, paths...)
 		for _, path := range paths {
@@ -79,7 +75,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 		}
 	}
 
-	// A direct receipt held to 58 s: received before the bound, it counts in no overdue count.
 	p.controlDo(t, "/test/holds/next", map[string]string{"path": probe.PathDirect, "age": "58s"})
 	tick(9, probe.PathRole)
 	p.await(t, "the hold of direct 9", held(probe.PathDirect, 9))
@@ -98,7 +93,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 	require(t, body, series(probe.OldestUnreceivedMetric, probe.PathDirect), 0)
 	require(t, body, series(probe.SendToReceiptMetric+"_max", probe.PathDirect), 58)
 
-	// A role receipt held to 62 s: overdue 60 s after its send, counted once.
 	p.controlDo(t, "/test/holds/next", map[string]string{"path": probe.PathRole, "age": "62s"})
 	tick(13, probe.PathDirect)
 	p.await(t, "the hold of role 13", held(probe.PathRole, 13))
@@ -123,7 +117,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 	require(t, body, series(probe.SendToReceiptMetric+"_max", probe.PathRole), 62)
 	require(t, body, series(probe.OverdueTotalMetric, probe.PathDirect), 0)
 
-	// The role path stopped: its first unreceived send is the 18th.
 	p.controlDo(t, "/test/role", map[string]bool{"claim": false})
 	for n := 18; n <= 21; n++ {
 		body := tick(n, probe.PathDirect)
@@ -146,7 +139,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 	roleOverdue := func(body string) float64 { return sample(t, body, series(probe.OverdueTotalMetric, probe.PathRole)) }
 	lastRole := roleOverdue(p.scrape(t))
 
-	// Both paths held: the direct path's first unreceived send is the 24th.
 	p.controlDo(t, "/test/holds", map[string][]string{"paths": paths})
 	for n := 24; n <= 27; n++ {
 		body := tick(n)
@@ -169,9 +161,6 @@ func TestTheProbeOnAListenerProcessTimesEachStop(t *testing.T) {
 		}
 	}
 
-	// The sends paused while the probe runs: two intervals pass, each path's last send stays at
-	// the 29th, and the sends once resumed are numbered 30, made at the next interval, so neither
-	// paused interval sent one.
 	p.controlDo(t, "/test/sends", map[string]bool{"paused": true})
 	for n := 30; n <= 31; n++ {
 		p.step(t, at(n))

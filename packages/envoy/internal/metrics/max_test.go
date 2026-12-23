@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// sampleOf is the value the scrape body writes for series, a metric's name with its label text,
-// and false when the body writes no sample of it.
 func sampleOf(body, series string) (string, bool) {
 	for _, line := range strings.Split(body, "\n") {
 		if value, ok := strings.CutPrefix(line, series+" "); ok {
@@ -112,8 +110,6 @@ func TestTheMaximumUsesTheCallersClock(t *testing.T) {
 	}
 }
 
-// refusalOf is what parseMaxWindow refuses value with, or the window it takes value as when it
-// refuses nothing.
 func refusalOf(value string) (window time.Duration, refusal string) {
 	defer func() {
 		if r := recover(); r != nil {

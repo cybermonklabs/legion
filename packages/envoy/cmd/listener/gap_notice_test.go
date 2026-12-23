@@ -22,26 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows below are the gap state table (docs/architecture.md, "Gap notices"), each on an outcome
-// rig whose relay holds its binding only where the row hands it over (setOwned), so a row orders
-// the registration's answer and the relay's first frame itself. Each reads gap from the rig's
-// /metrics registry: a frame's count comes before its sent count (publishFrame), so a row that
-// waits for the sent count reads the frame's gap. The consumers' ack wait is 60 s, far past each
-// row's own work, so the server sends no frame again on its own (the counts the rows read are
-// the listener's, not a broker's repeats).
-
-// gapSeries is the gap notices a rig's delivery counted.
 var gapSeries = outcomeSeries(outcomeGap)
 
-// gapMarkOf is sessionID's gap mark on rig's relays (gapNotices).
 func gapMarkOf(rig *outcomeRig, sessionID string) gapMark {
 	rig.relays.gaps.mu.Lock()
 	defer rig.relays.gaps.mu.Unlock()
 	return rig.relays.gaps.marks[sessionID].mark
 }
 
-// streamFirst is the stream's identity and the first sequence it holds, as the registration
-// reads them.
 func streamFirst(t *testing.T, rig *outcomeRig) (string, uint64) {
 	t.Helper()
 	id, first, err := rig.consumers.StreamIDAndFirstSequence(testwait.Context(t))
@@ -51,7 +39,6 @@ func streamFirst(t *testing.T, rig *outcomeRig) (string, uint64) {
 	return id, first
 }
 
-// ackFloorStreamOf is the stream sequence sessionID's consumer has everything acknowledged through.
 func ackFloorStreamOf(t *testing.T, rig *outcomeRig, sessionID string) uint64 {
 	t.Helper()
 	info, err := rig.consumers.Info(testwait.Context(t), sessionID)
@@ -61,10 +48,6 @@ func ackFloorStreamOf(t *testing.T, rig *outcomeRig, sessionID string) uint64 {
 	return info.AckFloor.Stream
 }
 
-// purgedSession registers sessionID, which creates its consumer, stores three messages for it and
-// purges the stream of them. The purge stores the consumer's floor at the stream's first sequence
-// less 1, so the relay's start sees no gap, while a resume point at any of the three is below that
-// first sequence less 1. It returns the three sequences.
 func purgedSession(t *testing.T, rig *outcomeRig, sessionID string) []uint64 {
 	t.Helper()
 	rig.register(t, sessionID)
@@ -83,11 +66,6 @@ func purgedSession(t *testing.T, rig *outcomeRig, sessionID string) []uint64 {
 	return gone
 }
 
-// deletedSession registers sessionID, which creates its consumer, stores three messages for it
-// that its stand-in answers done (answerByPrefix), and deletes the first two from the stream: the
-// stream's first sequence is the third, and the consumer's floor stays below the first deleted, as
-// a DeleteMsg moves no consumer's floor. The relay's start then tells the gap, and so does a
-// resume point below the first. It returns the three sequences.
 func deletedSession(t *testing.T, rig *outcomeRig, sessionID string) []uint64 {
 	t.Helper()
 	rig.register(t, sessionID)
@@ -108,14 +86,11 @@ func deletedSession(t *testing.T, rig *outcomeRig, sessionID string) []uint64 {
 	return stored
 }
 
-// resumeAt is sessionID's registration in consumer mode at epoch-1 with its resume point at seq of
-// the stream rig reads now.
 func resumeAt(t *testing.T, rig *outcomeRig, sessionID string, seq uint64) string {
 	t.Helper()
 	return consumerResumeRegistration(sessionID, "epoch-1", rig.streamID(t), seq)
 }
 
-// requireAnswerGap fails the row unless answer's delivery carries gap want.
 func requireAnswerGap(t *testing.T, answer subscribeAnswer, want bool) {
 	t.Helper()
 	if answer.Delivery == nil || answer.Delivery.Gap == nil || *answer.Delivery.Gap != want {
@@ -123,7 +98,6 @@ func requireAnswerGap(t *testing.T, answer subscribeAnswer, want bool) {
 	}
 }
 
-// requireFrameGap fails the row unless frame carries Envoy-Gap as want says.
 func requireFrameGap(t *testing.T, frame relayedFrame, want bool) {
 	t.Helper()
 	if got := frame.msg.Header.Get(bus.RelayHeaderGap) == "true"; got != want {
@@ -131,7 +105,6 @@ func requireFrameGap(t *testing.T, frame relayedFrame, want bool) {
 	}
 }
 
-// toldPointOf is the told resume point sessionID's entry carries in the bucket.
 func toldPointOf(t *testing.T, rig *outcomeRig, sessionID string) *session.ToldResumePoint {
 	t.Helper()
 	entry, err := rig.harness.sessions.Refresh(testwait.Context(t), sessionID)
@@ -141,7 +114,6 @@ func toldPointOf(t *testing.T, rig *outcomeRig, sessionID string) *session.ToldR
 	return entry.ToldResumeGap
 }
 
-// requireToldPoint fails the row unless sessionID's entry records seq of the stream as told.
 func requireToldPoint(t *testing.T, rig *outcomeRig, sessionID string, seq uint64) {
 	t.Helper()
 	if told := toldPointOf(t, rig, sessionID); told == nil || told.StreamID != rig.streamID(t) || told.Seq != seq {
@@ -149,10 +121,6 @@ func requireToldPoint(t *testing.T, rig *outcomeRig, sessionID string, seq uint6
 	}
 }
 
-// knownRecordWrittenUnder has rig keep a known-session store, and the next registration pass of
-// sessionID write the session's known-session record after the registration's admission read it:
-// the registration's own write of the record loses its compare-and-swap, and the registration is
-// answered 503 (session.ErrRecordWrittenSince, answerRegistration) after its entry is written.
 func knownRecordWrittenUnder(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Helper()
 	kv, err := rig.harness.client.JS().KeyValue(bus.KnownSessionBucket)
@@ -170,8 +138,6 @@ func knownRecordWrittenUnder(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Cleanup(func() { rig.deps.consumers.beforeRegister = nil })
 }
 
-// requireKnownRecordRefusal fails the row unless refusal is the 503 of a registration whose own
-// write of its known-session record another write beat (knownRecordWrittenUnder).
 func requireKnownRecordRefusal(t *testing.T, refusal subscribeRefusal) {
 	t.Helper()
 	if refusal.status != http.StatusServiceUnavailable || !strings.Contains(refusal.Error, session.ErrRecordWrittenSince.Error()) {
@@ -179,8 +145,6 @@ func requireKnownRecordRefusal(t *testing.T, refusal subscribeRefusal) {
 	}
 }
 
-// newKnownGapRig is an outcome rig that keeps a known-session store, as main does, whose
-// registrations write the session's known-session record before their 200.
 func newKnownGapRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	rig := newOutcomeRig(t)
@@ -382,8 +346,6 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 		_, seq := storeAs(t, rig.relayRig, sessionID, "done-")
 		stored = append(stored, seq)
 	}
-	// The purge keeps the third message and stores the consumer's floor below it, so the relay's
-	// start sees no gap, while a resume point at the first is below the stream's first sequence.
 	if err := rig.harness.client.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: stored[2]}); err != nil {
 		t.Fatalf("purge the stream below %d: %v", stored[2], err)
 	}
@@ -398,10 +360,6 @@ func TestTheAnswerMarkCoversOnlyTheNextFrame(t *testing.T) {
 		t.Fatalf("after the frame with no gap the mark of %s is %d, want none", sessionID, mark)
 	}
 
-	// The relay stops with the binding, the stream then loses its first messages past the
-	// consumer's floor, and the relay's start at the binding's next gain reads that floor, whose
-	// next sequence is below the stream's first. Stopped first, the relay frames none of the later
-	// messages before they go.
 	run := rig.ownerOf(t, sessionID)
 	rig.relays.setOwned(false)
 	awaitEnded(t, run)
@@ -487,8 +445,6 @@ func TestARegistrationOfTwoPassesCountsOneGap(t *testing.T) {
 		}
 	}
 	freezeRegistrationBudgets(rig.deps)
-	// The unsubscribe lands between the first pass's plan and its write, which is what refuses
-	// that write; the second pass runs against a settled row.
 	passes := 0
 	rig.deps.consumers.beforeRegister = func() {
 		passes++
@@ -577,7 +533,6 @@ func TestConcurrentRegistrationsSettleEachResumeGapOnce(t *testing.T) {
 			if overlapped {
 				secondAnswer = testwait.Receive(t, "the overlapping registration's answer", second)
 			}
-			// No global lock may keep another session from registering while this one waits.
 			other := testwait.Receive(t, "another session's independent registration", request(consumerRegistration("ses_gap_independent", "epoch-1")))
 			if other.Code != http.StatusOK {
 				t.Fatalf("the independent registration answered %d %s", other.Code, other.Body.String())
@@ -765,9 +720,6 @@ func TestAHolderReadBeforeAnAnswerDoesNotEndItsPairingAtBind(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{gapSeries: 1})
 }
 
-// probeMarkRig is an edge relay, on a clock the row moves, whose session's run has paused on an
-// unanswered PRIV frame that carried no gap (frame) and waits out its first pause backoff, which
-// ends at backoff.
 type probeMarkRig struct {
 	*outcomeRig
 	sessionID string
@@ -776,7 +728,6 @@ type probeMarkRig struct {
 	backoff   time.Time
 }
 
-// pausedEdgeRelay is a probeMarkRig of sessionID.
 func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 	t.Helper()
 	var met *metrics.Registry
@@ -803,8 +754,6 @@ func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 	return &probeMarkRig{outcomeRig: rig, sessionID: sessionID, standIn: standIn, frame: frames[0], backoff: backoff}
 }
 
-// noteMark writes mark on the session's entry, as another replica of the edge notes a GitHub event
-// it withheld (noteRepositoryGap), and waits for this relay's copy of the entry to carry it.
 func (r *probeMarkRig) noteMark(t *testing.T, mark string) {
 	t.Helper()
 	if err := r.harness.sessions.SetRepositoryGap(testwait.Context(t), r.sessionID, mark, nil); err != nil {
@@ -816,8 +765,6 @@ func (r *probeMarkRig) noteMark(t *testing.T, mark string) {
 	})
 }
 
-// probe ends the pause backoff and returns the probe's resend of the paused frame, once the relay
-// counted it sent: the probe counts the gap it tells before it counts the copy (probeNATS).
 func (r *probeMarkRig) probe(t *testing.T, sent float64) relayedFrame {
 	t.Helper()
 	r.fake.Set(r.backoff)
@@ -829,7 +776,6 @@ func (r *probeMarkRig) probe(t *testing.T, sent float64) relayedFrame {
 	return resend
 }
 
-// awaitMarkCleared waits until the session's entry in the bucket carries no repository mark.
 func (r *probeMarkRig) awaitMarkCleared(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "the session's entry to carry no repository mark", func() (string, bool) {
@@ -1038,8 +984,6 @@ func TestAFullPathSetsBackOnlyAToldPointItsUnchangedWriteRecordedAndItDidNotTell
 	}
 }
 
-// sameToldPoint reports whether two told resume points name the same stream and sequence, none
-// being the same as none.
 func sameToldPoint(a, b *session.ToldResumePoint) bool {
 	if a == nil || b == nil {
 		return a == b

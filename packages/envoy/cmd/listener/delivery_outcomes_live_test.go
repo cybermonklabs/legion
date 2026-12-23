@@ -24,20 +24,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// outcomesProof drives the real listener processes. Each case records its own frames and replies,
-// waits for the consumer to acknowledge its completions or for a barrier, and only then compares
-// the child's counters. No expected resend count comes from the broker's delivery schedule.
 type outcomesProof struct {
-	t         *testing.T
-	uri       string
-	binary    string
-	publisher *bus.Client
-	// a and b are the listeners of two machine ids; c, d and e later share a's machine id.
+	t             *testing.T
+	uri           string
+	binary        string
+	publisher     *bus.Client
 	a, b, c, d, e *listenertest.Listener
 	beat          *pacedBeat
 }
 
-// The machine ids of the proof's listeners: A's, which C, D and E share, and B's.
 const (
 	outcomesMachineA = "outcomes-a"
 	outcomesMachineB = "outcomes-b"
@@ -51,9 +46,6 @@ func newOutcomesProof(t *testing.T) *outcomesProof {
 		"main.storeRequestWaitBuild=150s", "main.roleKeepWindowBuild=20s",
 	}})
 	p.a = p.listener(t, outcomesMachineA, false, readyLine, relayLogOn)
-	// Reaping ignores machine_id, and only the deleting listener counts each record.
-	// The first pass waits for a tick; schedule B's after the test deadline so only A
-	// can reap while the proof runs.
 	p.b = p.listener(t, outcomesMachineB, false, readyLine,
 		"ENVOY_SESSION_REAP_INTERVAL="+testwait.Remaining(t, 0).String())
 	p.publisher = connectPublisher(t, uri)
@@ -61,8 +53,6 @@ func newOutcomesProof(t *testing.T) *outcomesProof {
 	return p
 }
 
-// listener starts a listener of the proof's build for machine with env added to the proof's
-// settings: held at its first bind when held, else once its output holds wait.
 func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait string, env ...string) *listenertest.Listener {
 	t.Helper()
 	settings := append([]string{bus.SessionMaxAgeEnvVar + "=" + gapRecordAge.String(),
@@ -86,8 +76,6 @@ func (p *outcomesProof) listener(t *testing.T, machine string, held bool, wait s
 	return l
 }
 
-// registerAt registers id at l with epoch, as a session that moved there does, and keeps its
-// heartbeats going there.
 func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, epoch string) {
 	t.Helper()
 	body := consumerRegistration(id, epoch)
@@ -95,8 +83,6 @@ func (p *outcomesProof) registerAt(t *testing.T, l *listenertest.Listener, id, e
 	p.beat.set(id, l.Port, body)
 }
 
-// session starts a fresh session with its relay held after its first successful start. A's H is
-// read from A's relay record, not inferred from the consumer's delivered position.
 func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule) (*listenertest.StandIn, uint64) {
 	t.Helper()
 	stand := listenertest.StartStandIn(p.t, testnats.Connect(p.t, p.uri), id, rule)
@@ -114,8 +100,6 @@ func (p *outcomesProof) session(t *testing.T, id string, rule listenertest.Rule)
 	return stand, boundary
 }
 
-// outcomeSnapshot reads every outcome and its fixed reason sets, including zero series. A case's
-// omitted delta means zero, so an extra refusal, nak, expiry, gap, receipt or move fails too.
 func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	t.Helper()
 	series := []string{handoverReceiptsMetric, openReceiptsTotalMetric, openReceiptsMetric, awaitingReceiptMetric,
@@ -141,11 +125,6 @@ func outcomeSnapshot(t *testing.T, l *listenertest.Listener) outcomeCounts {
 	return got
 }
 
-// delta checks counters after the case's final completion, barrier or observer cycle. Those events
-// make the receipts' accounting visible, but not every copy's: the listener counts sent and
-// redelivered when a copy's publish returns (framePublished), which can come after the session's
-// answer to that copy. So delta first waits for those two to grow by what want names, as they only
-// grow, and then reads every series once; this is not a timed wait for a wrong counter to change.
 func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, want outcomeCounts) {
 	t.Helper()
 	published := []string{outcomeSeries(outcomeSent), outcomeSeries(outcomeRedelivered)}
@@ -167,11 +146,6 @@ func (p *outcomesProof) delta(t *testing.T, l *listenertest.Listener, before, wa
 	}
 }
 
-// received waits until stand has received every frame l counted sent since before, and answers how
-// many frames stand received. l counts a copy sent when its publish returns, which can come before
-// the session has the copy, so a frame count read then can miss a copy still on its way. l's count
-// is the whole process's, so a row reads it only where l sends no session anything more, and the
-// two counts then settle on one value.
 func (p *outcomesProof) received(t *testing.T, l *listenertest.Listener, before outcomeCounts, stand *listenertest.StandIn) int {
 	t.Helper()
 	sent := outcomeSeries(outcomeSent)
@@ -193,11 +167,6 @@ func (p *outcomesProof) settled(t *testing.T, id string, through uint64) {
 	})
 }
 
-// O6 comes first on the fresh stream: only m0 is framed before the prefix disappears. The relay
-// pauses on m0 and its probe sends m0 again; m1 and m2 are stored once that probe arrived, with no
-// pull standing, and the prefix through m1 is deleted. A later probe finds m0 gone and takes the
-// full restart at the ack floor, which must mark m2 with a gap, while the presence observer
-// expires m0 alone, not unframed m1.
 func (p *outcomesProof) frameGap(t *testing.T) {
 	const id = "ses_outcomes_o6"
 	var answer atomic.Bool
@@ -240,8 +209,6 @@ func (p *outcomesProof) frameGap(t *testing.T) {
 	})
 }
 
-// requireLiveRewinds fails the test unless l's relay of sessionID logged one rewind line for each
-// of causes, in that order, and no other (sessionRelays.logRewind).
 func requireLiveRewinds(t *testing.T, l *listenertest.Listener, sessionID string, causes ...string) {
 	t.Helper()
 	var got []string
@@ -254,11 +221,6 @@ func requireLiveRewinds(t *testing.T, l *listenertest.Listener, sessionID string
 	}
 }
 
-// O1: g is answered received, and f is left unanswered until the run pauses on it. The pause keeps
-// f as its probe and sends it again under its token after the backoff, with no restart; the
-// session's received to that probe is f's receipt and takes the run to the full restart at the
-// ack floor, which recreates the consumer. Both copies after the recreation are numbered one, and
-// neither f nor g gets a second receipt.
 func (p *outcomesProof) pauseResend(t *testing.T) {
 	const id = "ses_outcomes_o1"
 	var complete, answerProbe atomic.Bool
@@ -308,13 +270,6 @@ func (p *outcomesProof) pauseResend(t *testing.T) {
 	p.beat.set(id, p.a.Port, consumerRegistration(id, "epoch-1"))
 }
 
-// O1b: an epoch change replaces a run, and a same-epoch reconnect starts a new pass of that
-// replacement. Neither ends the relay or forgets its receipt of f. The epoch change comes while
-// the first run holds f answered received and g unanswered, and the replacement is held before
-// its start. The replacement sends both again and pauses on g. The reconnect, a registration of the
-// same epoch that adds a topic, wakes that pause at once, and its probe finds the stored filter
-// changed and takes the replacement into the new pass, held before its restart. The session
-// answers no copy of g until then, so no probe of it is answered.
 func (p *outcomesProof) replacement(t *testing.T) {
 	const id = "ses_outcomes_o1b"
 	var complete atomic.Bool
@@ -347,7 +302,6 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	if replacement.RunID == start["run_id"] {
 		t.Fatalf("the run held before its restart is the first run %s, want its replacement", replacement.RunID)
 	}
-	// A's run_replaced record names the replacement; the counts below are checked whatever it says.
 	records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": id})
 	if len(records) != 1 || records[0]["relay_id"] != start["relay_id"] || records[0]["run_id"] != replacement.RunID || records[0]["cause"] != "new_epoch" {
 		t.Errorf("the epoch change wrote run_replaced records %v, want one, new_epoch, in relay %v for the new run %s", records, start["relay_id"], replacement.RunID)
@@ -428,10 +382,6 @@ func (p *outcomesProof) doneOnly(t *testing.T) {
 	})
 }
 
-// O-refusal: a stored message whose frame is past the server's max payload reaches the session as
-// its notice (sendFrame), and the marker stored after it follows. The notice is one copy sent and
-// the relay's one refusal of the message under too_large, and the session's received and done to
-// it count no receipt or completion, so the marker's alone do.
 func (p *outcomesProof) refusal(t *testing.T) {
 	const id = "ses_outcomes_refusal"
 	stand, _ := p.session(t, id, listenertest.Done)
@@ -489,8 +439,6 @@ func (p *outcomesProof) post(t *testing.T, path string, body any, want int) stri
 	return answer
 }
 
-// stopSession stops id cleanly at A (DELETE /v1/sessions/<id>) and waits for A's relay of it to
-// end and for session_gone to grow by owed, the messages its deleted consumer owed.
 func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 	t.Helper()
 	p.beat.drop(id)
@@ -506,9 +454,6 @@ func (p *outcomesProof) stopSession(t *testing.T, id string, owed float64) {
 	}
 }
 
-// awaitAtLeast waits for series on l to reach want and returns what it reads then. It is a point
-// of order, not the count's check: a caller that states an exact count compares that reading or
-// a later delta, so a count past want fails rather than waits for a value it never reads.
 func awaitAtLeast(t *testing.T, l *listenertest.Listener, series string, want float64) float64 {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%s on port %d to reach %g", series, l.Port, want), func() (float64, bool) {
@@ -517,12 +462,6 @@ func awaitAtLeast(t *testing.T, l *listenertest.Listener, series string, want fl
 	})
 }
 
-// The silent session's relay is held before a restart, keeping the count stable while its kept
-// role copy crosses its real-time window: a paused relay whose session never answers never
-// restarts on its own and sends its oldest frame again at each pause backoff, so a registration of
-// a new epoch, heard after the run's start, replaces the run, and the replacing run is held before
-// its start. The deadline comes from the listener's 202, which names the server's stored time plus
-// the test executable's 20-second window.
 func (p *outcomesProof) neverAnswers(t *testing.T) {
 	const id, sender, role = "ses_outcomes_never", "ses_outcomes_expiry_sender", "outcomes-never"
 	senderStand, _ := p.session(t, sender, listenertest.Done)
@@ -552,7 +491,6 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	if left := time.Until(deadline); left <= 0 || left > 20*time.Second {
 		t.Fatalf("the test build's kept_until is %s, %s away; want the 20-second window", deadline, left)
 	}
-	// This timer measures the window being proved; it is not synchronization with a worker.
 	timer := time.NewTimer(time.Until(deadline.Add(time.Second)))
 	defer timer.Stop()
 	select {
@@ -576,8 +514,6 @@ func (p *outcomesProof) neverAnswers(t *testing.T) {
 	if replies := stand.Receipts(); replies != 0 {
 		t.Errorf("the silent stand-in answered %d receipts, want none", replies)
 	}
-	// End the silent fixture before the other cases, so its held run adds no background work.
-	// This explicit consumer deletion owes two messages, apart from the case above.
 	p.stopSession(t, id, 2)
 }
 
@@ -606,8 +542,6 @@ func (p *outcomesProof) deadLetter(t *testing.T) {
 	}
 }
 
-// answerWhen is the rule of a session that answers no frame until answer is set, and then answers
-// each frame received and done.
 func answerWhen(answer *atomic.Bool) listenertest.Rule {
 	return func(f listenertest.Frame) []string {
 		if answer.Load() {
@@ -617,8 +551,6 @@ func answerWhen(answer *atomic.Bool) listenertest.Rule {
 	}
 }
 
-// owedFrames stores one message for each text for id, waits for the stand-in to be sent each, and
-// returns their sequences.
 func (p *outcomesProof) owedFrames(t *testing.T, stand *listenertest.StandIn, id string, texts ...string) []uint64 {
 	t.Helper()
 	var seqs []uint64
@@ -631,13 +563,6 @@ func (p *outcomesProof) owedFrames(t *testing.T, stand *listenertest.StandIn, id
 	return seqs
 }
 
-// O4: a session's record lapses out of the bucket while its consumer stays and two framed
-// messages are owed to it. Its relay pauses on the first and sends it again as its probe at each
-// backoff while the record lapses, under its token and with no restart: the stand-in counts each
-// such copy, as the listener counts it sent and redelivered. The lapse ends the relay and counts
-// no expiry. Registered again, the session receives both: its new relay's start reads the stream
-// after them, and the consumer's prior delivery covers them, so each copy counts as redelivered
-// and each first receipt as a receipt after a hand-over.
 func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	const id = "ses_outcomes_o4"
 	var answer atomic.Bool
@@ -652,8 +577,6 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	p.a.Control.Await(t, mark, id+"'s relay to end as its record lapses", func(e listenertest.Event) bool {
 		return e.Kind == listenertest.EventRunExit && e.SessionID == id && e.Reason == relayCancelSessionGone.String()
 	})
-	// The probe's copies the ended relay sent are read off, once each has reached the stand-in, so
-	// the frames read below are those the session's new relay sends.
 	for range p.received(t, p.a, before, stand) - len(owed) {
 		stand.Next(t)
 	}
@@ -675,11 +598,6 @@ func (p *outcomesProof) lapsedRecord(t *testing.T) {
 	})
 }
 
-// O-clean-stop: a session stopped cleanly while two framed messages are owed to it counts exactly
-// those two as session_gone. Its stop records its consumer's floor, so when it registers again
-// with the same id its new consumer starts there and it receives both again, each a receipt after
-// a hand-over. A copy the first relay's pause probe sent before the stop counts as sent and
-// redelivered, as the stand-in counts it.
 func (p *outcomesProof) cleanStop(t *testing.T) {
 	const id = "ses_outcomes_clean_stop"
 	var answer atomic.Bool
@@ -704,23 +622,18 @@ func (p *outcomesProof) cleanStop(t *testing.T) {
 	})
 }
 
-// The lifecycle counts of the base commit's fixture (testdata/lifecycle-series-843acbaa.txt).
 const (
 	sendsUnresponsiveSeries = "envoy_sends_unresponsive_total"
 	fanoutSkippedSeries     = "envoy_fanout_unresponsive_skipped_total"
 	sessionsReapedSeries    = "envoy_sessions_reaped_total"
 )
 
-// lifecycleValue is series on l's /metrics, an unlabelled counter that serves no sample before its
-// first event, as at the base commit.
 func lifecycleValue(t *testing.T, l *listenertest.Listener, series string) float64 {
 	t.Helper()
 	value, _ := bodySeriesValue(processMetrics(l.Port)(t), series)
 	return value
 }
 
-// putRecord writes record, as JSON, on key of bucket through the test's own connection: a fresh
-// write, as a record an older build left behind or a stalled session's last heartbeat is.
 func (p *outcomesProof) putRecord(t *testing.T, bucket, key string, record map[string]any) {
 	t.Helper()
 	kv, err := p.publisher.JS().KeyValue(bucket)
@@ -736,9 +649,6 @@ func (p *outcomesProof) putRecord(t *testing.T, bucket, key string, record map[s
 	}
 }
 
-// O-reap: two records written again with a last registration past the gone horizon, with no
-// consumer and no message owed, are reaped: the reaped count grows by two, and session_gone, like
-// every outcome, by nothing.
 func (p *outcomesProof) reap(t *testing.T) {
 	before := outcomeSnapshot(t, p.a)
 	reaped := lifecycleValue(t, p.a, sessionsReapedSeries)
@@ -770,8 +680,6 @@ func (p *outcomesProof) reap(t *testing.T) {
 	p.delta(t, p.a, before, outcomeCounts{})
 }
 
-// seriesSchema is the # TYPE lines body holds for names, sorted: each series' name and type,
-// which the lifecycle contract keeps, and not its help wording, which it does not.
 func seriesSchema(body string, names ...string) []string {
 	var lines []string
 	for line := range strings.Lines(body) {
@@ -786,9 +694,6 @@ func seriesSchema(body string, names ...string) []string {
 	return lines
 }
 
-// hexKey is an idempotency key of 32 lower-case hex digits, the shape the shared transport mints,
-// so the send's dedupe key names its event and the stream recognises a repeat of it
-// (contracts.DedupeKeyNamesTheUpstreamEvent).
 func hexKey(t *testing.T) string {
 	t.Helper()
 	key := strings.ToLower(id.New())
@@ -798,14 +703,6 @@ func hexKey(t *testing.T) string {
 	return key
 }
 
-// O-lifecycle: three sends to a session past the live window, one of them a repeat the stream
-// recognises, count two accepted sends to an unresponsive session; two messages to a topic that
-// only a past-window session with the record an older build left behind follows count two
-// fan-out skips; no record is reaped. The lifecycle counts keep the names and label names of the
-// base commit's fixture. The stalled session's two owed messages give the age of the oldest owed
-// message for an unresponsive recipient at least their own age. The stalled session's relay pauses
-// meanwhile, and each copy its probe sends again before the stop counts as sent and redelivered,
-// as the stand-in counts it.
 func (p *outcomesProof) lifecycle(t *testing.T) {
 	const stalled, legacy, sender = "ses_outcomes_stalled", "ses_outcomes_legacy", "ses_outcomes_lifecycle_sender"
 	const topic = "notifications.team.outcomes-lifecycle"
@@ -824,8 +721,6 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	if err := json.Unmarshal(entry.Value(), &record); err != nil {
 		t.Fatal(err)
 	}
-	// Its last heartbeat is past the live window; its plugin declared a delivery mode, as a
-	// plugin with a conversation does, so the send's answer names the recipient's state.
 	record["updated_at"], record["capabilities"] = stale, []string{"btw"}
 	p.putRecord(t, bus.SessionBucket, stalled, record)
 	p.putRecord(t, bus.InterestBucket, legacy, map[string]any{
@@ -915,13 +810,6 @@ func (p *outcomesProof) lifecycle(t *testing.T) {
 	})
 }
 
-// O5: a framed message owed to a silent session is deleted from inside the stream, after a
-// sentinel stored before it, and one presence cycle steps on the controlled clock: it counts one
-// stream_removed, the sentinel stays, and the message leaves both owed gauges; a second cycle
-// counts nothing more. The silent session's relay pauses on the message meanwhile: each copy its
-// probe sends before the delete counts as sent and redelivered, as the stand-in counts it, and
-// the probe after the delete finds the message gone and takes the full restart, which has nothing
-// to send.
 func (p *outcomesProof) interiorRemoval(t *testing.T) {
 	const id = "ses_outcomes_o5"
 	var answer atomic.Bool
@@ -961,16 +849,12 @@ func (p *outcomesProof) interiorRemoval(t *testing.T) {
 	p.beat.set(id, p.a.Port, consumerRegistration(id, "epoch-1"))
 }
 
-// relayInbox is the inbox of the listener whose relay sent frame: its reply subject without the
-// session id and the token after it (bus.SessionReplySubject).
 func relayInbox(frame listenertest.Frame) string {
 	reply := frame.Msg.Reply
 	sessionPart := reply[:strings.LastIndex(reply, ".")]
 	return sessionPart[:strings.LastIndex(sessionPart, ".")]
 }
 
-// movedFrame is the stand-in's next frame carrying text, which must come from another listener
-// than the one whose inbox is from, as the delivery count delivered.
 func movedFrame(t *testing.T, stand *listenertest.StandIn, text, from, delivered string) listenertest.Frame {
 	t.Helper()
 	frame := nextOf(t, stand, text)
@@ -983,8 +867,6 @@ func movedFrame(t *testing.T, stand *listenertest.StandIn, text, from, delivered
 	return frame
 }
 
-// awaitRelayLeft waits, from mark on, for l's run of id to end as l's cache hears that the session
-// moved (session_not_ours).
 func awaitRelayLeft(t *testing.T, l *listenertest.Listener, mark uint64, id string) {
 	t.Helper()
 	l.Control.Await(t, mark, id+"'s run to end as the cache hears the move", func(e listenertest.Event) bool {
@@ -992,14 +874,6 @@ func awaitRelayLeft(t *testing.T, l *listenertest.Listener, mark uint64, id stri
 	})
 }
 
-// O7: two sessions move from A to B. The first holds f1 answered received and f2 unanswered at
-// A. A paused relay of it would only send f2 again as its probe, so a registration of a new epoch
-// at A replaces A's run and A's replacing run is held before its start, sending nothing more; B's
-// start finds both awaiting an acknowledgement, recreates the consumer and sends both as delivery
-// 1, then sends f3, stored after its start. The second has S answered received at A, then a new
-// run of a new epoch at A recreates the consumer and is held before it pulls; B keeps that
-// consumer and sends S as delivery 1. A counts f1 and S received and open at its two relay ends; B
-// counts f1, f2 and S as receipts after a hand-over, f3 as received, and two machine moves.
 func (p *outcomesProof) handOver(t *testing.T) {
 	const first, second = "ses_outcomes_o7", "ses_outcomes_o7_s"
 	var atB atomic.Bool
@@ -1075,7 +949,6 @@ func (p *outcomesProof) handOver(t *testing.T) {
 		handoverReceiptsMetric: 3, outcomeSeries(outcomeReceived): 1, moveSeries(moveMachine): 2, openReceiptsMetric: 4,
 	})
 
-	// The session completes all four at B, so nothing waits on their acknowledgement.
 	beforeDone := outcomeSnapshot(t, p.b)
 	for _, frame := range completeFirst {
 		stand.Reply(frame, bus.RelayReplyDone)
@@ -1086,17 +959,6 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	p.delta(t, p.b, beforeDone, outcomeCounts{outcomeSeries(outcomeDone): 4, openReceiptsMetric: -4})
 }
 
-// O7c: M3 moves to B while A's cache is held from hearing it. B keeps the consumer, reports its
-// boundary and is held before it pulls. T, stored above that boundary, is framed by A and
-// answered received, and A's gauge shows it open; A is held before its next request and its
-// standing one expires. B pulls U alone, which is not answered, and pauses; the session answers
-// received to the probe of U that B sends again, which counts U's receipt at B above its boundary
-// and takes B to the full restart, which recreates the consumer, raises H past U, and sends T and
-// U as delivery 1, both answered received. A's cache then hears the move, and A's run gives T back
-// with a nak on the consumer's name before its relay ends, where A counts T delivered and open.
-// B's recreated consumer kept that name, holds T awaiting an acknowledgement, and has made the
-// delivery the nak names, so it sends T to B again at once, as delivery 2, answered received
-// (sessionRelays.handOver). B counts T as a receipt after a hand-over, U as received, and one move.
 func (p *outcomesProof) overlapRecreation(t *testing.T) {
 	const id = "ses_outcomes_o7c"
 	var atB atomic.Bool
@@ -1169,13 +1031,6 @@ func (p *outcomesProof) overlapRecreation(t *testing.T) {
 	p.delta(t, p.b, beforeDone, outcomeCounts{outcomeSeries(outcomeDone): 2, openReceiptsMetric: -2})
 }
 
-// O7d: M4 moves to B while A's cache is held from hearing it; B keeps the consumer and is held
-// before its first request. U, stored above both boundaries, is framed by A and answered received;
-// A is held before its next request and its standing one expires; B's request then waits, and
-// after U's acknowledgement wait (a received starts no in-progress acknowledgement) the server
-// sends U to B, which is answered received. Both are answered done before A's relay ends. Each
-// listener counts U delivered once, and neither an open receipt nor a receipt after a hand-over:
-// delivered counts U twice, as R1 says of two relays that take one message's receipt in a move.
 func (p *outcomesProof) overlapKept(t *testing.T) {
 	const id = "ses_outcomes_o7d"
 	stand, _ := p.session(t, id, listenertest.Received)
@@ -1211,8 +1066,6 @@ func (p *outcomesProof) overlapKept(t *testing.T) {
 	})
 }
 
-// machineSessions is every session whose record in the bucket, read through the test's own
-// connection, names consumer delivery through machine, sorted.
 func (p *outcomesProof) machineSessions(t *testing.T, machine string) []string {
 	t.Helper()
 	kv, err := p.publisher.JS().KeyValue(bus.SessionBucket)
@@ -1241,7 +1094,6 @@ func (p *outcomesProof) machineSessions(t *testing.T, machine string) []string {
 	return ids
 }
 
-// loggedRelayIDs is the relay ids of l's relay log records of event.
 func loggedRelayIDs(l *listenertest.Listener, event string) []string {
 	var ids []string
 	for _, record := range listenerRecords(l, event, nil) {
@@ -1250,9 +1102,6 @@ func loggedRelayIDs(l *listenertest.Listener, event string) []string {
 	return ids
 }
 
-// awaitGainRelays waits, from mark on, for l's relay of each of sessions to send its first pull
-// request: a relay's move is judged and counted at its first successful start, before it pulls,
-// so once each has pulled, the moves of the gain are all counted, whatever they number.
 func awaitGainRelays(t *testing.T, l *listenertest.Listener, mark uint64, sessions []string) {
 	t.Helper()
 	for _, sessionID := range sessions {
@@ -1262,11 +1111,6 @@ func awaitGainRelays(t *testing.T, l *listenertest.Listener, mark uint64, sessio
 	}
 }
 
-// O-binding: C starts with A's machine id while A holds the binding, so its bind finds A holding
-// it and waits; a new session registered at C before it binds is relayed by A. A stops by SIGTERM,
-// as a rolling deploy stops the old process: each of A's live relays ends once, its open receipts
-// counted, and C binds and relays every session of the machine, each a binding move. A's and B's
-// machine moves stay as the earlier cases left them, and C counts none.
 func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	const fresh = "ses_outcomes_binding_new"
 	bMachine := processSeries(t, p.b, moveSeries(moveMachine))
@@ -1309,7 +1153,6 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 		t.Errorf("the new session's frame after the deploy came from A's inbox %s", inbox)
 	}
 
-	// Each relay A held when it stopped ends once, and its ends count A's open receipts.
 	ends := map[string]int{}
 	var stopOpen float64
 	for _, record := range listenerRecords(p.a, relayEventEnd, nil) {
@@ -1337,14 +1180,6 @@ func (p *outcomesProof) rollingDeploy(t *testing.T) {
 	}
 }
 
-// O-first-bind: D starts with A's machine id while C holds the binding, held before its first bind
-// with its /v1 open, and a session C relays, whose consumer is older than D, registers at D. After
-// D started, C recreates another session's consumer (an unanswered frame, its pause, the
-// session's received to the probe, RestartAtFloor) and delivers from it, and E starts held too and
-// a new session registers at E. C stops; D binds with no holder, and its first gain counts a
-// binding move for each session whose consumer the test's own reads find older than D or
-// delivered from, the session registered at D and the recreated one among them, and none for E's
-// new session; E's bind then waits.
 func (p *outcomesProof) firstBind(t *testing.T) {
 	const recreated, fresh, older = "ses_outcomes_first_bind_recreated", "ses_outcomes_first_bind_new", "ses_outcomes_o3"
 	var copies atomic.Int32

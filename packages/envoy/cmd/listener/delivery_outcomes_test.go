@@ -33,13 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows below read exact counts of sends. A session consumer's ack wait is
-// bus.SessionConsumerAckWait, 60 s, and every frame a row sends is answered, forgotten by a pause
-// the row makes, or handed over by a relay end the row makes, within a few seconds of its send: the
-// server delivers a copy again only at a restart, a nak or a hand-over the row makes itself, never
-// at an ack wait that passed (docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md).
-
-// The series the rows read, as /metrics renders them.
 func outcomeSeries(outcome string) string {
 	return deliveryOutcomesMetric + `{outcome="` + outcome + `"}`
 }
@@ -56,7 +49,6 @@ func owedSeries(state string) string {
 	return owedOldestMetric + `{recipient_state="` + state + `"}`
 }
 
-// seriesValue is series as met renders it; a series met does not serve fails the test.
 func seriesValue(t *testing.T, met *metrics.Registry, series string) float64 {
 	t.Helper()
 	name, _, _ := strings.Cut(series, "{")
@@ -68,7 +60,6 @@ func seriesValue(t *testing.T, met *metrics.Registry, series string) float64 {
 	return 0
 }
 
-// bodySeriesValue is series as a /metrics body renders it, and whether the body holds it.
 func bodySeriesValue(body, series string) (float64, bool) {
 	for line := range strings.Lines(body) {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), " ")
@@ -81,10 +72,8 @@ func bodySeriesValue(body, series string) (float64, bool) {
 	return 0, false
 }
 
-// outcomeCounts is what each of a set of series must read.
 type outcomeCounts map[string]float64
 
-// mismatches names each series of want met reads otherwise, "" for none.
 func (want outcomeCounts) mismatches(t *testing.T, met *metrics.Registry) string {
 	t.Helper()
 	var wrong []string
@@ -102,11 +91,6 @@ func (want outcomeCounts) mismatches(t *testing.T, met *metrics.Registry) string
 	return strings.Join(wrong, "; ")
 }
 
-// requireCounts fails the test unless each series of want reads its value now. Once a frame went
-// out over NATS, a row awaits the sent and redelivered counts it expects above zero (awaitCounts)
-// and reads the rest after: the relay counts a copy when its publish returns (framePublished),
-// which can come after the session's answer to it has counted, and counts sent before
-// redelivered. Both only grow, so awaiting their values is no weaker than reading them once.
 func requireCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 	t.Helper()
 	if wrong := want.mismatches(t, met); wrong != "" {
@@ -114,8 +98,6 @@ func requireCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 	}
 }
 
-// awaitCounts waits until each series of want reads its value: a reply reaches the relay on a
-// subscription of its own, after the test sent it.
 func awaitCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the delivery series to read %v", want), func() (string, bool) {
@@ -124,9 +106,6 @@ func awaitCounts(t *testing.T, met *metrics.Registry, want outcomeCounts) {
 	})
 }
 
-// countOutcomes has rig's delivery count its outcomes on a registry of its own, which it returns,
-// with the gauges reading rig's relays, as main wires them. It is called before the relay holds
-// its binding, so before any run starts.
 func countOutcomes(rig *relayRig) *metrics.Registry {
 	met := metrics.New()
 	outcomes := newDeliveryOutcomes(met)
@@ -135,24 +114,18 @@ func countOutcomes(rig *relayRig) *metrics.Registry {
 	return met
 }
 
-// outcomeRig is a relay rig whose delivery counts its outcomes (met), its relay on a clock only
-// the test moves (fake), which starts at the real time, so no receipt wait passes and no pause or
-// retry backoff ends but where the row moves it, and a stored message's age on it is its real age.
 type outcomeRig struct {
 	*relayRig
 	met  *metrics.Registry
 	fake *clocktest.Fake
 }
 
-// newOutcomeRig is an outcomeRig whose session registry takes sessionOptions. It does not hold its
-// binding yet: a row sets what it needs, then calls rig.relays.setOwned(true).
 func newOutcomeRig(t *testing.T, sessionOptions ...session.SessionRegistryOption) *outcomeRig {
 	t.Helper()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax, sessionOptions...)
 	return outcomeRigOver(rig)
 }
 
-// outcomeRigOver is the outcomeRig of rig, whose relay does not hold its binding yet.
 func outcomeRigOver(rig *relayRig) *outcomeRig {
 	met := countOutcomes(rig)
 	fake := clocktest.New(time.Now())
@@ -160,7 +133,6 @@ func outcomeRigOver(rig *relayRig) *outcomeRig {
 	return &outcomeRig{relayRig: rig, met: met, fake: fake}
 }
 
-// startOutcomeRig is newOutcomeRig holding its binding.
 func startOutcomeRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	rig := newOutcomeRig(t)
@@ -173,8 +145,6 @@ func (r *outcomeRig) register(t *testing.T, sessionID string) {
 	r.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 }
 
-// storeAs stores a new envelope on sessionID's agent subject whose event id begins with prefix,
-// which answerByPrefix reads, and returns it with its stream sequence.
 func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.Envelope, uint64) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(sessionID)
@@ -187,10 +157,6 @@ func storeAs(t *testing.T, rig *relayRig, sessionID, prefix string) (contracts.E
 	return item, ack.Sequence
 }
 
-// storePRIVEvent stores on sessionID's agent subject a Dispatch event of PRIV routed to the
-// session, which an edge listener that admitted the session on PRIV relays, its event id beginning
-// with prefix (answerByPrefix), and returns it. A plain agent message is no event the edge's rule
-// places in a project the token lists.
 func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contracts.Envelope {
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
@@ -205,8 +171,6 @@ func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contr
 	return item
 }
 
-// answerByPrefix answers a frame by its event id's prefix (storeAs): "done-" received and done,
-// "open-" received alone, "complete-" done alone, and any other nothing.
 func answerByPrefix(frame relayedFrame) []string {
 	switch {
 	case strings.HasPrefix(frame.item.EventID, "done-"):
@@ -219,10 +183,6 @@ func answerByPrefix(frame relayedFrame) []string {
 	return nil
 }
 
-// relayView is what one relay's identity record holds, as read under framesMu; sends is the copies
-// of its unsettled messages the relay counted sent (framePublished), reading whether the relay's
-// read of its own consumer is in flight (readFloor), and generation when the server created the
-// consumer the relay's latest start left standing.
 type relayView struct {
 	id, owner                string
 	started, reading         bool
@@ -255,8 +215,6 @@ func viewOf(record *relayRecord) relayView {
 	return view
 }
 
-// relayOf is sessionID's relay the finisher has not ended nor marked ending, and whether there is
-// one.
 func (r *outcomeRig) relayOf(sessionID string) (relayView, bool) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -268,7 +226,6 @@ func (r *outcomeRig) relayOf(sessionID string) (relayView, bool) {
 	return relayView{}, false
 }
 
-// relayIDs is the ids of every relay of sessionID the finisher has not ended.
 func (r *outcomeRig) relayIDs(sessionID string) []string {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -281,7 +238,6 @@ func (r *outcomeRig) relayIDs(sessionID string) []string {
 	return ids
 }
 
-// awaitRelay waits until sessionID's relay holds what holds says.
 func (r *outcomeRig) awaitRelay(t *testing.T, sessionID, what string, holds func(relayView) bool) relayView {
 	t.Helper()
 	return testwait.Until(t, "the relay of "+sessionID+" to "+what, func() (relayView, bool) {
@@ -290,14 +246,11 @@ func (r *outcomeRig) awaitRelay(t *testing.T, sessionID, what string, holds func
 	})
 }
 
-// awaitStarted waits for sessionID's relay's first consumer start, which reads its boundary, so a
-// message stored after it is above the boundary.
 func (r *outcomeRig) awaitStarted(t *testing.T, sessionID string) relayView {
 	t.Helper()
 	return r.awaitRelay(t, sessionID, "start its consumer", func(view relayView) bool { return view.started })
 }
 
-// runOf is the run of a still-live frame. A caller that needs it after a forget captures it first.
 func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	t.Helper()
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
@@ -310,7 +263,6 @@ func (r *outcomeRig) runOf(t *testing.T, frame relayedFrame) *relayRun {
 	return nil
 }
 
-// ownerOf is the run that holds sessionID's relay now.
 func (r *outcomeRig) ownerOf(t *testing.T, sessionID string) *relayRun {
 	t.Helper()
 	r.relays.framesMu.Lock()
@@ -324,23 +276,17 @@ func (r *outcomeRig) ownerOf(t *testing.T, sessionID string) *relayRun {
 	return nil
 }
 
-// relayIDOf is the id of run's relay.
 func (r *outcomeRig) relayIDOf(run *relayRun) string {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
 	return run.relay.id
 }
 
-// awaitEnded waits for run's goroutine to return.
 func awaitEnded(t *testing.T, run *relayRun) {
 	t.Helper()
 	testwait.Receive(t, "the run of "+run.sessionID+" to return", run.done)
 }
 
-// openReceipt registers sessionID with a stand-in that answers each frame by answerByPrefix,
-// stores one message after the relay's first start, which the stand-in answers received alone,
-// and returns once the relay counted that receipt and that copy's send, which can come after the
-// receipt (framePublished): the session's relay holds one open receipt of a message framed once.
 func (r *outcomeRig) openReceipt(t *testing.T, sessionID string) (*sessionStandIn, relayedFrame) {
 	t.Helper()
 	standIn := startSessionStandIn(t, r.url, sessionID, answerByPrefix)
@@ -353,11 +299,6 @@ func (r *outcomeRig) openReceipt(t *testing.T, sessionID string) (*sessionStandI
 	return standIn, frames[0]
 }
 
-// pauseOn has sessionID's run pause on a frame its session leaves unanswered, which it stores and
-// returns, and returns the deadline of the pause backoff. The pause keeps that frame as its probe,
-// its reply token live, and forgets the run's other frames (rememberProbe); the backoff's end, which
-// the row makes with fake.Set, sends the probe again under that token and restarts nothing
-// (probeNATS). The stand-in is silent from here on, until the row sets it answering again.
 func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID string) (relayedFrame, time.Time) {
 	t.Helper()
 	standIn.silent.Store(true)
@@ -371,22 +312,13 @@ func (r *outcomeRig) pauseOn(t *testing.T, standIn *sessionStandIn, sessionID st
 	return frames[0], deadline
 }
 
-// pauseFollowedTopic is a topic a session follows during a pause (followDuringPause).
 const pauseFollowedTopic = "notifications.dispatch.issue.REWOUND.comment"
 
-// followDuringPause registers sessionID, at the epoch register gives it, following topics: a
-// filter other than the one its paused run last restarted on. The registration wakes the pause,
-// and its probe finds the stored filter changed and leaves the probe for the full restart at the
-// ack floor (probeNATS, cause wake_filter_changed), which recreates the consumer and sends every
-// message awaiting an acknowledgement again with no reply of the session's: a frame the session
-// left unanswered is first received after that recreation.
 func (r *outcomeRig) followDuringPause(t *testing.T, sessionID string, topics ...string) {
 	t.Helper()
 	r.subscribe(t, consumerRegistration(sessionID, "epoch-1", topics...))
 }
 
-// tokenHeld reads whether the relay holds frame's reply token live (sessionRelays.frames) and
-// whether it keeps it as a forgotten token (sessionRelays.forgotten).
 func (r *outcomeRig) tokenHeld(frame relayedFrame) (live, kept bool) {
 	token := frame.msg.Reply[strings.LastIndexByte(frame.msg.Reply, '.')+1:]
 	r.relays.framesMu.Lock()
@@ -485,8 +417,6 @@ func TestAReceiptAtOrBelowTheHandOverSequenceCountsApart(t *testing.T) {
 	rig.register(t, delivered)
 	freshItem, freshSeq := storeAs(t, rig.relayRig, fresh, "done-")
 	deliveredItem, deliveredSeq := storeAs(t, rig.relayRig, delivered, "done-")
-	// The consumer of the second session delivers its message once, to a pull of the test's own,
-	// which never acknowledges it, before any relay starts.
 	ctx := testwait.Context(t)
 	pull, err := rig.consumers.Pull(ctx, delivered, fixedConsumerName(t, delivered))
 	if err != nil {
@@ -535,7 +465,6 @@ func TestANewRunOfTheSameRelayCountsNoSecondReceipt(t *testing.T) {
 	if secondRun == firstRun || rig.relayIDOf(secondRun) != rig.relayIDOf(firstRun) {
 		t.Fatalf("the copy went out on run %s of relay %s, want another run of the first run's relay %s", secondRun.id, rig.relayIDOf(secondRun), rig.relayIDOf(firstRun))
 	}
-	// The marker's done reaches the relay after the copy's received, on the same subscription.
 	marker, _ := storeAs(t, rig.relayRig, sessionID, "done-")
 	requireFrames(t, standIn.receive(t, 1), marker)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeDone): 1})
@@ -630,18 +559,12 @@ func TestAPausedRelayCountsASecondDeliveryNumberedOneWithoutASecondReceipt(t *te
 	requireRewinds(t, rig.relayRig, sessionID, relayRewindWakeFilterChanged.String())
 }
 
-// sessionClockRig is an outcomeRig whose session registry judges records on a clock the row
-// moves: past the record's age, the record lapses out of the cache with no watch event, as a
-// record does whose session stopped registering, and the row's own prune makes the change the
-// relay loop's prune would.
 func sessionClockRig(t *testing.T) (*outcomeRig, *stateClock) {
 	t.Helper()
 	clock := &stateClock{}
 	return newOutcomeRig(t, session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now)), clock
 }
 
-// lapse moves the session clock past every record's age and prunes the cache, as the relay loop
-// does every relayPruneInterval.
 func lapse(rig *outcomeRig, clock *stateClock) {
 	clock.advance(3 * session.GoneHorizon)
 	rig.harness.sessions.PruneLapsed()
@@ -661,9 +584,6 @@ func TestANewRelayCountsAnEarlierRelaysReceiptApart(t *testing.T) {
 
 	lapse(rig, clock)
 	awaitCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 1, openReceiptsMetric: 0})
-	// The registry dates a record by the bucket's time and judges it on this clock, so the clock
-	// goes back before the session registers again: a registration judged three hours ahead would
-	// read lapsed at once, and the loop would end its relay as soon as it started.
 	clock.advance(-3 * session.GoneHorizon)
 	rig.register(t, sessionID)
 	requireFrames(t, standIn.receive(t, 1), first.item)
@@ -760,10 +680,6 @@ func TestACompletedReceiptIsNotOpen(t *testing.T) {
 	requireCounts(t, rig.met, outcomeCounts{openReceiptsTotalMetric: 0, openReceiptsMetric: 0})
 }
 
-// relayEndCase is what a row of the run-end inventory works on: an outcome rig holding its
-// binding whose session holds one open receipt (open) on its live run, the session's stand-in,
-// for a row that lapses a record, the clock the session registry judges records on, and a gate
-// installed before the rig's first wake, which a row arms to keep the loop from hearing a change.
 type relayEndCase struct {
 	rig       *outcomeRig
 	clock     *stateClock
@@ -773,20 +689,13 @@ type relayEndCase struct {
 	open      relayedFrame
 }
 
-// relayEndRow is one way a run of a relay ends: whether that end ends the relay, and how to make
-// it. A row's end returns once the run end happened; the row then reads what the end counted.
 type relayEndRow struct {
-	name string
-	ends bool
-	// lapses has the row's rig judge records on a clock the row moves (sessionClockRig).
+	name   string
+	ends   bool
 	lapses bool
 	end    func(t *testing.T, c relayEndCase)
 }
 
-// returnRun has the session's run return on its own, as restartFailed's relayEnded makes it for a
-// session with no consumer: it pauses on an unanswered frame, the session's consumer is deleted
-// while it waits out its backoff, the probe after it finds the consumer gone and takes the full
-// restart (probeNATS, cause definite_mismatch), and that restart finds none.
 func returnRun(t *testing.T, c relayEndCase) {
 	t.Helper()
 	run := c.rig.runOf(t, c.open)
@@ -799,9 +708,6 @@ func returnRun(t *testing.T, c relayEndCase) {
 	awaitEnded(t, run)
 }
 
-// ownCheckAfterPause pauses the session's run on an unanswered frame, runs change, which the loop
-// does not hear, and ends the pause, so the run's own check of the session (wanted) is what finds
-// it no longer this listener's.
 func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 	t.Helper()
 	run := c.rig.runOf(t, c.open)
@@ -811,7 +717,6 @@ func ownCheckAfterPause(t *testing.T, c relayEndCase, change func()) {
 	awaitEnded(t, run)
 }
 
-// moveElsewhere writes sessionID's entry as a registration through another machine's listener.
 func moveElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	t.Helper()
 	entry, _ := rig.harness.sessions.Lookup(sessionID)
@@ -821,7 +726,6 @@ func moveElsewhere(t *testing.T, rig *outcomeRig, sessionID string) {
 	}
 }
 
-// stopOutcomeRelays stops rig's relays as the listener's stop does (stopRelays).
 func stopOutcomeRelays(t *testing.T, rig *outcomeRig) {
 	t.Helper()
 	stopRelays(t, rig.relayRig)
@@ -859,9 +763,6 @@ func TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot(t *testing.T) {
 	relayEndRowsBeyondTheTable(t)
 }
 
-// relayEndRows is every run end of the run-end inventory that a row makes on a relay holding one
-// open receipt (relayEndCase): TestARelayEndCountsItsOpenReceiptsAndARunEndDoesNot reads each
-// one's counts, and TestEachRelayEventWritesItsRecordWhenTheSettingIsOn its relay_end record.
 func relayEndRows() []relayEndRow {
 	return []relayEndRow{
 		{name: "not_ours: the session moved to another machine while the run pulled", ends: true,
@@ -917,8 +818,6 @@ func relayEndRows() []relayEndRow {
 			}},
 		{name: "the run's own check answers session_gone", ends: true, lapses: true,
 			end: func(t *testing.T, c relayEndCase) {
-				// The clock alone lapses the record: no prune runs, so only the run's own lookup
-				// reads it gone.
 				ownCheckAfterPause(t, c, func() { c.clock.advance(3 * session.GoneHorizon) })
 			}},
 		{name: "the run's own check answers binding_lost", ends: true,
@@ -935,14 +834,9 @@ func relayEndRows() []relayEndRow {
 	}
 }
 
-// relayEndRowsBeyondTheTable is the run ends of the inventory that need a rig of their own: a
-// refused grant, the edge's refused admission, a pull restart and a cache notice with no run.
 func relayEndRowsBeyondTheTable(t *testing.T) {
 	t.Run("restartFailed's relayEnded: the grant refused", func(t *testing.T) {
 		t.Parallel()
-		// A refused grant returns the outcome a session with no consumer returns, relayEnded with the
-		// run's context live, so its run returns with no cause, which ends no relay, as the row
-		// above with no consumer shows.
 		rig := startOutcomeRig(t)
 		refused := fmt.Errorf("the restart's call: %w", bus.ErrPublishDenied)
 		if _, pull, outcome := rig.relays.restartFailed(context.Background(), &relayRun{sessionID: "ses_outcome_refused_grant"}, refused); pull != nil || outcome != relayEnded {
@@ -975,9 +869,6 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		requireFrames(t, frames, item)
 		before := rig.awaitRelay(t, sessionID, "hold one open receipt", func(view relayView) bool { return view.open == 1 })
 		run := rig.runOf(t, frames[0])
-		// The run pauses on a frame the session leaves unanswered. The admission is forgotten
-		// meanwhile, as a replica's restart forgets it, so the run's next pass finds none and
-		// returns.
 		standIn.silent.Store(true)
 		unanswered := storePRIVEvent(t, rig.relayRig, sessionID, "silent-")
 		requireFrames(t, standIn.receive(t, 1), unanswered)
@@ -1025,8 +916,6 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 		if err := rig.harness.sessions.Put(sessionID, session.SessionEntry{MachineID: "outcome-elsewhere", SelfSubscribed: true, Delivery: session.DeliveryConsumer, Projects: []string{}}); err != nil {
 			t.Fatalf("register %s through another machine: %v", sessionID, err)
 		}
-		// A session of this machine registered after it starts a relay, so the loop applied the
-		// notice before it, in order.
 		rig.openReceipt(t, "ses_outcome_end_after_no_run")
 		if ids := rig.relayIDs(sessionID); len(ids) != 0 {
 			t.Fatalf("a session of another machine holds relays %v here", ids)
@@ -1035,9 +924,6 @@ func relayEndRowsBeyondTheTable(t *testing.T) {
 	})
 }
 
-// requireRelayEnd fails the test unless the relay ended was, or was not, ended by what the row
-// did: ended, its open receipt counted once and off the gauge, and its record dropped; standing,
-// nothing counted and its receipt still open in its record.
 func requireRelayEnd(t *testing.T, rig *outcomeRig, sessionID, relayID string, ends bool) {
 	t.Helper()
 	if ends {
@@ -1127,8 +1013,6 @@ func TestARunAfterItsRelayEndedStartsANewRelay(t *testing.T) {
 	standIn.silent.Store(false)
 	rig.register(t, sessionID)
 	view := rig.awaitRelay(t, sessionID, "start again", func(view relayView) bool { return view.started && view.id != ended.id })
-	// The ended relay's frames come again to the new relay, which counts their receipts as
-	// receipts after a hand-over; a message stored after its start counts as received.
 	fresh, _ := storeAs(t, rig.relayRig, sessionID, "done-")
 	for {
 		if frame := testwait.Receive(t, "a frame of the new relay", standIn.frames); frame.item.EventID == fresh.EventID {
@@ -1191,11 +1075,6 @@ func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
-	// Each pause keeps the copy it paused on as its probe. The session, answering nothing, follows
-	// one more topic at each pause, so the probe takes the full restart (followDuringPause): the
-	// settle before it forgets the probe's copy (settleProbeBeforeRewind), and the restart at the
-	// ack floor sends the message again under a new token. The backoff doubles while the session
-	// answers nothing.
 	unanswered, _ := rig.pauseOn(t, standIn, sessionID)
 	copies := []relayedFrame{unanswered}
 	var topics []string
@@ -1226,11 +1105,6 @@ func TestAReplyOnACopyOlderThanTheNewestFourForgottenCountsNothing(t *testing.T)
 	}
 	requireRewinds(t, rig.relayRig, sessionID, slices.Repeat([]string{relayRewindWakeFilterChanged.String()}, 5)...)
 
-	// A done that counted would count the receipt and the completion in one step under framesMu,
-	// so no receipt would read open after it. The replies leave one connection, which the relay
-	// reads in order, so the open receipt is the newest forgotten copy's received, read after the
-	// oldest copy's done. The restarts recreated the consumer, which raised the boundary above the
-	// message: its receipt counts as a receipt after a hand-over.
 	oldest, newest := forgotten[0], forgotten[len(forgotten)-1]
 	standIn.reply(oldest, bus.RelayReplyDone)
 	standIn.reply(newest, bus.RelayReplyReceived)
@@ -1397,8 +1271,6 @@ func TestAProbeExitEndsItsRelayForTheReasonItsOwnLookupGave(t *testing.T) {
 	}
 }
 
-// endOrder is a row's hold on one session's paused run, whose end a lookup of the run's own and a
-// stop of it decide in the order the row makes.
 type endOrder struct {
 	rig        *outcomeRig
 	gate       *loopGate
@@ -1411,13 +1283,9 @@ type endOrder struct {
 	probing    chan struct{}
 	probeGoes  func()
 	lost       chan relayCancelReason
-	// stopping is closed once the listener's stop the row started returns, nil where it started
-	// none.
-	stopping chan struct{}
+	stopping   chan struct{}
 }
 
-// replaced waits for a run other than the row's to hold a relay of the session, and answers that
-// relay's id: a new one, or the row's own where the new run joined it.
 func (o *endOrder) replaced(t *testing.T) string {
 	t.Helper()
 	return testwait.Until(t, "a new run to hold a relay of "+o.sessionID, func() (string, bool) {
@@ -1432,14 +1300,12 @@ func (o *endOrder) replaced(t *testing.T) string {
 	})
 }
 
-// beginProbe ends the pause's backoff and returns once the probe has begun, before its lookup.
 func (o *endOrder) beginProbe(t *testing.T) {
 	t.Helper()
 	o.rig.fake.Set(o.backoff)
 	testwait.Receive(t, "the probe to begin", o.probing)
 }
 
-// stopped waits for the loop to stop the run, which marks its relay ending (endRelayOf).
 func (o *endOrder) stopped(t *testing.T) {
 	t.Helper()
 	testwait.Eventually(t, "the loop to stop the run of "+o.sessionID, func() bool {
@@ -1448,8 +1314,6 @@ func (o *endOrder) stopped(t *testing.T) {
 	})
 }
 
-// requireLookup requires a lookup of the session made now to find it no longer this listener's
-// for want.
 func (o *endOrder) requireLookup(t *testing.T, want relayCancelReason) {
 	t.Helper()
 	if ours, why, _ := o.rig.relays.wanted(o.sessionID); ours || why != want {
@@ -1457,8 +1321,6 @@ func (o *endOrder) requireLookup(t *testing.T, want relayCancelReason) {
 	}
 }
 
-// requireAnswer requires the run's own lookup to answer want, which the run holds, unreturned,
-// until the row releases it (afterProbeLost).
 func (o *endOrder) requireAnswer(t *testing.T, want relayCancelReason) {
 	t.Helper()
 	if why := testwait.Receive(t, "the run's own lookup to answer", o.lost); why != want {
@@ -1466,9 +1328,6 @@ func (o *endOrder) requireAnswer(t *testing.T, want relayCancelReason) {
 	}
 }
 
-// stopListener starts the listener's stop and returns once its cancel has reached every run's
-// context (sessionRelays.stop): context.Cause reads the set's cause under the lock its cancel holds
-// until each run's context is cancelled, which a bare Err does not wait for.
 func (o *endOrder) stopListener(t *testing.T) {
 	t.Helper()
 	o.stopping = make(chan struct{})
@@ -1673,9 +1532,6 @@ func TestAWithheldAnswerForAReasonOutsideTheListCountsAsOther(t *testing.T) {
 	}
 }
 
-// socketOver is the edge's relay socket of sessionID on rig's connection, judging its frames by
-// projects and by a repository reader that has read no answer yet, as a replica's socket does
-// before its first read.
 func socketOver(t *testing.T, rig *relayRig, sessionID string, projects []string) *relaySocket {
 	t.Helper()
 	logger := rig.harness.config.logger
@@ -1685,8 +1541,6 @@ func socketOver(t *testing.T, rig *relayRig, sessionID string, projects []string
 			newEdgeWithheldCounter(metrics.New()), logger)}
 }
 
-// forwardToSocket hands each frame on sessionID's relay subject to socket, as the replica's
-// subscription does (relaySocket.forward), and sends each on the channel it returns.
 func forwardToSocket(t *testing.T, rig *relayRig, sessionID string, socket *relaySocket) <-chan *natsgo.Msg {
 	t.Helper()
 	copies := make(chan *natsgo.Msg, 64)
@@ -1740,7 +1594,6 @@ func TestACompletedOutOfOrderIdentitySurvivesAConsumerRestart(t *testing.T) {
 	rig.fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
 	standIn.silent.Store(false)
 	rig.followDuringPause(t, sessionID, pauseFollowedTopic)
-	// The unanswered message's copy is answered by its prefix: nothing; the out-of-order one's done.
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, unanswered, outOfOrder)
 	view := rig.awaitRelay(t, sessionID, "drop the done ranges at or below the restart's floor", func(view relayView) bool {
@@ -1788,10 +1641,6 @@ func TestAnUnfinishedIdentityBelowTheFloorWaitsForThePresenceObserver(t *testing
 	}
 }
 
-// consumerInfoReads counts the reads of sessionID's consumer ($JS.API.CONSUMER.INFO) sent from
-// now on, which a watcher of that subject on a connection of its own sees. Each count first
-// publishes a marker on the listener's session-consumer connection and waits for it at the
-// watcher, so every request that connection sent before the count is in it.
 func consumerInfoReads(t *testing.T, rig *outcomeRig, sessionID string) func() int {
 	t.Helper()
 	name, _ := bus.SessionConsumerName(sessionID)
@@ -1865,9 +1714,6 @@ func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAFullRegistrationsF
 	}
 	run := rig.ownerOf(t, odd)
 	restartedAt := run.restartedAt.Load()
-	// The consumer as the registration's call will read it, nothing being stored or answered between:
-	// an ack floor at or above the session's last completion, where the server may report the
-	// other session's message after it, and its open message, the last it delivered.
 	consumer, err := rig.consumers.Info(testwait.Context(t), odd)
 	if err != nil {
 		t.Fatalf("read %s's consumer: %v", odd, err)
@@ -1952,9 +1798,6 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 	unfollowed := contracts.LegacyAgentSubject("ses_floor_bound_unfollowed")
 
 	completed, counted := 0, 0
-	// round completes perRound more of the session's messages, each stored before a message of the
-	// unfollowed subject, and returns the record once any read those completions started has ended,
-	// with how many times the consumer was read since the round before.
 	round := func() (relayView, int) {
 		t.Helper()
 		items := make([]contracts.Envelope, 0, perRound)
@@ -2042,8 +1885,6 @@ func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.
 	started := rig.awaitStarted(t, sessionID)
 	unfollowed := contracts.LegacyAgentSubject("ses_floor_read_generation_unfollowed")
 	completed := 0
-	// complete stores n of the session's messages, each before a message of the unfollowed
-	// subject, and returns their stream sequences once the session has completed them.
 	complete := func(n int) []uint64 {
 		t.Helper()
 		items, seqs := make([]contracts.Envelope, 0, n), make([]uint64, 0, n)
@@ -2105,12 +1946,6 @@ func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.
 	}
 }
 
-// floorRig is one relay's identity record a row drives by hand, as presenceRig does, with no NATS:
-// a frame is recorded and counted as publishFrame records and counts a copy that went out
-// (frameRecordedLocked, framePublished), a reply is counted as onReply counts it
-// (replyCountedLocked), and a start and a registration's floor reach the record as the relay's
-// restart and loop hand them on (relayStarted, floorOffered). So a row orders copies, floors,
-// starts and frames exactly.
 type floorRig struct {
 	relays *sessionRelays
 	met    *metrics.Registry
@@ -2119,9 +1954,6 @@ type floorRig struct {
 
 const floorStream = "stream-floor"
 
-// newFloorRig is a floorRig whose relay's first start left standing the consumer created at
-// created, on floorStream, from an ack floor and a boundary of 0, so every receipt counts as
-// received.
 func newFloorRig(created time.Time) *floorRig {
 	met := metrics.New()
 	outcomes := newDeliveryOutcomes(met)
@@ -2134,13 +1966,10 @@ func newFloorRig(created time.Time) *floorRig {
 	return rig
 }
 
-// start hands the record a start, from an ack floor of 0, which prunes nothing, that left standing
-// the consumer created at created.
 func (r *floorRig) start(created time.Time) {
 	r.relays.relayStarted(r.run, bus.SessionConsumerStart{StreamID: floorStream, CreatedAt: created})
 }
 
-// frame records and counts a copy of the message at seq of streamID, as publishFrame does.
 func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	frame := &relayFrame{run: r.run, streamID: streamID, streamSeq: seq, relay: r.run.relay}
 	r.relays.framesMu.Lock()
@@ -2150,7 +1979,6 @@ func (r *floorRig) frame(streamID string, seq uint64) *relayFrame {
 	return frame
 }
 
-// reply counts the session's replies to frame, in order, as onReply does.
 func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -2159,17 +1987,14 @@ func (r *floorRig) reply(frame *relayFrame, replies ...string) {
 	}
 }
 
-// complete frames each of seqs of streamID, which the session answers received and done.
 func (r *floorRig) complete(streamID string, seqs ...uint64) {
 	for _, seq := range seqs {
 		r.reply(r.frame(streamID, seq), bus.RelayReplyReceived, bus.RelayReplyDone)
 	}
 }
 
-// offer hands the record a registration's floor, as the loop's apply does for a run that goes on.
 func (r *floorRig) offer(floor relayConsumerFloor) { r.relays.floorOffered(r.run, floor) }
 
-// done is the record's done ranges of streamID.
 func (r *floorRig) done(streamID string) []seqRange {
 	r.relays.framesMu.Lock()
 	defer r.relays.framesMu.Unlock()
@@ -2185,7 +2010,6 @@ func (r *floorRig) view() relayView {
 	return viewOf(r.run.relay)
 }
 
-// requireDone fails the row unless the record holds want as the done ranges of streamID.
 func (r *floorRig) requireDone(t *testing.T, what, streamID string, want ...seqRange) {
 	t.Helper()
 	if done := r.done(streamID); !slices.Equal(done, want) {
@@ -2220,8 +2044,6 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 		outcomeSeries(outcomeReceived): 1, handoverReceiptsMetric: 0,
 		outcomeSeries(outcomeSent): 2, outcomeSeries(outcomeRedelivered): 1, outcomeSeries(outcomeDone): 1,
 	})
-	// A late old-stream receipt still uses the old boundary, and never acknowledges the
-	// forgotten frame. The subject's session binding is checked on this path too.
 	rig.relays.replyPrefix = "receipts."
 	rig.relays.onReply(&natsgo.Msg{Subject: "receipts.ses_floor.old", Data: []byte(bus.RelayReplyDone)})
 	requireCounts(t, rig.met, outcomeCounts{
@@ -2231,8 +2053,6 @@ func TestReceiptPositionsBelongToTheirStreamAcrossRecreation(t *testing.T) {
 	if acker.acks.Load() != 0 || acker.naks.Load() != 0 {
 		t.Fatal("a forgotten token answered the old consumer")
 	}
-	// A higher kept start raises prior-delivered but not H; an earlier sequence already
-	// completed on the old stream is a distinct new message here.
 	rig.relays.relayStarted(rig.run, bus.SessionConsumerStart{
 		StreamID: nextStream, LastSeq: 10, PriorDelivered: 4, CreatedAt: created.Add(time.Hour),
 	})
@@ -2268,13 +2088,9 @@ func TestAFloorOfTheStartsConsumerPrunesOnceAFrameCrossesIt(t *testing.T) {
 	created := presenceStart.Add(-time.Hour)
 	rig := newFloorRig(created)
 	rig.complete(floorStream, 1, 3, 5)
-	// 4, below the floor, the stream removed, which the presence observer settles; 6, at the
-	// position the registration reads, is received and not completed.
 	for _, seq := range []uint64{4, 6} {
 		rig.reply(rig.frame(floorStream, seq), bus.RelayReplyReceived)
 	}
-	// 7 and 8 went out after the registration read the consumer and before its floor reached the
-	// record: 7 unanswered, 8 completed.
 	rig.frame(floorStream, 7)
 	rig.complete(floorStream, 8)
 	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeReceived): 6, outcomeSeries(outcomeDone): 4, openReceiptsMetric: 2})
@@ -2414,10 +2230,7 @@ func TestARelaysEndDropsItsIdentityRecord(t *testing.T) {
 	rig := startOutcomeRig(t)
 	const sessionID = "ses_outcome_dropped"
 	standIn, open := rig.openReceipt(t, sessionID)
-	// The pause below can forget the open frame, so its run is taken while the frame is live.
 	run := rig.runOf(t, open)
-	// The relay's clock is moved past the open message's store, so its age on that clock is
-	// above 0; no frame awaits its receipt, so the move ends no receipt wait.
 	rig.fake.Set(time.Now())
 	rig.fake.Advance(time.Minute)
 	rig.pauseOn(t, standIn, sessionID)
@@ -2459,7 +2272,6 @@ func TestTheAwaitingReceiptGaugeCountsDistinctMessagesNotCopies(t *testing.T) {
 	requireFrames(t, probe, first)
 	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeSent): 3, outcomeSeries(outcomeRedelivered): 1})
 	requireCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 2})
-	// The received on the probe takes the run to the full restart, which sends both again.
 	standIn.reply(probe[0], bus.RelayReplyReceived)
 	awaitCounts(t, rig.met, outcomeCounts{awaitingReceiptMetric: 1, openReceiptsMetric: 1})
 	copies := standIn.receive(t, 2)
@@ -2484,11 +2296,8 @@ func TestTheOldestOwedAgeIsReportedForLiveAndForUnresponsiveRecipients(t *testin
 		t.Fatalf("%s reads %s past its live window, want unresponsive", quiet, state)
 	}
 	liveIn, liveFrame := rig.openReceipt(t, live)
-	// The relay's clock still reads the rig's start, before either message was stored.
 	requireCounts(t, rig.met, outcomeCounts{owedSeries(recipientLive): 0, owedSeries(recipientUnresponsive): 0, owedSeries(metrics.Other): 0})
 
-	// Both messages are answered received alone, so no receipt wait runs, and moving the relay's
-	// clock ends none.
 	const aged = time.Minute
 	rig.fake.Set(time.Now())
 	rig.fake.Advance(aged)
@@ -2581,7 +2390,6 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 		}, owed},
 		{"the reaper", func(t *testing.T, rig *sweepRig, sessionID string) {
 			rig.now.advance(sweepLapse)
-			// The reaper deletes the consumer of each record its pass deleted as main wires it.
 			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, sessionID, nil) {
 				t.Fatalf("the reaper's delete of %s's consumer deleted nothing", sessionID)
 			}
@@ -2591,8 +2399,6 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 			rig.sweep.pass(testwait.Context(t))
 		}, owed},
 		{"a delete that found no consumer", func(t *testing.T, rig *sweepRig, _ string) {
-			// deleteConsumer reports the consumer gone, which a session that never had one is; its
-			// delete found nothing to take.
 			if !rig.deps.consumers.deleteConsumer(testwait.Context(t), rig.deps, "ses_outcome_never_registered", nil) {
 				t.Fatal("a delete of a session with no consumer did not go through")
 			}
@@ -2627,7 +2433,6 @@ func TestEveryConsumerDeleteCountsWhatItsConsumerOwed(t *testing.T) {
 	}
 }
 
-// httptestDelete sends DELETE path to mux and answers the status.
 func httptestDelete(t *testing.T, mux http.Handler, path string) int {
 	t.Helper()
 	recorder := httptest.NewRecorder()
@@ -2761,8 +2566,6 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 	}
 }
 
-// sentFrame is an outcome rig holding its binding whose session ses_outcome_source has been sent
-// one frame, which its stand-in has not answered.
 func sentFrame(t *testing.T) (*outcomeRig, *sessionStandIn, relayedFrame) {
 	t.Helper()
 	rig := startOutcomeRig(t)
@@ -2777,9 +2580,6 @@ func sentFrame(t *testing.T) (*outcomeRig, *sessionStandIn, relayedFrame) {
 	return rig, standIn, frames[0]
 }
 
-// tooLargeRow stores a message whose frame NATS refuses as past the server's max payload: the
-// relay sends its notice in the frame's place and counts the message refused, too_large, once that
-// notice went out, before the session answers it.
 func tooLargeRow(t *testing.T) {
 	rig := newTooLargeOutcomeRig(t, "ses_outcome_too_large")
 	rig.notice(t)
@@ -2788,8 +2588,6 @@ func tooLargeRow(t *testing.T) {
 	requireCounts(t, rig.counted.met, want)
 }
 
-// sessionGoneRow deletes, by the clean stop, the consumer of a session that owes 2 messages, and
-// returns the registry its delivery counted on once the delete counted.
 func sessionGoneRow(t *testing.T) *metrics.Registry {
 	t.Helper()
 	rig := newSweepRig(t)
@@ -2814,9 +2612,6 @@ func sessionGoneRow(t *testing.T) *metrics.Registry {
 	return met
 }
 
-// keptHourRow keeps a role message no session holds the role for, whose publish names its sender,
-// past its hour, and has a sweep pass end it: dropped at its hour, kept_hour, with its dead letter
-// stored. It returns the registry both listeners' configurations count on.
 func keptHourRow(t *testing.T) *metrics.Registry {
 	t.Helper()
 	rig := newHourRig(t)
@@ -2835,8 +2630,6 @@ func keptHourRow(t *testing.T) *metrics.Registry {
 	return met
 }
 
-// edgeRefusalRow stores, for a session an edge rig admitted on PRIV, a message the edge relay
-// withholds for reason: the relay acknowledges it and counts its refusal under reason.
 func edgeRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
 		var met *metrics.Registry
@@ -2893,9 +2686,6 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 	}
 }
 
-// privateRefusalRow stores, on the agent subject of a session a token naming only INFRA registered
-// on a listener that is not an edge, a frame the private-project rule withholds for reason while
-// PRIV is private: the relay acknowledges it and counts its refusal under reason.
 func privateRefusalRow(reason string) func(t *testing.T) {
 	return func(t *testing.T) {
 		rig := newPrivateRig(t)
@@ -2921,10 +2711,6 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 	}
 }
 
-// socketRefusal is an edge relay rig, which relays every frame (it reads no repository answer), a
-// session of it whose frames the replica's socket judges by a token of PRIV alone, and a frame of
-// PUB's stored for it, which the socket withholds and answers done marked as its own
-// (relaySocket.withhold). It returns the rig and the channel of the frames the socket was handed.
 func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	t.Helper()
 	grant, err := newEdgeGrant("test-machine", []string{"PRIV"}, metrics.New())
@@ -2972,9 +2758,6 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	}
 }
 
-// loopGate holds the relay loop where the observation build's listener-before-ownership-drain
-// does (sessionRelays.beforeOwnershipDrain): once armed, the loop's next pass waits there, after
-// its wake and before it takes its events, until the row releases it.
 type loopGate struct {
 	armed    atomic.Bool
 	reached  chan struct{}
@@ -3002,8 +2785,6 @@ func (g *loopGate) hold() {
 
 func (g *loopGate) release() { g.once.Do(func() { close(g.released) }) }
 
-// holdLoop arms the gate, wakes the loop with a notice of a session no listener relays, and
-// returns once the loop holds.
 func (g *loopGate) holdLoop(t *testing.T, relays *sessionRelays) {
 	t.Helper()
 	g.armed.Store(true)
@@ -3011,7 +2792,6 @@ func (g *loopGate) holdLoop(t *testing.T, relays *sessionRelays) {
 	testwait.Receive(t, "the relay loop to hold before its ownership drain", g.reached)
 }
 
-// ownershipLines is the lines the relays wrote for a change of ownership, by their relaying value.
 func ownershipLines(rig *outcomeRig, relaying bool) int {
 	return len(linesIn(rig.harness.logs.String(), "session relays follow the durable binding", map[string]any{"relaying": relaying}))
 }
@@ -3029,9 +2809,6 @@ func TestTheLossLatchEndsEachOldRelayOnceBeforeOneLoopDrain(t *testing.T) {
 		rig.relays.setOwned(true)
 		const sessionID = "ses_outcome_latch"
 		standIn, open := rig.openReceipt(t, sessionID)
-		// The session answers nothing from here on, its old relay's receipt open: the gain's relay
-		// delivers the unanswered message again, and a receipt of that copy would open on the new
-		// relay, beside the old relay's end the row reads off the gauge.
 		standIn.silent.Store(true)
 		old, _ := rig.relayOf(sessionID)
 		run := rig.runOf(t, open)
@@ -3111,8 +2888,6 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	shared.waitHealthy(t)
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
-	// The edge writes its relay log records (ENVOY_RELAY_LOG), so the row can wait for its relay's
-	// first start below.
 	edge := startEdgeListenerProcess(t, binary, uri, "outcome-socket-edge", "INFRA,PRIV", broker.Server.URL, edgeAccountToken, config.RelayLogEnvVar+"=1")
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -3140,17 +2915,10 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 		t.Fatalf("open the relay socket of %s: %v (%s)", sessionID, err, describeUpgrade(response))
 	}
 	client := startRelaySocketClient(t, conn)
-	// subscribeOwn returns once a ping sent after the sub has its pong: the replica holds the
-	// subscription.
 	client.subscribeOwn(sessionID)
 	if status, body := edgeProcessCall(t, caller, edge, registration, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1")); status != http.StatusOK {
 		t.Fatalf("the session's registration: status %d %s", status, body)
 	}
-	// The relay's first consumer start reads the stream's last sequence as its boundary, and a
-	// receipt of a message at or below it counts as a hand-over receipt, not received
-	// (deliveryOutcomes.received). The registration answers without waiting for that start, so
-	// PRIV's message is stored only once the relay has written its relay_start record, which comes
-	// after the start: the message is then above the boundary.
 	awaitRelayRecords(t, edge.Output, relayEventStart, map[string]any{"session_id": sessionID}, 1)
 
 	served := func(series string) float64 {

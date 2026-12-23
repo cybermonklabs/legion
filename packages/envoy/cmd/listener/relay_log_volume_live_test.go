@@ -29,8 +29,6 @@ import (
 // write a relay log record with the setting off.
 func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 	// Not parallel: each window counts every line inside one minute of the legacy-subjects
-	// reading, its reconnect must beat a 2 s pause backoff, and the gate holds main's create inside
-	// a 5 s share of the 10 s request budget; a loaded machine moves those counts, not the code.
 	mainBinary := os.Getenv("ENVOY_LOG_VOLUME_MAIN_LISTENER")
 	if mainBinary == "" {
 		t.Skip("ENVOY_LOG_VOLUME_MAIN_LISTENER is required: the normal listener built at the merge base")
@@ -61,10 +59,6 @@ func TestTheRelayLifecycleLogsAsMainWithTheRelayLogOff(t *testing.T) {
 
 type volumeLifecycle struct{ ordinary, rebind map[string]int }
 
-// volumeWindow is an unfiltered, contiguous window of each listener's output. Windows open
-// after each process's initial legacy-subjects reading and close before the next minute's reading;
-// crossing that unrelated periodic reading fails the fixture rather than silently removing a
-// message or comparing timing-dependent counts.
 type volumeWindow struct {
 	listeners []*listenertest.Listener
 	starts    []int
@@ -104,9 +98,6 @@ func (w volumeWindow) close(t *testing.T) map[string]int {
 var volumeTextStamp = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)? `)
 var volumeTextAttr = regexp.MustCompile(` [a-zA-Z_][a-zA-Z_0-9]*=`)
 
-// volumeMessage reads both the structured listener logger and the bus's standard logger. It
-// drops only timestamps and text attributes, never a message based on its name or level. A line
-// in an unrecognized shape fails the fixture instead of disappearing from the count.
 func volumeMessage(t *testing.T, line string) string {
 	t.Helper()
 	var record map[string]any
@@ -151,8 +142,6 @@ func compareVolume(t *testing.T, row string, main, head map[string]int) {
 
 func startVolumeListener(t *testing.T, binary, uri, machine string, observe bool) *listenertest.Listener {
 	t.Helper()
-	// Keep the unrelated, wall-clock-phased consumer sweep outside the measured minute on both
-	// unmodified binaries. Its documented setting changes no health, rebuild, pull or relay timer.
 	interval := time.Hour
 	for untilPhase(time.Now(), interval, sweepPhase(sweepPhaseSeed("session consumer sweep"), interval)) < 2*time.Minute {
 		interval += time.Hour
@@ -168,7 +157,6 @@ func startVolumeListener(t *testing.T, binary, uri, machine string, observe bool
 	return l
 }
 
-// awaitVolumeLines waits for n matching messages in the complete current window of l.
 func awaitVolumeLines(t *testing.T, l *listenertest.Listener, message string, where map[string]any, n int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%d %q line(s) on port %d matching %v", n, message, l.Port, where), func() (int, bool) {
@@ -207,10 +195,6 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	}
 	const paused = "session relay paused: the session answered no frame within the receipt wait; it sends again after the pause backoff, or at once at a registration of the session, or at the edge a role claim, heard after the frame it paused on went out"
 	const rewound = "session relay ends its pause probe and restarts at the ack floor"
-	// The reconnect is a registration of the same epoch that adds a topic: it wakes each paused
-	// run, whose probe finds the stored filter changed and takes the run into a new pass, which
-	// recreates the consumer and sends both messages again. The session answers no probe of the
-	// second message (splitSession.rule).
 	for _, s := range sessions {
 		awaitVolumeLines(t, a, paused, map[string]any{"session_id": s.id}, 1)
 		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
@@ -239,9 +223,6 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	return volumeLifecycle{ordinary: ordinary, rebind: window.close(t)}
 }
 
-// awaitVolumeSettled waits until all queued frames have completed and the run holds an empty
-// pull. No work is stored during retirement; the gate row therefore cannot turn a pending nak
-// into a consumer recreation race.
 func awaitVolumeSettled(t *testing.T, publisher *bus.Client, sessionID string) {
 	t.Helper()
 	testwait.Until(t, sessionID+" to have completed its frames and hold an empty pull", func() (string, bool) {
@@ -275,8 +256,6 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 	if coalesced {
 		drain = l.Control.Arm(t, barrierListenerBeforeOwnershipDrain, listenertest.Selector{})
 	}
-	// The same harmless registration wakes head's held loop and is made at main too, so its
-	// ordinary route logs belong to both complete windows.
 	registerAsTheClientDoes(t, l.Port, consumerRegistration(sessionIDs[0], "epoch-1"))
 	if coalesced {
 		l.Control.AwaitReached(t, 0, drain)
@@ -293,8 +272,6 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 		l.Control.Release(t, drain.ID)
 	} else {
 		testwait.Receive(t, "main's first durable re-creation to be held on its original link", gate.reached)
-		// The normal consumer request timeout is 10 s. Both reverse traffic and the
-		// session-consumer link remain free; allow half that budget for the two hand-overs.
 		ctx, cancel := context.WithTimeout(testwait.Context(t), 5*time.Second)
 		settled := false
 		for !settled && ctx.Err() == nil {
@@ -317,7 +294,6 @@ func runVolumeOwnership(t *testing.T, binary string, coalesced bool) map[string]
 	}
 	for _, sessionID := range sessionIDs {
 		awaitVolumeLines(t, l, whole, map[string]any{"session_id": sessionID, "reason": relayCancelBindingLost.String()}, 1)
-		// New work is stored only after both retirements have completed and the binding is back.
 	}
 	for _, sessionID := range sessionIDs {
 		requireFrameOf(t, standIns[sessionID], publisher, sessionID, "completed work after the rebind")
