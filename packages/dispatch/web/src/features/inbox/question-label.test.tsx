@@ -21,13 +21,6 @@ import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
 import type { OwnedAsk } from "./ask-name";
 
-/**
- * The label of every write on an ask - the line the Writes indicator reads - holds the question's
- * plain-text projection (`useQuestionLabel`), never its markdown: the bold goes, and the
- * `dispatch://` address reads as its issue's key alone, with no status and no title. CORE-2's
- * summary is in the cache before the card draws, so the issue is read at once and what each row
- * reads is the label, never whether the reference resolves.
- */
 const QUESTION = "**Ship** it? dispatch://CORE-2";
 const PROJECTED = "Ship it? CORE-2";
 
@@ -66,8 +59,6 @@ afterEach(() => {
   getIssueSubscribers.mockRestore();
 });
 
-/** An open question on CORE-1 whose words are `QUESTION`, carrying the reading the server sends
- *  beside them, as an Inbox read does. */
 function openAsk(
   overrides: Partial<OwnedAsk> = {}
 ): OwnedAsk & Pick<AskWithTrees, "question_tree"> {
@@ -112,8 +103,6 @@ function thread(ask: OwnedAsk): AskRead {
   };
 }
 
-/** `node` over a client signed in as alice that already holds CORE-2's summary, under the key
- *  registry an open dialog reaches Escape through. */
 function draw(node: ReactNode) {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -130,13 +119,11 @@ function draw(node: ReactNode) {
   return { client, view };
 }
 
-/** The label of the one write out on `client`, once it has gone. */
 async function labelOut(client: QueryClient): Promise<string | undefined> {
   await waitFor(() => expect(writesOf(client).rows()).toHaveLength(1));
   return writesOf(client).rows()[0]?.label;
 }
 
-/** A write that stays out, so its line is still in the store when the row reads it. */
 const neverAnswered = <T,>(): Promise<T> => Promise.withResolvers<T>().promise;
 
 test("an answer's label reads the question's plain-text projection", async () => {
@@ -165,7 +152,6 @@ test("a question back's label reads the question's plain-text projection", async
   try {
     await user.click(card.getByLabelText("Your answer"));
     await user.paste("Which build?");
-    // The menu's Ask back sends the question back in one press.
     await user.click(card.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
     expect(await labelOut(client)).toBe(`Question back on “${PROJECTED}”`);
@@ -202,7 +188,6 @@ test("a decline's label reads the question's plain-text projection", async () =>
   const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    // Decline to answer is the card's menu's, which opens its dialog.
     await user.click(await card.findByRole("button", { name: "More actions" }));
     await user.click(
       await within(document.body).findByRole("menuitem", { name: "Decline to answer" })

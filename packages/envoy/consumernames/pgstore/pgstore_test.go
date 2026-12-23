@@ -126,7 +126,6 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 			t.Fatalf("write %s in the %s store = %v", logical, store.family, err)
 		}
 	}
-	// p's convert marks p's store converted.
 	if _, err := p.WriteSentinel(ctx, consumernames.StoreState{Family: daemonFamily(t, "p"), Cutover: consumernames.CutoverDone}, 1); err != nil {
 		t.Fatalf("p's convert writing done to p's sentinel = %v", err)
 	}
@@ -151,7 +150,6 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 			}
 		}
 	}
-	// q's record copied whole into p's place for the same name.
 	db.rows[daemonFamily(t, "p")+"/legion-go-q-github"] = db.rows[daemonFamily(t, "q")+"/legion-go-q-github"]
 	if _, _, err := p.Read(ctx, "legion-go-q-github"); !errors.Is(err, consumernames.ErrMalformedRecord) {
 		t.Fatalf("p reading q's record copied into p's place = %v; want ErrMalformedRecord", err)
@@ -164,6 +162,7 @@ func TestStoresOfSeveralFamiliesShareOneDatabase(t *testing.T) {
 // key, and a store of daemon/p/b wrote rows that daemon/p's store then listed as its own. The
 // control is New's acceptance of every family a store keeps. (DaemonFamily's half is
 // consumernames' own row of this name.)
+// If this test fails because it is brittle, delete it.
 func TestAStoreIsMadeOnlyForAFamilyItCanKeep(t *testing.T) {
 	db := newMemPG()
 	for _, family := range []string{"daemon", "daemon/", "daemon/p/b", "daemon/p q", "", "sessions", "dispatch/x"} {

@@ -272,8 +272,6 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	if out.Disagreements > 0 {
 		return fmt.Errorf("sample: found %d disagreements out of %d sampled questions", out.Disagreements, out.SampledQuestions)
 	}
-	// An error answer other than a stale stack is a question the worker could not judge (an
-	// unread commit, a git without the method's options), so the sample proves nothing about it.
 	if out.Errors > 0 {
 		return fmt.Errorf("sample: the unchanged worker could not judge %d of %d sampled questions", out.Errors, out.SampledQuestions)
 	}

@@ -18,12 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// markers stand for each part of a configured address that can carry a credential: its user
-// name, its password, its query and its fragment. No output of an Address holding one may contain
-// it, as written or hex-encoded.
 var markers = []string{"demouser7q", "demopass9z-not-a-secret", "demoquery4k", "demofrag8w"}
 
-// credentialed are addresses that carry a credential, each of which prints as redact.NotPrinted.
 var credentialed = []string{
 	"http://demouser7q:demopass9z-not-a-secret@127.0.0.1:42203",
 	"https://demouser7q:demopass9z-not-a-secret@broker.example.com/v1?token=demoquery4k#demofrag8w",
@@ -34,15 +30,12 @@ var credentialed = []string{
 	"demouser7q:demopass9z-not-a-secret@broker.example.com",
 }
 
-// cleanAddresses are plain http(s) URLs, each of which prints as written.
 var cleanAddresses = []string{
 	"https://broker.example.com",
 	"https://broker.example.com/",
 	"http://127.0.0.1:42203",
 }
 
-// verbs are the directives a message may print an Address under, each with what fmt prints for a
-// string under it: an Address prints exactly that for String, its printed form.
 var verbs = []struct {
 	format string
 	want   func(printed string) string
@@ -60,8 +53,6 @@ func same(s string) string     { return s }
 func lowerHex(s string) string { return hex.EncodeToString([]byte(s)) }
 func upperHex(s string) string { return strings.ToUpper(lowerHex(s)) }
 
-// leaked is the first marker printed holds, as written or hex-encoded in either case, and "" when
-// it holds none.
 func leaked(printed string) string {
 	lower := strings.ToLower(printed)
 	for _, m := range markers {
@@ -180,6 +171,7 @@ func TestTheZeroAddressPrintsEmpty(t *testing.T) {
 // TestASlogFieldPrintsTheAddressAsAMessageMay: a log line whose field holds an Address names it
 // as String does under both of slog's handlers, so a credentialed address logs as
 // redact.NotPrinted with no marker and a clean one logs as written.
+// If this test fails because it is brittle, delete it.
 func TestASlogFieldPrintsTheAddressAsAMessageMay(t *testing.T) {
 	handlers := map[string]func(*logtest.Buffer) slog.Handler{
 		"text": func(out *logtest.Buffer) slog.Handler { return slog.NewTextHandler(out, nil) },
@@ -227,6 +219,7 @@ func TestAnAddressFmtReadsByReflectionPrintsNoCredential(t *testing.T) {
 // string, and a struct holding it in a string field, print a marker of every credentialed address
 // under every verb and under %p, so a check that finds none in an Address's output is not
 // vacuous, the hex verbs included.
+// If this test fails because it is brittle, delete it.
 func TestTheLeakCheckFindsAStringHolder(t *testing.T) {
 	type holder struct{ broker string }
 	for _, raw := range credentialed {

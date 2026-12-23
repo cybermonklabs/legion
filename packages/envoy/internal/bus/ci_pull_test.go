@@ -13,21 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ciPullTestDurable is the pull durable these rows make on the notification stream, filtered to
-// check_run copies as Dispatch's durable filters each of its kinds.
 const ciPullTestDurable = "ci-pull-test"
 
-// ciPullTestFilter is ciPullTestDurable's one filter: every repository's check_run copy on GitHub's
-// lane.
 const ciPullTestFilter = "notifications.github.*.*.ci.check_run.>"
 
-// ciPullTestSubject is the subject every row publishes its check_run copies on.
 const ciPullTestSubject = "notifications.github.octo-org.octo-repo.ci.check_run.completed"
 
-// ciPullClient is a client on the test's own server that made the notification stream as the
-// listener makes it (ConnectOwningStream), at one copy, and, when withDurable, ciPullTestDurable on
-// it: explicit acknowledgement, an ack wait of a minute, so no row reads a redelivery it did not ask
-// for.
 func ciPullClient(t *testing.T, withDurable bool) *Client {
 	t.Helper()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
@@ -46,8 +37,6 @@ func ciPullClient(t *testing.T, withDurable bool) *Client {
 	return client
 }
 
-// publishCIRuns publishes n check_run copies on GitHub's lane through the stored publish path, each
-// under its own delivery, and answers their stream sequences.
 func publishCIRuns(t *testing.T, client *Client, n int) []uint64 {
 	t.Helper()
 	var seqs []uint64
@@ -66,8 +55,6 @@ func publishCIRuns(t *testing.T, client *Client, n int) []uint64 {
 	return seqs
 }
 
-// A durable the server does not hold reads as absent, with no error, on a stream that is there; a
-// stream the server does not hold reads as absent too, and says so.
 func TestACIConsumerInfoOfAnAbsentDurableReadsNotExisting(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, false)
@@ -84,16 +71,10 @@ func TestACIConsumerInfoOfAnAbsentDurableReadsNotExisting(t *testing.T) {
 	}
 }
 
-// A pull delivers each message with its subject, its stored envelope, its stream sequence, its publish
-// time and its delivery count; a handed-back message comes again counted twice; and the consumer's
-// info reads the pending count, the delivered sequence and the acknowledgement floor that follow,
-// with the durable's created time and its configuration.
 func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheFloor(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)
 	seqs := publishCIRuns(t, client, 3)
-	// The server answers a publish before it counts the message into a durable's pending count, so
-	// the first read waits for the count of the three messages.
 	state := testwait.Until(t, "the durable's pending count of the 3 published messages", func() (CIConsumerState, bool) {
 		state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
 		if err != nil {
@@ -132,7 +113,6 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if err := first[1].Nak(); err != nil {
 		t.Fatalf("nak: %v", err)
 	}
-	// The server may deliver the third before the redelivery of the second, and in pulls of their own.
 	delivered := map[uint64]uint64{}
 	for range 5 {
 		if len(delivered) == 2 {
@@ -152,8 +132,6 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if len(delivered) != 2 || delivered[seqs[1]] != 2 || delivered[seqs[2]] != 1 {
 		t.Fatalf("the pulls after a nak delivered %v (sequence to delivery count), want %d delivered twice and %d once", delivered, seqs[1], seqs[2])
 	}
-	// An acknowledgement is a publish the server takes in order with the next request on the same
-	// connection, so the info after a flush reads every one of them.
 	if err := client.Connection().Flush(); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
@@ -169,11 +147,6 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	}
 }
 
-// A pull returns as soon as a message is there, not at its expiry: one delivery, published beside a
-// pull of up to 100 that may wait 5 seconds, comes back within a second, so the intake applies a lone
-// CI delivery at once. A pull of a durable with nothing pending still waits out its expiry and
-// returns none, so an idle intake does not spin. Mutant: the pull without no_wait (the lone delivery
-// waits for the expiry; fails).
 func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)

@@ -261,7 +261,7 @@ func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, at ph
 	}
 	if stored == nil && s.planned {
 		if s.from == phase.Step {
-			return issue, errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
+			return issue, errors.New("today's line holds no step of a role the issue's plan defines: write the plan whose step stands at step first, then seed the issue over it")
 		}
 		if stored, err = seedDefaultPlan(ctx, tx, records, issue); err != nil {
 			return issue, err

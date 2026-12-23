@@ -6,7 +6,7 @@
 #
 # It lists the binary's tests with the binary's own -test.list, once with no shard (every test it
 # declares) and once as each shard, with TEST_TOTAL_SHARDS=<shards> and TEST_SHARD_INDEX=<index>
-# (and a TEST_SHARD_STATUS_FILE rules_go's test main can write), as wrapper.sh --shard runs each
+# (and its own TEST_SHARD_STATUS_FILE), as wrapper.sh --shard runs each
 # shard. So the deal it checks is rules_go's own (testsInShard in its generated main). It lists
 # what a run without -test.bench runs, -test.list '^(Test|Fuzz|Example)': tests, fuzz targets
 # (whose seed corpus runs as a test) and examples. A benchmark runs only under -test.bench, so it
@@ -36,11 +36,12 @@ trap 'rm -rf "$work"' EXIT
 # where one is given.
 list() {
   local file=$1
+  local listing_race_options="${GORACE:+$GORACE }atexit_sleep_ms=0"
   if [ "$#" -gt 1 ]; then
-    GO_TEST_WRAP=0 TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$2 TEST_SHARD_STATUS_FILE=$work/status \
+    GO_TEST_WRAP=0 GORACE="$listing_race_options" TEST_TOTAL_SHARDS=$shards TEST_SHARD_INDEX=$2 TEST_SHARD_STATUS_FILE=$work/status.$2 \
       "$inner" -test.list "$runnable" > "$file"
   else
-    GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list "$runnable" > "$file"
+    GO_TEST_WRAP=0 GORACE="$listing_race_options" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list "$runnable" > "$file"
   fi
 }
 
@@ -59,15 +60,30 @@ if [ -n "$dupes" ]; then
 fi
 
 : > "$work/dealt"
-for ((index = 0; index < shards; index++)); do
-  list "$work/shard.$index" "$index"
-  count=$(wc -l < "$work/shard.$index")
-  say "shard $((index + 1)) of $shards (TEST_SHARD_INDEX=$index): $count tests"
-  if [ "$count" -eq "$total" ] && [ "$total" -gt 1 ]; then
-    say "shard $((index + 1)) lists all $total tests: the binary does not read its shard"
-    failed=1
-  fi
-  cat "$work/shard.$index" >> "$work/dealt"
+batch=4
+for ((first = 0; first < shards; first += batch)); do
+  pids=()
+  for ((index = first; index < shards && index < first + batch; index++)); do
+    list "$work/shard.$index" "$index" &
+    pids+=("$!")
+  done
+  for offset in "${!pids[@]}"; do
+    index=$((first + offset))
+    if wait "${pids[offset]}"; then
+      count=$(wc -l < "$work/shard.$index")
+    else
+      code=$?
+      say "shard $((index + 1)) exited $code while listing tests"
+      failed=1
+      continue
+    fi
+    say "shard $((index + 1)) of $shards (TEST_SHARD_INDEX=$index): $count tests"
+    if [ "$count" -eq "$total" ] && [ "$total" -gt 1 ]; then
+      say "shard $((index + 1)) lists all $total tests: the binary does not read its shard"
+      failed=1
+    fi
+    cat "$work/shard.$index" >> "$work/dealt"
+  done
 done
 
 # Every name every shard lists, as many times as they list it.

@@ -59,7 +59,7 @@ var _ = declareRoute(routeDecl{
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: shapedAsk{}, Request: answerAskInput{},
+		Status: http.StatusOK, Response: askMentionResponse{}, Request: answerAskInput{},
 		Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 	},
 	DecisionBlockExempt: "refusing a person's answer text would stop the person answering the ask, which the rule exists to keep possible; the text is held to contracts.DispatchEventBodyMax (ask_transitions.go)",

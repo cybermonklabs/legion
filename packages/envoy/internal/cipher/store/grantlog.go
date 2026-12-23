@@ -199,7 +199,6 @@ func ReadGrantLog(ctx context.Context, pool *pgxpool.Pool, q GrantLogQuery) ([]G
 		return nil, err
 	}
 	defer rows.Close()
-	// A page the SQL's limit allows is read into one allocation, up to the cap above.
 	events := make([]GrantLogEvent, 0, min(q.Limit, MaxGrantLogPage))
 	for rows.Next() {
 		var ev GrantLogEvent

@@ -1,11 +1,3 @@
-// The rules each plugin's skills-guard.test.ts runs over the skills it stages into dist/skills
-// (scripts/pi-plugin-prepack.sh's partition for its package name). The skills are read by agents,
-// and how much of each reaches the model is decided by Oh My Pi: a tool result over 51,200 bytes
-// (`tools.artifactSpillThreshold`, 50 KiB) spills to an artifact that keeps only 20 KB at each end,
-// so a longer skill arrives with its middle cut out. A `skill://` read is otherwise whole (no line
-// limit, no line-length cap), so the file's own byte count is the measure. Reads by filesystem path
-// stop at 300 lines, which is why every reference is linked as `skill://<name>/<path>`, and why each
-// such link must resolve (the daemon's boot gate checks only the name before the first `/`).
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -14,23 +6,12 @@ import { linkOmpNatives } from "./omp-natives";
 import { ompScratch } from "./test-paths";
 
 const SPILL_THRESHOLD_BYTES = 50 * 1024;
-/** The repository root, where `skills/` and the prepack script live. */
 export const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const PREPACK_SCRIPT = path.join(REPO_ROOT, "scripts/pi-plugin-prepack.sh");
-// A link's path stops at whitespace, a closing bracket or quote, a code span, or Markdown emphasis
-// (`**skill://…/pr-body.md**`); `#anchor` is kept so it can be checked against the target's headings.
 const SKILL_LINK = /skill:\/\/([a-z0-9](?:[a-z0-9._-]*[a-z0-9])?)\/([^\s)`'"\]>*]+)/g;
-// A relative Markdown link, `](../…)` or `](./…)`, up to its closing parenthesis.
 const RELATIVE_LINK = /\]\((\.\.?\/[^\s)]+)\)/g;
-// A task dispatch as the daemon's boot gate reads it (packages/daemon/internal/promptrefs/
-// promptrefs.go): the name inside `agent="…"`, as `task(agent="<name>")` writes it.
 const AGENT_DISPATCH = /agent="([a-z0-9][a-z0-9._-]*)"/g;
 
-/**
- * Stages `packageName`'s skill partition into a fresh temporary directory through the prepack
- * script's `--stage-skills` mode, exactly as its `prepack` stages dist/skills, and returns it. The
- * caller removes the directory.
- */
 export function stageSkills(packageName: string): string {
   const dest = path.join(mkdtempSync(path.join(os.tmpdir(), "staged-skills-")), "skills");
   const staged = Bun.spawnSync(["bash", PREPACK_SCRIPT, "--stage-skills", packageName, dest]);
@@ -43,25 +24,18 @@ export function stageSkills(packageName: string): string {
   return dest;
 }
 
-/** Every file under `directory`, recursively. */
 export function files(directory: string): string[] {
   return readdirSync(directory, { recursive: true, encoding: "utf8" })
     .map((entry) => path.join(directory, entry))
     .filter((file) => statSync(file).isFile());
 }
 
-/** Every `<skillsRoot>/<name>/SKILL.md`. */
 function skillFiles(skillsRoot: string): string[] {
   return readdirSync(skillsRoot)
     .map((name) => path.join(skillsRoot, name, "SKILL.md"))
     .filter((file) => existsSync(file));
 }
 
-/**
- * The lines outside fenced code blocks, where a Markdown reader finds headings: a fence opens on
- * three or more backticks or tildes (up to three spaces in), closes on a line holding only a run of
- * the same character at least as long, and an unclosed fence runs to the end of the file.
- */
 function outsideFences(markdown: string): string[] {
   const kept: string[] = [];
   let fence: string | undefined;
@@ -81,57 +55,28 @@ function outsideFences(markdown: string): string[] {
   return kept;
 }
 
-/** `#`, which the parse below counts from the end of a line one code unit at a time. */
 const HASH = "#".charCodeAt(0);
-/** The characters `.` never matches, so no heading's text can hold one or run past one. */
 const LINE_TERMINATOR = /[\n\r\u2028\u2029]/;
 
-/**
- * The text a heading line renders, or undefined where the line is no heading: one to six `#`, then
- * at least one whitespace character, then at least one character of text, with the line's trailing
- * run of `#` and the whitespace before that run dropped.
- *
- * This reads `/^#{1,6}\s+(.+?)\s*#*$/` as it is written, line by line, rather than running it. That
- * expression is quadratic: `\s*#*$` rescans the line's trailing whitespace once for every expansion
- * of the lazy group, so one long heading line in a repository file holds every developer's run of
- * this guard for minutes (330 ms at 10,000 trailing spaces, 122 s at 200,000). The parse below
- * reads each line a bounded number of times and keeps that expression's meaning for every input,
- * oddities included: the group must match one character, so `## ###` is the heading `#`, and the
- * trailing hashes are dropped only where they end the line, so `## a  ##  ` is the heading `a  ##`.
- */
 function headingText(line: string): string | undefined {
-  // The hashes `#{1,6}` matches are the line's whole leading run: after a shorter run stands a `#`,
-  // which is no whitespace, so a line opening with seven leaves `\s+` nothing to match.
   const opener = /^(#{1,6})(\s+)/.exec(line);
   if (opener === null) return undefined;
   const spaces = opener[2];
   const rest = line.slice(opener[0].length);
   if (rest === "") {
-    // Whitespace is all that follows the hashes, so `\s+` hands its last character back to the
-    // group, which must match one, and the capture is that one character. The engine hands back
-    // another only where the character is a line terminator, which `.` never matches, and it keeps
-    // the first character for `\s+` itself.
     for (let at = spaces.length - 1; at >= 1; at--) {
       const character = spaces.charAt(at);
       if (!LINE_TERMINATOR.test(character)) return character;
     }
     return undefined;
   }
-  // The group is lazy, so it stops at the first point where `\s*#*$` can read the whole remainder:
-  // the end of the line, the start of its trailing run of `#`, or the start of the whitespace
-  // before that run. Nowhere earlier can, since the character before that whitespace is neither.
-  // `trimEnd` drops exactly the characters `\s` matches (both are WhiteSpace and LineTerminator),
-  // in one pass of its own rather than a regular expression call for every character.
   let end = rest.length;
   while (end > 0 && rest.charCodeAt(end - 1) === HASH) end--;
   end = rest.slice(0, end).trimEnd().length;
   const heading = rest.slice(0, Math.max(end, 1));
-  // Past a line terminator the group cannot reach, so the expression finds no heading at all: the
-  // shorter captures it could take instead all leave a remainder `\s*#*$` will not read.
   return LINE_TERMINATOR.test(heading) ? undefined : heading;
 }
 
-/** GitHub's heading anchor: lower-cased, punctuation dropped, each space a hyphen. */
 function anchors(markdown: string): Set<string> {
   return new Set(
     outsideFences(markdown).flatMap((line) => {
@@ -148,35 +93,30 @@ function anchors(markdown: string): Set<string> {
 }
 
 export interface SkillLink {
-  /** The Markdown file holding the link. */
   readonly source: string;
   readonly name: string;
   readonly target: string;
   readonly anchor: string | undefined;
 }
 
-/** Every `skill://<name>/<path>[#anchor]` link in the Markdown files under `linkingRoots`. */
 export function skillLinks(linkingRoots: readonly string[]): SkillLink[] {
   return linkingRoots
     .flatMap(files)
     .filter((file) => file.endsWith(".md"))
     .flatMap((file) =>
       [...readFileSync(file, "utf8").matchAll(SKILL_LINK)].map(([, name = "", raw]) => {
-        // A link that ends a sentence carries its full stop.
         const [target = "", anchor] = (raw ?? "").replace(/[.,;:]+$/, "").split("#");
         return { source: file, name, target, anchor };
       })
     );
 }
 
-/** The files under `root` at or over Oh My Pi's spill threshold, so a skill:// read of one is cut. */
 export function oversizedFiles(root: string): { file: string; bytes: number }[] {
   return files(root)
     .map((file) => ({ file: path.relative(root, file), bytes: statSync(file).size }))
     .filter(({ bytes }) => bytes >= SPILL_THRESHOLD_BYTES);
 }
 
-/** The skill bodies under `skillsRoot` of 500 lines or more, whose detail belongs in references. */
 export function longSkillBodies(skillsRoot: string): { file: string; lines: number }[] {
   return skillFiles(skillsRoot)
     .map((file) => ({
@@ -186,11 +126,6 @@ export function longSkillBodies(skillsRoot: string): { file: string; lines: numb
     .filter(({ lines }) => lines >= 500);
 }
 
-/**
- * The skills under `skillsRoot` whose frontmatter name is not their directory's name. Oh My Pi
- * resolves `skill://<name>` by the frontmatter name, and `brokenSkillLinks` resolves it by the
- * directory, so the two must agree.
- */
 export function misnamedSkills(
   skillsRoot: string
 ): { directory: string; name: string | undefined }[] {
@@ -205,10 +140,6 @@ export function misnamedSkills(
     .filter(({ directory, name }) => name !== directory);
 }
 
-/**
- * The links of `links` that name no file under `<skillsRoot>/<name>/`, or an anchor no heading of
- * that file renders, each as one sentence naming the source.
- */
 export function brokenSkillLinks(links: readonly SkillLink[], skillsRoot: string): string[] {
   return links.flatMap(({ source, name, target, anchor }) => {
     const link = `skill://${name}/${target}`;
@@ -221,13 +152,6 @@ export function brokenSkillLinks(links: readonly SkillLink[], skillsRoot: string
   });
 }
 
-/**
- * The relative Markdown links (`](../…)`, `](./…)`) in the files under `partitionRoot` whose target
- * is not a file inside it. A staged partition is installed on its own, so a link out of it, into a
- * skill the other plugin ships, dangles there; such a link is written `skill://<name>/<path>`,
- * which resolves by name once both plugins are installed. Links inside code fences are examples,
- * not links a reader follows, so they are not held to this.
- */
 export function brokenRelativeLinks(partitionRoot: string): string[] {
   const inside = `${path.resolve(partitionRoot)}${path.sep}`;
   return files(partitionRoot)
@@ -250,16 +174,10 @@ export function brokenRelativeLinks(partitionRoot: string): string[] {
 }
 
 interface AgentDispatch {
-  /** The Markdown file holding the dispatch. */
   readonly source: string;
   readonly name: string;
 }
 
-/**
- * Every `task(agent="<name>")` dispatch in the Markdown files under `roots`. Code fences are not
- * excluded: the daemon's gate reads a prompt whole, and a dispatch shown in a fence is still what a
- * model copies.
- */
 function agentDispatches(roots: readonly string[]): AgentDispatch[] {
   return roots
     .flatMap(files)
@@ -272,14 +190,6 @@ function agentDispatches(roots: readonly string[]): AgentDispatch[] {
     );
 }
 
-/**
- * The task agents the Oh My Pi binary `omp` resolves with no plugin installed: the names of the
- * files `omp agents unpack` writes under a fresh HOME. That HOME is a temporary directory holding
- * only the binary's natives (hardlinks to the shared copy, omp-natives.ts), and the binary's
- * environment names no profile or config directory, so it writes where a person's does. The
- * directory is removed before returning. Its path holds no '?', as ompRoot's does not
- * (omp-harness.ts): Bun, which Oh My Pi runs on, loads no native from a path that holds one.
- */
 export async function bundledAgents(omp: string): Promise<string[]> {
   const home = ompScratch("omp-bundled-agents-");
   try {
@@ -300,7 +210,6 @@ export async function bundledAgents(omp: string): Promise<string[]> {
   }
 }
 
-/** The task agents the plugin at `packageRoot` ships: the `*.md` under its `agents/`, if any. */
 export function shippedAgents(packageRoot: string): string[] {
   const agents = path.join(packageRoot, "agents");
   if (!existsSync(agents)) return [];
@@ -309,10 +218,6 @@ export function shippedAgents(packageRoot: string): string[] {
     .map((file) => path.basename(file, ".md"));
 }
 
-/**
- * The dispatches in the Markdown files under `roots` naming an agent not in `available`, each as
- * one sentence naming the source.
- */
 export function unresolvedAgentDispatches(
   roots: readonly string[],
   available: ReadonlySet<string>

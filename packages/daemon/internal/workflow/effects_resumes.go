@@ -147,8 +147,8 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 		if work, err = e.resumeTaskFrom(ctx, tx, s.of(role), rows); err != nil {
 			return err
 		}
-		// The resume task of the reviewer, and of a review step of a role of the deployment or of
-		// the plan, names its round at the phase the task stands at, reviewing where the reviewer's
+		// The resume task of the reviewer, and of a review step of a role of the plan, names its round
+		// at the phase the task stands at, reviewing where the reviewer's
 		// step runs at a join (TaskScope.reviewOpen).
 		if NamesTheRound(role) {
 			at := s.at()
@@ -161,11 +161,9 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 				}
 			}
 			row := phaseRowIn(rows, s.issue, s.walk, role)
-			if !e.keepsOneCommit(s.walk, role) {
-				row, err = reviewHistoryRow(ctx, tx, e.store, s.issue, s.walk.Task, row, []record.Run{run})
-				if err != nil {
-					return err
-				}
+			row, err = reviewHistoryRow(ctx, tx, e.store, s.issue, s.walk.Task, row, []record.Run{run})
+			if err != nil {
+				return err
 			}
 			row = reviewRunRow(row, run)
 			other, err := otherReviewForRound(ctx, tx, e.store, s.issue, at, s.plan, rows, row)

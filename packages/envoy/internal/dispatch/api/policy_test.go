@@ -29,7 +29,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Method": true, "Pattern": true, "Auth": true, "VariesOnAsks": true, "Versions": true,
 		"OfINFRA979": true, "Resource": true, "Kind": true, "Key": true, "TimeFields": true,
 		"Position": true, "CrossProject": true, "Query": true, "Body": true, "Refusals": true,
-		"List": true, "OAuthScopes": true, "Authorities": true, "CreatesCredential": true,
+		"List": true, "OAuthScopes": true, "OAuthAlternative": true, "AdminsReach": true, "AccessAccountsReach": true, "Authorities": true, "CreatesCredential": true,
 		"CreatesCredentialStates": true, "Scope": true, "ProjectOf": true, "SessionPath": true,
 		"IDs": true, "Read": true, "CallerIntrospection": true, "CLI": true, "NoCommand": true,
 		"DataChecks": true, "BodyLimit": true, "RefusesClosedOwner": true, "NoRequestKey": true,
