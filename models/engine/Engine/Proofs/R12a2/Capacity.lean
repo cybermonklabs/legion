@@ -443,16 +443,19 @@ theorem lastSlotSampleRefutesGrantProgress (merge : OpaqueMerge.State)
 
 private def lastSlotPolicy (bad : Bool) : Rules := if bad then twoSlots else Original
 
-private theorem sameContentionFleet {s t : RuleRunner.State} {p e}
-    (step : RuleRunner.Step Original s p (.fleet e) t) :
-    RuleRunner.Step twoSlots s p (.fleet e) t := by
+private theorem sameContentionFleet {s t : RuleRunner.State} {p} {e : Fleet.Action}
+    (step : RuleRunner.Step Original s p (.fleet (.base e)) t) :
+    RuleRunner.Step twoSlots s p (.fleet (.base e)) t := by
+  have enabled (next : TimedFleet.State) :
+      Original.permitsNativeFleet s (.base e) next → twoSlots.permitsNativeFleet s (.base e) next := by
+    cases e <;> exact id
   cases step with
   | fleet move mode gap permit parent native drain =>
-    exact .fleet _ (.native (Audit.originalStep move)) mode gap permit parent native drain
+    exact .fleet _ (.native (Audit.originalStep move)) mode gap permit parent (enabled _ native) drain
   | admission move mode gap permit parent native drain =>
-    exact .admission _ move mode gap permit parent native drain
+    exact .admission _ move mode gap permit parent (enabled _ native) drain
   | parent move mode gap permit native drain =>
-    exact .parent _ move mode gap permit native drain
+    exact .parent _ move mode gap permit (enabled _ native) drain
 
 private theorem sameContentionVerdict {s t : RuleRunner.State} {v : EligibilityVerdict}
     (step : RuleRunner.Step Original s .dispatch (.eligibility v) t) :
@@ -544,7 +547,11 @@ private theorem lastSlotReservedGood (merge : OpaqueMerge.State) :
       (∃ g, (fleet s).grantReplies firstHold.id = some (.committed g)) ∧
       secondHold ∉ (fleet s).occupied := by
   have fork := (configuredLastSlotGrantFork merge).2.2.2
-  exact ⟨List.mem_cons_self .., _, fork.2.1, by intro present; cases List.mem_singleton.mp present⟩
+  refine ⟨List.mem_cons_self .., ⟨_, fork.2.1⟩, ?_⟩
+  intro present
+  have same : secondHold = firstHold := List.mem_singleton.mp present
+  have impossible : (4 : Nat) = 3 := congrArg Admission.Reservation.id same
+  cases impossible
 
 private theorem lastSlotReservedBad (merge : OpaqueMerge.State) :
     let s := (lastSlotPrefix merge true).state 8
@@ -552,7 +559,7 @@ private theorem lastSlotReservedBad (merge : OpaqueMerge.State) :
       ∀ res ∈ [firstHold, secondHold], ∃ g, (fleet s).grantReplies res.id = some (.committed g) := by
   refine ⟨List.mem_cons_of_mem _ (List.mem_cons_self ..), List.mem_cons_self .., ?_⟩
   intro r member
-  simp only [List.mem_cons, List.mem_singleton] at member
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
   rcases member with rfl | rfl <;> exact ⟨⟨0, 2⟩, rfl⟩
 
 #print axioms lastSlotProbeFacts

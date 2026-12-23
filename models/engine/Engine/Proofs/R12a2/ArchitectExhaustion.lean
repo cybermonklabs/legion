@@ -184,7 +184,7 @@ private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s 
       ((world s).dispatch.issues i).map
         (fun x => (⟨j, .start, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect))
       else none) = none
-    cases current : s.fleet.starts j <;> simp [current]
+    cases s.fleet.starts j <;> simp
   have noCommit (i : IssueId) (a : NativeDrain.Addr) :
       NativeDrain.captureCommit s.fleet s.fleet (.start key 4) i a = false := by
     obtain ⟨kind, _⟩ := a
@@ -199,13 +199,13 @@ private theorem missedFrame {s : RuleRunner.State} (c : ReleaseRetry.RetryCut s 
     | some a => cases a with
       | mk subject role phase => cases role <;> cases phase <;> simp [Nat.sub_self]
   have native : s.native.captureFleet s.fleet (.start key 4) s.fleet = s.native := by
-    simp only [NativeState.captureFleet, NativeState.afterFleet, c.configured, Option.isSome_some,
-      ite_true, NativeChoice.observesFleet, Bool.and_false, ite_false, meter, operatorIdle,
-      Option.none_bind, drain, NativeDuties.State.captureFleet]
-    generalize s.native = ledger at operatorIdle ⊢
+    have configured := c.configured
+    have writes : s.native.duties.captureFleet s.fleet s.fleet (.start key 4) = s.native.duties := rfl
+    generalize s.native = ledger at configured meter operatorIdle drain writes ⊢
     cases ledger
-    cases operatorIdle
-    rfl
+    simp only at configured meter operatorIdle drain writes
+    simp [NativeState.captureFleet, NativeState.afterFleet, configured, operatorIdle, meter, drain, writes,
+      NativeChoice.observesFleet]
   unfold missed
   rw [native]
 
