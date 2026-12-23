@@ -8,21 +8,33 @@ open Contracts.Proofs.R12b2 (appendNative)
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 private def rowWithBasis (basis : CloseBasis) : Issue := { row with closeBasis := basis }
-private def request : TerminalRequest := .stop key (.person 0) 0 3
+structure StopCommand where
+  actor : StopActor := .person 0
+  attempt : SessionId := 3
+
+def request (cmd : StopCommand := {}) : TerminalRequest := .stop key cmd.actor 0 cmd.attempt
+
+structure StopAuthority (s : RuleRunner.State) (cmd : StopCommand) (basis : CloseBasis := row.closeBasis) : Prop where
+  permitted : (rowWithBasis basis).custody.authorizesStop cmd.actor
+  current : ∀ a, cmd.actor = .architect a → (world s).currentArchitect key cmd.attempt
+
+private theorem personAuthority (s : RuleRunner.State) (basis : CloseBasis) : StopAuthority s {} basis :=
+  ⟨rfl, by intro _ h; cases h⟩
 private def stamp : OpaqueModeDrain.Effect := ⟨21, .terminalRequest, .a2, 0⟩
 private def addr : NativeDrain.Addr := (.terminalRequest, 21)
-def stop : StopReceipt := ⟨key, .person 0, 1⟩
+def stop (cmd : StopCommand := {}) : StopReceipt := ⟨key, cmd.actor, 1⟩
 def submit : TimedFleet.Event := .base (.terminal (.submit 21))
 def answer : TimedFleet.Event := .base (.terminal (.answer 21))
 
-def submitted (s : RuleRunner.State) : RuleRunner.State :=
+def submitted (s : RuleRunner.State) (cmd : StopCommand := {}) : RuleRunner.State :=
   let f := { s.fleet with fleet := { s.fleet.fleet with
-    finalRequests := put s.fleet.fleet.finalRequests 21 (some request) } }
+    finalRequests := put s.fleet.fleet.finalRequests 21 (some (request cmd)) } }
   { s with fleet := f, native := s.native.captureFleet s.fleet submit f }
 
-noncomputable def stopped (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis) : RuleRunner.State :=
+noncomputable def stopped (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis)
+    (cmd : StopCommand := {}) : RuleRunner.State :=
   let f := { s.fleet with fleet := { s.fleet.fleet with
-    engine := { s.fleet.fleet.engine with world := (world s).stopFamily key (rowWithBasis basis) (.person 0) }
+    engine := { s.fleet.fleet.engine with world := (world s).stopFamily key (rowWithBasis basis) cmd.actor }
     finalReplies := put s.fleet.fleet.finalReplies 21 (some .committed) } }
   { s with fleet := f, native := s.native.captureFleet s.fleet answer f }
 
@@ -39,16 +51,17 @@ structure CanSubmit (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis
 
 /-- The actual stop request is an agent input. It gets a native terminal
 stamp before any Dispatch answer can consume it. -/
-theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
-    {limits : NativeTiming.Limits} (ready : CanSubmit s basis limits) :
-    RuleRunner.Step { fleet := profile } s .agent (.fleet submit) (submitted s) := by
-  let t := (submitted s).fleet
-  have authorized : request.submittable (world s) :=
-    ⟨rowWithBasis basis, ready.rowAt, rfl, rfl, rfl, by intro a h; cases h⟩
+private theorem submitStopFor (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
+    {limits : NativeTiming.Limits} {cmd : StopCommand} (ready : CanSubmit s basis limits)
+    (authority : StopAuthority s cmd basis) :
+    RuleRunner.Step { fleet := profile } s .agent (.fleet submit) (submitted s cmd) := by
+  let t := (submitted s cmd).fleet
+  have authorized : (request cmd).submittable (world s) :=
+    ⟨rowWithBasis basis, ready.rowAt, rfl, authority.permitted, rfl, authority.current⟩
   have actual : TimedFleet.Step s.fleet .agent submit t :=
     .base s.fleet .agent (.terminal (.submit 21)) _
       (.terminal s.fleet.fleet .agent (.submit 21) _
-        (.submit s.fleet.fleet.terminal 21 request ready.unused authorized) trivial) trivial trivial
+        (.submit s.fleet.fleet.terminal 21 (request cmd) ready.unused authorized) trivial) trivial trivial
   have native : ({ fleet := profile } : Rules).permitsNativeFleet s submit t := by
     unfold RuleRunner.Rules.permitsNativeFleet
     rw [ready.configured]
@@ -80,13 +93,13 @@ theorem submitStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : Clo
     trivial (Or.inl rfl) native drain
 
 structure CanAnswer (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis)
-    (limits : NativeTiming.Limits := {}) : Prop where
+    (limits : NativeTiming.Limits := {}) (cmd : StopCommand := {}) : Prop where
   configured : s.native.limits = some limits
   untracked : s.gap = none
   unattached : s.modeIssue = none
   unbuffered : s.native.pendingInput = none
   rowAt : (world s).dispatch.issues 0 = some (rowWithBasis basis)
-  submitted : (fleet s).finalRequests 21 = some request
+  submitted : (fleet s).finalRequests 21 = some (request cmd)
   unanswered : (fleet s).finalReplies 21 = none
   stamped : (s.native.drain.rows 0).effects addr = some stamp
   unreceived : (s.native.drain.rows 0).receipts addr = none
@@ -95,17 +108,18 @@ structure CanAnswer (s : RuleRunner.State) (basis : CloseBasis := row.closeBasis
 
 /-- The current mode and durable request authorize the actual stop commit.
 The request does not fabricate the subsequent daemon stop-feed input. -/
-theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
-    {limits : NativeTiming.Limits} (ready : CanAnswer s basis limits) :
-    RuleRunner.Step { fleet := profile } s .dispatch (.fleet answer) (stopped s basis) := by
-  let t := (stopped s basis).fleet
+private theorem answerStopFor (profile : Audit.Variant) (s : RuleRunner.State) {basis : CloseBasis}
+    {limits : NativeTiming.Limits} {cmd : StopCommand} (ready : CanAnswer s basis limits cmd)
+    (authority : StopAuthority s cmd basis) :
+    RuleRunner.Step { fleet := profile } s .dispatch (.fleet answer) (stopped s basis cmd) := by
+  let t := (stopped s basis cmd).fleet
   let x := rowWithBasis basis
-  have commit : TerminalCommit request (world s) ((world s).stopFamily key x (.person 0)) :=
-    .stop _ key (.person 0) 0 3 x ready.rowAt rfl (Or.inl rfl) rfl rfl (by intro a h; cases h)
+  have commit : TerminalCommit (request cmd) (world s) ((world s).stopFamily key x cmd.actor) :=
+    .stop _ key cmd.actor 0 cmd.attempt x ready.rowAt rfl (Or.inl rfl) authority.permitted rfl authority.current
   have actual : TimedFleet.Step s.fleet .dispatch answer t :=
     .base s.fleet .dispatch (.terminal (.answer 21)) _
       (.terminal s.fleet.fleet .dispatch (.answer 21) _
-        (.accept s.fleet.fleet.terminal 21 request _ ready.submitted ready.unanswered commit) trivial) trivial trivial
+        (.accept s.fleet.fleet.terminal 21 (request cmd) _ ready.submitted ready.unanswered commit) trivial) trivial trivial
   have native : ({ fleet := profile } : Rules).permitsNativeFleet s answer t := by
     unfold RuleRunner.Rules.permitsNativeFleet
     rw [ready.configured]
@@ -119,8 +133,8 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : Clo
       · subst i
         have atRow := Option.some.inj (ready.rowAt.symm.trans found)
         subst x
-        exact ⟨(rowWithBasis basis).withStop key (.person 0), rfl, rfl, rfl⟩
-      · change ∃ y, ((world s).stopFamily key (rowWithBasis basis) (.person 0)).dispatch.issues i = some y ∧
+        exact ⟨(rowWithBasis basis).withStop key cmd.actor, rfl, rfl, rfl⟩
+      · change ∃ y, ((world s).stopFamily key (rowWithBasis basis) cmd.actor).dispatch.issues i = some y ∧
           y.modeEpoch = x.modeEpoch ∧ y.stepless = x.stepless
         have other : i ≠ key.issue := atIssue
         simp only [World.stopFamily, put, ite_eq_right other]
@@ -129,7 +143,7 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : Clo
         by_cases descends : (world s).stopDescendant key.issue i = true
         · by_cases closed : x.row.status = .done
           · exact ⟨x, by rw [ite_eq_left descends]; exact congrArg some (ite_eq_left closed), rfl, rfl⟩
-          · exact ⟨x.withStop (x.key i) (.person 0),
+          · exact ⟨x.withStop (x.key i) cmd.actor,
               by rw [ite_eq_left descends]; exact congrArg some (ite_eq_right closed), rfl, rfl⟩
         · exact ⟨x, ite_eq_right descends, rfl, rfl⟩
     · rintro _ ⟨kind, _⟩ effect no; cases kind <;> cases no
@@ -156,22 +170,22 @@ theorem answerStop (profile : Audit.Variant) (s : RuleRunner.State) {basis : Clo
     trivial (Or.inl rfl) native drain
 
 theorem stoppedIssues (s : RuleRunner.State) (onlyRoot : ∀ i, i ≠ 0 → (world s).dispatch.issues i = none)
-    (i : IssueId) : (world (stopped s)).dispatch.issues i =
-      put (fun _ => none) 0 (some (row.withStop key (.person 0))) i := by
+    (i : IssueId) (cmd : StopCommand := {}) : (world (stopped s (cmd := cmd))).dispatch.issues i =
+      put (fun _ => none) 0 (some (row.withStop key cmd.actor)) i := by
   by_cases hit : i = 0
   · subst i; rfl
-  · change ((world s).stopFamily key row (.person 0)).dispatch.issues i = _
+  · change ((world s).stopFamily key row cmd.actor).dispatch.issues i = _
     simp [World.stopFamily, put, key, hit, onlyRoot i hit]
 
 #print axioms stoppedIssues
 
-def stopBuffered (s : RuleRunner.State) : RuleRunner.State :=
-  { s with native := s.native.ingest s.fleet.now (.stopFeed stop) }
+def stopBuffered (s : RuleRunner.State) (cmd : StopCommand := {}) : RuleRunner.State :=
+  { s with native := s.native.ingest s.fleet.now (.stopFeed (stop cmd)) }
 
-def retired (profile : Audit.Variant) (s : RuleRunner.State) : RuleRunner.State :=
-  let inbound := stopBuffered s
+def retired (profile : Audit.Variant) (s : RuleRunner.State) (cmd : StopCommand := {}) : RuleRunner.State :=
+  let inbound := stopBuffered s cmd
   { inbound with
-    fleet := NativeTiming.applyStop inbound.fleet stop
+    fleet := NativeTiming.applyStop inbound.fleet (stop cmd)
     gap := ({ fleet := profile } : Rules).stopGap inbound
     native := { inbound.native with pendingInput := none } }
 
@@ -188,36 +202,46 @@ private theorem ordinaryInWorkPrefix (profile : Audit.Variant) (s : RuleRunner.S
 
 /-- Both arms can consume the same committed stop and retire the old attempts
 through the real feed event. Slots and transport receipts are not removed here. -/
-noncomputable def appendStop {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
-    {basis : CloseBasis} {limits : NativeTiming.Limits} (submitReady : CanSubmit (p.state cut) basis limits)
-    (answerReady : CanAnswer (submitted (p.state cut)) basis limits) :
+noncomputable def appendStopFor {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
+    (cmd : StopCommand) {basis : CloseBasis} {limits : NativeTiming.Limits}
+    (submitReady : CanSubmit (p.state cut) basis limits)
+    (answerReady : CanAnswer (submitted (p.state cut) cmd) basis limits cmd)
+    (submitAuthority : StopAuthority (p.state cut) cmd basis)
+    (answerAuthority : StopAuthority (submitted (p.state cut) cmd) cmd basis) :
     Prefix { fleet := profile } (cut + 4) :=
   let s := p.state cut
-  let submitCut := appendNative p .agent (.fleet submit) (submitted s) (submitStop profile s submitReady)
+  let submitCut := appendNative p .agent (.fleet submit) (submitted s cmd)
+    (submitStopFor profile s submitReady submitAuthority)
     (ordinaryInWorkPrefix profile s submitReady.unbuffered _ (by intro id impossible; cases impossible))
-  have afterSubmit : submitCut.state (cut + 1) = submitted s := by
+  have afterSubmit : submitCut.state (cut + 1) = submitted s cmd := by
     simp [submitCut, appendNative, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self]
-  let answeredCut := appendNative submitCut .dispatch (.fleet answer) (stopped (submitted s) basis)
-    (by rw [afterSubmit]; exact answerStop profile (submitted s) answerReady)
+  let answeredCut := appendNative submitCut .dispatch (.fleet answer) (stopped (submitted s cmd) basis cmd)
+    (by rw [afterSubmit]; exact answerStopFor profile (submitted s cmd) answerReady answerAuthority)
     (by
       rw [afterSubmit]
-      exact ordinaryInWorkPrefix profile (submitted s) answerReady.unbuffered _ (by intro id impossible; cases impossible))
-  have stoppedAt : answeredCut.state (cut + 1 + 1) = stopped (submitted s) basis := by
+      exact ordinaryInWorkPrefix profile (submitted s cmd) answerReady.unbuffered _ (by intro id impossible; cases impossible))
+  have stoppedAt : answeredCut.state (cut + 1 + 1) = stopped (submitted s cmd) basis cmd := by
     simp [answeredCut, appendNative, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self]
   have empty := answerReady.unbuffered
-  have stopQuiet : (stopped (submitted s) basis).native.pendingInput = none := empty
-  let bufferedCut := appendNative answeredCut .daemon (.ingress (.stopFeed stop))
-    (stopBuffered (stopped (submitted s) basis))
+  have stopQuiet : (stopped (submitted s cmd) basis cmd).native.pendingInput = none := empty
+  let bufferedCut := appendNative answeredCut .daemon (.ingress (.stopFeed (stop cmd)))
+    (stopBuffered (stopped (submitted s cmd) basis cmd) cmd)
     (by rw [stoppedAt]; exact .ingress _ _ stopQuiet)
     (by rw [stoppedAt]; exact ordinaryInWorkPrefix profile _ stopQuiet _ (by intro id impossible; cases impossible))
-  have bufferedAt : bufferedCut.state (cut + 1 + 1 + 1) = stopBuffered (stopped (submitted s) basis) := by
+  have bufferedAt : bufferedCut.state (cut + 1 + 1 + 1) = stopBuffered (stopped (submitted s cmd) basis cmd) cmd := by
     simp [bufferedCut, appendNative, Contracts.Proofs.R12b2.appendCut, Nat.not_succ_le_self]
-  appendNative bufferedCut .daemon (.applyStop stop) (retired profile (stopped (submitted s) basis))
+  appendNative bufferedCut .daemon (.applyStop (stop cmd)) (retired profile (stopped (submitted s cmd) basis cmd) cmd)
     (by rw [bufferedAt]; exact .applyStop _ _ rfl)
     (by
       rw [bufferedAt]
       unfold RuleRunner.NativeUrgency.permits
-      split <;> exact Or.inr (Or.inr ⟨.stopFeed stop, rfl, rfl⟩))
+      split <;> exact Or.inr (Or.inr ⟨.stopFeed (stop cmd), rfl, rfl⟩))
+
+noncomputable def appendStop {cut : Nat} (profile : Audit.Variant) (p : Prefix { fleet := profile } cut)
+    {basis : CloseBasis} {limits : NativeTiming.Limits} (submitReady : CanSubmit (p.state cut) basis limits)
+    (answerReady : CanAnswer (submitted (p.state cut)) basis limits) :
+    Prefix { fleet := profile } (cut + 4) :=
+  appendStopFor profile p {} submitReady answerReady (personAuthority _ _) (personAuthority _ _)
 
 private def slot : Admission.Reservation := ⟨3, key, ⟨1, 0⟩, .needsGrant⟩
 def release : TimedFleet.Event := .base (.admission (.release 3))
@@ -402,7 +426,7 @@ theorem appendStopFrame {cut : Nat} (profile : Audit.Variant) (p : Prefix { flee
     (answerReady : CanAnswer (submitted (p.state cut)) basis limits) {n : Nat} (early : n ≤ cut) :
     let q := appendStop profile p submitReady answerReady
     q.state n = p.state n ∧ q.sender n = p.sender n := by
-  dsimp only [appendStop]
+  dsimp only [appendStop, appendStopFor]
   constructor
   · refine (Contracts.Proofs.R12b2.appendNativeState _ _ _ (show n ≤ cut + 1 + 1 + 1 from by omega)).trans ?_
     refine (Contracts.Proofs.R12b2.appendNativeState _ _ _ (show n ≤ cut + 1 + 1 from by omega)).trans ?_
