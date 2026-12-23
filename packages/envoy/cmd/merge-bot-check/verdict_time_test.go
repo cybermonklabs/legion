@@ -400,6 +400,55 @@ func withLintRequiredFrom(at string) func(map[string]any) {
 	}
 }
 
+func TestVerdictTimeLiveWithoutIndependentCaptureIsUnknown(t *testing.T) {
+	fixture := readFixture[map[string]any](t, "verdict-time", "pass")
+	var byEnded atomic.Int64
+	server := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
+	t.Setenv("DISPATCH_URL", server.URL)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL}, &stdout, &stderr)
+	if code != 3 || !strings.Contains(stderr.String(), "independent source manifest") {
+		t.Fatalf("live verdict without independent source manifest: exit=%d, want UNKNOWN (3): %s%s", code, &stdout, &stderr)
+	}
+}
+
+func TestVerdictIssuePullsRejectsMixedPagesWithUnchangedCount(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path != "/api/v2/issues/ACME-1/pull-requests" || req.URL.Query().Get("limit") != "200" {
+			t.Errorf("unexpected association request %s", req.URL)
+			http.NotFound(w, req)
+			return
+		}
+		var items []map[string]any
+		var offset int
+		var revision string
+		switch req.URL.Query().Get("offset") {
+		case "0":
+			revision = "before"
+			for number := 1; number <= 200; number++ {
+				items = append(items, map[string]any{"repo": "acme/widgets", "number": number, "state": "open"})
+			}
+		case "200":
+			offset, revision = 200, "after"
+			items = []map[string]any{{"repo": "acme/widgets", "number": 202, "state": "open"}}
+		default:
+			t.Errorf("unexpected association offset in %s", req.URL)
+			http.NotFound(w, req)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": items, "total": 201, "limit": 200, "offset": offset, "revision": revision,
+		})
+	}))
+	defer server.Close()
+	c := apiClient{http: server.Client(), dispatch: server.URL}
+	pulls, err := c.verdictIssuePulls(t.Context(), "ACME-1")
+	if err == nil || !strings.Contains(err.Error(), "revision") || pulls != nil {
+		t.Fatalf("mixed association lists: got %d pulls and %v, want no pulls and a revision error", len(pulls), err)
+	}
+}
+
 func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
