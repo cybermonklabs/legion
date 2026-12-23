@@ -3,16 +3,37 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 
 # Job test-arm64: the package's test script (`bun run test`: src/tests and tests).
 # tests/entries.test.ts draws the dashboard's display-tree fixture.
-# Give the hard-break grid and the longer Markdown parser, paste and parity cases their own
-# test actions, so Bazel can run them alongside the remaining editor tests.
+# Give the live editor, long Markdown parses and the hard-break grid separate test actions.
 # resources:memory: its processes held 1,032 MB at once (run 50601219288's test-arm64 (6), its
 # leg's `ci-leg: machine` line at 08:31:09Z), with a tenth more (INFRA-6469).
-_HARD_BREAK_TESTS = ["tests/hard-break-before-html.test.ts"]
+_HARD_BREAK_TEST = "tests/hard-break-before-html.test.ts"
+
+_HARD_BREAK_GRID_TAIL_TEST = "tests/hard-break-before-html-grid-tail.test.ts"
+
+_HARD_BREAK_GRID = "tests/hard-break-before-html-grid.ts"
+
+_LIVE_EDITING_TESTS = glob(["tests/table-*.test.ts"]) + [
+    "tests/cell-line-widths.test.ts",
+    "tests/copy-selected-cells.test.ts",
+    "tests/empty-list-paragraph.test.ts",
+    "tests/file-insertion.test.ts",
+    "tests/insert-menu-items.test.ts",
+    "tests/insert-menu.test.ts",
+    "tests/outliner-generated.test.ts",
+    "tests/outliner.test.ts",
+    "tests/progressive-build-host.test.ts",
+    "tests/progressive-build.test.ts",
+    "tests/shared-undo.test.ts",
+    "tests/whole-text-input.test.ts",
+]
+
+_LONG_MARKDOWN_TESTS = [
+    "tests/heavy-bodies.test.ts",
+    "tests/nested-directive.test.ts",
+]
 
 _MARKDOWN_TESTS = [
-    "tests/heavy-bodies.test.ts",
     "tests/live-headless-parity.test.ts",
-    "tests/nested-directive.test.ts",
     "tests/parse-order.test.ts",
     "tests/parser-patches-cost.test.ts",
     "tests/paste-matrix.test.ts",
@@ -49,11 +70,14 @@ bun_test(
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _HARD_BREAK_TESTS + _MARKDOWN_TESTS,
+        exclude = [
+            _HARD_BREAK_GRID_TAIL_TEST,
+            _HARD_BREAK_TEST,
+        ] + _LIVE_EDITING_TESTS + _LONG_MARKDOWN_TESTS + _MARKDOWN_TESTS,
     ),
     data = _EDITOR_TEST_DATA + glob(
         ["tests/**/*.ts"],
-        exclude = ["**/*.test.ts"] + _MARKDOWN_ONLY_HELPERS,
+        exclude = ["**/*.test.ts", _HARD_BREAK_GRID] + _MARKDOWN_ONLY_HELPERS,
     ) + [
         ":sdk_tarballs",
         "src/tests/harness.ts",
@@ -66,10 +90,45 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_live_editing",
+    size = "small",
+    srcs = _LIVE_EDITING_TESTS,
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [
+        "tests/held-clock.ts",
+        "tests/list-key-carets.ts",
+        "tests/menu-dom.ts",
+        "tests/progressive-build-fixture.ts",
+        "tests/table-actions.ts",
+        "tests/table-alignment-room.ts",
+        "tests/two-editors.ts",
+    ],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
     name = "bun_test_hard_break_before_html",
     size = "small",
-    srcs = _HARD_BREAK_TESTS,
-    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA,
+    srcs = [_HARD_BREAK_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_hard_break_before_html_grid_tail",
+    size = "small",
+    srcs = [_HARD_BREAK_GRID_TAIL_TEST],
+    data = _EDITOR_TEST_DATA + _MARKS_EDITOR_TEST_DATA + [_HARD_BREAK_GRID],
+    tags = ["resources:memory:1200"],
+)
+
+bun_test(
+    name = "bun_test_long_markdown",
+    size = "small",
+    srcs = _LONG_MARKDOWN_TESTS,
+    data = _EDITOR_TEST_DATA + [
+        "tests/block-schema-fixture.ts",
+        "tests/cpu-time.ts",
+    ],
     tags = ["resources:memory:1200"],
 )
 
@@ -87,6 +146,9 @@ test_suite(
     name = "bun_test",
     tests = [
         ":bun_test_hard_break_before_html",
+        ":bun_test_hard_break_before_html_grid_tail",
+        ":bun_test_live_editing",
+        ":bun_test_long_markdown",
         ":bun_test_main",
         ":bun_test_markdown",
     ],
