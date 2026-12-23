@@ -14,7 +14,7 @@ theorem dueNudgeOffered (s : RuleRunner.State) (id : Nat) (owed : OwedRecord) (a
     (stored : (world s).dispatch.obligations id = some owed)
     (pending : (world s).dispatch.decided id = none) (due : owed.deadline ≤ s.fleet.now)
     (notNudged : (world s).daemon.nudged id = none)
-    (running : (world s).daemon.attempts attempt = some ⟨owed.key, .architect, .running⟩)
+    (current : s.fleet.current owed.key) (reader : NativeSilentArchitect s owed.key attempt)
     (quiet : s.native.pendingInput = none) (keeps : s.keepsMode s.fleet)
     (replay : ∀ cursor, s.gap = some cursor → cursor.connected = true) :
     ∃ e t, timedEvent e = some (nudgeLabel id) ∧ RuleRunner.Step Original s .daemon e t ∧
@@ -26,14 +26,14 @@ theorem dueNudgeOffered (s : RuleRunner.State) (id : Nat) (owed : OwedRecord) (a
   let t := s.fleet.afterBase (.engine (.engine (.nudgeArchitect id))) f
   have core : TimedFleet.Step s.fleet .daemon event t :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _
-      (.nudgeArchitect _ id s.fleet.now owed attempt stored pending due notNudged running) rfl) trivial trivial)
+      (.nudgeArchitect _ id s.fleet.now owed attempt stored pending due notNudged reader.1.2) rfl) trivial trivial)
       trivial trivial
   have regular : Original.allowsNormal s.native := by simp [RuleRunner.Rules.allowsNormal, quiet]
   have permitted : Original.permitsNativeFleet s event t := by
     unfold RuleRunner.Rules.permitsNativeFleet
     split
     · trivial
-    · exact ⟨regular, trivial⟩
+    · exact ⟨regular, ⟨owed, attempt, stored, pending, current, reader.1, reader.2⟩, trivial⟩
   have drain : Original.permitsDrainFleet s event t := by
     unfold RuleRunner.Rules.permitsDrainFleet
     split
@@ -100,18 +100,23 @@ theorem persistentDueNudgeSelected (r : Runner Original) (n id : Nat) (d : OwedR
     (reader : SessionId) (limits : Limits) (daemon : DaemonService r) (envoy : EnvoyService r)
     (configured : ∀ k, (r.state k).native.limits = some limits)
     (mode : (r.state n).keepsMode (timed (r.state n)))
-    (pending : ∀ k ≥ n, (world (r.state k)).dispatch.obligations id = some d ∧
+    (pending : ∀ k ≥ n, (∀ j ≥ n, ¬ (r.owner j = .daemon ∧ Nudged r j id)) →
+      (world (r.state k)).dispatch.obligations id = some d ∧
       (world (r.state k)).dispatch.decided id = none ∧ d.deadline ≤ (timed (r.state k)).now ∧
-      (world (r.state k)).daemon.nudged id = none ∧
-      (world (r.state k)).daemon.attempts reader = some ⟨d.key, .architect, .running⟩) :
+      (world (r.state k)).daemon.nudged id = none ∧ (timed (r.state k)).current d.key ∧
+      NativeSilentArchitect (r.state k) d.key reader) :
     ∃ k ≥ n, r.owner k = .daemon ∧ Nudged r k id := by
+  apply Classical.byContradiction
+  intro missing
+  apply missing
   apply daemon.1 (nudgeLabel id) trivial n
   intro k since
   obtain ⟨sample, enough, quiet, connected⟩ := nextQuietReplaySample r limits envoy configured n k since mode
   have later := Nat.le_trans since enough
-  obtain ⟨stored, openDuty, due, notNudged, running⟩ := pending sample later
+  obtain ⟨stored, openDuty, due, notNudged, current, installed⟩ :=
+    pending sample later (fun j after picked => missing ⟨j, after, picked⟩)
   obtain ⟨event, t, label, edge, legal⟩ := dueNudgeOffered (r.state sample) id d reader stored openDuty
-    due notNudged running quiet (modeFramePersists r n mode sample later) connected
+    due notNudged current installed quiet (modeFramePersists r n mode sample later) connected
   have fixed : r.policy sample = Original := by simp [Runner.policy]
   exact ⟨sample, enough, event, t, label, fixed.symm ▸ edge, fixed.symm ▸ legal⟩
 
