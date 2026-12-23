@@ -22,9 +22,9 @@ const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositori
 
 var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
 
-// ServiceSubject identifies a verified service account by its token subject and issuer name.
-// DISPATCH_OIDC_ISSUER leaves the name empty for one bare issuer URL. Two trusted clusters can
-// each run a service account with the same subject, so both fields must match a configured entry.
+// ServiceSubject identifies a verified service account by subject and issuer name. The issuer
+// name is empty for one bare issuer URL. Both fields must match, since two trusted clusters can
+// each run a service account of the same name.
 type ServiceSubject struct {
 	Issuer, Subject string
 }
@@ -37,11 +37,12 @@ type serviceSubjectList struct {
 
 var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 
-func (s *server) serviceSubjectLists() [3]serviceSubjectList {
-	return [3]serviceSubjectList{
+func (s *server) serviceSubjectLists() [4]serviceSubjectList {
+	return [...]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
 		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
 		{stores: s.deps.PrivacyStores, routes: privacyStoreRoutes},
+		{entries: s.deps.SessionMoveConsumers, routes: sessionMoveWatchRoutes},
 	}
 }
 
@@ -100,7 +101,7 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	if !readsProjectRepositories(caller, s.deps.ProjectRepositoryReaders) {
+	if !listsServiceAccount(caller, s.deps.ProjectRepositoryReaders) {
 		writeError(w, r, apicode.ProjectRepositoryReaderRequired, "only a verified service-account token whose subject and issuer "+
 			"an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories")
 		return
@@ -135,9 +136,9 @@ func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, projectRepositories{Project: key, Repositories: repositories})
 }
 
-func readsProjectRepositories(caller model.Actor, readers []ServiceSubject) bool {
+func listsServiceAccount(caller model.Actor, subjects []ServiceSubject) bool {
 	if caller.Service == nil || caller.Owner != nil || caller.Credential == nil || !caller.Credential.ServiceAccount {
 		return false
 	}
-	return slices.Contains(readers, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
+	return slices.Contains(subjects, ServiceSubject{Issuer: caller.Credential.ServiceAccountIssuer, Subject: *caller.Service})
 }

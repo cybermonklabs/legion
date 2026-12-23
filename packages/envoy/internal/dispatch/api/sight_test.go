@@ -20,18 +20,26 @@ import (
 )
 
 func refusedByTheGate(route apiRoute, response *httptest.ResponseRecorder) bool {
-	code, message := apicode.RestrictedMember, ""
-	if route.Sight == sightPath {
-		notFound, noun := sightNotFound(route)
-		code, message = notFound, noun+" not found"
-	}
-	name, status, _ := codePair(route.Version, code)
 	refusal := gateRefusalOf(response)
-	return response.Code == status && refusal.Code == name && (message == "" || refusal.Error == message)
+	restricted, forbidden, _ := codePair(route.Version, apicode.RestrictedMember)
+	if route.Sight == sightProjectSettings && response.Code == forbidden && refusal.Code == restricted {
+		return true
+	}
+	if route.Sight == sightPath || route.Sight == sightProjectSettings {
+		notFound, noun := sightNotFound(route)
+		name, status, _ := codePair(route.Version, notFound)
+		return response.Code == status && refusal.Code == name && refusal.Error == noun+" not found"
+	}
+	return response.Code == forbidden && refusal.Code == restricted
 }
 
 func sightWalkWant(route apiRoute, login string, hiddenPrivate bool) (refused bool) {
 	switch route.Sight {
+	case sightProjectSettings:
+		if login == sightRestricted {
+			return true
+		}
+		fallthrough
 	case sightPath:
 		if route.ProjectOf == projectPathSession {
 			return hiddenPrivate || login == sightRestricted
@@ -103,6 +111,11 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if runs != 0 && !marked || refusedByTheGate(route, response) {
 							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
 								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
+						}
+					case refused && route.Sight == sightProjectSettings && login == sightRestricted:
+						if runs != 0 || response.Code != http.StatusForbidden || gateRefusalOf(response).Code != apicode.RestrictedMember.Name() {
+							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",
+								name, path, login, runs, response.Code, response.Body.String())
 						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
