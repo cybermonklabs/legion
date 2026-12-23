@@ -62,6 +62,17 @@ private theorem launchAt (r : Runner Original) (n : Nat) (event : TimedFleet.Eve
   rw [policy] at actual
   exact launchRoute actual seen launch
 
+theorem launchResultsUnchanged (r : Runner Original) (n id : Nat) (key : EscalationKey)
+    (label : Seen r n (.start key id) ∨ Seen r n (.worker key id)) :
+    (timed (r.state (n+1))).results id = (timed (r.state n)).results id := by
+  rcases label with architect | worker
+  · cases launchAt r n _ architect (.architect key id)
+    rfl
+  · cases launchAt r n _ worker (.worker key id)
+    rfl
+
+#print axioms launchResultsUnchanged
+
 private theorem architectFields {s t : TimedFleet.State} {p key id}
     (edge : TimedFleet.Step s p (.start key id) t) :
     t.starts id = some ⟨key, .architect, s.now + s.startLimit⟩ ∧ s.fleet.admission.wanted key ∧

@@ -44,3 +44,6 @@ import Engine.Proofs.R9A.SentPendingProgress
 import Engine.Proofs.R9A.StartStampOrigin
 import Engine.Proofs.R9A.ArchitectUniqueness
 import Engine.Proofs.R9A.NativeNoExhaustion
+import Engine.Proofs.R9A.ArchitectFailureProgress
+import Engine.Proofs.R9A.StableSend
+import Engine.Proofs.R9A.SubmittedSettlement
