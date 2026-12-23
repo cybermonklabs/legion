@@ -57,7 +57,8 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
     have keptTick : s.keepsMode (afterTick s.fleet) := coherent
     cases tracked : s.gap with
     | none =>
-      have edge := RuleRunner.Step.fleet (rules := rules) s (.native (.tick _)) keptTick tracked
+      have edge := RuleRunner.Step.fleet (rules := rules) s (.native (.tick _))
+        (RuleRunner.State.keepsModeAtOfKeepsMode keptTick) tracked
         trivial (Or.inr (by simp [ParentCapacityControls.removedRule]))
         (tickTiming s rules buffered) (tickDrain s rules)
       exact finish edge .tick (normal s rules buffered _)
@@ -67,7 +68,8 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
         let prior := cursor.withFleet s.fleet
         have reconnect : GapControls.Step rules.gap prior .daemon (.reconnect prior.published) prior.reconcile :=
           .reconnect _ (Or.inl online)
-        have edge := RuleRunner.Step.gap (rules := rules) s tracked reconnect coherent trivial
+        have edge := RuleRunner.Step.gap (rules := rules) s tracked reconnect
+          (RuleRunner.State.keepsModeAtOfKeepsMode coherent) trivial
           (by unfold RuleRunner.Rules.permitsNativeGap; split <;> trivial)
           (by unfold RuleRunner.Rules.permitsDrainGap; split <;> trivial)
         exact finish edge (.reconnect _) (normal s rules buffered _)
@@ -86,7 +88,8 @@ theorem coherentLocalClockAction (rules : Rules) (s : RuleRunner.State) (sender 
           | none => simp [RuleRunner.Rules.permitsDrainGap, cfg]
           | some limits =>
             simpa only [RuleRunner.Rules.permitsDrainGap, cfg] using tickDrain s rules
-        have edge := RuleRunner.Step.gap (rules := rules) s tracked tick keptTick
+        have edge := RuleRunner.Step.gap (rules := rules) s tracked tick
+          (RuleRunner.State.keepsModeAtOfKeepsMode keptTick)
           (Or.inr (by simp [ParentCapacityControls.removedRule])) schedule drain
         exact finish edge .trackedTick (normal s rules buffered _)
 
