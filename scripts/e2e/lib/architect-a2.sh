@@ -77,6 +77,8 @@ architect_a2_open_handle() {
   architect_a2_records && architect_a2_waits &&
     jq -e 'any(.[]; .state == "open")' "$run_dir/architect-waits.json" >/dev/null &&
     jq -er '
+    .custodian as $holder |
+    select($holder != null and any(.session_facts[]; .role == "architect" and .state == "running" and .session_id == $holder)) |
     [.session_requests[] | select(.role == "implementer" and .state == "open" and .current_attempt != null)] |
     select(length == 1) | .[0].runtime_handle | strings' "$run_dir/work-record.json" >"$run_dir/implementer-handle"
 }
@@ -106,6 +108,7 @@ architect_a2_judge() {
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
     --slurpfile waits "$run_dir/architect-waits.json" \
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
+    --slurpfile before "$run_dir/work-record-before-report.json" \
     -f "$root/scripts/e2e/lib/architect-a2.jq"
 }
 
@@ -173,6 +176,7 @@ EOF
   grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
   grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"
   cp "$run_dir/architect-waits.json" "$run_dir/architect-waits-before-report.json"
+  cp "$run_dir/work-record.json" "$run_dir/work-record-before-report.json"
   daemon_state >"$run_dir/state-with-implementer.json"
   : >"$work/architect-a2-implementer-release"
   until_true 1800 "the protected merge and the second refused close" architect_a2_check_still_pending

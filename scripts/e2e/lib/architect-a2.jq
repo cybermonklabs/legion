@@ -21,6 +21,13 @@ $record[0] as $work
 | ($architect_events[0] | map(select(.type == "work.task_terminal"))) as $terminal
 | require($work.mode == "a2" and ($implementer | length) == 1 and ($merger | length) == 1 and ($retro | length) == 1;
     "expected one A2 implementer, retro and merger")
+| $before[0].custodian as $custodian
+| require($custodian != null and
+    any($before[0].session_facts[]; .role == "architect" and .state == "running" and .session_id == $custodian) and
+    ([$architect_events[0][] | select(.type == "issue.claimed")] | length) == 1 and
+    any($architect_events[0][]; .type == "issue.claimed" and .actor.kind == "session" and .actor.id == $custodian and
+      .payload.claim.actor.id == $custodian and .payload.reason == "claimed");
+    "the running architect did not acquire custody under its own session")
 | require(($actions | length) > 0 and all($actions[]; type == "string" and length > 0) and ($actions | length) == ($actions | unique | length);
     "missing or repeated action IDs")
 | require(($opened | length) > 0 and ($decided | sort) == $opened;
