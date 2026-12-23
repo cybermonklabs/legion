@@ -273,11 +273,14 @@ func matrixIssuesWant(writer matrixWant, byClass map[string]matrixWant) func(cre
 	}
 }
 
-// wantCloseMoveAtCall is the at-call of a close's move (closeMoveAtCall), which names the
-// statement of the close's settlement the check cannot read; status is its call's, 0 for any.
+// wantCloseMoveAtCall is the at-call of a close's move (closeMoveAtCall), which names each
+// statement the check cannot read that the close runs before its rank plan; status is its call's,
+// 0 for any.
 func wantCloseMoveAtCall(status int) matrixWant {
 	want := wantRuleAtCall("RANK_INPUT")
-	want.status, want.message = status, "store.argumentReleaser.TraceRelease"
+	want.status, want.message = status, "a close runs statements before its rank plan that the check cannot read "+
+		"(writeIssueAttempt's application_name setting, and the statement the store sends as a connection goes back "+
+		"to the pool), so only the call decides the move"
 	return want
 }
 
@@ -409,8 +412,8 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want:    matrixIssuesWant(wantDenied("OAUTH_SCOPE_REQUIRED"), map[string]matrixWant{"browser": wantCloseMoveAtCall(http.StatusBadRequest)}),
 		// The move's plan reads the issue's rank, which makes it a read of the row.
 		restricted: new(wantTargetWritable())},
-	// A close plans its move after its settlement, whose statements the check cannot read, so a
-	// close that moves the issue to a valid place is at-call too.
+	// A close plans its move after statements the check cannot read, so a close that moves the
+	// issue to a valid place is at-call too.
 	{tool: "dispatch_issue_update", state: "close-moved-to-a-valid-place",
 		targets:    map[string]string{"issue": matrixIssue(matrixValidMoveClose)},
 		policy:     map[string]any{"status": "done", "after": matrixIssue(matrixOwnP0), "before": matrixIssue(matrixPriorityTwo)},

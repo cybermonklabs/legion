@@ -427,6 +427,9 @@ var corpusTables = map[string]corpusTable{
 			{"api.tablesUnreadProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
 				"next and holds to the write's position", later: "api.tablesPlan", code: "79c69e70ab5f2e17", holds: map[string]string{
 				"api.tablesUnreadWrite": "7c4189f518b3c48a"}},
+			{"api.tablesTwoProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the judge runs " +
+				"next and holds to the write's position", later: "api.tablesPlan", code: "83abc33d36eaf598", holds: map[string]string{
+				"api.tablesTwoWrite": "2b47230d9f5f8d73"}},
 			{"api.tablesSettleProbe", "err != nil || !equal", 1}: {reason: "a plan the probe cannot make leaves its answer to tablesPlan, which the write " +
 				"makes after a statement the census cannot read, so the judge answers it at call time right after the probe and returns that at-call " +
 				"where the write plans", later: "api.tablesPlan", code: "dade7cca9cab6da7", holds: map[string]string{
