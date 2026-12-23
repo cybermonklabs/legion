@@ -2369,4 +2369,19 @@ check "the older predecessor is proved on main by the extended first-parent read
   "$(is "$(jq -r --arg old "$real_contiguous_a" 'IN($old; .older[])' "$step_dir/runner/bypass-future-main.json")" true)"
 check "completing despite the shallow history dispatches CI" "$(is "$dispatched" \
   "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_older_base")"
+
+echo "case: an older merge beyond the secondary window remains unproved"
+saved_train_limit=$train_limit
+train_limit=100
+real_step "$real_below_window" "$real_older_base" "$real_msg_b" "$real_b" 302
+check "the secondary proof does not exceed its history bound" \
+  "$(is "$(jq -r '((.older | length) + (.later | length)) <= 100' "$step_dir/runner/bypass-future-main.json")" true)"
+check "a merge beyond the secondary window remains unknown" \
+  "$(is "$(jq -r --arg old "$real_contiguous_a" 'IN($old; .older[])' "$step_dir/runner/bypass-future-main.json")" false)"
+check "unproved older history cannot defer main CI" "$(is "$dispatched" \
+  "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$real_older_base")"
+check "the secondary lookup does not unshallow the staging checkout" \
+  "$(is "$(git -C "$step_dir/checkout" rev-parse --is-shallow-repository)" true)"
+train_limit=$saved_train_limit
+
 summary "the main bypass check's decision"

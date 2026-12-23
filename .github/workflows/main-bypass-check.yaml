@@ -269,14 +269,14 @@ jobs:
                 $p.mergeCommit.oid != null and ($history[$p.mergeCommit.oid] | not))
             ') || return 1
             if [[ "$needs_future" == true && ! -e "$RUNNER_TEMP/fetched-bypass-main" ]]; then
-              local -a depth=()
-              if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
-                depth=(--unshallow)
-              fi
-              git fetch --quiet --no-tags --filter=tree:0 "${depth[@]}" origin refs/heads/main </dev/null || return 1
-              # Use both sides of the receiving push on main. A generic ancestry
-              # check would also include merge commits on a side branch.
-              git log --first-parent --format=%H FETCH_HEAD |
+              local lineage_repo="$RUNNER_TEMP/bypass-main.git" origin_url
+              origin_url=$(git remote get-url origin) || return 1
+              # Main and staging have independent shallow boundaries. Never deepen
+              # or shorten the staging checkout while reading this window.
+              git init --quiet --bare "$lineage_repo" || return 1
+              git -C "$lineage_repo" fetch --quiet --no-tags --filter=tree:0 --depth="$TRAIN_HISTORY_LIMIT" \
+                "$origin_url" refs/heads/main </dev/null || return 1
+              git -C "$lineage_repo" log --first-parent -n "$TRAIN_HISTORY_LIMIT" --format=%H FETCH_HEAD |
                 jq -nRc --arg head "$HEAD_SHA" '
                   [inputs] | index($head) as $at |
                   if $at == null then {older:[],later:[]} else {older:.[$at:],later:.[:$at]} end

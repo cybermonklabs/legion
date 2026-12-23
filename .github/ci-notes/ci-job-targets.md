@@ -67,6 +67,8 @@ An interrupted group's verified members wait for the group's last landing when i
 GitHub's merge records determine which staged pull requests have landed on main.
 The final-member check does not require those earlier commits to have train trailers.
 A member is pending only if it is still open against main or its merge is proved later on main's first-parent history.
+The extra main-history read uses its own shallow repository and stops at 3,200 commits.
+A merge outside the history the workflow can prove cannot defer CI.
 A closed pull request or an off-main merge cannot defer main CI.
 The last landing dispatches if the landing sequence was interrupted or its tree differs from the tested tree.
 If a group stops early, the next train dispatches unless it tested from that main tip.
