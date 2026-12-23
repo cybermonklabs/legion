@@ -1,0 +1,54 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "agent_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "copy_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "joined_with": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "pod_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "role": {
+      "type": "string"
+    },
+    "step_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "step_id",
+    "role",
+    "model",
+    "agent_key",
+    "joined_with",
+    "copy_key",
+    "pod_key"
+  ],
+  "type": "object"
+}

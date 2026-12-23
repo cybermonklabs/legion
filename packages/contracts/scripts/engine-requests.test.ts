@@ -282,6 +282,23 @@ test("a task's work record lists its current pull request bindings", async () =>
   expect(validate({ ...task, pull_requests: [{ ...binding, number: 0 }] })).toBe(false);
 });
 
+test("a session request may name an original task in another issue", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const action = fixtures.EngineWorkDecisionRequest[0].actions.find(
+    ({ kind }: { kind: string }) => kind === "session_request"
+  );
+  if (!action) throw new Error("missing session request fixture");
+  const validate = validator("engine-requests", "EngineSessionRequestAction");
+  expect(validate(action), ajv.errorsText(validate.errors)).toBe(true);
+  expect(validate({ ...action, task_issue_key: "TEST-1" }), ajv.errorsText(validate.errors)).toBe(
+    true
+  );
+  expect(validate({ ...action, task_issue_key: null })).toBe(false);
+  expect(validate({ ...action, task_issue_key: "not an issue" })).toBe(false);
+});
+
 test("an architect's close refusal lists the unmet conditions", async () => {
   const validate = validator("engine-requests", "EngineHTTPAnswer");
   const refused = {
@@ -311,6 +328,67 @@ test("an architect's close refusal lists the unmet conditions", async () => {
   ).toBe(true);
   expect(validateEngine({ ...engine, payload: detailed })).toBe(false);
   expect(validateArchitect({ ...architect, payload: detailed })).toBe(true);
+});
+
+test("work claim refusals carry the same detail in HTTP and both events", () => {
+  const http = validator("engine-requests", "EngineHTTPAnswer");
+  for (const audience of ["engine", "architect"]) {
+    const event = ajv.getSchema(`engine-events.schema.json#/$defs/request.answered.${audience}`);
+    if (!event) throw new Error(`missing answer for ${audience}`);
+    const record = {
+      event_id: "dispatch-200",
+      event_seq: 200,
+      type: "request.answered",
+      issue_key: "TEST-1",
+      project: "TEST",
+      revision: 10,
+      run_epoch: 2,
+      mode: "a2",
+      mode_epoch: 1,
+      committed_at: "2026-01-01T00:00:00Z",
+    };
+    for (const [result, expected] of [
+      [null, true],
+      [{ holder_issue: "TEST-2" }, true],
+      [{ condition: "source_approval_pending" }, true],
+      [{ condition: "task_not_open" }, true],
+      [{ condition: "prerequisites_not_done" }, true],
+      [{ holder_issue: "bad" }, false],
+      [{ holder_issue: "TEST-2", condition: "task_not_open" }, false],
+      [{ condition: "something_else" }, false],
+    ] as const) {
+      const payload = {
+        ...admission,
+        request_kind: "work_decision",
+        answer: "refused",
+        reason: "writer_not_permitted",
+        result,
+      };
+      expect(http(payload), ajv.errorsText(http.errors)).toBe(expected);
+      expect(event({ ...record, payload }), ajv.errorsText(event.errors)).toBe(expected);
+      if (result !== null) {
+        expect(http({ ...payload, request_kind: "report" })).toBe(false);
+        expect(event({ ...record, payload: { ...payload, reason: "not_custodian" } })).toBe(false);
+      }
+    }
+  }
+});
+
+test("both cancel take receipts carry the request and revision, not its reason", async () => {
+  const fixtures = await Bun.file(
+    new URL("../fixtures/engine-events/events.json", import.meta.url)
+  ).json();
+  for (const audience of ["engine", "architect"]) {
+    const key = `work.session_cancel_delivered.${audience}`;
+    const check = ajv.getSchema(`engine-events.schema.json#/$defs/${key}`);
+    if (!check) throw new Error(`missing ${key}`);
+    const [record] = fixtures[key];
+    expect(Object.keys(record.payload).sort()).toEqual(["record_revision", "request_id"]);
+    expect(check(record), ajv.errorsText(check.errors)).toBe(true);
+    expect(check({ ...record, payload: { ...record.payload, reason: "private reason" } })).toBe(
+      false
+    );
+  }
 });
 
 test("the event contract preserves model fallback and retires the separate verdict answer", async () => {
@@ -387,3 +465,42 @@ for (const [file, source] of [
     }
   });
 }
+
+test("keyed starting recovery requires a request UUID", async () => {
+  const requests = await Bun.file(
+    new URL("../fixtures/engine-requests/requests.json", import.meta.url)
+  ).json();
+  const [base] = requests.EngineSessionFactRequest;
+  const ajvCheck = validator("engine-requests", "EngineSessionFactRequest");
+  for (const [id, expected] of [
+    ["00000000-0000-4000-8000-000000000202", true],
+    [null, false],
+    ["not-a-uuid", false],
+  ] as const) {
+    const fact = {
+      ...base,
+      state: "starting",
+      cause: "keyed_session_lost",
+      request_id_of_session: id,
+    };
+    expect(ajvCheck(fact), ajv.errorsText(ajvCheck.errors)).toBe(expected);
+  }
+});
+
+test("a work record names a root or child architect when the field is present", async () => {
+  const records = await Bun.file(
+    new URL("../fixtures/engine-requests/records.json", import.meta.url)
+  ).json();
+  const [base] = records.EngineWorkRecord;
+  const ajvCheck = validator("engine-records", "EngineWorkRecord");
+  expect(ajvCheck(base)).toBe(true);
+  for (const [kind, expected] of [
+    ["root", true],
+    ["child", true],
+    ["worker", false],
+  ] as const) {
+    expect(ajvCheck({ ...base, architect_kind: kind }), ajv.errorsText(ajvCheck.errors)).toBe(
+      expected
+    );
+  }
+});

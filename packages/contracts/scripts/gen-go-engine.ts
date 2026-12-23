@@ -73,11 +73,15 @@ function render(file: string, defs: Definitions, resolveRef: ResolveRef): string
     declarations.set(name, `type ${name}${isDefined ? " " : " = "}${type}`);
   }
 
-  const eventTypes = Object.entries(defs).flatMap(([key, node]) => {
+  const eventTypes = new Set<string>();
+  for (const [key, node] of Object.entries(defs)) {
     const type = node.properties?.type?.const;
-    return key.endsWith(".engine") && typeof type === "string" ? [type] : [];
-  });
-  const constants = eventTypes.map(
+    if ((key.endsWith(".engine") || key.endsWith(".architect")) && typeof type === "string") {
+      eventTypes.add(type);
+    }
+  }
+  const constants = Array.from(
+    eventTypes,
     (type) => `\tEngineEvent${goName(type)} = ${JSON.stringify(type)}`
   );
   if (constants.length) declarations.set("event names", `const (\n${constants.join("\n")}\n)`);
@@ -184,6 +188,8 @@ const validatorPayloadKeywords = [
   "exclusiveMinimum",
   "minLength",
   "minItems",
+  "minProperties",
+  "maxProperties",
 ] as const;
 
 const architectDefinitionKeywords = [

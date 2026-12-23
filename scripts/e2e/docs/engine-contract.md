@@ -21,6 +21,7 @@ Set `ENGINE_CONTRACT_EVIDENCE_DIR` to keep output in a directory you choose, or 
 | `hold-control` | An issue update commits and holds the issue's later events for 10 seconds. After restart, it precedes the later event on both issue subjects. A restart with the gate unset publishes another update even though the hold setting is present. |
 | `tokens` | Dispatch distinguishes a personal token, the project's daemon token and two separate session tokens. It refuses an invalid token. |
 | `runtime-token` | Dispatch accepts the runtime credential for a work-record read. The verdict is `SKIP` with a reason on a build that does not serve the work-record route. |
+| `obligations` | A person's answer and its obligation commit together. A failed obligation write leaves the question open. When a person answers on a parked issue, Dispatch records the answer without changing its status. |
 
 `PASS` and `SKIP` both exit 0.
 The combined runner reads the verdict line to tell them apart.

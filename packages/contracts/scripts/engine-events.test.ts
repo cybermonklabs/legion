@@ -44,12 +44,16 @@ test("architect ask and check payloads match their Dispatch schemas", () => {
   const { properties, required } = askEngine;
   const withEngineFields = (askSchema: z.ZodType) => {
     const ask = legacyPayload(askSchema);
-    expect(
-      Object.keys(properties).filter((key) => Object.hasOwn(ask.properties ?? {}, key))
-    ).toEqual([]);
+    const legacyFields = { ...ask.properties };
+    for (const key of ["ask_id", "asker_session", "obligation_id"]) {
+      expect(legacyFields[key]).toBeDefined();
+      expect(ask.required ?? []).not.toContain(key);
+      delete legacyFields[key];
+    }
+    expect(Object.keys(properties).filter((key) => Object.hasOwn(legacyFields, key))).toEqual([]);
     return {
       ...ask,
-      properties: { ...properties, ...ask.properties },
+      properties: { ...properties, ...legacyFields },
       required: [...required, ...(ask.required ?? [])],
     };
   };
@@ -156,7 +160,7 @@ test("the engine subject includes engine facts and not architect-only events", (
       }
     }
   }
-  expect(architectOnly.size).toBe(9);
+  expect(architectOnly.size).toBe(8);
 });
 
 test("the replay header requires an issue epoch and a known mode", () => {

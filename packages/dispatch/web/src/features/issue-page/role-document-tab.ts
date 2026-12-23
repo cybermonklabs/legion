@@ -11,5 +11,6 @@ export interface RoleDocumentTabProps {
   artifact: Artifact | undefined;
   children?: ReactNode;
   documentHasWords?: boolean;
+  engine?: boolean;
   issueKey: string;
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -23,18 +24,21 @@ type engineRequest struct {
 	CloseTargets                          []string
 	ClosePlacement                        map[string]*closeCheckPlacement
 	PublishEngineAnswer                   bool
+	LocksWorkTree                         bool
+	WorkSourceIssues                      []string
 }
 
 type engineIssue struct {
 	Key, Project, Mode, Custodian string
 	RunEpoch, ModeEpoch, Revision int64
+	Parent                        *string
 }
 
-const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq`
+const engineIssueColumns = `key, project_key, mode, coalesce(case when claimed_by->>'kind' = 'session' then claimed_by->>'id' end, ''), run_epoch, mode_epoch, last_seq, parent_key`
 
 func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 	var issue engineIssue
-	err := row.Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision)
+	err := row.Scan(&issue.Key, &issue.Project, &issue.Mode, &issue.Custodian, &issue.RunEpoch, &issue.ModeEpoch, &issue.Revision, &issue.Parent)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issue, errorf(apicode.IssueNotFound, "issue not found")
 	}
@@ -42,6 +46,12 @@ func scanEngineIssue(row pgx.Row) (engineIssue, error) {
 }
 
 type engineCommitEventsKey struct{}
+type engineCommitDeliveriesKey struct{}
+
+type engineMessageDelivery struct {
+	message model.Message
+	written storedMessageWrite
+}
 
 type engineCloseRequestKey struct{}
 
@@ -90,6 +100,8 @@ func (s *server) commitEngineRequest(
 	closeWork := engineCloseRequestContext{placement: req.ClosePlacement}
 	defer closeWork.closes.Discard()
 	ctx = context.WithValue(ctx, engineCloseRequestKey{}, &closeWork)
+	var deliveries []engineMessageDelivery
+	ctx = context.WithValue(ctx, engineCommitDeliveriesKey{}, &deliveries)
 	digest := sha256.Sum256(v2BodyBytes(r))
 	answer, committedNow, err := s.storeEngineRequest(ctx, key, req, actor, digest[:], authorize, apply)
 	if err != nil {
@@ -99,6 +111,11 @@ func (s *server) commitEngineRequest(
 	if committedNow {
 		s.publish(ctx, pending...)
 		closeWork.closes.Sweep(outlivingTheClient(r), s)
+		for _, delivery := range deliveries {
+			if err := s.finishStoredMessage(ctx, &delivery.message, delivery.written); err != nil {
+				slog.Warn("dispatch: send committed work message", "message", delivery.message.ID, "error", err)
+			}
+		}
 	}
 	s.maybeLoseEngineAnswer(r, string(req.Kind), committedNow)
 	status := http.StatusOK
@@ -127,11 +144,16 @@ func (s *server) storeEngineRequest(
 		return answer, false, err
 	}
 	owners := []store.Owner{store.IssueOwner(key)}
+	for _, source := range req.WorkSourceIssues {
+		owners = append(owners, store.IssueOwner(source))
+	}
 	var projects []string
-	if req.MayClose {
+	if req.MayClose || req.LocksWorkTree {
 		if err := lockDeploymentIssueDependencies(ctx, tx); err != nil {
 			return answer, false, err
 		}
+	}
+	if req.MayClose {
 		// Qualify a target by parentage under the deployment lock before taking its
 		// owner lock. A close also appends child.status to the target's parent.
 		rows, err := tx.Query(ctx, `select key,project_key,parent_key from issues
@@ -237,6 +259,8 @@ func (s *server) storeEngineRequest(
 		defer attempt.Rollback(ctx)
 		var actions []model.Event
 		applyCtx := context.WithValue(ctx, engineCommitEventsKey{}, &actions)
+		var deliveries []engineMessageDelivery
+		applyCtx = context.WithValue(applyCtx, engineCommitDeliveriesKey{}, &deliveries)
 		var refusedClose refusedEngineClose
 		applyCtx = context.WithValue(applyCtx, refusedCloseContextKey{}, &refusedClose)
 		answer, err = apply(applyCtx, attempt, issue, actor)
@@ -256,6 +280,9 @@ func (s *server) storeEngineRequest(
 			err = attempt.Commit(ctx)
 			if pending, ok := ctx.Value(engineCommitEventsKey{}).(*[]model.Event); ok {
 				*pending = append(*pending, actions...)
+			}
+			if pending, ok := ctx.Value(engineCommitDeliveriesKey{}).(*[]engineMessageDelivery); ok {
+				*pending = append(*pending, deliveries...)
 			}
 		}
 		if err != nil {

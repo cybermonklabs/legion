@@ -322,7 +322,7 @@ export const issueClaimEventPayloadFields = {
   resolved_repo: z.string().nullable(),
   claim: IssueClaimSchema.nullable(),
   previous_claim: IssueClaimSchema.optional(),
-  reason: z.enum(["claimed", "takeover", "forced", "released", "closed"]),
+  reason: z.enum(["claimed", "takeover", "forced", "released", "closed", "handover"]),
   ancestors: issueEventChangesFields.ancestors,
 };
 

@@ -14,6 +14,7 @@ import {
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
+  issueWorkRecordQuery,
   myAsksKey,
   myRepliesKey,
   projectArchitectureSourcesQuery,
@@ -1422,6 +1423,7 @@ export const QUESTION_MAP_RULES: Record<
   "work.report_recorded": "none",
   "work.round_outcome": "none",
   "work.session_cancelled": "none",
+  "work.session_cancel_delivered": "none",
   "work.session_requested": "none",
   "work.task_terminal": "none",
 };
@@ -2725,6 +2727,30 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
+  if (
+    event.issue_key !== null &&
+    (event.type.startsWith("work.") ||
+      event.type === "request.answered" ||
+      event.type === "session.fact_recorded" ||
+      event.type === "pull_request.finalized" ||
+      event.type === "issue.parent_changed" ||
+      event.type === "issue.status_changed" ||
+      (event.type === "ask.answered" && event.payload.obligation_id !== undefined))
+  ) {
+    targets.push({ queryKey: issueWorkRecordQuery(event.issue_key).queryKey, exact: true });
+  }
+  if (
+    (event.type === "work.report_recorded" ||
+      event.type === "work.session_requested" ||
+      event.type === "work.session_cancelled" ||
+      event.type === "session.fact_recorded") &&
+    event.payload.task_issue_key !== undefined
+  ) {
+    targets.push({
+      queryKey: issueWorkRecordQuery(event.payload.task_issue_key).queryKey,
+      exact: true,
+    });
+  }
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
     targets.push(askThreadsOn(threadsIssue));

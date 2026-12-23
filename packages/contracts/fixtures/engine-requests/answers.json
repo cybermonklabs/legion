@@ -1,6 +1,14 @@
 {
   "EngineHTTPAnswer": [
     {
+      "request_id": "00000000-0000-4000-8000-000000000200",
+      "request_kind": "work_decision",
+      "answer": "refused",
+      "reason": "writer_not_permitted",
+      "current_revision": 9,
+      "result": { "holder_issue": "TEST-2" }
+    },
+    {
       "request_id": "56794a83-a304-4c02-bd59-9ecf90eef1f5",
       "request_kind": "admission_grant",
       "answer": "committed",

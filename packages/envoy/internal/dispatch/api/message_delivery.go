@@ -824,7 +824,8 @@ func (s *server) completeMessageDelivery(
 		SessionID: pending.resolved.attemptSessionID, EnvelopeID: outcome.envelopeID, State: state,
 		Duplicate: outcome.duplicate, Error: failure,
 	}
-	return s.settleMessageDelivery(ctx, message, actor, pending, reported,
+	var cancelReceipt model.Event
+	attempt, err := s.settleMessageDelivery(ctx, message, actor, pending, reported,
 		func(ctx context.Context, tx pgx.Tx) (model.MessageDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: message.ID}
 			written, writtenFailure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, messageTarget(message.Target),
@@ -832,13 +833,15 @@ func (s *server) completeMessageDelivery(
 			if err != nil {
 				return model.MessageDelivery{}, err
 			}
-			return scanMessageDelivery(tx.QueryRow(ctx, `
+			settled, err := scanMessageDelivery(tx.QueryRow(ctx, `
 				update message_deliveries set envelope_id = $4, state = $5, error = $6, duplicate = $7, session_id = $8
 				where message_id = $1 and attempt = $2 and state = 'pending' and claimed_at = $3
-				returning `+messageDeliveryColumns,
-				message.ID, pending.attempt, pending.claimedAt, envelopeID, written, writtenFailure, reported.Duplicate,
-				reported.SessionID,
-			))
+				returning `+messageDeliveryColumns, message.ID, pending.attempt, pending.claimedAt, envelopeID,
+				written, writtenFailure, reported.Duplicate, reported.SessionID))
+			if err == nil && message.IssueKey == nil && settled.State == model.DeliveryStateSent {
+				cancelReceipt, err = s.appendCancelDeliveryReceipt(ctx, tx, settled)
+			}
+			return settled, err
 		},
 		// The session this attempt reached, in the transaction that records that it did and
 		// under the receipt that records it (graphstore.QueueReached): an attempt the listener
@@ -848,6 +851,10 @@ func (s *server) completeMessageDelivery(
 			return graphstore.QueueReached(b, settled.State, settled.SessionID, actor, settled.CreatedAt, graphstore.LatestEvent)
 		},
 	)
+	if err == nil && cancelReceipt.ID != 0 {
+		s.publish(ctx, cancelReceipt)
+	}
+	return attempt, err
 }
 
 // settleMessageDelivery reads the actual attempt if settle is nil or did not write the row.
@@ -1544,6 +1551,16 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if message.IssueKey == nil {
+			receipt, err := s.appendCancelDeliveryReceipt(r.Context(), tx, attempt)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			if receipt.ID != 0 {
+				events = append(events, receipt)
+			}
 		}
 		response, events, status = replyRead{shapedMessage: newShapedMessage(reply, wantsDisplayTrees(r))}, append(events, answered), http.StatusCreated
 	}
