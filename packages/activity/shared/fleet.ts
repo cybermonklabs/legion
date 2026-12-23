@@ -16,6 +16,15 @@ export interface FleetActivity {
   host?: string;
 }
 
+export interface FleetCall {
+  host: string;
+  tool: string;
+  at: number;
+  firstAt: number | null;
+  count: number;
+  detail: string | null;
+}
+
 export type FleetStarter =
   | { kind: "parent"; id: string; title: string | null }
   | { kind: "typed" }
@@ -25,6 +34,7 @@ export interface FleetRow extends FleetPlacement {
   starter: FleetStarter;
   ties: SessionTie[];
   lastActivity: FleetActivity | null;
+  lastCall: FleetCall | null;
   quiet: boolean;
   activityCoverage: "current" | "quiet" | "unknown" | "unimported";
 }

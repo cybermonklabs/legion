@@ -1,5 +1,6 @@
 import type {
   FleetActivity,
+  FleetCall,
   FleetNode,
   FleetPlacement,
   FleetRow,
@@ -23,6 +24,7 @@ interface FleetInput {
   sessions: FleetSession[];
   people: ReadonlySet<string>;
   activity?: ReadonlyMap<string, FleetActivity>;
+  lastCalls?: ReadonlyMap<string, FleetCall>;
   ties?: ReadonlyMap<string, SessionTie[]>;
   usage?: ReadonlyMap<string, FleetUsage>;
 }
@@ -35,6 +37,7 @@ export function buildFleet({
   sessions,
   people,
   activity,
+  lastCalls,
   ties,
   usage,
 }: FleetInput) {
@@ -85,6 +88,7 @@ export function buildFleet({
       title: placement.title || byId.get(id)?.title || "Unnamed session",
       starter,
       lastActivity,
+      lastCall: lastCalls?.get(id) ?? null,
       quiet,
       activityCoverage,
       ties: ties?.get(id) ?? [],

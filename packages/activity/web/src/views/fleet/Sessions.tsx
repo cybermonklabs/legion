@@ -9,7 +9,7 @@ import {
   useReactTable,
 } from "@tanstack/react-table";
 import { useState } from "react";
-import type { FleetRow } from "../../../../shared/fleet";
+import type { FleetCall, FleetReading, FleetRow } from "../../../../shared/fleet";
 
 const notRecorded = <span className="text-text-muted">Not recorded</span>;
 const date = new Intl.DateTimeFormat(undefined, {
@@ -56,16 +56,53 @@ function IssueLink({ tie, hours }: { tie: FleetRow["ties"][number]; hours: numbe
   );
 }
 
+function CallEvidence({ call, frontier }: { call: FleetCall | null; frontier?: number | null }) {
+  if (!call) return <span className="text-xs text-text-muted">Last tool call not recorded</span>;
+  const label = toolLabels[call.tool] ?? call.tool;
+  const repeating = call.count > 1 && call.firstAt !== null;
+  const freshness = frontier
+    ? `Records imported up to ${date.format(frontier)}`
+    : "Host import time not recorded";
+  return (
+    <details className="mt-1 text-xs text-text-muted">
+      <summary className="cursor-pointer rounded">
+        {repeating
+          ? `${call.count} identical ${call.tool === "wait" ? "waits" : `calls to ${label}`} since ${date.format(call.firstAt ?? call.at)}`
+          : `Last tool call: ${label}`}
+        {repeating && call.detail === "{}" && (
+          <>
+            : <code>{call.detail}</code>
+          </>
+        )}
+        {repeating && <span className="block">{freshness}</span>}
+      </summary>
+      <div className="space-y-1 border-l border-border pl-2 pt-1">
+        <p>Last call · {date.format(call.at)}</p>
+        {call.detail ? (
+          <p className="wrap-anywhere">{call.detail}</p>
+        ) : (
+          <p>No displayable call description</p>
+        )}
+        {!repeating && <p>{freshness}</p>}
+      </div>
+    </details>
+  );
+}
+
 export function Sessions({
   rows,
   quietOnly,
   hours,
+  frontiers,
 }: {
   rows: FleetRow[];
   quietOnly: boolean;
   hours: number;
+  frontiers: FleetReading["frontiers"];
 }) {
   const [filter, setFilter] = useState("");
+  const [repeatingOnly, setRepeatingOnly] = useState(false);
+  const frontierByHost = new Map(frontiers.map(({ host, at }) => [host, at]));
   const [sorting, setSorting] = useState<SortingState>([{ id: "activity", desc: true }]);
   const columns: ColumnDef<FleetRow>[] = [
     {
@@ -148,28 +185,35 @@ export function Sessions({
       header: titles[4],
       accessorFn: (row) => row.lastActivity?.at,
       sortUndefined: "last",
-      cell: ({ row: { original: row } }) =>
-        row.lastActivity ? (
-          <div className={row.quiet ? "text-text" : "text-text-muted"}>
-            {row.quiet
-              ? "No activity recorded since "
-              : `${toolLabels[row.lastActivity.label] ?? row.lastActivity.label} · `}
-            <time
-              className="whitespace-nowrap"
-              dateTime={new Date(row.lastActivity.at).toISOString()}
-            >
-              {date.format(row.lastActivity.at)}
-            </time>
-            {row.activityCoverage === "current" && (
-              <span className="block text-xs">Up to date to the last import</span>
-            )}
-            {row.activityCoverage === "unimported" && (
-              <span className="block text-xs">Newer local transcript not yet imported</span>
-            )}
-          </div>
-        ) : (
-          notRecorded
-        ),
+      cell: ({ row: { original: row } }) => (
+        <>
+          {row.lastActivity ? (
+            <div className={row.quiet ? "text-text" : "text-text-muted"}>
+              {row.quiet
+                ? "No activity recorded since "
+                : `${toolLabels[row.lastActivity.label] ?? row.lastActivity.label} · `}
+              <time
+                className="whitespace-nowrap"
+                dateTime={new Date(row.lastActivity.at).toISOString()}
+              >
+                {date.format(row.lastActivity.at)}
+              </time>
+              {row.activityCoverage === "current" && (
+                <span className="block text-xs">Up to date to the last import</span>
+              )}
+              {row.activityCoverage === "unimported" && (
+                <span className="block text-xs">Newer local transcript not yet imported</span>
+              )}
+            </div>
+          ) : (
+            notRecorded
+          )}
+          <CallEvidence
+            call={row.lastCall}
+            frontier={row.lastCall ? frontierByHost.get(row.lastCall.host) : undefined}
+          />
+        </>
+      ),
     },
   ];
   const table = useReactTable({
@@ -200,7 +244,12 @@ export function Sessions({
       return words.every((word) => haystack.includes(word));
     },
   });
-  const shown = table.getRowModel().rows.filter(({ original }) => !quietOnly || original.quiet);
+  const shown = table
+    .getRowModel()
+    .rows.filter(
+      ({ original }) =>
+        (!quietOnly || original.quiet) && (!repeatingOnly || (original.lastCall?.count ?? 0) > 1)
+    );
   const sort = sorting[0];
   return (
     <section aria-label="Running sessions" className="flex min-h-0 flex-1 flex-col gap-2">
@@ -217,6 +266,14 @@ export function Sessions({
         <p aria-live="polite" className="text-xs tabular-nums text-text-muted">
           {shown.length} shown
         </p>
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-text-muted">
+          <input
+            type="checkbox"
+            checked={repeatingOnly}
+            onChange={(event) => setRepeatingOnly(event.currentTarget.checked)}
+          />
+          Repeating last call
+        </label>
         <select
           aria-label="Sort sessions"
           className="ml-auto max-w-40 rounded-md border border-border bg-bg px-2 py-1 text-xs md:hidden"
