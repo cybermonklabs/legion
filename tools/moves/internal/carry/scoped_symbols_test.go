@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// The legs file of a tree of two modules, as B holds it, as the branch H changes it (envoy's
-// internal/redact moved from leg 1 to leg 2, and a daemon line added), and as the carry must leave
-// it: H's file with envoy's internal/redact and internal/clock rewritten and nothing else.
 const (
 	baseLegs = `# The packages each leg of a Go job runs, by module. Each module lists internal/redact
 # in exactly one leg.

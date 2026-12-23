@@ -45,7 +45,13 @@ func (l *stalledLimits) Wait(ctx context.Context, scope string) (time.Duration, 
 	}
 }
 
+func (l *stalledLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return l.Wait(ctx, scope)
+}
+
 func (l *stalledLimits) Record(context.Context, string, time.Duration) error { return nil }
+
+func (l *stalledLimits) RecordRESTPrimary(context.Context, string, time.Duration) error { return nil }
 
 func (l *stalledLimits) Strike(_ context.Context, scope string, wait time.Duration) (ratelimit.Limit, error) {
 	return ratelimit.Limit{Scope: scope, Wait: wait}, nil

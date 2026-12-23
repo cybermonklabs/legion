@@ -214,7 +214,6 @@ Each supplies its file names and independent expected values.
 The fixture mutations therefore exercise the live judge's discovery and health rules.
 The baseline fixture check uses `discoveryFailures` with no `/varz` file and runs no health check.
 The committed baseline fixtures hold no `/varz` or `/healthz` body.
-[`lib/relay-too-large-parser.test.ts`](../lib/relay-too-large-parser.test.ts) runs the check, each reader, each mutation and the judge, a Codex-only run directory among them.
 
 | Fixture | Source in its capture | Read as |
 | :--- | :--- | :--- |

@@ -17,7 +17,10 @@ Gazelle reads as false. A step that reads every non-test Go file of a module hol
 the module's directory, which holds the `go_files` of every package under it outside a Go module
 of its own below it, and what those packages' Go targets read besides (`go_tree_srcs`).
 
-all_files() declares the three aggregates of every package, and every package calls it: through
+The checksum check uses `go_import_tree`: Go sources including tests, and every `go.mod`.
+Unlike `go_tree`, it includes nested modules so their `go.mod` files still mark module boundaries.
+
+all_files() declares the aggregates of every package, and every package calls it: through
 these rules, or by hand where no rule of this file declares its targets (a package without Go).
 Each aggregate holds its package's own files and the aggregate of each subpackage directly below
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
@@ -110,11 +113,12 @@ load(
 )
 load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "service_data", "service_env", "service_test_tags", "with_job_urls")
+load("//bazel/go:services.bzl", "JOB_URLS", "SERVICES", "external_job_env_inherit", "service_data", "service_env", "service_test_tags")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_of", "deadline_test", "docker_images_check", "service_deadline_test", "step_test", "test_tags", "without_docker")
 load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_attributes", "tool_attributes", "with_tools_test")
 load("//packages/envoy:source_checks.bzl", "envoy_source_checks")
+load("//tools:source_checks.bzl", "tools_source_checks")
 
 # The services a go_test may name (bazel/go/services.bzl, which harness_test and deadline_test
 # read too).
@@ -214,10 +218,12 @@ CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 # fixture of the package's tests.
 TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
 
-def all_files():
-    """The package's `all_files`, `context_files`, `test_files` and `go_files`, each unless an
-    earlier rule of the package declared it, its aggregates `tree`, `context_tree` and `go_tree`,
-    and its sleep_rule test where it holds a TypeScript test file in the rule's scope, once."""
+def all_files(include_sleep_rule = True):
+    """The package's filegroups and their recursive aggregates, once.
+
+    Also declares the sleep_rule test where it holds a TypeScript test file in the rule's scope,
+    unless include_sleep_rule is False.
+    """
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -244,12 +250,20 @@ def all_files():
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
+    if not native.existing_rule("go_import_files"):
+        native.filegroup(
+            name = "go_import_files",
+            srcs = native.glob(["**/*.go", "**/go.mod"], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
     if not native.existing_rule("tree"):
         _aggregates()
-    if not native.existing_rule("sleep_rule"):
+    if include_sleep_rule and not native.existing_rule("sleep_rule"):
         sleep_rule_test()
     if (native.package_name() == "packages/envoy" or native.package_name().startswith("packages/envoy/")) and not native.existing_rule("envoy_gofmt_subtree"):
         envoy_source_checks()
+    if (native.package_name() == "tools" or native.package_name().startswith("tools/")) and not native.existing_rule("tools_gofmt_subtree"):
+        tools_source_checks()
 
 def _aggregates():
     """The package's aggregates. Each holds the package's own filegroup and the aggregate of the
@@ -266,6 +280,11 @@ def _aggregates():
     native.filegroup(
         name = "context_tree",
         srcs = [":context_files"] + [prefix + sub + ":context_tree" for sub in below],
+        visibility = ["//visibility:public"],
+    )
+    native.filegroup(
+        name = "go_import_tree",
+        srcs = [":go_import_files"] + [prefix + sub + ":go_import_tree" for sub in below],
         visibility = ["//visibility:public"],
     )
 
@@ -434,12 +453,7 @@ def _go_test_or_wrapper(name, data, tags, deadline, check, tagged, tools, cachea
             fail(given.error)
         env, env_inherit = given.env, given.env_inherit
     elif not services and "external" in test_tags(tags, cacheable = cacheable):
-        # A target's fixed value wins over a job URL, including an empty value that selects a
-        # private fixture instead of a partially configured job service.
-        env_inherit = with_job_urls(
-            [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
-        )
+        env_inherit = external_job_env_inherit(env_inherit, env)
     attrs["env"] = env
     attrs["env_inherit"] = env_inherit
     if deadline == None and check == None and tagged == None and not tools and not services and not images and not shards and race_memory_limit_kb == None:
@@ -768,10 +782,7 @@ def _shared_part(name, of, public, build, args, data, deadline, check, tools, ca
     of_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
-        env_inherit = with_job_urls(
-            [key for key in env_inherit if key not in env],
-            [key for key in JOB_URLS if key not in env],
-        )
+        env_inherit = external_job_env_inherit(env_inherit, env)
     part_data = build["data"] if data == None else merge_data(data, build["data"])
     if given_services:
         part_data = service_data(given_services, part_data)

@@ -45,8 +45,10 @@ single_version_override(
 # below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
-oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
+# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+bazel_dep(name = "tar.bzl", version = "0.7.0")
 
+oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
@@ -107,7 +109,7 @@ oci.pull(
 )
 
 # The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# start, and the base of the nats-hub image (//bazel/images/nats-hub).
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
@@ -154,7 +156,6 @@ oci.pull(
         "linux/arm64",
     ],
 )
-
 use_repo(
     oci,
     "ci_busybox",
@@ -190,24 +191,8 @@ use_repo(
 # bazel/tools/BUILD.bazel picks between by the target platform and bazel/tools/defs.bzl names as
 # tools. Each row of .github/ci-tools.yaml named here is fetched from each source the row names, in
 # its order, held to the row's digest (bazel/ci_tools.bzl's ci_tools_archive); {version} in a path
-# is the row's version. The real-hub topology test runs the nats-server rows' server too.
+# is the row's version.
 ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
-
-ci_tools_archive(
-    name = "nats_server_linux_amd64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server",
-    strip_prefix = "nats-server-v{version}-linux-amd64",
-)
-
-ci_tools_archive(
-    name = "nats_server_linux_arm64",
-    build_file_content = 'exports_files(["nats-server"])',
-    ci_tools = "//:.github/ci-tools.yaml",
-    row = "nats-server-aarch64",
-    strip_prefix = "nats-server-v{version}-linux-arm64",
-)
 
 ci_tools_archive(
     name = "nats_server_2_10_29_linux_amd64",
@@ -698,8 +683,9 @@ npm_pinned_tarball(
     version = "{version}-linux-arm64",
 )
 
-# Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
-# root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
+# Go: the SDK of go.work's go line, and one version of each Go module for the five modules of the
+# root workspace (packages/daemon, packages/daemon/stockgit, packages/envoy, packages/envoy/infra
+# and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
 use_repo(go_sdk, "go_host_compatible_sdk_label")
@@ -716,6 +702,8 @@ go_module_proxy_repository(
         "@@//:go_work",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
+        "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],
 )
 
@@ -748,6 +736,17 @@ go_module_proxy_repository(
     srcs = ["@@//tools:pinned_go_licenses"],
 )
 
+# The module lists of the root workspace, the worker image's workspace and each module alone,
+# plus the go.mod files sync and tidy read over the workspace's import skeleton.
+# //bazel/go:check_go_work_sum uses this tree instead of the network.
+go_module_proxy_repository(
+    name = "go_module_proxy_graph",
+    srcs = ["@@//:go_work"],
+    graph = True,
+    skeleton = "@@//bazel/go:workspace_import_skeleton",
+    worker_drops = "@@//bazel/go:worker_workspace_drops",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
@@ -776,14 +775,6 @@ go_deps.gazelle_override(
     path = "github.com/pulumi/appdash",
 )
 
-# Export the Storage module's two upstream signing fixtures without replacing its generated Go
-# rules. go_deps still takes the module version and checksum from go.work's modules.
-go_deps.module_override(
-    patch_strip = 1,
-    patches = ["//patches:cloud_storage-conformance-fixtures.patch"],
-    path = "cloud.google.com/go/storage",
-)
-
 # pg_query_go's root package holds libpg_query's generated parse-tree types,
 # which internal/pgmigrate reads. parser.go names its include tree with a
 # relative `#cgo CFLAGS: -Iinclude`, which
@@ -801,7 +792,111 @@ go_deps.module_override(
     patches = ["//patches:pg_query_go-parser-headers.patch"],
     path = "github.com/pganalyze/pg_query_go/v6",
 )
-use_repo(go_deps, "cc_mvdan_sh_v3", "com_authelia_provider_oauth2", "com_github_1password_onepassword_sdk_go", "com_github_anthropics_anthropic_sdk_go", "com_github_aws_aws_sdk_go_v2", "com_github_aws_aws_sdk_go_v2_config", "com_github_aws_aws_sdk_go_v2_credentials", "com_github_aws_aws_sdk_go_v2_feature_rds_auth", "com_github_aws_aws_sdk_go_v2_service_bedrockruntime", "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider", "com_github_aws_aws_sdk_go_v2_service_kms", "com_github_aws_aws_sdk_go_v2_service_s3", "com_github_aws_aws_sdk_go_v2_service_secretsmanager", "com_github_aws_aws_sdk_go_v2_service_sso", "com_github_aws_aws_sdk_go_v2_service_ssooidc", "com_github_aws_aws_sdk_go_v2_service_sts", "com_github_aws_smithy_go", "com_github_bazelbuild_buildtools", "com_github_blang_semver", "com_github_coreos_go_oidc_v3", "com_github_docker_docker", "com_github_docker_go_connections", "com_github_go_jose_go_jose_v4", "com_github_go_logr_logr", "com_github_go_logr_stdr", "com_github_google_go_github_v93", "com_github_google_pprof", "com_github_google_shlex", "com_github_google_uuid", "com_github_googleapis_enterprise_certificate_proxy", "com_github_googleapis_gax_go_v2", "com_github_gorilla_websocket", "com_github_grafana_ai_sdk", "com_github_grafana_ai_sdk_providers_anthropic", "com_github_grafana_ai_sdk_providers_azure", "com_github_grafana_ai_sdk_providers_openai", "com_github_grafana_ai_sdk_providers_openai_compatible", "com_github_jackc_pgerrcode", "com_github_jackc_pgservicefile", "com_github_jackc_pgx_v5", "com_github_jackc_puddle_v2", "com_github_klauspost_compress", "com_github_nats_io_jwt_v2", "com_github_nats_io_nats_go", "com_github_nats_io_nats_server_v2", "com_github_nats_io_nkeys", "com_github_nats_io_nuid", "com_github_openai_openai_go_v3", "com_github_pganalyze_pg_query_go_v6", "com_github_pires_go_proxyproto", "com_github_pmezard_go_difflib", "com_github_pulumi_pulumi_aws_sdk_v7", "com_github_pulumi_pulumi_command_sdk", "com_github_pulumi_pulumi_docker_sdk_v5", "com_github_pulumi_pulumi_gcp_sdk_v10", "com_github_pulumi_pulumi_go_provider", "com_github_pulumi_pulumi_kubernetes_sdk_v4", "com_github_pulumi_pulumi_random_sdk_v4", "com_github_pulumi_pulumi_sdk_v3", "com_github_pulumi_pulumi_tailscale_sdk", "com_github_reearth_ygo", "com_github_santhosh_tekuri_jsonschema_v6", "com_github_spf13_cobra", "com_github_spf13_pflag", "com_github_spf13_viper", "com_github_stretchr_testify", "com_github_swaggest_jsonschema_go", "com_github_swaggest_openapi_go", "com_github_testcontainers_testcontainers_go", "com_github_testcontainers_testcontainers_go_modules_nats", "com_github_wasilibs_go_pgquery", "com_github_yuin_goldmark", "com_github_zricethezav_gitleaks_v8", "com_google_cloud_go_auth", "com_google_cloud_go_auth_oauth2adapt", "com_google_cloud_go_cloudsqlconn", "com_google_cloud_go_compute_metadata", "com_google_cloud_go_iam", "com_google_cloud_go_kms", "com_google_cloud_go_secretmanager", "com_google_cloud_go_storage", "in_gopkg_evanphx_json_patch_v4", "in_gopkg_yaml_v3", "io_k8s_api", "io_k8s_apimachinery", "io_k8s_client_go", "io_opentelemetry_go_otel", "org_golang_google_api", "org_golang_google_grpc", "org_golang_google_protobuf", "org_golang_x_crypto", "org_golang_x_exp", "org_golang_x_net", "org_golang_x_oauth2", "org_golang_x_sync", "org_golang_x_sys", "org_golang_x_term", "org_golang_x_text", "org_golang_x_time", "org_golang_x_tools", "org_uber_go_goleak")
+use_repo(
+    go_deps,
+    "cc_mvdan_sh_v3",
+    "com_authelia_provider_oauth2",
+    "com_github_1password_onepassword_sdk_go",
+    "com_github_anthropics_anthropic_sdk_go",
+    "com_github_aws_aws_sdk_go_v2",
+    "com_github_aws_aws_sdk_go_v2_config",
+    "com_github_aws_aws_sdk_go_v2_credentials",
+    "com_github_aws_aws_sdk_go_v2_feature_rds_auth",
+    "com_github_aws_aws_sdk_go_v2_service_bedrockruntime",
+    "com_github_aws_aws_sdk_go_v2_service_cognitoidentityprovider",
+    "com_github_aws_aws_sdk_go_v2_service_kms",
+    "com_github_aws_aws_sdk_go_v2_service_s3",
+    "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+    "com_github_aws_aws_sdk_go_v2_service_sso",
+    "com_github_aws_aws_sdk_go_v2_service_ssooidc",
+    "com_github_aws_aws_sdk_go_v2_service_sts",
+    "com_github_aws_smithy_go",
+    "com_github_bazelbuild_buildtools",
+    "com_github_blang_semver",
+    "com_github_coreos_go_oidc_v3",
+    "com_github_docker_docker",
+    "com_github_docker_go_connections",
+    "com_github_go_jose_go_jose_v4",
+    "com_github_go_logr_logr",
+    "com_github_go_logr_stdr",
+    "com_github_google_go_github_v93",
+    "com_github_google_pprof",
+    "com_github_google_shlex",
+    "com_github_google_uuid",
+    "com_github_googleapis_enterprise_certificate_proxy",
+    "com_github_googleapis_gax_go_v2",
+    "com_github_gorilla_websocket",
+    "com_github_grafana_ai_sdk",
+    "com_github_grafana_ai_sdk_providers_anthropic",
+    "com_github_grafana_ai_sdk_providers_azure",
+    "com_github_grafana_ai_sdk_providers_openai",
+    "com_github_grafana_ai_sdk_providers_openai_compatible",
+    "com_github_jackc_pgerrcode",
+    "com_github_jackc_pgservicefile",
+    "com_github_jackc_pgx_v5",
+    "com_github_jackc_puddle_v2",
+    "com_github_klauspost_compress",
+    "com_github_nats_io_jwt_v2",
+    "com_github_nats_io_nats_go",
+    "com_github_nats_io_nats_server_v2",
+    "com_github_nats_io_nkeys",
+    "com_github_nats_io_nuid",
+    "com_github_openai_openai_go_v3",
+    "com_github_pganalyze_pg_query_go_v6",
+    "com_github_pires_go_proxyproto",
+    "com_github_pmezard_go_difflib",
+    "com_github_pulumi_pulumi_aws_sdk_v7",
+    "com_github_pulumi_pulumi_command_sdk",
+    "com_github_pulumi_pulumi_docker_sdk_v5",
+    "com_github_pulumi_pulumi_gcp_sdk_v10",
+    "com_github_pulumi_pulumi_go_provider",
+    "com_github_pulumi_pulumi_kubernetes_sdk_v4",
+    "com_github_pulumi_pulumi_random_sdk_v4",
+    "com_github_pulumi_pulumi_sdk_v3",
+    "com_github_pulumi_pulumi_tailscale_sdk",
+    "com_github_reearth_ygo",
+    "com_github_santhosh_tekuri_jsonschema_v6",
+    "com_github_spf13_cobra",
+    "com_github_spf13_pflag",
+    "com_github_spf13_viper",
+    "com_github_stretchr_testify",
+    "com_github_swaggest_jsonschema_go",
+    "com_github_swaggest_openapi_go",
+    "com_github_testcontainers_testcontainers_go",
+    "com_github_testcontainers_testcontainers_go_modules_nats",
+    "com_github_wasilibs_go_pgquery",
+    "com_github_yuin_goldmark",
+    "com_github_zricethezav_gitleaks_v8",
+    "com_google_cloud_go_auth",
+    "com_google_cloud_go_auth_oauth2adapt",
+    "com_google_cloud_go_cloudsqlconn",
+    "com_google_cloud_go_compute_metadata",
+    "com_google_cloud_go_iam",
+    "com_google_cloud_go_kms",
+    "com_google_cloud_go_secretmanager",
+    "com_google_cloud_go_storage",
+    "in_gopkg_evanphx_json_patch_v4",
+    "in_gopkg_yaml_v3",
+    "io_k8s_api",
+    "io_k8s_apimachinery",
+    "io_k8s_client_go",
+    "io_opentelemetry_go_otel",
+    "org_golang_google_api",
+    "org_golang_google_grpc",
+    "org_golang_google_protobuf",
+    "org_golang_x_crypto",
+    "org_golang_x_exp",
+    "org_golang_x_mod",
+    "org_golang_x_net",
+    "org_golang_x_oauth2",
+    "org_golang_x_sync",
+    "org_golang_x_sys",
+    "org_golang_x_term",
+    "org_golang_x_text",
+    "org_golang_x_time",
+    "org_golang_x_tools",
+    "org_uber_go_goleak",
+)
 
 # Bun (bazel/bun/repositories.bzl): the binary .bun-version pins, and the workspace's install.
 bun_toolchain = use_repo_rule("//bazel/bun:repositories.bzl", "bun_toolchain")
@@ -837,13 +932,55 @@ bun_install(
 # PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
 # type (bazel/postgres/extensions.bzl).
 postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
-use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch64", "postgresql16_x86_64", "postgresql_aarch64", "postgresql_x86_64")
+use_repo(
+    postgres,
+    "pgbouncer_aarch64",
+    "pgbouncer_x86_64",
+    "postgresql16_aarch64",
+    "postgresql16_x86_64",
+    "postgresql_aarch64",
+    "postgresql_x86_64",
+)
 
 # SeaweedFS 3.97's weed, the S3-compatible server the file store's tests run (bazel/seaweedfs), one
 # archive for each CPU type, each checked by the sha256 GitHub shows for the release's asset (the
 # release publishes only .md5 files). The binary is static: the release builds it with
 # CGO_ENABLED=0 and -extldflags -static. //bazel/seaweedfs:weed picks the host's.
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+# The stock GitHub CLI releases the cipher session tests run on Linux.
+ci_tools_archive(
+    name = "gh_linux_arm64",
+    build_file_content = 'exports_files(["gh"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    executable = "gh",
+    row = "gh-aarch64",
+)
+
+http_archive(
+    name = "gh_session_2106_amd64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    sha256 = "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+    strip_prefix = "gh_2.106.0_linux_amd64",
+    urls = ["https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "gh_session_2106_arm64",
+    build_file_content = 'exports_files(["bin/gh"])',
+    sha256 = "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+    strip_prefix = "gh_2.106.0_linux_arm64",
+    urls = ["https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz"],
+)
+
+# The released CLI that //packages/envoy/cmd/dispatch:issue_create_clients_test runs.
+http_archive(
+    name = "issue_create_cli",
+    build_file_content = 'exports_files(["bin/dispatch", "dist/dispatch.js"], visibility = ["//visibility:public"])',
+    integrity = "sha512-iDbSXee8QG900/jx+Y40aPp9HnapRW9UbBJ4ueBUjZpjpg11muy//PwT1BmcLP8BjW2R7gMcjWP7cnhaxTa+ng==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-21.115.0.tgz"],
+)
 
 http_archive(
     name = "seaweedfs_linux_amd64",
@@ -857,6 +994,27 @@ http_archive(
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
     sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+# The nats-server of the nats-hub image (//bazel/images/nats-hub), one archive for each CPU type:
+# the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server 9e6ca93e), built
+# with go1.27.5, -trimpath and CGO_ENABLED=0, which announces version 2.15.4 and git commit 9e6ca93.
+# Each sha256 is the one the release's SHA256SUMS gives for its archive. The commit is the one
+# packages/envoy/go.mod's nats-server replace pins, and the image's test holds the two together.
+http_archive(
+    name = "nats_hub_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-amd64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_hub_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["@@//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
 )
 
 # Zig supplies CC for tests that run cgo inside a Bazel test.
@@ -922,12 +1080,15 @@ bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
 
 bun_checkout(name = "bun_checkout")
 
-# The cold frozen install of the workspace behind the fault proxy, its Bun cache and the proxy's
-# log, which //.github/scripts:proof_sdk_offline reads and installs again from with no network: a
-# build action's output, in a repository of its own (.github/scripts/proof_sdk_offline.bzl).
+# The cold frozen install behind the fault proxy, its Bun cache, and the proxy log
+# that //.github/scripts:proof_sdk_offline reads.
 proof_sdk_fetch_repository = use_repo_rule("//.github/scripts:proof_sdk_offline.bzl", "proof_sdk_fetch_repository")
 
 proof_sdk_fetch_repository(name = "proof_sdk_offline_fetch")
+
+quality_npm_cache = use_repo_rule("//tools/quality/internal/tools:npm_cache.bzl", "npm_cache")
+
+quality_npm_cache(name = "quality_npm_cache")
 
 # Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
 deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
@@ -942,20 +1103,21 @@ deb_package(
     package = "postgresql",
 )
 
+# Bubblewrap for tests that create their own user namespace, without a host install.
+deb_package(
+    name = "bubblewrap",
+    executables = {"bwrap": "usr/bin/bwrap"},
+    package = "bubblewrap",
+)
+
 # The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
 # (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, the
 # Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
 # apply-order test pairs the head's, the rows of .github/ci-images.yaml whose base digest
 # //.github/scripts:check_ci_images_package admits for a row only main builds, and the Bun list of
 # the sleep rule of the TypeScript tests, which //packages/test-fixtures/sleep-rule:policy holds to
 # shrink only: at its path, or at the path a base older than that path holds it.
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
-
-change_base(
-    name = "dispatch_clone_base",
-    paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
-)
 
 change_base(
     name = "dispatch_migrations_base",
@@ -979,14 +1141,6 @@ change_base(
 registry_inputs = use_repo_rule("//tools/moves/registry:inputs.bzl", "registry_inputs")
 
 registry_inputs(name = "registry_inputs")
-
-# The servers //packages/envoy/cmd/dispatch-readme-guard:readme_guard compares below the working
-# tree, picked as the guard picks them and keyed on the change base (LEGION_BASE_SHA, REGISTRY_MODE,
-# REGISTRY_HEAD_SHA and CI_COMPARISON_KIND in Bazel's client environment), each built by a cached
-# action (packages/envoy/cmd/dispatch-readme-guard/revisions.bzl).
-dispatch_readme_revisions = use_repo_rule("//packages/envoy/cmd/dispatch-readme-guard:revisions.bzl", "dispatch_readme_revisions")
-
-dispatch_readme_revisions(name = "dispatch_readme_revisions")
 
 # Ubuntu 24.04's tmux with its pinned libevent, libtinfo and libutempter packages.
 deb_package(
