@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// failedChecker is the operator's server applying facts to handler, the root LEGION-208, and
-// LEGION-209 standing at step 2 of `implementer checker`, the checker's step of its plan, with the
-// checker's claim failed: the runtime refused every launch of it. The operator spawns Legion's six
-// roles alone, so the checker's claim is created and launched on the supervisor directly. The
-// server is given no role of a phase: it reads the role that works the issue's phase from the
-// issue.
 func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token) {
 	t.Helper()
 	h := newHarness(t)
@@ -92,8 +86,6 @@ func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
 	h.ready(token, "ses_checker", 1)
 	seedCheckerStep(t, h, "LEGION-209")
 	workingIssue(t, h, phase.Step)
-	// The issue holds its admission slot, so the step's start is claimable at once and the answer
-	// names no wait for one (claimstart's restartWorkedPhase).
 	slotOf(t, h, "LEGION-209")
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)
@@ -105,8 +97,6 @@ func TestAFreshSessionOfAPlanRolesClaimRestartsItsStep(t *testing.T) {
 
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/fresh-session", ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "checker"}, nil)
 
-	// The controller's door answers its own success, 200 with no sentence of a restart it could not
-	// run (FreshSessionResponse.PhaseNotRestarted), whatever the start of the step reports.
 	if recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
 		t.Fatalf("the fresh session of a stopped checker = %d %s, want 200 naming no phase it could not restart", recorder.Code, recorder.Body)
 	}

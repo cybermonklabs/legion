@@ -62,8 +62,6 @@ func TestAnUploadedScriptIsAnsweredAsText(t *testing.T) {
 			{"shot.png", "image/png", "image/png", image},
 		} {
 			artifact := uploadVersions(t, handler, owner, row.name, row.declared, row.content)
-			// The tag of these bytes under this name with no type in it: the quoted lower-case hex
-			// SHA-256 of the stored SHA-256 in hex, a newline and the file name.
 			stored := sha256.Sum256(row.content)
 			typeless := sha256.Sum256([]byte(hex.EncodeToString(stored[:]) + "\n" + row.name))
 			typelessTag := `"` + hex.EncodeToString(typeless[:]) + `"`

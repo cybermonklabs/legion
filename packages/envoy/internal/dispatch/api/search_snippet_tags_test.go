@@ -56,7 +56,6 @@ func TestSearchSnippetsKeepTagTextInACommentAndADocument(t *testing.T) {
 				}
 			}
 
-			// The reader sees the body whole, but for the code spans' backticks.
 			tree := json.RawMessage(result.SnippetTree)
 			reading := readSnippetTree(t, tree)
 			if want := strings.ReplaceAll(hit.body, "`", ""); reading.text != want {
@@ -72,9 +71,6 @@ func TestSearchSnippetsKeepTagTextInACommentAndADocument(t *testing.T) {
 	}
 }
 
-// snippetReading is what a reader of a snippet tree sees in it, which treeText does not read
-// whole: text is every text node's text and every HTML node's markup (its attrs.value) in
-// document order, and code is each code span's text.
 type snippetReading struct {
 	text string
 	code []string

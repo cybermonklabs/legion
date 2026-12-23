@@ -70,8 +70,6 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "EMBD", "Block embedding", "# Heading\n\nSecond paragraph\n")
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "One.\n\nTwo."}, "alice")
-	// The writes record the blocks and leave their windows to the block-index tick, which is
-	// where every window read below comes from (INFRA-988).
 	windowOwedOwners(t, deps)
 	documentBlocks := func(step string) []model.ArtifactBlock {
 		t.Helper()
@@ -123,8 +121,6 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	processAllPending(t, database, embedder)
 	requireAll("once the queue drained", model.BlockEmbedded)
 
-	// An edit leaves the comment's own window waiting again, where the message's, untouched,
-	// stays current.
 	requireEdit(t, "reword", editCommentAs(t, handler, comment.ID, "Alpha reworded.\n\nBeta.", nil, nil))
 	windowOwedOwners(t, deps)
 	for index, block := range itemBlocks("after an edit", "/api/v1/comments/"+comment.ID+"/blocks") {
@@ -133,8 +129,6 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 		}
 	}
 
-	// An item whose windows are not written - what a build before them left behind - reads none
-	// for every block, and no read writes one.
 	if _, err := database.Pool.Exec(context.Background(),
 		`delete from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, message.ID); err != nil {
 		t.Fatalf("drop the message's windows: %v", err)
@@ -165,8 +159,6 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 	artifact := decodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
-	// A comment anchored to the heading: the text route's blocks must count it as the blocks
-	// route does, so the two answers are the same block rows and not two renderings.
 	onBlocks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/blocks", nil, "alice")
 	if onBlocks.Code != http.StatusOK {
 		t.Fatalf("get blocks: status=%d body=%s", onBlocks.Code, onBlocks.Body.String())
@@ -233,8 +225,6 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 		})
 	}
 
-	// The document the comment is on: the text route's blocks carry the same counts and the same
-	// embedding states as the blocks route's, since both answers describe the blocks the same way.
 	withText := decodeBody[struct {
 		Blocks []model.ArtifactBlock `json:"blocks"`
 	}](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text?blocks=true", nil, "alice")).Blocks
@@ -245,7 +235,6 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 		t.Fatalf("the heading block carries %#v, want one comment", withComment[0].References)
 	}
 
-	// A value that is not `true` asks for no blocks, as every other boolean parameter reads.
 	for _, query := range []string{"?blocks=false", "?blocks=1", "?blocks="} {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/text"+query, nil, "alice")
 		if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"blocks"`) {

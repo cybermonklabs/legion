@@ -110,12 +110,7 @@ var _ = declareRow(func(s *server) routeRow {
 				{Status: http.StatusConflict, Body: foreignChildOpenError{}},
 				{Status: http.StatusConflict, Body: parentStatusConflictBody{}},
 				{Status: http.StatusConflict, Body: statusChangeConflict{}},
-				// The status-change form's refusals carry changed at the statuses the keyed layer
 				// or the status change itself answers one at (refuseStatusChangeKey,
-				// writeStatusChangeRefusal): the keyed layer resolves the caller of a keyed
-				// request, so a credential that does not resolve is refused there, and a close's or
-				// a reopen's document work refuses at 503. patchIssueV2's
-				// own refusals before it reads the options carry none.
 				{Status: http.StatusConflict, Body: statusChangeRefusal{}},
 				{Status: http.StatusBadRequest, Body: statusChangeRefusal{}},
 				{Status: http.StatusUnauthorized, Body: statusChangeRefusal{}},
@@ -129,7 +124,6 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		KeyedFor: s.patchIssueKeyedRoute,
-		// A close or a reopen writes the state of its asks into their blocks (docs.WriteIssueAskStates).
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,
 			apicode.Refusal{Condition: apicode.OpenForeignChild, Code: apicode.ForeignChildOpen},

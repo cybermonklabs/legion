@@ -73,21 +73,6 @@ func (e *Engine) ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string
 	return nil
 }
 
-// rereadLinks queues, in the transaction of the clear of issue's generation (ClearGeneration,
-// ClearTreeGeneration, and the start of a next change: StartNextChange), the read of each pull
-// request issue links (record.PullRequestLinkRead), in its own repository, marked as the clear's
-// read (record.PullRequestLinkRead.Cleared): the clear deletes the row of each linked pull request
-// that merged or closed in the old run, save the own pull request of a member standing at its
-// merge, which a tree's clear keeps (record.Postgres.keptAtMerge), and keeps its link, and a link
-// whose pull request the record holds no row of is a read still owed, which holds the close
-// (setHolds). The read records the pull request only where GitHub shows it open, for the new run
-// (pullRequestLinkRead, D3): one reopened since the clear joins the new run's set, and a merge or a
-// close the clear deleted is the earlier run's and does not come back, so no leave of the new run
-// opens the check of a merge of the old one. Such a read records nothing of its pull request and
-// marks the link read (record.PullRequestLink.ClearedRead), so a link whose pull request merged or
-// closed in an earlier run holds nothing of the next run's close. A link refused as a fork's or
-// another issue's is read again by nothing, since its read records nothing (it stays refused); one
-// held refused as unserved or unreadable is read again, as at each change of the issue's links.
 func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error {
 	links, err := e.store.PullRequestLinksOf(ctx, tx, issue)
 	if err != nil {
@@ -104,10 +89,6 @@ func (e *Engine) rereadLinks(ctx context.Context, tx pgx.Tx, issue string) error
 	return nil
 }
 
-// forgetSuperseded is the forget a clear is handed (record.KeptForget), over the engine's store
-// and gated steps: ForgetSuperseded of owed, the decisions kept on the cleared issues, and
-// dropSupersededChanges of queued, the changes requests the outbox holds on them. A clear names
-// nothing to an architect, so the gates ForgetSuperseded read for a task's text are dropped.
 func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, owed record.KeptDecisions,
 	queued []record.QueuedChanges) error {
 	if _, err := ForgetSuperseded(ctx, tx, e.store, e.cfg.Steps, tree, owed); err != nil {
@@ -116,15 +97,6 @@ func (e *Engine) forgetSuperseded(ctx context.Context, tx pgx.Tx, tree string, o
 	return e.dropSupersededChanges(ctx, tx, tree, queued)
 }
 
-// dropSupersededChanges deletes in tx each changes request of queued, on issues of tree, that the
-// person's approval followed (Store.DropOutboxRows), asked as its delivery would ask it
-// (NoticeSuperseded) of the gates of the issue it was made on, read in one read, and writes one
-// line for each once tx commits, naming the approved version. A request no approval followed
-// stays, and is delivered as it would have been, asked again then of the gates as they stand. A
-// runner that holds the lease of a row it deletes reads the row gone in the snapshot it asks the
-// gates in, and finishes it unpublished (the daemon's stillOwed, which its readNoticeTree and
-// controllerNotice read); one already past that read publishes, as it would publish a request
-// whose approval committed after its read.
 func (e *Engine) dropSupersededChanges(ctx context.Context, tx pgx.Tx, tree string, queued []record.QueuedChanges) error {
 	if len(queued) == 0 {
 		return nil

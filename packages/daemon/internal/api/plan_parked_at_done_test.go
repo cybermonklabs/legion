@@ -29,9 +29,6 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 	t.Parallel()
 	const key = "LEGION-802"
 	const doc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d83"
-	// parkedAtDone records key in adoptionTree parked at done at generation 2 with status, which
-	// Dispatch shows too, and doc's version 1 (planner implementer reviewer: a reviewer attests the
-	// implementer's work, which the workflow asks of a plan).
 	parkedAtDone := func(t *testing.T, a *adoptionHarness, status string) {
 		t.Helper()
 		a.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: adoptionTree, Project: testDispatchProject, Title: key,
@@ -42,7 +39,6 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 		a.statuses.plans = map[string]dispatch.DocumentVersion{}
 		a.statuses.givePlan(doc, 1, taskBlock("a", "planner implementer reviewer"))
 	}
-	// waits gives doc's version 1 for key and asserts it taken at generation 0.
 	waits := func(t *testing.T, a *adoptionHarness) {
 		t.Helper()
 		if recorder := registerPlan(a.harness, a.architect.grant(t), key, doc, 1); recorder.Code != http.StatusOK {
@@ -52,8 +48,6 @@ func TestAPlanGivenBeforeARecordParkedAtDoneRunsAgainIsItsFirstStep(t *testing.T
 			t.Fatalf("the plan of %s at generation 0 = %+v, want version 1 waiting there", key, waiting)
 		}
 	}
-	// runs asserts key planning at generation 3 in adoptionTree on doc's version 1, given by the
-	// tree's architect.
 	runs := func(t *testing.T, a *adoptionHarness) {
 		t.Helper()
 		a.assertJoinedAndPlanning(key, 3)

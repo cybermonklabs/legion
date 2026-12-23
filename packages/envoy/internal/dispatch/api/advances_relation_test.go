@@ -39,7 +39,6 @@ func TestAdvancesRelation(t *testing.T) {
 		"id": "cut-the-queue", "title": "Cut the queue", "owner": "alice",
 	}, "alice").ID
 
-	// Work in two projects advances the one priority, which belongs to neither.
 	core := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Daemon work", "advances": []string{priority},
 	}, "alice")
@@ -67,8 +66,6 @@ func TestAdvancesRelation(t *testing.T) {
 		t.Fatalf("the issues advancing %s = %v, want both projects' work", priority, keys)
 	}
 
-	// A retraction is a row appended: the log grew by one, no row of it was updated or deleted,
-	// and the issue no longer serves the priority.
 	before := priorityTupleRows(t, database)
 	retracted := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+ops.Key, map[string]any{
 		"advances": []string{}, "advances_revision": readTestIssue(t, handler, ops.Key).AdvancesRevision,
@@ -98,7 +95,6 @@ func TestAdvancesRelation(t *testing.T) {
 		t.Fatalf("the work advancing no priority = %v, want %s among it", keys, ops.Key)
 	}
 
-	// The history of that issue's relation: both acts, each with its moment and its writer.
 	history, err := prioritystore.History(ctx, database.Pool, prioritystore.KindIssue, ops.Key, prioritystore.RelationAdvances)
 	if err != nil {
 		t.Fatalf("read %s's advances history: %v", ops.Key, err)
@@ -126,7 +122,6 @@ func TestAdvancesRelation(t *testing.T) {
 		t.Fatalf("the acts were written by %+v and %+v, want the person who wrote them", stated.Who, ended.Who)
 	}
 
-	// Each refusal, by its code.
 	goneID := createTestPriority(t, handler, map[string]any{"id": "ship-it-later", "title": "Ship it later"}, "alice").ID
 	if deleted := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/priorities/"+goneID, nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete the priority: status=%d body=%s", deleted.Code, deleted.Body.String())
@@ -152,7 +147,6 @@ func TestAdvancesRelation(t *testing.T) {
 				name, refused.Code, code, text, apicode.AdvancesInput.V1Name())
 		}
 	}
-	// The cap is the issue's own relations: the twenty under it are written.
 	capped := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Under twenty goals", "force": true,
 		"advances": twentyOne[:contracts.MaxIssueAdvances],
@@ -162,8 +156,6 @@ func TestAdvancesRelation(t *testing.T) {
 	}
 	refuseAdvancesOnAnIssueNobodyHas(t, database, priority)
 
-	// A whole set written twice at one revision: the second write is answering a read the first
-	// write made old, and is refused.
 	second := createTestPriority(t, handler, map[string]any{"id": "hold-the-line", "title": "Hold the line"}, "alice").ID
 	revision := readTestIssue(t, handler, core.Key).AdvancesRevision
 	whole := map[string]any{"advances": []string{priority, second}, "advances_revision": revision}
@@ -180,9 +172,6 @@ func TestAdvancesRelation(t *testing.T) {
 		t.Fatalf("%s advances %v after the refused second write, want the set the first wrote", core.Key, got)
 	}
 
-	// An issue that already stands under a parent, behind a blocker, in a repository and out of
-	// the architecture keeps every one of them when it states what it advances, and the event
-	// says that is all the write moved.
 	parent := createAdvancingIssue(t, handler, map[string]any{"project": "CORE", "title": "The parent", "force": true}, "alice")
 	blocker := createAdvancingIssue(t, handler, map[string]any{"project": "CORE", "title": "The blocker", "force": true}, "alice")
 	child := createAdvancingIssue(t, handler, map[string]any{
@@ -260,7 +249,6 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 	subject := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The subject", "force": true, "advances": []string{first},
 	}, "alice")
-	// Written after it, so its own newest tuple is further along the one sequence both draw from.
 	later := createAdvancingIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "The issue written after it", "force": true, "advances": []string{first},
 	}, "alice")
@@ -300,7 +288,6 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 		}
 	}
 
-	// The revision the issue holds is accepted, so the rule refuses nothing a reader may write.
 	written := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+subject.Key, map[string]any{
 		"advances": []string{second}, "advances_revision": held.AdvancesRevision,
 	}, "alice")
@@ -313,9 +300,6 @@ func TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites(t *testing.T) {
 }
 
 // refuseAdvancesOnAnIssueNobodyHas reads the fourth refusal of the field: a relation stated on an
-// issue that does not exist. It is read where the route reads it — writeIssueAdvances, in a
-// transaction of its own — because every route that carries the field addresses an issue it has
-// already loaded, and so answers its own not-found first.
 func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, priority string) {
 	t.Helper()
 	ctx := context.Background()
@@ -338,7 +322,6 @@ func refuseAdvancesOnAnIssueNobodyHas(t *testing.T, database *store.Store, prior
 	}
 }
 
-// createAdvancingIssue writes one issue through POST /api/v1/issues.
 func createAdvancingIssue(t *testing.T, handler http.Handler, body map[string]any, login string) model.Issue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, login)
@@ -348,7 +331,6 @@ func createAdvancingIssue(t *testing.T, handler http.Handler, body map[string]an
 	return decodeBody[model.Issue](t, response)
 }
 
-// readTestIssue reads one issue through GET /api/v1/issues/{key}.
 func readTestIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
@@ -358,7 +340,6 @@ func readTestIssue(t *testing.T, handler http.Handler, key string) model.Issue {
 	return decodeBody[model.Issue](t, response)
 }
 
-// listedIssueKeys is the keys one listing answers, in the order it draws them.
 func listedIssueKeys(t *testing.T, handler http.Handler, target string) []string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -373,7 +354,6 @@ func listedIssueKeys(t *testing.T, handler http.Handler, target string) []string
 	return keys
 }
 
-// listedIssue is one row of a listing, by its key.
 func listedIssue(t *testing.T, handler http.Handler, target, key string) displaymodel.IssueSummary {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -389,8 +369,6 @@ func listedIssue(t *testing.T, handler http.Handler, target, key string) display
 	return displaymodel.IssueSummary{}
 }
 
-// advanceEntries writes each relation a read answered as "<priority> own" or "<priority>
-// inherited", so a comparison says which of the two a test meant.
 func advanceEntries(entries []model.IssueAdvance) []string {
 	written := make([]string, 0, len(entries))
 	for _, entry := range entries {
@@ -403,8 +381,6 @@ func advanceEntries(entries []model.IssueAdvance) []string {
 	return written
 }
 
-// priorityTupleRows is the whole log as one row per seq, each written out whole, so a later
-// reading says both that no row was deleted and that no row was changed.
 func priorityTupleRows(t *testing.T, database *store.Store) map[int64]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -434,7 +410,6 @@ func priorityTupleRows(t *testing.T, database *store.Store) map[int64]string {
 	return log
 }
 
-// newestIssueEvent is the kind and the payload of the newest event one issue carries.
 func newestIssueEvent(t *testing.T, database *store.Store, key string) (string, map[string]any) {
 	t.Helper()
 	var kind string

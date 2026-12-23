@@ -16,20 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// bodyTreeFooter is the footer an agent's session appends to what it writes: an HTML comment,
-// which GitHub draws as nothing and a body reading must draw as nothing too (pmdoc.DisplayBody).
 const bodyTreeFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
 
-// footedBody is a body ending in bodyTreeFooter as a block of its own, its words made a text no
-// reader of this process has been shown (unshownText), so its tree is the table's or the read's
-// and never the display cache's leftover from another test.
 func footedBody(words string) string {
 	return unshownText(words) + "\n\n" + bodyTreeFooter
 }
 
-// treeStrings is every string the encoded tree holds - each text node's text and each attribute's
-// value, an `html` node's among them - decoded, so a `<` the encoding wrote as `\u003c` is read
-// as the character it is.
 func treeStrings(t *testing.T, tree json.RawMessage) []string {
 	t.Helper()
 	var decoded any
@@ -56,9 +48,6 @@ func treeStrings(t *testing.T, tree json.RawMessage) []string {
 	return held
 }
 
-// requireBodyTreeWithoutTheFooter fails unless the answer carries a tree at treePath that holds
-// one of words - the body was read - and holds no HTML comment and no word of the footer anywhere:
-// the body reading drew the footer as nothing.
 func requireBodyTreeWithoutTheFooter(t *testing.T, what string, answer *httptest.ResponseRecorder, treePath string, words ...string) {
 	t.Helper()
 	tree, held := valueAt(t, answer, treePath)
@@ -68,7 +57,6 @@ func requireBodyTreeWithoutTheFooter(t *testing.T, what string, answer *httptest
 	requireTreeWithoutTheFooter(t, what, tree, words...)
 }
 
-// requireTreeWithoutTheFooter is requireBodyTreeWithoutTheFooter for a tree in hand.
 func requireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage, words ...string) {
 	t.Helper()
 	found := false
@@ -85,9 +73,6 @@ func requireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage
 	}
 }
 
-// requireTreeKeepsTheFooter fails unless tree holds the footer whole as one of its strings: the
-// latest-mode reading kept the HTML comment as its author wrote it. what names the tree, and
-// want says why that tree must keep it.
 func requireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMessage) {
 	t.Helper()
 	for _, text := range treeStrings(t, tree) {
@@ -590,8 +575,6 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	})
 }
 
-// referenceEdgeExcerptTree is the excerpt tree, read with `Dispatch-Trees: 1`, of the edge the
-// references read at target lists from the node picked chooses.
 func referenceEdgeExcerptTree(t *testing.T, handler http.Handler, target string, picked func(model.GraphNode) bool) json.RawMessage {
 	t.Helper()
 	answer := treesRequest(t, handler, target, true)
@@ -615,9 +598,6 @@ func referenceEdgeExcerptTree(t *testing.T, handler http.Handler, target string,
 	return nil
 }
 
-// referenceNameTree is the name_tree, read with `Dispatch-Trees: 1`, of the row an issue's
-// references read at target lists for the node of kind and id: a row of linked_from in GET
-// /api/v1/issues/{key}/references, a row of items in a page of GET /api/v2/issues/{key}/references.
 func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id string) json.RawMessage {
 	t.Helper()
 	answer := treesRequest(t, handler, target, true)

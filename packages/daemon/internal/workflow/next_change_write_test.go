@@ -21,18 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tests of the event of a next change's own todo write (record.NextChangeStatusRow), which the
-// outbox sends marked with the write's UUID and which Dispatch stores on that event alone
-// (intake.DispatchIssue.WriteID): the consumer matches the event by it and records it with no move
-// (ownNextChangeWrite), however far the record has moved on since the change started. Each test
-// puts the identity of the write in the store itself, as the outbox's pre-send keeps it
-// (keepWrite), and applies the event as the decoder reads it: they test the consumer, not the
-// HTTP write, which the outbox's tests and the scratch-Dispatch rig of internal/daemon prove.
-
-// keepWrite puts in the store the identity of key's newest next-change todo row, as the outbox's
-// pre-send commits it before the write goes (record.Store.PutStatusWriteAttempt): a UUID of the row,
-// read at the sequence the record holds now, not yet matched. It answers the UUID. The test puts
-// it there itself: it tests the consumer, not the HTTP write.
 func (r *waitRig) keepWrite(key string) string {
 	r.t.Helper()
 	row := r.newestNextChangeRow(key)
@@ -44,8 +32,6 @@ func (r *waitRig) keepWrite(key string) string {
 	return writeID
 }
 
-// newestNextChangeRow is the id of key's newest next-change todo row (record.NextChangeStatusRow),
-// which the test fails without.
 func (r *waitRig) newestNextChangeRow(key string) int64 {
 	r.t.Helper()
 	var row *int64
@@ -59,8 +45,6 @@ func (r *waitRig) newestNextChangeRow(key string) int64 {
 	return *row
 }
 
-// matchedAt is the sequence the identity writeID is matched at (record.StatusWriteID.MatchedSeq),
-// 0 while it is not, and -1 where the store keeps no identity of it.
 func (r *waitRig) matchedAt(writeID string) int64 {
 	r.t.Helper()
 	var matched *int64
@@ -74,9 +58,6 @@ func (r *waitRig) matchedAt(writeID string) int64 {
 	return *matched
 }
 
-// markedEvent is the event of the write writeID, key's next change's own todo, at seq, as the
-// decoder reads it: written by the daemon's session, carrying the write's UUID at the event's own
-// sequence and the issue as the record names it.
 func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
 	r.t.Helper()
 	issue := r.issue(key)
@@ -88,9 +69,6 @@ func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIss
 		HandedOver: issue.HandedOver, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
 }
 
-// changeStanding is everything of an issue on its next change that the event of the change's own
-// todo write must not move: its generation, its change and the count of changes, its phase, its
-// status and its hold, its gates, its notices and its status rows.
 type changeStanding struct {
 	generation, nextChange uint64
 	changes                int
@@ -109,11 +87,6 @@ func (r *waitRig) standing(key string) changeStanding {
 		statusRows: r.rows(key, string(record.OutboxKindDispatchStatus))}
 }
 
-// movedNothing fails the test unless key stands as before stood after event, the event of its next
-// change's own todo write: no generation, change, phase, status, hold or gate moved, no notice and
-// no status row was queued, and the record took the event as an observation alone (keepStatus):
-// Dispatch's todo and the event's sequence, so a later event that still shows todo is an edit and
-// admission stops at its sequence fence. The identity is matched at the event's sequence.
 func (r *waitRig) movedNothing(key string, before changeStanding, event intake.DispatchIssue) {
 	r.t.Helper()
 	if after := r.standing(key); !reflect.DeepEqual(after, before) {
@@ -131,8 +104,6 @@ func (r *waitRig) movedNothing(key string, before changeStanding, event intake.D
 	}
 }
 
-// startedChange is the rig's key merged and on the next change a failed after-merge check started
-// at changeGeneration, its design gate approved: mergedChild for the child, mergedRoot for the root.
 func startedChange(t *testing.T, rig *waitRig, key string) {
 	t.Helper()
 	merge := waitRootMerge
@@ -264,9 +235,6 @@ func TestTheMarkedEventOfTheFirstOfTwoChangesMovesNothing(t *testing.T) {
 	}
 }
 
-// promotedChild is the rig's child on the next change a failed check started, which admission
-// promoted into planning, with the identity of its todo write kept (keepWrite), whose UUID it
-// answers.
 func promotedChild(t *testing.T, rig *waitRig) string {
 	t.Helper()
 	startedChange(t, rig, waitChild)
@@ -276,13 +244,6 @@ func promotedChild(t *testing.T, rig *waitRig) string {
 	return write
 }
 
-// handOverFence is the rig's hand-over of the child as the close of its tree's linger at the rig's
-// generation leaves it waiting: the fence of that hand-over (record.Handover) and the hand-over's
-// status row, queued over the status Dispatch shows. A valid fence is one no reopen has cancelled:
-// a person closed the root, its linger at that generation has ended, and it still lingers at that
-// generation (record.Issue.LingersAt). A stale one is one a reopen of the root cancelled: the
-// reopen moves the root on to its next generation with its linger cleared, in the transaction
-// that cancels the fence (admit's readmit and endTreeGeneration).
 func (r *waitRig) handOverFence(stale bool) record.Handover {
 	r.t.Helper()
 	fence := record.Handover{Issue: waitChild, Tree: waitRoot, Generation: waitGeneration}
@@ -292,8 +253,6 @@ func (r *waitRig) handOverFence(stale bool) record.Handover {
 		root.Phase, root.Status, root.DispatchStatus = phase.Admitted, "todo", "todo"
 		seedAt(r.t, r.pool, root, phase.Admitted)
 	} else {
-		// The hand-over row stands only once the root's linger has ended (workflow's
-		// lingerExpired), so the deadline is the engine's clock, not after it.
 		until := r.now
 		root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, record.DoneStatus, record.DoneStatus, &until
 		seedIssue(r.t, r.pool, root)
@@ -316,9 +275,6 @@ func (r *waitRig) handOverFence(stale bool) record.Handover {
 	return fence
 }
 
-// fenceStands fails the test unless the child's hand-over fence is want, and no re-assert of its
-// status is queued: neither the event of its change's own todo nor any delivery of it is the
-// hand-over's todo, whatever the fence says (rejectStaleHandover).
 func (r *waitRig) fenceStands(want record.Handover) {
 	r.t.Helper()
 	var got *record.Handover
@@ -338,7 +294,6 @@ func (r *waitRig) fenceStands(want record.Handover) {
 	}
 }
 
-// reasserts is the number of key's re-assert status rows (record.ReassertStatusRow).
 func (r *waitRig) reasserts(key string) int {
 	r.t.Helper()
 	var count int
@@ -437,8 +392,6 @@ func TestARedeliveredMarkedEventMovesNothing(t *testing.T) {
 	}
 }
 
-// withoutMovedAt is issue with the moment the daemon last saw it move taken off, which every write
-// of a record stamps from the database's clock.
 func withoutMovedAt(issue record.Issue) record.Issue {
 	issue.MovedAt = time.Time{}
 	return issue
@@ -598,8 +551,6 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 				}
 				seedIssue(t, rig.pool, record.Issue{Key: key, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: key, Project: project,
 					Title: key, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 5})
-				// The row of each identity is gone, its id never an outbox row's, but running's, which
-				// still waits in the outbox.
 				row := int64(900000 + len(ids))
 				if key == running {
 					applyInTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -612,7 +563,6 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 					readSeq = 5
 				}
 				ids[key] = uuid.NewString()
-				// The test puts each identity in the store itself: it tests the sweep, not the outbox.
 				if _, err := rig.pool.Exec(t.Context(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, $3, $4)`,
 					ids[key], key, row, readSeq); err != nil {
 					t.Fatalf("keep the identity of %s: %v", key, err)
@@ -634,10 +584,6 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 	}
 }
 
-// matchedThenMovedOn is the rig's promoted child (promotedChild) with the event of its change's own
-// todo write applied at 20, labelled as a hand-over's own todo comes, which matched the identity
-// there, and a person's re-rank at 40 after it, an edit that still shows todo, which the record
-// took. It answers the write's UUID and its event.
 func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
 	r.t.Helper()
 	write := promotedChild(r.t, r)
@@ -659,7 +605,6 @@ func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
 	return write, event
 }
 
-// logLines is each line of logged at level whose message holds text, decoded.
 func logLines(t *testing.T, logged *bytes.Buffer, level slog.Level, text string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -675,8 +620,6 @@ func logLines(t *testing.T, logged *bytes.Buffer, level slog.Level, text string)
 	return lines
 }
 
-// copiedWarned fails the test unless logged holds one Warn line of a fact that carries a copy of
-// write, matched at 20, naming the child, the UUID, the match, and the copy's sequences at seq.
 func copiedWarned(t *testing.T, logged *bytes.Buffer, write string, seq int64) {
 	t.Helper()
 	lines := logLines(t, logged, slog.LevelWarn, "is not that write's matched event")
@@ -756,17 +699,11 @@ func TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence(t *testing.T
 	copiedWarned(t, &logged, write, 30)
 }
 
-// doneOutcome is what a person's done of the child at 30 left: the child's record, the moment it
-// moved taken off, and every outbox row the done queued, each by its issue, its kind and its
-// payload.
 type doneOutcome struct {
 	issue  record.Issue
 	queued []string
 }
 
-// doneAfterMatch is a person's done of the rig's child at 30, after the event of its change's own
-// todo write matched the identity at 20, and what it left. The done carries a copy of the write's
-// UUID at its own sequence where copies is set, and no write id otherwise. It answers the UUID.
 func (r *waitRig) doneAfterMatch(copies bool) (string, doneOutcome) {
 	r.t.Helper()
 	write := promotedChild(r.t, r)
@@ -870,8 +807,6 @@ func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.
 		rig.movedNothing(waitChild, before, event)
 		linksTaken(t, rig, "the marked event")
 
-		// The person's edit, two sequences below the marked event and one below the link's own, came
-		// before the link: it names the child's links, and they are none.
 		late := event
 		late.Seq, late.Status, late.WriteID, late.WriteSeq, late.DaemonActor, late.PersonActor = event.Seq-2, shown.DispatchStatus, "", 0, false, "a-person"
 		late.Links = nil
@@ -906,8 +841,6 @@ func TestAMarkedNextChangeWriteKeepsTheLinksItsFreshObservationShows(t *testing.
 		rig.fact(event)
 
 		linksTaken(t, rig, "the marked event")
-		// The link the event names queues its notice: the one change the event may make to how the
-		// child stands.
 		before.notices = rig.standing(waitChild).notices
 		rig.movedNothing(waitChild, before, event)
 		held := rig.stored(waitChild)

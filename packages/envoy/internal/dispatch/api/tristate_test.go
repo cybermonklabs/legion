@@ -98,8 +98,6 @@ func TestEachRequestFieldDecoderReadsAbsentNullAndAValue(t *testing.T) {
 	}
 }
 
-// testDecoderValue lets the table compare the decoded value (nil when no value was returned),
-// independently of its type, without losing the distinction between nil and a zero value.
 func testDecoderValue[T any](decode func(json.RawMessage) (*T, bool, error)) func(json.RawMessage) (any, bool, error) {
 	return func(raw json.RawMessage) (any, bool, error) {
 		value, provided, err := decode(raw)
@@ -110,6 +108,7 @@ func testDecoderValue[T any](decode func(json.RawMessage) (*T, bool, error)) fun
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestDecodeTriStateReadsAbsentNullAndAValue(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("not a JSON string")

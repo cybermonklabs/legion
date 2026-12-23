@@ -19,8 +19,8 @@ type Value = any
 type (
 	List    []Value
 	Tuple   []Value
-	Set     []Value // Wire order is retained, but has no semantic meaning.
-	Map     []Entry // A key can itself be a container, so this is not a Go map.
+	Set     []Value
+	Map     []Entry
 	Entry   struct{ Key, Value Value }
 	Record  map[string]Value
 	Variant struct {
@@ -37,7 +37,6 @@ type State struct {
 }
 
 type Trace struct {
-	// Name is the file's basename when the trace comes from QuintRunner.Run.
 	Name   string
 	Vars   []string
 	States []State
@@ -76,7 +75,6 @@ func ReadITF(r io.Reader) (Trace, error) {
 	}
 	trace := Trace{States: make([]State, 0, len(wire.States))}
 	for _, name := range wire.Vars {
-		// Quint 0.35.0's Rust backend can list each MBT field twice.
 		if name != actionKey && name != picksKey && !slices.Contains(trace.Vars, name) {
 			trace.Vars = append(trace.Vars, name)
 		}
@@ -136,7 +134,6 @@ func decodeValue(raw any) (Value, error) {
 		tag, isTag := value["tag"].(string)
 		item, hasValue := value["value"]
 		if len(value) == 2 && isTag && hasValue {
-			// ITF uses this same shape for a record with exactly these two fields.
 			decoded, err := decodeValue(item)
 			return Variant{Tag: tag, Value: decoded}, err
 		}

@@ -25,10 +25,6 @@ type ControllerNoticeResponse struct {
 	Notice json.RawMessage `json:"notice"`
 }
 
-// controllerNoticeRead returns the notice the daemon published under an outbox key, any attempt's
-// key of its row. It requires a controller grant. It returns NOTICE_NOT_FOUND for an expired
-// notice, a notice published by another project, even when the projects share a store, and a key
-// that names the row's id with a created_at the row does not have.
 func (s *server) controllerNoticeRead(w http.ResponseWriter, r *http.Request) {
 	var req ControllerNoticeRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,

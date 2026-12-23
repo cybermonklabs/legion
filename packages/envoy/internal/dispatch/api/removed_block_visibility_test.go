@@ -55,9 +55,6 @@ func TestAPinnedReadOfABlockHiddenFromTheReaderAnswersWhatNobodyHolds(t *testing
 	for _, address := range addresses {
 		nobody[address] = read(address, "bob")
 	}
-	// The pinned answer for an address nobody holds is the 404 of a version that did not hold the
-	// block, which needs version 1 on record: a version with no record of its blocks answers
-	// another 404, the same for every block, and would compare nothing here.
 	if answer, want := nobody[privateRef+"@v1"], `no block \"private\" in dispatch://`+refKey+` at version 1`; answer.Code != http.StatusNotFound ||
 		!strings.Contains(answer.Body.String(), want) {
 		t.Fatalf("a pinned read of an address nobody holds answers %d %s, want the 404 of a version that did not hold the block, %s",
