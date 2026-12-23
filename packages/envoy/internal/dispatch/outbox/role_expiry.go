@@ -162,13 +162,14 @@ func lockPublisherHold(ctx context.Context, tx pgx.Tx, instance uuid.UUID) (bool
 
 var errPublisherHoldWritten = errors.New("a statement of the publisher hold holds its row")
 
-// waitForPublisherHoldRow waits for the statement of duty's that holds the publisher hold's row to
-// end, outside any transaction, so that inHolderTransaction runs again only once its NOWAIT lock of
-// the row can succeed, and no transaction of the pass stays open across the wait. Each try is a
+// waitForPublisherHoldRow waits, on a connection of pool, for the statement of duty's that holds
+// the publisher hold's row to end, outside any transaction, so that a holder transaction
+// (inHolderTransaction, and a relay's fenced write, intentFence) runs again only once its NOWAIT
+// lock of the row can succeed, and no transaction stays open across the wait. Each try is a
 // transaction of its own bounded as store.RowTryBound bounds one, set before its statement is
 // parsed (store.BeginTry), so no try outlasts that bound.
-func waitForPublisherHoldRow(ctx context.Context, deps Deps) error {
-	return deps.Store.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+func waitForPublisherHoldRow(ctx context.Context, pool *store.Pool) error {
+	return pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
 		for {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -220,7 +221,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, hol
 	for {
 		appended, err := inHolderTransactionOnce(ctx, deps, instance, hold, write)
 		if errors.Is(err, errPublisherHoldWritten) {
-			if err := waitForPublisherHoldRow(ctx, deps); err != nil {
+			if err := waitForPublisherHoldRow(ctx, deps.Store.Pool); err != nil {
 				return err
 			}
 			continue

@@ -361,19 +361,34 @@ func (s *server) settleRelayIntent(
 		outcome, published, commit, err = s.settleRelayIntentTx(ctx, tx, intent, attempt, in, fence)
 		return commit, err
 	}
-	var err error
-	if in.updateAttempt {
-		err = attempt.holding(ctx, RelaySettleApplicationName, write)
-	} else {
-		err = s.writeUnheld(ctx, write)
-	}
-	if err != nil {
+	if err := fenced(ctx, fence, func() error {
+		if in.updateAttempt {
+			return attempt.holding(ctx, RelaySettleApplicationName, write)
+		}
+		return s.writeUnheld(ctx, write)
+	}); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if published != nil {
 		s.publish(ctx, *published)
 	}
 	return outcome, nil
+}
+
+// fenced runs write, a transaction of the relay whose last statement locks the fence, and runs it
+// again each time the fence's lock was refused by one of the hold's own statements, once the fence
+// has waited for that statement outside any transaction (model.Fence.Again).
+func fenced(ctx context.Context, fence model.Fence, write func() error) error {
+	for {
+		err := write()
+		again, waitErr := fence.Again(ctx, err)
+		if waitErr != nil {
+			return waitErr
+		}
+		if !again {
+			return err
+		}
+	}
 }
 
 // settleRelayIntentTx is settleRelayIntent's writes in tx: the outcome it settles on, the receipt
@@ -591,29 +606,23 @@ func intentMayRetry(outcome sendOutcome) bool {
 }
 
 // deferHeldIntent wakes the intent pass when the other sender's claim lapses. It does not
-// count a try or alter the attempt. The publisher fence keeps a former holder from writing.
+// count a try or alter the attempt. The publisher fence keeps a former holder from writing, and
+// a fence its hold's own statement refused runs it again once that statement has ended (fenced).
 func (s *server) deferHeldIntent(
 	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
+	return model.IntentOutcome{}, fenced(ctx, fence, func() error {
+		return s.writeUnheld(ctx, func(tx pgx.Tx) (bool, error) {
+			if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set next_attempt_at = least($2, created_at + make_interval(secs => $3))
 		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
 	`, intent.ID, until, model.IntentMaxRetryAge.Seconds()); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if err := fence.Lock(ctx, tx); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	return model.IntentOutcome{}, nil
+				return false, err
+			}
+			return true, fence.Lock(ctx, tx)
+		})
+	})
 }
 
 // settlePastBoundIntent settles an expired intent and its attempt failed with the same reason and
@@ -658,30 +667,27 @@ func (s *server) settlePastBoundIntent(
 // next_attempt_at by retry.Delay) and returns a retryable IntentOutcome. The outbox's event batch
 // or intent pass sees Outcome.Retry == true and backs off its event or moves on to the next key.
 // It is fenced like every other write of the relay, the fence's lock its last statement before
-// the commit (settleRelayIntent says why): a process past its hold writes no further try, and its
-// error comes back as the fence's (errIntentFenced in internal/dispatch/outbox).
+// the commit (settleRelayIntent says why), and run again where the hold's own statement refused
+// that lock (fenced): a process past its hold writes no further try, and its error comes back as
+// the fence's (errIntentFenced in internal/dispatch/outbox).
 func (s *server) recordIntentRetry(
 	ctx context.Context, intent model.DeliveryIntent, failure string, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	delay := retry.Delay(intent.AttemptCount + 1)
-	tx, err := s.begin(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `
+	if err := fenced(ctx, fence, func() error {
+		return s.writeUnheld(ctx, func(tx pgx.Tx) (bool, error) {
+			if _, err := tx.Exec(ctx, `
 		update delivery_intents
 		set attempt_count = attempt_count + 1,
 		    last_error = $2,
 		    next_attempt_at = now() + make_interval(secs => $3)
 		where id = $1 and state = 'pending'
 	`, intent.ID, failure, delay.Seconds()); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if err := fence.Lock(ctx, tx); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
+				return false, err
+			}
+			return true, fence.Lock(ctx, tx)
+		})
+	}); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Retry: true, Error: failure}, nil

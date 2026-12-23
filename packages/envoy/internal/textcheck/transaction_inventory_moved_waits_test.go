@@ -112,6 +112,9 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/outbox.(*Outbox).adoptAttempt": {way: acquiredBegin, bound: transactionBound{text: "none",
 		why: "the adoption of a mention an earlier build left: the comment list's owner is held before BEGIN and its watermark row made, waited for before BEGIN and taken NOWAIT in its first round trip (store.Pool.RunHolding); " +
 			"inside it takes the attempt row skip locked and, in the same statement, claims it and inserts its intent by key; a message's adoption is that statement alone; no statement_timeout"}},
+	"internal/dispatch/api.(*server).writeUnheld": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "the delivery relay's writes of an intent alone - a settle that writes no attempt, deferHeldIntent, recordIntentRetry: one update of the intent by key, then the publisher hold's row for share NOWAIT as its last statement (model.Fence); " +
+			"a row one of duty's statements holds rolls it back, and the relay waits for that row outside it (outbox.waitForPublisherHoldRow) and writes again (fenced); no statement_timeout"}},
 	"internal/dispatch/docs.(*PgVersioned).moveLandedBatch": {way: acquiredBegin, bound: transactionBound{function: "internal/dispatch/docs.landedBatch", text: "guardMoveRows",
 		why: "one batch of a landing's move of its guarded rows (moveLandedGuards), after the landing's own transaction committed with its markers as they stood: the room's lock is held before BEGIN (withRoomLock: the room's in-process lock, then the advisory lock in tries of store.SessionLockTry, each its own implicit transaction), " +
 			"and before BEGIN, each a statement of its own, it reads the row that holds the landed bytes, lists the markers past the last batch's (at most guardMoveMarkers), reads the batch's rows in one statement and cuts them; inside it rewrites those rows by key, at most guardMoveRows within guardMoveBytes past its first, " +
