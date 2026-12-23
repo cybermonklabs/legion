@@ -114,11 +114,12 @@ const freshSessionReason = "a fresh session was asked for"
 // by the state alone, because the state alone is true of a claim in a turn as well, which the
 // operation does not reach. liveStates is the first of those three sets alone (agentRunning).
 var freshSessionOp = agentAction{
-	name:        "a fresh session",
-	invalidRole: "its own agent takes no fresh session",
-	cutsTheTurn: "a fresh session would cut that turn off",
-	reaches:     "A fresh session reaches an agent that is registered, ready or idle, one that is suspended, failed or retired, and one whose claim is stored working and that no process stands behind",
-	liveStates:  "registered, ready or idle",
+	name:               "a fresh session",
+	invalidRole:        "its own agent takes no fresh session",
+	checksStepStanding: true,
+	cutsTheTurn:        "a fresh session would cut that turn off",
+	reaches:            "A fresh session reaches an agent that is registered, ready or idle, one that is suspended, failed or retired, and one whose claim is stored working and that no process stands behind",
+	liveStates:         "registered, ready or idle",
 }
 
 // claimFreshSession is the agent door's fresh session (freshSession). The effect is the

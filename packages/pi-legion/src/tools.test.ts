@@ -3711,27 +3711,13 @@ test("read_state omits retired claims under done and unrecorded issues", async (
   ]);
 });
 
-test("the controller can stop the claim named in read_state", async () => {
-  const claimToken = "legion-legion-legion-209-implementer-2";
-  const answer = { claim: claimToken, state: "retired" };
-  const { calls, daemon } = recordingDaemon({ answers: { stopAgent: answer } });
-  const result = await controllerTool(daemon, []).execute(
-    "",
-    { op: "stop", claim: claimToken },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(result.details).toEqual(answer);
-  expect(calls.at(-1)).toEqual(["stopAgent", { grantId: "controller-grant-1", claim: claimToken }]);
-});
-
 test("the controller stops, retries, suspends and resumes an agent it names by claim", async () => {
   const minted: string[] = [];
+  const claim = "legion-omp-legion-209-tester";
   // What the daemon answers each action (agent-*.json): the claim's state after it, and who
   // holds a suspension over the agent.
   const answers = {
-    stopAgent: { state: "retired" },
+    stopAgent: { claim, state: "retired" },
     retryAgent: { state: "launching" },
     suspendAgent: { state: "suspended", suspendedBy: "controller" },
     resumeAgent: { state: "launching" },
@@ -3741,7 +3727,6 @@ test("the controller stops, retries, suspends and resumes an agent it names by c
   const run = (parameters: Record<string, unknown>) =>
     tool.execute("", parameters, undefined, undefined, context("ses_controller"));
 
-  const claim = "legion-omp-legion-209-tester";
   // Each names the claim as fresh_session and compact do, mints the controller's grant, and
   // returns the daemon's answer whole.
   for (const [op, route] of [

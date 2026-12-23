@@ -226,6 +226,11 @@ func TestControllerStopByClaimAlone(t *testing.T) {
 		})
 	}
 	t.Run("selected worker", func(t *testing.T) {
+		// Stopping a named claim needs its claim record, not the workflow's step records.
+		h.handler = NewServer("127.0.0.1", 8437, Options{
+			Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+			OperatorToken: testOperatorToken, Controller: h.store, Releaser: h.runtime, Trees: h.store,
+		}).Handler
 		releases := len(h.runtime.CallsOf("Release"))
 		wantAgentActionAnswer(t, stop(t, selected), http.StatusOK, AgentActionResponse{
 			Claim: string(selected), State: "retired",

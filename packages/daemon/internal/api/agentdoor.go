@@ -84,6 +84,7 @@ type agentAction struct {
 	did                  string
 	refusesATurn         bool
 	controllerPassesHold bool
+	checksStepStanding   bool
 	startsTheAgent       bool
 	cutsTheTurn          string
 	reaches              string
@@ -126,8 +127,8 @@ type claimTarget struct {
 // a suspension at this door (agentAction.controllerPassesHold).
 //
 // A claim-only call reads the claim's issue and role without choosing an agent by role.
-// It reads whether the claim works a step before pinning the machine, and leaves the
-// machine to recheck that standing before it acts.
+// The two recovery actions also read whether the claim works a step before pinning
+// the machine. The machine rechecks that standing before it acts.
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) ||
@@ -161,15 +162,17 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 			return claimTarget{}, false
 		}
 		req.Issue, role = c.Issue, c.Role
-		standing := s.claimStepStanding(req.Issue, role, token)
-		works, err := standing(r.Context())
-		if err != nil {
-			s.logRequestFailure(r, err, "api: read the agent's step")
-			s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_READ_FAILED", "the daemon could not read the step of claim "+string(token))
-			return claimTarget{}, false
-		}
-		if works {
-			request = r.WithContext(supervise.Standing(r.Context(), standing))
+		if op.checksStepStanding {
+			standing := s.claimStepStanding(req.Issue, role, token)
+			works, err := standing(r.Context())
+			if err != nil {
+				s.logRequestFailure(r, err, "api: read the agent's step")
+				s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_READ_FAILED", "the daemon could not read the step of claim "+string(token))
+				return claimTarget{}, false
+			}
+			if works {
+				request = r.WithContext(supervise.Standing(r.Context(), standing))
+			}
 		}
 	} else {
 		worker, ok := s.legacyAgentWorker(w, r, op, req, role)
