@@ -25,7 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 			Opaque:             "the draft is a text/event-stream of event:/data: frames, not one JSON body",
 			OpaqueContentTypes: []string{"text/event-stream"},
 		},
-		IDs:      &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-		Refusals: []apicode.Refusal{undeclaredKeyRefusal},
+		IDs: &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+		Refusals: []apicode.Refusal{
+			undeclaredKeyRefusal,
+			{Condition: apicode.RewriteStreamAskMissing, Code: apicode.NotFound},
+		},
 	}
 })
