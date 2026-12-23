@@ -744,8 +744,6 @@ func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	listener = publishing(listener, githubLane)
 	publish := listener.Publish
-	// Authenticated Send ingress shares this grant with Dispatch, the originating service.
-	// Neither may write a handling record: that belongs to the owning session relay.
 	publish = append(publish, bus.DirectSendOriginSubject)
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
@@ -775,8 +773,6 @@ func Dispatch(machineID string) Permissions {
 		jsAck+bus.Stream+"."+durable+".>",
 	)
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	// The info of ClickHouse's durable, which each pass of Dispatch's github_rate messages reads
-	// before it publishes (githubrateevents.DurableReads); no other call on that durable.
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
 	return Permissions{
@@ -904,9 +900,6 @@ func Daemon() Permissions {
 	}
 }
 
-// githubRateLane is every github_rate subject, each of the three forms contracts.GithubRateSubject
-// builds: notifications.envoy.github_rate.<account>._, notifications.envoy.github_rate._app.<app id>
-// and notifications.envoy.github_rate._none.<program>.
 const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 
 // Host is the grant of a host's one NATS user, which its listener and every session on the host

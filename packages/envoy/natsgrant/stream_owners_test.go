@@ -624,8 +624,6 @@ func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing
 			require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation)
 			require.ErrorContains(t, refusal, handlingSubject)
 		}
-		// A Host can ask JetStream to deliver directly to the private subject. Use the
-		// exact Msg-Id it would need so header validation, not just ID comparison, is tested.
 		claim.Subject = "$KV." + bus.InterestBucket + "." + row.session
 		publishMsg(t, "host", host, claim)
 		awaitStored(t, hub.js, "KV_"+bus.InterestBucket, claim.Subject, "the planted source value")
@@ -638,9 +636,6 @@ func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing
 	}
 }
 
-// underSourceID is body, a lane envelope, as a message on subject under the message id of its
-// source event, as bus.Client.PublishCI sets it. A user that forges an envelope can set the same id
-// on a message of any subject its grant publishes.
 func underSourceID(t *testing.T, subject, body string) *natsgo.Msg {
 	t.Helper()
 	envelope, ok := envelopeOf([]byte(body))

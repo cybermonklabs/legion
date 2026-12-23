@@ -101,7 +101,6 @@ func TestAReconnectedRelaySocketCarriesOnlyItsSessionsOutstandingFirstClaim(t *t
 	if err := old.conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The new socket has not subscribed, so it cannot have forwarded either reply.
 	socket := rig.openWith(t, alice, bearer)
 	for _, denied := range []struct {
 		subject, word, what string

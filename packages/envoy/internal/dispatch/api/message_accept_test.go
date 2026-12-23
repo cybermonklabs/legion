@@ -498,8 +498,6 @@ func testAcceptDirectSendReceipt(t *testing.T) {
 					if sessionID != "s1" || messageID != root.ID || attempt != 1 || gotKey != key || gotToken != token {
 						t.Error("Dispatch did not read proof for the exact accepted attempt and request")
 					}
-					// These writes take the same rows as accept. They must not wait for an open
-					// accept transaction, and its second pass must see their committed change.
 					switch row.change {
 					case "failed":
 						if _, err := database.Pool.Exec(ctx, `update message_deliveries set state = 'failed', error = 'test failure' where message_id = $1 and attempt = 1`, root.ID); err != nil {

@@ -232,38 +232,11 @@ type MessageBody struct {
 // SendRequest is the body of POST /v1/messages/send: a message for one session.
 type SendRequest struct {
 	MessageBody
-	TargetSession string `json:"target_session,omitempty"`
-	// ConnectedOnly asks for a stopped target to be refused rather than written to: Dispatch sets
-	// it on every send of a model or thinking switch (isSessionSwitch in internal/dispatch/api),
-	// because a switch that applied at an unknown later time is worse for its sender than no
-	// switch at all, and on every send of a message whose agents-route request set it. Absent,
-	// which is every other sender and every older client, nothing changes.
-	ConnectedOnly bool `json:"connected_only,omitempty"`
-	// DirectSend asks authenticated ingress to enroll an ordinary Send or Aside to a live session.
-	DirectSend *DirectSend `json:"direct_send,omitempty"`
-	// Role marks a send Dispatch makes for a route to a role with that role, which the envelope
-	// then carries (Envelope.Role): the target is the session the role's claim named when
-	// Dispatch resolved the route. The listener takes it from Dispatch's own verified principal
-	// alone (its dispatchFieldRefusal), since the body's source is the caller's own word, and refuses
-	// every other caller carrying it 403 naming the field. A send that carries it takes the
-	// ordinary send path while the role's claim still names the target, normally a 200
-	// SendResponse. With KeepFor, a target that is not live instead takes the same path as
-	// a send with no live holder. Without ConnectedOnly, a send whose role moved to another
-	// live session is answered 202 KeptSendResponse. With no live holder, the listener hands it
-	// to the role's Legion daemon where one answers (200), otherwise keeps it (202) when it
-	// names a SourceSession or asks for KeepFor, and answers 404 with nothing kept when it names
-	// neither, as such a role publish is. Its RoleRefusal carries CodeRoleNotKept.
-	// ConnectedOnly refuses with 409 if the target no longer holds the role or, with KeepFor,
-	// is not live, without handing it off or keeping it. Absent, nothing changes.
-	Role string `json:"role,omitempty"`
-	// KeepFor asks the listener to keep a role-marked send for a Go duration in whole minutes
-	// from 1 minute to 3 hours. The listener first refuses it with 403 from any caller other
-	// than Dispatch's own verified principal or a Legion daemon's own broker token, including
-	// when no principal is configured. It then refuses an unmarked send with 400 (so a daemon's
-	// send, which may carry no role, is refused there), then a bad duration with 400 naming both
-	// bounds. A marked send with no live holder can be handed off or kept (202); ConnectedOnly
-	// instead refuses it with 409 and keeps nothing. An empty value keeps the default.
-	KeepFor string `json:"keep_for,omitempty"`
+	TargetSession string      `json:"target_session,omitempty"`
+	ConnectedOnly bool        `json:"connected_only,omitempty"`
+	DirectSend    *DirectSend `json:"direct_send,omitempty"`
+	Role          string      `json:"role,omitempty"`
+	KeepFor       string      `json:"keep_for,omitempty"`
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.

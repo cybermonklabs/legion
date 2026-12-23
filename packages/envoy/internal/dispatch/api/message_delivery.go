@@ -227,8 +227,6 @@ func messageIntentNamesSession(ctx context.Context, tx pgx.Tx, message model.Mes
 	return named, err
 }
 
-// directSendReceiptReader reads only the result of an exact origin and first-handling match.
-// The same NATS connection that publishes queued messages supplies this read in production.
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
 }
@@ -239,11 +237,6 @@ type acceptReceipt struct {
 	eventID    string
 }
 
-// acceptDeliveryAs is the accept's compare-and-set for the attempt the path's {attempt} names of
-// the message its {id} names, by the session actor, once the route has read its body and resolved
-// who acts: the work of POST /api/v1/messages/{id}/deliveries/{attempt}/accept and PUT
-// /api/v2/messages/{id}/deliveries/{attempt}/state {state: accepted}. It answers the accepted
-// attempt with the message's stored body, or the refusal naming the check.
 func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !fitsIntegerColumn(number) {
@@ -366,7 +359,6 @@ func (s *server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 				stale()
 				return
 			}
-			// Reacquire both PostgreSQL locks and rerun the guards after the external read.
 			if err := tx.Rollback(ctx); err != nil {
 				s.writeHandlerError(w, r, err)
 				return

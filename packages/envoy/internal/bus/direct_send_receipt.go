@@ -152,15 +152,11 @@ func (c *Client) RecordDirectSendHandling(ctx context.Context, key DirectSendAtt
 	return writeDirectSendRecord(ctx, c, DirectSendReceiptPrefix+"handled."+attempt+"."+publication, directSendHandled{pub, requestKey, token, at.UTC()})
 }
 
-// Set a lane-specific message ID as well as the create-only sequence precondition: a direct
-// get with headers is server-written, while one without headers or a structured GET response
-// has no message ID. A copied message from a different subject fails the exact ID check.
 func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject string, value T) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	// Leave time for the leader's read even when nothing answers the publish.
 	writeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	header := expectLastSubjectSequence(0)
 	header.Set(nats.MsgIdHdr, subject)
@@ -169,8 +165,6 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	if err == nil && !ack.Duplicate {
 		return nil
 	}
-	// A publish may have landed without its acknowledgement. Read the same key, once, without
-	// sending a second write or taking a new timestamp. A conflicting value is not our proof.
 	if err == nil || IsCASConflict(err) || errors.Is(err, ErrUnacknowledged) || errors.Is(err, context.DeadlineExceeded) {
 		stored, found, readErr := readDirectSendRecord[T](ctx, c, subject)
 		if readErr == nil && found && stored == value {

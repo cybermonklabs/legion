@@ -128,13 +128,7 @@ func init() {
 		}},
 		{family: "notifications.envoy.resume.>", read: noProject},
 		{family: GithubRateTopicPrefix + ">", read: noProject},
-		// Direct Send origin and handling records name a session and attempt, not a project.
 		{family: "envoy.private.direct_send.>", read: noProject},
-		// A role a session took from another, named by its claim's key (RoleClaimKey) before the
-		// previous holder and the attempt - or, for a handover record, before the replaced session
-		// and handover-<claimant> (bus.HandoverSubject), the same tokens: a key of one token, a
-		// role's bare name, works for the role's own project, and a key of two, a free-form role
-		// under a project, for the project it names first, as its kept lane reads it.
 		{family: "notifications.envoy.takeover.>", read: func(rest []string) (string, string) {
 			if len(rest) == 4 {
 				return projectOfToken(rest[0]), ""

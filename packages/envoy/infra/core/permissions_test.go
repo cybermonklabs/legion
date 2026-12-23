@@ -145,8 +145,6 @@ var consumerRepairsPublish = []string{
 	"$KV.envoy_consumer_repairs.>",
 }
 
-// listenerPublish is the listener's own publish grant: the base grant, then the merge-state purge,
-// then the session consumers' calls, then the selection bucket's, then the repair claims'.
 var listenerPublish = append(slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish),
 	"envoy.private.direct_send.origin.*.*.*", "envoy.private.direct_send.handled.*.*.*.*.*.*")
 
@@ -330,9 +328,6 @@ func TestDispatchPermissions(t *testing.T) {
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 	)
-	// Dispatch's subscribe holds no deny: its allow list reaches no subject of the CI lane, and the
-	// pin mover moves the broker only to a release whose Dispatch grant contains every serving
-	// Dispatch build's, which a new subscribe deny breaks (natsgrant.Dispatch).
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),

@@ -125,12 +125,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   },
   { family: "notifications.envoy.resume.>", read: none },
   { family: "notifications.envoy.github_rate.>", read: none },
-  // A private delivery receipt contributes no project to the stream inventory.
   { family: "envoy.private.direct_send.>", read: none },
-  // A role a session took from another, named by its claim's key before the previous holder and
-  // the attempt: a key of one token, a role's bare name, works for the role's own project, and a
-  // key of two, a free-form role under a project, for the project it names first, as its kept
-  // lane reads it.
   {
     family: "notifications.envoy.takeover.>",
     read: (rest) => ({

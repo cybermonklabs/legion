@@ -338,7 +338,6 @@ test("a new host for the same session cannot claim the old host's enrolled Send"
 });
 
 describe("relay frames", () => {
-  // If this test fails because it is brittle, delete it.
   test("the relay subject is the session's deliver subject", () => {
     expect(deliverSubject(SESSION)).toBe("notifications.envoy.deliver.ses_a");
     expect(DELIVER_SUBJECT_PREFIX).toBe("notifications.envoy.deliver.");
@@ -384,7 +383,6 @@ describe("relay frames", () => {
     expect(logs.some((line) => line.includes("undecodable"))).toBe(true);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a connection probe is answered done, logs nothing, reaches no host and moves no resume point", () => {
     const { delivery, replies, handed, logs, gaps, persisted } = setup();
     const probe = (reply: string | undefined): RelayMessage => ({
@@ -532,7 +530,6 @@ describe("replies", () => {
     expect(logs.at(-1)).toBe("consumer delivery: frame 1 failed; it comes again");
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up the ledger reported to nobody goes back to the stream rather than being acked", async () => {
     const { delivery, logs, notice, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -557,7 +554,6 @@ describe("replies", () => {
     expect(delivery.resumePoint()).toEqual({ stream_id: STREAM, seq: 0 });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up whose frame names no envelope is dropped rather than sent again for ever", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -578,7 +574,6 @@ describe("replies", () => {
     );
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up whose render throws goes back to the stream, named as what it is", async () => {
     const { delivery, logs, replies, failed, state, settled } = setup({
       render: () => {
@@ -624,7 +619,6 @@ describe("replies", () => {
     expect(answers).toEqual(["done"]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a give-up whose ledger rejects goes back to the stream", async () => {
     const { delivery, logs, notice, replies, state, settled } = setup();
     state.deliver = () => Promise.reject(new Error("render failed"));
@@ -705,7 +699,6 @@ describe("replies", () => {
     expect(card.envoy).toMatchObject({ id: "evt-deep", message: nested });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a frame whose payload is an array chain 9,999 deep is taken, its card under the bound", async () => {
     const { delivery, logs, replies, state, settled } = setup();
     const shown: string[] = [];
@@ -1012,7 +1005,6 @@ describe("refusal episodes", () => {
     expect(summaries(replies)).toEqual([["_INBOX.taken", "refusal:taken:2000:0:1:busy"]]);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("each nak of close sends refused:<class> just before it, and the closed summary goes before the first frame's", async () => {
     const { delivery, logs, replies, state, settled, timers } = setup();
     state.deliver = () => Promise.reject(new Error("the host is busy"));
@@ -1043,7 +1035,6 @@ describe("refusal episodes", () => {
     expect(replies).toHaveLength(before + 5);
   });
 
-  // If this test fails because it is brittle, delete it.
   test("closing with an episode open and no frame left to nak writes its line and sends no summary", async () => {
     const { delivery, logs, replies, state, settled, timers } = setup();
     state.deliver = () => Promise.reject(new Error("the host is busy"));
@@ -1947,7 +1938,6 @@ describe("what the registration resumes at", () => {
     expect(delivery.registration().resume).toEqual({ stream_id: STREAM, seq: 20 });
   });
 
-  // If this test fails because it is brittle, delete it.
   test("a topic counts as followed before a frame only when the follow predates it", () => {
     const { delivery, clock } = setup();
     delivery.setFollowed([ISSUE_TOPIC]);

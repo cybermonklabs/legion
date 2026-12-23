@@ -269,7 +269,6 @@ func (s *sessionStandIn) claim(frame relayedFrame, key string) {
 	s.replyOn(subject, relayFirstHandlingPrefix+key)
 }
 
-// collect returns the next n frames, failing the test when they do not all arrive within the bound.
 func (s *sessionStandIn) collect(t *testing.T, n int, within time.Duration) []relayedFrame {
 	t.Helper()
 	deadline := time.After(within)
@@ -983,9 +982,6 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	})
 }
 
-// A live session can answer connection probes while the relay has paused on an earlier
-// unanswered frame. A Send made during that pause must not become a card merely because
-// Dispatch opened the attempt more than a minute before the relay first sent its frame.
 func testDelayedDirectSendBecomesOneUserTurn(t *testing.T) {
 	testDelayedDirectSend(t, false)
 }
@@ -1027,7 +1023,6 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		}),
 	}
 
-	// The stand-in still answers connection probes. The test answers data frames itself.
 	standIn := startSessionStandIn(t, relay.url, sessionID, nil)
 	relay.register(t, sessionID, deliveryModes(map[string]any{
 		"delivery": map[string]any{"consumer": true, "epoch": "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"},
@@ -1081,8 +1076,6 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	}
 	requireRelayStillPaused(t, fake, resume, standIn)
 
-	// Postgres, not the relay's fake clock, timestamps the attempt and judges its age.
-	// Move only the attempt's creation time by the delay the listener is about to reach.
 	var settledEnvelopeID *string
 	if err := database.Pool.QueryRow(t.Context(), `
 		update message_deliveries
@@ -1222,13 +1215,11 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 		}
 	}
 	proofSubject := frames[1].proofSubject()
-	// Neither direction can substitute one subject family for the other.
 	standIn.reply(frames[0], relayFirstHandlingPrefix+otherKey)
 	standIn.reply(frames[1], relayFirstHandlingPrefix+otherKey)
 	standIn.replyOn(proofSubject, relayReplyDone)
 	standIn.reply(frames[2], relayReplyReceived)
 	standIn.claim(frames[2], otherKey)
-	// The summary runs on the same callback as both replies and does not answer the blocker.
 	standIn.reply(frames[0], "refusal:taken:0:0:1:busy")
 	testwait.Until(t, "the relay to process both replies to the answered Send", func() (bool, bool) {
 		var heard bool
@@ -1293,7 +1284,6 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 	standIn.claim(replacement, otherKey)
 	tail := standIn.receive(t, 3)
 	requireFrames(t, tail, answered.item, replacementFirst.item, answeredAfterPause.item)
-	// An ordinary reply on the replacement wins before the original token claims.
 	standIn.reply(tail[1], relayReplyReceived)
 	standIn.claim(frames[3], otherKey)
 	standIn.reply(replacement, relayReplyDone)
@@ -1319,7 +1309,6 @@ type relayEnrolledSend struct {
 	seq     uint64
 }
 
-// storeEnrolledSend sets up the same stored publication and origin that the Send route writes.
 func (rig *relayRig) storeEnrolledSend(t *testing.T, sessionID, epoch, message string) relayEnrolledSend {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -1403,7 +1392,6 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 			fake.Set(resume)
 			probe := standIn.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{probe}, blocker)
-			// Received rewinds without acknowledging the blocker, so it still leads the next pull.
 			standIn.reply(probe, relayReplyReceived)
 		}
 	}
@@ -1486,8 +1474,6 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	var run *relayRun
 	withHeldRelayFrame(t, rig, original, func(frame *relayFrame) { run = frame.run })
 
-	// The new run waits for run.done before reading the consumer. Hold that read so
-	// the old token is already off the delivery path and no replacement frame is out.
 	restarting, release := make(chan struct{}), make(chan struct{})
 	var held, released sync.Once
 	letGo := func() { released.Do(func() { close(release) }) }
@@ -1566,7 +1552,6 @@ func TestPausedRelayRefusesRetiredFirstHandlingAfterBindingLoss(t *testing.T) {
 	testwait.Receive(t, "the run to end after the binding was lost", run.done)
 	standIn.claim(frames[1], claimKey)
 
-	// The same listener can regain the binding, but the earlier token must stay invalid.
 	rig.relays.setOwned(true)
 	replacements := standIn.receive(t, 2)
 	requireFrames(t, replacements, blocker, send.item)
@@ -1606,8 +1591,6 @@ func TestRelayRefreshesTheConfirmedFloorWhenItsProofStateFills(t *testing.T) {
 	standIn.reply(frame, relayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, floor)
 
-	// Seed the proof state at capacity without sending a consumer window of extra frames.
-	// Every entry stands at the floor the real consumer already confirmed.
 	streamID := frame.msg.Header.Get(bus.RelayHeaderStreamID)
 	proofs := newRelaySessionProofs(receiptEpochReceiver(epoch), streamID)
 	for i := range relayProofLimit {
