@@ -222,6 +222,9 @@ A `_test.go` file the default build leaves out, by a `//go:build` line or a `_GO
 
 - That build inventories the tests declared in those files alone, so no test is inventoried twice, and each test's `build` names the build it was read in (`tags=e2e`, `GOOS=darwin`), empty for the default build; `build_constraint` keeps the file's `//go:build` line.
 
+- Where the type checker finds names undefined in a directory's test files in that build, the build also takes the tags of the build that brings in each test file of the same directory and package clause that it leaves out and that declares one of those names at package level, and lists, type-checks and inventories the directory once more in that extended build (`tags=failover,multiprocess` for a `failover` file that calls a helper of a `multiprocess` file), kept as `logs/go-list-deps-<extended build>-<module>.*`, where it still inventories the tests of the files it was chosen for alone.
+  A name that no such file declares, and an extended build that still does not type-check, leave the directory to the finding below.
+
 - A file of a directory the default build's listing reads that no build satisfies, and one whose build's listing does not compile it or does not type-check, is a finding on the boundary and clock rows.
 
 A file whose build needs the `odatrace` tag builds only against the hooked nats-server that `packages/envoy/scripts/forced-order.sh` prepares, so that build's listings, the selection's and the inventory's, run in the workspace the head tree's own `packages/envoy/scripts/forced-order-prepare.sh` prepares, with no exception.

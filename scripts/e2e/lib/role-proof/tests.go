@@ -133,9 +133,11 @@ type testEntry struct {
 // changes no package. Each module's selected directories are listed and type-checked in the
 // default build, with the directory of each changed file the head holds, and again in each build
 // that brings in test files the default build leaves out, whose tests alone that build
-// inventories. For each test it walks what the test reaches and records what reaches real NATS,
-// a socket, testing/synctest, clocktest.Fake and a call that does not resolve, and the boundary
-// and clock evidence judgeTests judges.
+// inventories. A directory whose test files need test files of their package that their build
+// leaves out is listed and type-checked once more, in the build extend finds, and its tests are
+// inventoried there. For each test it walks what the test reaches and records what reaches real
+// NATS, a socket, testing/synctest, clocktest.Fake and a call that does not resolve, and the
+// boundary and clock evidence judgeTests judges.
 func (r *runner) testInventory(changes []change) []testEntry {
 	r.altered = map[string]map[string]bool{}
 	r.alteredSpecs, r.alteredLits = map[string]map[string]bool{}, map[string]map[string]bool{}
@@ -206,6 +208,7 @@ func (r *runner) testInventory(changes []change) []testEntry {
 			}
 			entries = append(entries, r.inventoryOf(l, roots, nil)...)
 		}
+		extended := map[goBuild]*buildRoots{}
 		for _, build := range builds {
 			dirRoots := map[string]string{}
 			only := map[string]bool{}
@@ -226,7 +229,14 @@ func (r *runner) testInventory(changes []change) []testEntry {
 				}
 			}
 			r.readLogicPackages(extra, unread)
-			entries = append(entries, r.inventoryOf(extra, dirRoots, only)...)
+			r.extend(extra, dirRoots, only, extended)
+			if len(dirRoots) > 0 {
+				entries = append(entries, r.inventoryOf(extra, dirRoots, only)...)
+			}
+		}
+		for _, build := range slices.SortedFunc(maps.Keys(extended), func(a, b goBuild) int { return strings.Compare(a.String(), b.String()) }) {
+			ext := extended[build]
+			entries = append(entries, r.inventoryOf(r.list(mod, build, slices.Sorted(maps.Values(ext.roots))), ext.roots, ext.only)...)
 		}
 	}
 	slices.SortFunc(entries, func(a, b testEntry) int {
@@ -236,6 +246,51 @@ func (r *runner) testInventory(changes []change) []testEntry {
 		return a.Line - b.Line
 	})
 	return entries
+}
+
+// buildRoots are the directories one listing reads, by their import paths, and the test files
+// whose tests it inventories.
+type buildRoots struct {
+	roots map[string]string
+	only  map[string]bool
+}
+
+// extend moves each root of a listing of a build that brings in test files the default build
+// leaves out, whose test files need test files of their package that the build leaves out too,
+// to the build extension finds for it: out of roots, only and the listing, and into extended,
+// which one listing of each such build reads. A root extension finds no build for stays, and
+// the listing's findings say why it does not type-check.
+func (r *runner) extend(l *listing, roots map[string]string, only map[string]bool, extended map[goBuild]*buildRoots) {
+	if l.unlisted {
+		return
+	}
+	started := time.Now()
+	activity := r.activity("typecheck", l.where(), len(roots))
+	defer activity.end()
+	checked := 0
+	for _, dir := range slices.Sorted(maps.Keys(roots)) {
+		importPath := roots[dir]
+		build, why, ok := l.extension(importPath)
+		checked++
+		activity.advance(checked)
+		if !ok {
+			continue
+		}
+		r.progress("extension %s: %s is read in %s, as %s", l.where(), dir, build, why)
+		if extended[build] == nil {
+			extended[build] = &buildRoots{roots: map[string]string{}, only: map[string]bool{}}
+		}
+		extended[build].roots[dir] = importPath
+		for file := range only {
+			if path.Dir(file) == dir {
+				extended[build].only[file] = true
+				delete(only, file)
+			}
+		}
+		delete(roots, dir)
+		l.drop(importPath)
+	}
+	r.lap("type check", started)
 }
 
 // testFileBuilds groups the _test.go files of each module of the head tree that the default build

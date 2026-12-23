@@ -146,13 +146,15 @@ type listing struct {
 	broken   bool
 }
 
-// typedPkg is one repository package of a listing, type-checked from its compiled Go files.
+// typedPkg is one repository package of a listing, type-checked from its compiled Go files, with
+// each name the type checker finds undefined in its _test.go files.
 type typedPkg struct {
-	id    string
-	files []*ast.File
-	types *types.Package
-	info  *types.Info
-	errs  []string
+	id        string
+	files     []*ast.File
+	types     *types.Package
+	info      *types.Info
+	errs      []string
+	undefined []string
 }
 
 // parsedFile is one Go file of the head tree as the inventory parsed it, shared by every listing
@@ -379,7 +381,15 @@ func (l *listing) check(id string) *typedPkg {
 			}
 			return l.gc.Import(dep)
 		}),
-		Error: func(err error) { t.errs = append(t.errs, err.Error()) },
+		Error: func(err error) {
+			t.errs = append(t.errs, err.Error())
+			if te, ok := err.(types.Error); ok {
+				name, undefined := strings.CutPrefix(te.Msg, "undefined: ")
+				if undefined && token.IsIdentifier(name) && strings.HasSuffix(te.Fset.Position(te.Pos).Filename, "_test.go") {
+					t.undefined = append(t.undefined, name)
+				}
+			}
+		},
 	}
 	t.info = &types.Info{
 		Types:      map[ast.Expr]types.TypeAndValue{},
@@ -409,6 +419,123 @@ func (l *listing) reportTypeErrors() {
 			shown = shown[:3]
 		}
 		l.incomplete("%s does not type-check: %s%s", id, strings.Join(shown, "; "), more)
+	}
+}
+
+// extension is the build that reads a root's test files where the build that brings them in
+// leaves out test files of their own package that they need: that build, with the tags of the
+// build that brings in each _test.go file of the root's directory, of the same package clause,
+// that it leaves out and that declares at package level a name the type checker finds undefined
+// in the root's test packages. It answers which names the test files use and which files declare
+// them, and reports false where the root's test packages leave no name undefined, where no such
+// file declares a name, and where those files' builds add no tag.
+func (l *listing) extension(importPath string) (goBuild, string, bool) {
+	pkg := l.pkgs[importPath]
+	if pkg == nil {
+		return goBuild{}, "", false
+	}
+	undefined := map[string]bool{}
+	for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
+		if l.pkgs[id] == nil {
+			continue
+		}
+		if t := l.check(id); t.types != nil {
+			for _, name := range t.undefined {
+				undefined[t.types.Name()+"."+name] = true
+			}
+		}
+	}
+	if len(undefined) == 0 {
+		return goBuild{}, "", false
+	}
+	tags := map[string]bool{}
+	if l.build.tags != "" {
+		for _, tag := range strings.Split(l.build.tags, ",") {
+			tags[tag] = true
+		}
+	}
+	added := false
+	declarers := map[string][]string{}
+	for _, file := range pkg.IgnoredGoFiles {
+		if !strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		parsed := l.r.parse(filepath.Join(pkg.Dir, file))
+		if parsed.err != nil {
+			continue
+		}
+		var declares []string
+		declare := func(name string) {
+			if key := parsed.file.Name.Name + "." + name; undefined[key] {
+				declares = append(declares, key)
+			}
+		}
+		for _, decl := range parsed.file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					declare(d.Name.Name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.ValueSpec:
+						for _, ident := range s.Names {
+							declare(ident.Name)
+						}
+					case *ast.TypeSpec:
+						declare(s.Name.Name)
+					}
+				}
+			}
+		}
+		if len(declares) == 0 {
+			continue
+		}
+		var expr constraint.Expr
+		if line := buildConstraint(parsed.file); line != "" {
+			expr, _ = constraint.Parse("//go:build " + line)
+		}
+		brings, ok := buildFor(expr, fileNameTags(file))
+		if !ok {
+			continue
+		}
+		for _, key := range declares {
+			declarers[key] = append(declarers[key], file)
+		}
+		if brings.tags == "" {
+			continue
+		}
+		for _, tag := range strings.Split(brings.tags, ",") {
+			added = added || !tags[tag]
+			tags[tag] = true
+		}
+	}
+	var names, files []string
+	for _, key := range slices.Sorted(maps.Keys(undefined)) {
+		if len(declarers[key]) == 0 {
+			return goBuild{}, "", false
+		}
+		_, name, _ := strings.Cut(key, ".")
+		names = append(names, name)
+		files = append(files, declarers[key]...)
+	}
+	if !added {
+		return goBuild{}, "", false
+	}
+	why := fmt.Sprintf("its test files use %s, declared in %s", strings.Join(slices.Compact(slices.Sorted(slices.Values(names))), ", "), strings.Join(slices.Compact(slices.Sorted(slices.Values(files))), ", "))
+	return goBuild{goos: l.build.goos, goarch: l.build.goarch, tags: strings.Join(slices.Sorted(maps.Keys(tags)), ",")}, why, true
+}
+
+// drop takes a root's test binary out of the listing: the binary and each package go list
+// compiled for it, with their type checks.
+func (l *listing) drop(importPath string) {
+	binary := importPath + ".test"
+	for id := range l.pkgs {
+		if id == binary || strings.HasSuffix(id, " ["+binary+"]") {
+			delete(l.pkgs, id)
+			delete(l.typed, id)
+		}
 	}
 }
 
