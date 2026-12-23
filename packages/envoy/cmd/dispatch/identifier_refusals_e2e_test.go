@@ -10457,12 +10457,6 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	return ans, te, identifierTimeWindow{Start: winStart, End: winEnd}, parsed.AllLines, clocks
 }
 
-// identifierIdentityCacheTTL is the longest the identity cache keeps a credential's answer from
-// the read that produced it, so a request presenting the credential reads it again once this long
-// has passed since the last request presenting it ended (identity.IdentityCacheTTL,
-// identity/cache.go:24 at B ccd91893 and H; 0a7b3bc00a, #6834). W keeps no such cache.
-const identifierIdentityCacheTTL = 5 * time.Second
-
 // identifierIdentityCached are the credentials the identity cache keeps an answer for: the
 // person's sign-in cookie, by login, and each personal token, by its hash (identity/cache.go:61-69
 // at B ccd91893).
