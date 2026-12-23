@@ -26,9 +26,7 @@ Each aggregate holds its package's own files and the aggregate of each subpackag
 it, so no file lists the packages of a directory: a package added below one is in its aggregates
 through its own all_files().
 
-Each also declares its package's `test_files`, once: every file of the package but its BUILD file
-and its top-level documents (TEST_EXCLUDED: BUILD, BUILD.bazel, *.md at the package's top; a
-document under testdata or another directory is a fixture and stays).
+Each also declares its package's `test_files`, once: its `.go` files and files under `testdata/`.
 
 Each also declares its package's sleep_rule test, once, where it holds a TypeScript test file the
 sleep rule of the TypeScript tests reads (packages/test-fixtures/sleep-rule/sleep_rule.bzl), so a
@@ -37,14 +35,10 @@ package that gains its first such file gets the test with no edit.
 go_test holds its package's test_files in its data.
 rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
-finds it there only through data. The bytes of the package's BUILD file and top-level documents
-are no input of a Go test of the package that does not name them in its data (the file, or
-:all_files): an edit to a document, or to a part of the BUILD file no rule of the test reads (a
-comment, another target), changes no such test's key, while an edit to the test's own attributes
-(its args, deps or data) still does, and an external test still runs on every route that requests
-it. A test that lists its own directory lists only the files it reads (filepath.Glob("*.go") for
-its Go files, which test_files holds), since a listing of everything would see fewer files and
-could pass having read less; a file test_files leaves out, it names in its data.
+finds it there only through data. Files outside these defaults, such as a fixture alongside the
+test, belong in the data of the test that reads them. A test that lists its own directory lists
+only what it reads (for example, `filepath.Glob("*.go")`), so a narrower runfiles tree cannot make
+it silently pass after reading less.
 
 go_test with `services` starts its servers with rules_itest. `<name>_inner` is the manual,
 ci-inner Go test; `<name>_run` runs it after service health checks. The public label is a
@@ -194,8 +188,6 @@ def _services_of(test):
 
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
-TEST_EXCLUDED = ["BUILD", "BUILD.bazel", "*.md"]
-
 def all_files(include_sleep_rule = True):
     """The package's filegroups and their recursive aggregates, once.
 
@@ -217,7 +209,7 @@ def all_files(include_sleep_rule = True):
     if not native.existing_rule("test_files"):
         native.filegroup(
             name = "test_files",
-            srcs = native.glob(["**"], exclude = TEST_EXCLUDED, allow_empty = True),
+            srcs = native.glob(["*.go", "testdata/**"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
     if not native.existing_rule("go_files"):

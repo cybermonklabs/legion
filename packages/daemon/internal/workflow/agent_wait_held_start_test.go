@@ -27,6 +27,11 @@ import (
 // A release that ships no such migration has none at or above it.
 const legacyWaitConversionStamp = 20261218200127
 
+// attestationBlockIdentityStamp is the stamp of 20261222161400_attestation_block_identity, which
+// adds plan_tasks.block_id and step_starts.block_id with defaults. record's plan writes name them,
+// so a fixture that seeds through record below that stamp applies it first, out of order.
+const attestationBlockIdentityStamp = 20261222161400
+
 // missingHeldStarts names each task of s, the state the workflow core's loader gave for key, that
 // runs and waits for its agent with no held start of its own: a waiter of that task at s's
 // generation, at the task's place, of an episode other than 0, whose start obligation of that place
@@ -74,9 +79,11 @@ func waitingTasks(s coreworkflow.State) []string {
 // poolBeforeTheLegacyWaitConversion is a database of its own as a daemon of the release before the
 // conversion of legacy waits left it: every embedded migration stamped below
 // legacyWaitConversionStamp, applied as the store applies one (the SQL and its schema_version row in
-// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0. It answers
-// a pool for the fixtures, with migratedPool's legacy-mode runs, and the store whose Migrate is the
-// deploy of this release: it applies what the binary embeds at or above that stamp.
+// one transaction), so 20261217084907_core_agent_wait has marked each wait for an agent 0, and the
+// additive block identity migration (attestationBlockIdentityStamp) the fixtures' record writes
+// name. It answers a pool for the fixtures, with migratedPool's legacy-mode runs, and the store
+// whose Migrate is the deploy of this release: it applies what the binary embeds at or above that
+// stamp and has not applied.
 func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -92,8 +99,9 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	}
 	widened := false
 	for _, migration := range all {
-		// The current record writer needs start_fresh to seed the pre-conversion rows.
-		if migration.Version >= legacyWaitConversionStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+		// The current record writer needs block_id and start_fresh to seed the pre-conversion rows.
+		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
+			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
