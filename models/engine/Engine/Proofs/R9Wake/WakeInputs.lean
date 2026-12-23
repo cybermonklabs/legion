@@ -72,6 +72,17 @@ attribute [local simp] nativeInputAt Input.isNativeIntake Seen timedEvent RuleRu
 attribute [local simp] NativeDuties.Event.timedEvent DispatchCommand RuleRunner.EligibilityVerdict.event
 attribute [local simp] tapeEvent tapeOwner tapeTag prefixInputs WakeCycle.owner
 
+private theorem readyInputBeforeConnected : ∃ k ≤ 8, inputs.at k = some (.ready 3) :=
+  ⟨7, by decide, rfl⟩
+
+private theorem readyInputHasSend (merge : OpaqueMerge.State) :
+    ∃ k < 7, ∃ key, StartSent (run merge) k 3 key :=
+  ⟨6, by decide, _, readyOrigin merge⟩
+
+private theorem grantInputHasReply (merge : OpaqueMerge.State) :
+    ∃ m ≤ 17, RuleRunner.DurableReply ((run merge).state m) (.grant 3) ≠ none :=
+  ⟨17, by decide, grantOrigin merge⟩
+
 private theorem answerInputAtTwelve (merge : OpaqueMerge.State) :
     ∃ a, (world ((run merge).state 12)).dispatch.personAsks 2 = some a ∧
       0 = a.recipient := by
@@ -86,12 +97,13 @@ private theorem prefixFits (merge : OpaqueMerge.State) (n : Nat) (early : n < 24
   tape_index n
   all_goals try omega
   all_goals simp
-  all_goals apply And.intro
+  all_goals try apply And.intro
   all_goals
     first
-    | exact ⟨6, by decide, _, readyOrigin merge⟩
+    | exact readyInputBeforeConnected
+    | exact readyInputHasSend merge
     | exact answerInputAtTwelve merge
-    | exact ⟨17, by decide, grantOrigin merge⟩
+    | exact grantInputHasReply merge
     | (intro entry intake equal; cases equal; cases intake)
 
 private theorem suffixFits (merge : OpaqueMerge.State) (n : Nat) : SampleFits (run merge) (24 + n) := by
