@@ -44,10 +44,8 @@ if [ -n "$server_ref$plugins_ref" ]; then
     two_tree_resolve "$root" "$plugins_ref" >/dev/null || exit $?
   fi
 fi
+export LEGION_OMP_PATH="${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}"
 if [ "$test_name" = TestLateCompletionsThroughTheRealClaudeLegionToolLive ]; then
-  if [ -z "${LEGION_OMP_PATH:-}" ]; then
-    export LEGION_OMP_PATH="${LEGION_TEST_OMP:-}"
-  fi
   if [ -z "${LEGION_TEST_CLAUDE:-}" ] || [ ! -x "$LEGION_TEST_CLAUDE" ]; then
     echo "FAIL setup: --claude requires LEGION_TEST_CLAUDE to name an executable Claude Code binary" >&2
     exit 1
@@ -67,7 +65,7 @@ for tool in bun jj git; do
     exit 1
   }
 done
-[ -d "$root/node_modules" ] || {
+[ -n "${LEGION_E2E_PI_ENVOY:-}" ] || [ -d "$root/node_modules" ] || {
   echo "FAIL setup: $root/node_modules is missing; run \`bun install\` at the checkout's root first" >&2
   exit 1
 }

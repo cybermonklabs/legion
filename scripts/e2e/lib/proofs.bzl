@@ -47,6 +47,10 @@ _DAEMON_PROOF_ENVOY = {
 
 # The `legion` a driver runs as the operator's command (buildProofLegion, LEGION_E2E_LEGION_BINARY).
 _LEGION = "//packages/daemon/cmd/legion"
+_PLUGINS = {
+    "LEGION_E2E_PI_ENVOY": "//packages/pi-envoy:live_plugin",
+    "LEGION_E2E_PI_LEGION": "//packages/pi-legion:live_plugin",
+}
 
 # What the `dispatch` command a driver runs under bun reads: its entry and the sources it imports,
 # the workspace packages among them.
@@ -107,6 +111,7 @@ def daemon_proof_test(script, size, deadline, envoy = [], cli = False, legion = 
             data = declared + data,
             env = given,
             services = ["postgres"],
+            tags = ["x86_64"] if "omp" in tools else [],
             tools = ["jj"] + tools,
         )
         return
@@ -236,6 +241,26 @@ def live_proofs():
             legion = getattr(proof, "legion", False),
             data = getattr(proof, "data", []),
         )
+    for script in ["claim-compaction.sh", "late-completion.sh", "provider-error-retry.sh", "role-prompt-rule.sh"]:
+        daemon_proof_test(
+            script = script,
+            size = "large",
+            deadline = _DEADLINES["large"],
+            envoy = _CLI_ENVOY if script == "late-completion.sh" else [],
+            legion = True,
+            tools = ["bun", "gh", "omp", "tmux"],
+            data = _PLUGINS.values(),
+            env = {key: _runfile(label) for key, label in _PLUGINS.items()},
+        )
+    daemon_proof_test(
+        script = "plan-guidance.sh",
+        size = "medium",
+        deadline = _DEADLINES["medium"],
+        envoy = _CLI_ENVOY,
+        legion = True,
+        tools = ["gh", "omp", "tmux"],
+        data = ["//scripts/e2e/lib:process-tree.sh"],
+    )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

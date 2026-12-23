@@ -326,6 +326,11 @@ live_daemon_proof() {
       LEGION_E2E_LEGION_BINARY=$(runfile "$LEGION_E2E_LEGION_BINARY")
       export LEGION_E2E_LEGION_BINARY
     fi
+    if [ -n "${LEGION_E2E_PI_ENVOY:-}" ]; then
+      LEGION_E2E_PI_ENVOY=$(runfile "$LEGION_E2E_PI_ENVOY")
+      LEGION_E2E_PI_LEGION=$(runfile "${LEGION_E2E_PI_LEGION:?}")
+      export LEGION_E2E_PI_ENVOY LEGION_E2E_PI_LEGION
+    fi
   fi
   proof_label=$1
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}

@@ -53,6 +53,7 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+export LEGION_OMP_PATH="${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}"
 if [ -z "${LEGION_OMP_PATH:-}" ]; then
   echo "FAIL setup: LEGION_OMP_PATH is required: it names the Oh My Pi every pane of this proof runs (an absolute executable path). This proof launches real agents and guesses no build." >&2
   exit 1

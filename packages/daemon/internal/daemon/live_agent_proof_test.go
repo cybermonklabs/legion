@@ -280,6 +280,29 @@ func buildProofLegion(t *testing.T, root, work string) string {
 	return binary
 }
 
+func proofPluginArchive(t *testing.T, root, work, pkg string) string {
+	t.Helper()
+	key := "LEGION_E2E_" + strings.ToUpper(strings.ReplaceAll(pkg, "-", "_"))
+	if dir := os.Getenv(key); dir != "" {
+		archives, err := filepath.Glob(filepath.Join(dir, "*.tgz"))
+		if err != nil || len(archives) != 1 {
+			t.Fatalf("expected one %s release archive in %s, got %v (%v)", pkg, dir, archives, err)
+		}
+		return archives[0]
+	}
+	pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, filepath.Join(work, "pack-"+pkg))
+	pack.Dir = root
+	tarball, err := pack.Output()
+	if err != nil {
+		var exited *exec.ExitError
+		if errors.As(err, &exited) {
+			t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+		}
+		t.Fatalf("pack %s: %v", pkg, err)
+	}
+	return strings.TrimSpace(string(tarball))
+}
+
 // installProofPlugins packs this checkout's two Oh My Pi plugins as the release packs them
 // (scripts/e2e/lib/pack-plugin.sh) and installs each into the run's own profile under its own
 // HOME, as scripts/e2e/lib/install-plugin-profile.sh does for a stage proof — through the Oh My Pi
@@ -300,23 +323,12 @@ func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	}
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
-		packed := filepath.Join(work, "pack-"+pkg)
-		pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
-		pack.Dir = root
-		tarball, err := pack.Output()
-		if err != nil {
-			// Output keeps the script's stderr in the exit error alone; it holds the cause.
-			var exited *exec.ExitError
-			if errors.As(err, &exited) {
-				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
-			}
-			t.Fatalf("pack %s: %v", pkg, err)
-		}
+		tarball := proofPluginArchive(t, root, work, pkg)
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		unpack := exec.Command("tar", "xzf", strings.TrimSpace(string(tarball)), "-C", dest, "--strip-components=1")
+		unpack := exec.Command("tar", "xzf", tarball, "-C", dest, "--strip-components=1")
 		if out, err := unpack.CombinedOutput(); err != nil {
 			t.Fatalf("unpack %s: %v\n%s", pkg, err, out)
 		}

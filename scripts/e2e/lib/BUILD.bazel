@@ -314,12 +314,21 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
-        "pack-plugin.sh",
         "step-models-check.ts",
     ],
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/pi-envoy:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+exports_files(
+    ["pack-plugin.sh"],
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+        "//packages/pi-legion:__pkg__",
         "//scripts:__pkg__",
     ],
 )
@@ -350,7 +359,10 @@ exports_files(
 # keep
 exports_files(
     ["process-tree.sh"],
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
