@@ -165,10 +165,8 @@ func (s *session) replyToolCalls(items []event.Item) []core.ToolCall {
 	return calls
 }
 
-// terminalReplies finds, in a resume's tail, each failed model attempt that ended its turn: one
-// that no later attempt of the same step follows and whose turn's turn_ended comes after it, with
-// that turn_ended's code. A failed attempt that neither follows is a call the driver died during,
-// which the resumed core calls again.
+// terminalReplies finds failed model attempts that themselves ended a turn. A later
+// attempt or cancel_applied supersedes the failure; replay must let that event act instead.
 func terminalReplies(tail []event.Event) map[int64]core.Fault {
 	out := map[int64]core.Fault{}
 	for i, ev := range tail {
@@ -185,6 +183,11 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 			case event.KindModelReply:
 				n, err := event.Decode[event.ModelReply](next.Body)
 				if err == nil && n.Turn == r.Turn && n.Step == r.Step {
+					break later
+				}
+			case event.KindCancelApplied:
+				n, err := event.Decode[event.CancelApplied](next.Body)
+				if err == nil && n.Turn == r.Turn {
 					break later
 				}
 			case event.KindTurnEnded:

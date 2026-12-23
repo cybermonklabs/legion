@@ -53,8 +53,9 @@ def Fault.code : Fault → TurnCode
   | .stepLimit => .stepLimit
   | _ => .providerError
 
-def Fault.answered (f : Fault) : Bool :=
-  f == .none || f == .outputLimit || f == .refusedLoop
+def Fault.answered : Fault → Bool
+  | .none | .outputLimit | .refusedLoop => true
+  | _ => false
 
 structure Call where
   id : String

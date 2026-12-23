@@ -190,7 +190,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
-		} else if c.CostLimit > 0 && c.Model == nil && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
+		} else if c.CostLimit > 0 && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
 			a = Attempt{Route: route, Code: event.CodeProviderError,
 				Err: errors.New("a model with no input or output price cannot use a turn's dollar budget")}
 		} else {

@@ -160,10 +160,10 @@ func callModel(s State) (State, []Effect) {
 	return s, []Effect{CallModel{Turn: s.Turn, Step: s.Step}}
 }
 
-// endWaits says that a turn ending with code leaves the inputs of a model call with no reply to
-// wait again: only its cost limit does, and a closing session, which takes no more turns.
+// endWaits says when an unanswered input waits again: on a turn budget stop or when
+// the session closes without taking another turn.
 func endWaits(s State, code TurnCode) bool {
-	return code == CodeCostLimit || s.Session == SessionClosing
+	return code == CodeCostLimit || code == CodeStepLimit || s.Session == SessionClosing
 }
 
 // settleInputs decides, at the turn's end, which of its inputs its turn_ended lists: the inputs
@@ -199,6 +199,10 @@ func reply(s State, e Reply) (State, []Effect) {
 		return s, nil
 	}
 	s.Calling = false
+	if e.Fault == FaultStepLimit {
+		// This was a recorded stop before making a request, not a reply that took the inputs.
+		return endTurn(s, CodeStepLimit)
+	}
 	// Between CallModel and building the request, catch-up may have added more wake
 	// inputs to Waiting. The reply commits which of those inputs the request held.
 	seen := 0

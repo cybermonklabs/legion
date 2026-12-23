@@ -1564,6 +1564,10 @@ func TestWorkspaceAttachKeepsTheToolsArrayAndChangesAvailability(t *testing.T) {
 	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash", "history"}})
 	r.send(sid, "before", "before attach")
 	r.await(sid, "the workspace-free turn to end", turnEnded(1))
+	before := decode[event.ToolResult](t, r.await(sid, "the unavailable workspace refusal", kind(event.KindToolResult)))
+	if !before.Refused || before.Status != event.StatusError {
+		t.Fatalf("workspace-free tool result %+v; want a refusal", before)
+	}
 	attach := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway,
 		event.WorkspaceSet{DeliveryID: "attach", Workspace: r.ws})
 	if _, _, err := r.log.AppendInput(t.Context(), sid, testOwner, attach, sessionlog.AppendOpts{}); err != nil {
@@ -3798,4 +3802,132 @@ func (g *auditWriteGate) mustBlocked(t *testing.T) bool {
 		t.Fatalf("read the commit barrier's blocked backend: %v", err)
 	}
 	return blocked
+}
+
+func TestRepeatingAnUnavailableWorkspaceToolStopsAsARefusedLoop(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return calls(toolCall{"bash-call", "bash", `{"command":"ls"}`}), nil
+	}
+	r.start("driver", func(c *Config) { c.MaxModelSteps = 8 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash", "history"}})
+	r.send(sid, "p1", "list files")
+	end := decode[event.TurnEnded](t, r.await(sid, "the refused loop to end", turnEnded(1)))
+	if end.Code != event.CodeRefusedLoop || len(r.model.seen()) != 3 {
+		t.Fatalf("turn ended %s after %d requests; want refused_loop after three", end.Code, len(r.model.seen()))
+	}
+	var refused int
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolStarted {
+			t.Fatal("a command started without a workspace")
+		}
+		if ev.Kind == event.KindToolResult && decode[event.ToolResult](t, ev).Refused {
+			refused++
+		}
+	}
+	if refused != 3 {
+		t.Fatalf("recorded %d refusals; want three", refused)
+	}
+}
+
+func TestCostStopReplaysUnansweredInputIntoTheNextTurn(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	var queued atomic.Int64
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		switch len(req.results()) {
+		case 0:
+			if req.lastUser() == "first" {
+				queued.Store(r.send(sid, "second", "second"))
+				return calls(toolCall{"notes", "notes", `{"text":"keep this"}`}), nil
+			}
+			return say("second turn"), nil
+		default:
+			if req.lastUser() == "second" && len(r.model.seen()) == 2 {
+				a := failed("failed after spending the limit")
+				a.Step.Usage = agentloop.Usage{CostUSD: 1, Metered: true}
+				return a, nil
+			}
+			return say("second turn"), nil
+		}
+	}
+	d, _ := r.start("driver", func(c *Config) { c.CostLimit = 0.5 })
+	first := r.send(sid, "first", "first")
+	end := r.await(sid, "the cost-limited turn to end", turnEnded(1))
+	turnEnd := decode[event.TurnEnded](t, end)
+	if turnEnd.Code != event.CodeCostLimit || !slices.Equal(turnEnd.InputSeqs, []int64{first}) || queued.Load() == 0 {
+		t.Fatalf("live turn end %+v; want cost_limit consuming only the first input", turnEnd)
+	}
+	next := r.await(sid, "the second turn to start", func(ev event.Event) bool {
+		return ev.Kind == event.KindTurnStarted && decode[event.TurnStarted](t, ev).Turn == 2
+	})
+	want := decode[event.TurnStarted](t, next).InputSeqs
+	if !slices.Equal(want, []int64{queued.Load()}) {
+		t.Fatalf("live second turn has inputs %v; want the queued input", want)
+	}
+	// Stop replay at turn_ended, as a replacement driver would if the holder had died
+	// before committing its next turn_started.
+	evs := r.events(sid)
+	tail := evs[:slices.IndexFunc(evs, func(ev event.Event) bool { return ev.Seq == end.Seq })+1]
+	replay := session{d: d, terminal: terminalReplies(tail), planned: map[core.CallID]event.ToolPlanned{},
+		replyCalls: map[core.CallID]event.Item{}, startedOn: map[core.CallID]string{}}
+	var replayed []core.Effect
+	for _, ev := range tail {
+		replay.index(ev)
+		e, err := replay.translate(ev, replay.facts.turn.Refusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e != nil {
+			replay.state, replayed = core.Step(replay.state, e)
+		}
+		replay.facts = replay.facts.add(ev, replay.planned)
+	}
+	if len(replayed) != 1 {
+		t.Fatalf("replay ended with effects %v; want a new turn for %v", replayed, want)
+	}
+	start, ok := replayed[0].(core.StartTurn)
+	if !ok || start.Turn != 2 || !slices.Equal(start.Inputs, want) {
+		t.Fatalf("replay ended with effects %v; want turn 2 for %v", replayed, want)
+	}
+}
+
+func TestInputCommittedDuringSummaryJoinsTheRequestThatActuallySawIt(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	const system = "You code."
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\n" + system + "\n")
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"notes"}})
+	var requests atomic.Int32
+	var queued atomic.Int64
+	var once sync.Once
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != system {
+			if requests.Load() != 0 {
+				once.Do(func() { queued.Store(r.send(sid, "late", "added during summary")) })
+			}
+			return say("summarized"), nil
+		}
+		if requests.Add(1) == 1 {
+			return calls(toolCall{"notes", "notes", `{"text":"keep this"}`}), nil
+		}
+		if req.lastUser() != "added during summary" {
+			return agentloop.CallResult{}, fmt.Errorf("request did not include the input committed during summary")
+		}
+		return say("answered both"), nil
+	}
+	d, _ := r.start("driver", func(c *Config) { c.CompactAt = 1 })
+	first := r.send(sid, "first", "start")
+	end := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1)))
+	if end.Code != event.CodeDone || requests.Load() != 2 || queued.Load() == 0 ||
+		!slices.Equal(end.InputSeqs, []int64{first, queued.Load()}) {
+		t.Fatalf("end %+v after %d requests, input during summary %d; want both inputs answered in two requests", end, requests.Load(), queued.Load())
+	}
+	testwait.Eventually(t, "the answered session to go idle", func() bool { return d.Held() == 0 })
+	if slices.ContainsFunc(r.events(sid), func(ev event.Event) bool {
+		return ev.Kind == event.KindTurnStarted && decode[event.TurnStarted](t, ev).Turn != 1
+	}) {
+		t.Fatal("an input already answered by the request started a new turn")
+	}
 }

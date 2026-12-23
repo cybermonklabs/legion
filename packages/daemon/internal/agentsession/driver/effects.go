@@ -131,8 +131,10 @@ func (s *session) runTool(call core.CallID) error {
 		return s.runDriverTool(plan)
 	}
 	if s.workspace == nil {
-		return s.write(event.KindToolResult, event.ToolResult{CallID: string(call), Status: event.StatusError,
-			Result: event.TextResult("No workspace is attached, so this call did not run.", true)})
+		return s.writeDriverResult(plan, tools.DriverResult{
+			CallToolResult: event.TextResult("No workspace is attached, so this call did not run.", true),
+			Refused:        true,
+		})
 	}
 	ex, err := s.d.cfg.Executor(s.ctx(), s.workspace.ExecutorID)
 	if errors.Is(err, sessionlog.ErrNoExecutor) {
@@ -265,6 +267,11 @@ func (s *session) runDriverTool(plan event.ToolPlanned) error {
 			outcome = r
 		}
 	}
+	return s.writeDriverResult(plan, outcome)
+}
+
+// writeDriverResult applies the same refusal policy to any result the driver records.
+func (s *session) writeDriverResult(plan event.ToolPlanned, outcome tools.DriverResult) error {
 	status := event.StatusOK
 	if outcome.IsError {
 		status = event.StatusError
