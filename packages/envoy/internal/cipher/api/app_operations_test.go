@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -210,7 +211,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "app-operations-key")
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: testwait.BoundArm(t)})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}

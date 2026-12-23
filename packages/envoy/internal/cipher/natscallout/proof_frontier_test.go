@@ -42,7 +42,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "proof-frontier-test")
-	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	provider, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, WaitArm: testwait.BoundArm(t)})
 	require.NoError(t, err)
 	tokens := PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{audience})}}
 	mint := func(t *testing.T, aud string) string {
@@ -88,7 +88,13 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	settings := serviceSettings(t, url, calloutKeys)
 	settings.Services = services
 	startServiceWith(t, settings, Deps{ServiceToken: tokens.Verify}, Decide)
-	reader := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, mint(t, audience)), natsgrant.ProofFrontierInbox)
+	token := mint(t, audience)
+	// The callout waits for a first key read only within its decision budget (decideBudget), inside
+	// the hub's authorization timeout, and the arm moves neither: the keys are read here first,
+	// through the verifier the callout uses, so its decision finds them cached.
+	_, err = tokens.Verify(t.Context(), token)
+	require.NoError(t, err)
+	reader := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, token), natsgrant.ProofFrontierInbox)
 	cid, err := reader.GetClientID()
 	require.NoError(t, err)
 	require.Equal(t, "proof-frontier/"+proofFrontierAccount, authorizedUser(t, server, cid))
