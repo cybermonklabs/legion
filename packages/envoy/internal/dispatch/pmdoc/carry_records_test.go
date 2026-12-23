@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -42,6 +43,61 @@ func TestACarryAnswersFromTheRendersCensus(t *testing.T) {
 		}
 		if nodes, ok := layout.CarryAskNodes(); !ok || nodes["q1"] == nil {
 			t.Fatalf("measured %t: the layout's ask nodes are %v (%v), want q1's", measured, nodes, ok)
+		}
+	}
+}
+
+// A kept ask holding a server attribute as null - which writes no bytes, so no byte check sees it -
+// is carried as the new version's tree carries it: the unit its render recorded holds the
+// attribute as that tree held it, a splice that keeps the ask keeps the unit, and the stream of
+// the spliced layout answers NeutralCarry of the new version's tree on bytes and on Took.
+func TestAKeptAskHoldingANullServerAttributeCarriesAsItsTree(t *testing.T) {
+	t.Parallel()
+	const source = "First paragraph.\n\n:::ask{#q1}\nWhich day?\n:::\n"
+	plain, err := Render(parsedTree(t, source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tree *Node
+	var markdown string
+	var offsets []BlockOffset
+	var layout *Layout
+	for _, name := range askServerAttributes(t) {
+		candidate := parsedTree(t, source)
+		ask := candidate.Children[1]
+		ask.Attrs.Block = maps.Clone(ask.Attrs.Block)
+		if ask.Attrs.Block == nil {
+			ask.Attrs.Block = BlockValues{}
+		}
+		ask.Attrs.Block[name] = nil
+		if written, writtenOffsets, writtenLayout, err := RenderWithLayout(candidate); err == nil && written == plain {
+			tree, markdown, offsets, layout = candidate, written, writtenOffsets, writtenLayout
+			break
+		}
+	}
+	if tree == nil {
+		t.Fatal("no server attribute of an ask renders held as null as it does absent: the test compares nothing")
+	}
+	next := document(parsedTree(t, "First paragraph, changed.\n").Children[0], tree.Children[1])
+	nextMarkdown, nextOffsets, spliced, ok, cause, _ := layout.AgentSplice(markdown, offsets,
+		[]BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: 1}},
+		func(index int) (*Node, error) { return next.Children[index], nil })
+	if !ok {
+		t.Fatalf("the splice declined (%s)", cause)
+	}
+	for _, mask := range []CarryMask{CarryAttributes, CarryAttributes | CarryReading} {
+		opts := CarryOptions{Mask: mask, Version: true}
+		neutral, took := NeutralCarry(next, opts)
+		want, err := Render(neutral)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !took {
+			t.Fatalf("mask %d: NeutralCarry takes nothing of the null attribute: the test compares nothing", mask)
+		}
+		stream, err := spliced.CarryStream(nextMarkdown, nextOffsets, opts)
+		if err != nil || stream.String() != want || stream.Took != took {
+			t.Errorf("mask %d: the spliced layout's carry is %q (took %v, %v); NeutralCarry of the new tree is %q (took %v)", mask, stream.String(), stream.Took, err, want, took)
 		}
 	}
 }
