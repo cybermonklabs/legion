@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// turnOutcome posts one report and answers what the daemon made of it.
 func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseRecorder, claim.TurnOutcomeResponse) {
 	h.t.Helper()
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/turn-outcome", req, nil)
@@ -294,7 +293,6 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 			before := h.stored(token)
 			sent := len(conn.Prompts())
 			m, _ := h.supervisor.Machine(token)
-			// The plugin's own turn starts (a phase reminder), and a task is queued while it runs.
 			if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 				t.Fatalf("start the plugin's turn: %v", err)
 			}
@@ -307,7 +305,6 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 				Generation: before.Generation, Sequence: 1, Outcome: claim.TurnRefused, Message: "cyber_policy: synthetic refusal text",
 				HTTPStatus: status, Unprompted: true, Code: claim.TurnCodeCyberPolicy,
 			})
-			// The queued task waits for the refused turn's end: nothing is sent while that turn runs.
 			settled(h, token)
 			if waiting := conn.Prompts()[sent:]; len(waiting) != 0 {
 				t.Fatalf("the connection was sent %#v while the refused turn ran, want nothing before its end", waiting)

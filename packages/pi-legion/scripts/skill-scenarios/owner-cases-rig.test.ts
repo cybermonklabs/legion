@@ -1116,7 +1116,7 @@ describe("owner-cases-run.ts", () => {
           "set -u",
           "[ -v SKILL_SCENARIOS_REPLAY_ROLES ] && roles=$SKILL_SCENARIOS_REPLAY_ROLES || roles=",
           'echo "roles=$roles" >"$1"',
-          'case $roles in "") ;; *) cp -r "$roles" "$1.d" && git -C "$SKILL_SCENARIOS_REPLAY_CHECKOUT" status --porcelain >"$1.status" ;; esac',
+          `case $roles in "") ;; *) cp -r "$roles" "$1.d" && git -C "\${SKILL_SCENARIOS_REPLAY_CHECKOUT:?}" status --porcelain >"$1.status" ;; esac`,
           "",
         ].join("\n")
       );

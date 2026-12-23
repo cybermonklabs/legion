@@ -29,18 +29,11 @@ const FORBIDDEN_PATTERNS = [
   },
 ] as const;
 
-// Each pattern with a copy that has neither the g nor the y flag: its test reads and writes no
-// lastIndex, so a module-level copy holds no state between calls.
 const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({
   ...entry,
   first: new RegExp(entry.pattern.source, entry.pattern.flags.replace(/[gy]/g, "")),
 }));
 
-// Each line's matches of each pattern, in that order, as line.matchAll(pattern) gives them. Row I
-// of codegraph-text.test.ts calls this on every literal of the CodeGraph bundle (about 48,000), and
-// matchAll copies its pattern on each call, so a line is tested first with the stateless copy and
-// matchAll runs only on a line that matches. matchAll reads the shared pattern's lastIndex, which
-// nothing here moves, and steps its own copy.
 export function findForbiddenMatches(text: string) {
   const matches: { id: number; name: string; lineNumber: number; line: string; match: string }[] =
     [];

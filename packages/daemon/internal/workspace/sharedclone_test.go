@@ -255,8 +255,7 @@ func requireImagePackWindows(t *testing.T, path string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The final stage's instructions, each joined across its continuation lines, as
-	// TestImageEnvIsWhatTheWorkerImageSets (runtime/sandbox) reads them.
+	// The final stage's instructions, each joined across its continuation lines.
 	var instructions []string
 	var current strings.Builder
 	scanner := bufio.NewScanner(bytes.NewReader(raw))

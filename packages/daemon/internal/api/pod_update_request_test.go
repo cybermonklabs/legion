@@ -17,18 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// podUpdateAnswer is the round the stand-in daemon of these tests answers a request it takes.
 var podUpdateAnswer = PodUpdateResponse{
 	Round:   "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
 	Reasons: "the project's controller asked for the replacement of this pod",
 	Opened:  true,
 }
 
-// podUpdateHarness is newHarness's daemon serving the controller's pod update with the daemon's
-// own opening of the round (the daemon's requestPodUpdate, which this package has none of) stood
-// in for by open, and the deployment's Dispatch project set to LEGION, so an issue of another
-// project is one the route can tell by its key. asked is each issue the stand-in was asked for,
-// in order, and logs is what the server logged.
 func podUpdateHarness(t *testing.T, open func(issue string) (PodUpdateResponse, error)) (*harness, *[]string, *bytes.Buffer) {
 	t.Helper()
 	h := newHarness(t)
@@ -45,7 +39,6 @@ func podUpdateHarness(t *testing.T, open func(issue string) (PodUpdateResponse, 
 	return h, asked, logs
 }
 
-// askPodUpdate posts the controller's pod update of issue under grant.
 func askPodUpdate(h *harness, grant, issue string) *httptest.ResponseRecorder {
 	h.t.Helper()
 	return h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{GrantID: grant, Issue: issue}, nil)
@@ -81,8 +74,6 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 		t.Fatalf("the daemon was asked to open a round over the pods of %v, want no request of the three to reach it", *asked)
 	}
 
-	// The same controller grant over an issue of the daemon's own project is
-	// the daemon's to answer.
 	if recorder := askPodUpdate(h, controller, "LEGION-209"); recorder.Code != http.StatusOK {
 		t.Fatalf("the controller's pod update of LEGION-209 = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}
