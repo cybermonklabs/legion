@@ -286,10 +286,6 @@ func tsImporter(name, p, before, after string) tsRow {
 	return row
 }
 
-// The rows of the specifiers the pass rewrites: each form, quote and suffix, which files are read,
-// a moving file and a moving target, the form a rewrite keeps, the order of the two text passes,
-// imports of files that are no module, a second application, hazards from real files and planted
-// ones, and decoys that only look like a specifier.
 func TestRenameTypeScript(t *testing.T) {
 	lab := newTSLab(t)
 	for _, rows := range [][]tsRow{
@@ -988,9 +984,6 @@ func tsSrcMap(pairs ...string) manifest.Manifest {
 	return m
 }
 
-// The rows of resolution: one row per form a rewrite keeps, each with only the file the specifier
-// names in the tree, which TypeScript and Bun resolve it to; directories, new URLs, the second
-// resolution and the nearest form; and the refusals.
 func TestRenameTypeScriptResolution(t *testing.T) {
 	lab := newTSLab(t)
 	for _, rows := range [][]tsRow{

@@ -79,9 +79,8 @@ const (
 	StateRetired ClaimState = "retired"
 )
 
-// allStates is every ClaimState, in the order the constants above declare them.
-// TestStatesIsEveryDeclaredStateOnce holds it to the constants the compiler sees in this package,
-// so a state added above and left out here fails that test.
+// allStates is every ClaimState, in the order the constants above declare them. A state added
+// above is added here too.
 var allStates = []ClaimState{
 	StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered, StateReady,
 	StateWorking, StateIdle, StateSuspended, StateFailed, StateRetired,
@@ -153,9 +152,8 @@ const (
 	SuspendedByProjectRelease SuspendSource = "project_release"
 )
 
-// allSuspendSources is every SuspendSource, in the order the constants above declare them.
-// TestSuspendSourcesIsEveryDeclaredSourceOnce holds it to the constants the compiler sees in this
-// package, so a source added above and left out here fails that test.
+// allSuspendSources is every SuspendSource, in the order the constants above declare them. A
+// source added above is added here too.
 var allSuspendSources = []SuspendSource{
 	SuspendedByUnknown, SuspendedByOperator, SuspendedByController,
 	SuspendedByDaemon, SuspendedByExit, SuspendedByReleased, SuspendedByProjectRelease,

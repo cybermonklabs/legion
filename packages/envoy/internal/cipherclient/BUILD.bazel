@@ -135,3 +135,9 @@ exports_files(
         "//packages/envoy-client:__pkg__",
     ],
 )
+
+# keep
+exports_files(
+    ["testdata/gcloud-credential-case-distinct-headers.json"],
+    visibility = ["//packages/envoy/internal/cipher/secretstore/gcp:__pkg__"],
+)
