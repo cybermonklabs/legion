@@ -1,7 +1,3 @@
-// Package identitytest holds the one contract every caller identity provider runs
-// (identity/boot's TestEachRegisteredProviderRunsTheContract fails a registered provider whose
-// package's tests call no Contract). It is an ordinary package rather than a _test.go file so each
-// provider's own tests import it.
 package identitytest
 
 import (
@@ -17,26 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TradeFixture is one exchange the provider decides: a subject token of TokenType carrying Claims,
-// with Actor as its actor token's claims (nil for none), and the principal it must decide.
 type TradeFixture struct {
 	TokenType     string
 	Claims, Actor map[string]any
 	WantPrincipal string
 }
 
-// Fixture is one provider under the contract. New builds it trusting issuer, whose keys are keys,
-// for audience: every token type it configures names that issuer and that audience. A valid token
-// is the issuer's standard claims for Subject and Audience with Claims merged over them, and it
-// verifies to the account Want. Trades are the exchanges it decides, at least one.
-//
-// Want is the account of a provider that verifies the broker's own callers (it has a
-// CallerVerifier) and the zero account of one that verifies none, whose Subject and
-// Claims the contract does not read: the contract refuses a fixture that says one and a provider
-// that is the other.
 type Fixture struct {
-	New func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
-	// Kind is the kind the provider answers.
+	New      func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider
 	Kind     identity.Kind
 	Audience string
 	Subject  string
@@ -45,20 +29,12 @@ type Fixture struct {
 	Trades   []TradeFixture
 }
 
-// callerProvider is a provider whose tokens authenticate the broker's own callers: each such
-// provider's configuration builds its verifiers (identity.Opened.Callers) from this method.
 type callerProvider interface {
 	CallerVerifier(audiences []string) identity.CallerVerifier
 }
 
-// contractSession is the session name every trade of the contract asks for.
 const contractSession = "contract-session"
 
-// Contract holds the provider f builds to the meaning of a caller identity provider: it
-// answers its kind; a valid token verifies to the expected account and subject; a token for
-// another audience, of another issuer, or past its expiry is refused with that oidc class; each
-// configured subject type names the configured issuer and audience; and each trade decides its
-// principal. Each case is a subtest, so `go test -v` shows every case of every provider.
 func Contract(t *testing.T, f Fixture) {
 	t.Helper()
 	if len(f.Trades) == 0 {
@@ -131,9 +107,6 @@ func Contract(t *testing.T, f Fixture) {
 	contractTypesAndTrades(t, p, f, issuer.URL())
 }
 
-// contractTypesAndTrades holds what every provider answers, whether or not it verifies a caller:
-// each configured subject type names the issuer and audience it was built for, and each trade
-// decides its principal.
 func contractTypesAndTrades(t *testing.T, p identity.Provider, f Fixture, issuer string) {
 	t.Helper()
 	t.Run("each subject type names the configured issuer and audience", func(t *testing.T) {
