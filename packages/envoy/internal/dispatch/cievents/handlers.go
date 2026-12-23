@@ -428,8 +428,11 @@ func (r *Replayer) replayRow(ctx context.Context, tx pgx.Tx, row parkedRow, now 
 	case errors.Is(applyErr, RetryLater):
 		return r.retry(ctx, tx, row, now, applyErr, outcome)
 	case errors.Is(applyErr, NeedsMessage) && msg.Repair == nil:
-		*replays = append(*replays, replayPublish{row: row, envelope: replayEnvelope(msg)})
-		return false, claimRepublish(ctx, tx, row.key, now)
+		if err := r.publish(ctx, replayEnvelope(msg)); err != nil {
+			return r.retry(ctx, tx, row, now, fmt.Errorf("publish the row again as a replay message: %w", err), outcome)
+		}
+		outcome.Republished++
+		return false, deleteParked(ctx, tx, row.key)
 	case errors.Is(applyErr, NeedsMessage):
 		// A repair answer is no delivery a replay message could stand for: it waits as a RetryLater
 		// does (ledger: a parked repair answer whose handler needs a hold).
