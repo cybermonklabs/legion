@@ -2189,7 +2189,7 @@ private def backoffOffline (merge : OpaqueMerge.State) : OfflineWindow where
   unattached := rfl
   configured := rfl
   quiet := rfl
-  live := by decide
+  live := by change OpaqueModeDrain.Process.running ≠ .crashed; decide
   active := rfl
   epoch := rfl
   others := fun _ _ => rfl
@@ -2468,8 +2468,10 @@ private theorem delayedArrivedGrantAtFive (merge : OpaqueMerge.State) {n : Nat} 
   change (p.join t rfl rfl rfl).senderEvent n = _ at taken
   by_cases early : n < 16
   · rw [((p.joinBefore t rfl rfl rfl).2 n early).2.2] at taken
-    rcases n with _ | _ | _ | _ | _ | _ | n <;> try cases taken
-    exact ⟨rfl, rfl⟩
+    rcases n with _ | _ | _ | _ | _ | _ | _ | n <;> try (solve | cases taken)
+    · exact ⟨rfl, rfl⟩
+    · change (none : Option RuleRunner.SenderAction) = some (.arrive req) at taken
+      cases taken
   · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le (Nat.le_of_not_gt early)
     rw [p.joinSenderEventAtTail t rfl rfl rfl k] at taken
     cases taken
@@ -2620,6 +2622,7 @@ theorem delayedTailHasNoPendingTicket (merge : OpaqueMerge.State) (n id : Nat) (
   · have notWritten : (backoffReleased merge).fleet.starts id = none := by
       change put (fun _ => none) 3 (some pendingTicket) id = none
       simp only [put, ite_eq_right same]
+    change ((backoffTail merge).state n).fleet.starts id = (backoffReleased merge).fleet.starts id at starts
     rw [notWritten] at starts
     cases starts.symm.trans pending.1
 
@@ -2647,17 +2650,11 @@ theorem delayedTailFleet (merge : OpaqueMerge.State) (n : Nat) :
 theorem delayedPrefixCarriesRelease (merge : OpaqueMerge.State) : (backoffPrefix merge).ReleaseCarry := by
   intro n within episode active waiting
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | rest
-  all_goals try cases active
-  all_goals try omega
-  all_goals
-    have same : episode = 1 := by
-      have h : Fleet.Release.active 1 = .active episode := active
-      cases h
-      rfl
-    subst episode
-    first
-    | cases waiting
-    | exact Or.inl ⟨13, by decide, by decide, rfl, rfl⟩
+  all_goals first
+    | solve | omega
+    | solve | cases active
+    | solve | cases active; cases waiting
+    | cases active; exact Or.inl ⟨13, by decide, by decide, rfl, rfl⟩
 
 #print axioms backoffTailFleet
 #print axioms delayedTailHasGap
