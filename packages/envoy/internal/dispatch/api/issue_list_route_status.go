@@ -18,17 +18,17 @@ type routeStatusArgument struct {
 	Answered     bool     `json:"answered"`
 	Live         []string `json:"live"`
 	Unresponsive []string `json:"unresponsive"`
+	Unknown      []string `json:"unknown"`
 }
 
 // routeStatusPredicate is the route_status filter over the issue aliased i, against the argument
-// $parameter (routeStatusArgument): an issue with no route is in no state; every route is unknown
-// while the roster gave no answer; otherwise a route is live or holder_unresponsive where the
-// argument lists it so, and every other route is no_holder. It parses no route and judges no
-// holder: routeStatusRoster lists each route as routeRoster.reach judges it.
+// $parameter (routeStatusArgument). An issue with no route is in no state.
+// The argument lists the same reach each response shows, including unknown for a withheld holder.
 func routeStatusPredicate(parameter int) string {
 	roster := fmt.Sprintf("$%d::jsonb", parameter)
 	return `(i.route is not null and (case
 			when not (` + roster + `->>'answered')::boolean then '` + model.RouteUnknown + `'
+			when ` + roster + `->'unknown' ? i.route then '` + model.RouteUnknown + `'
 			when ` + roster + `->'live' ? i.route then '` + model.RouteLive + `'
 			when ` + roster + `->'unresponsive' ? i.route then '` + model.RouteHolderUnresponsive + `'
 			else '` + model.RouteNoHolder + `' end) = ` + roster + `->>'status')`
@@ -45,16 +45,15 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 	var roster routeRoster
 	if routeStatus != model.RouteUnknown {
 		var err error
-		if roster, err = s.readRouteRoster(r.Context()); err != nil || !roster.answered {
+		if roster, err = s.readRouteRosterForViewer(r.Context()); err != nil || !roster.answered {
 			return nil, nil, true
 		}
 	} else {
 		roster = s.routeRosterOrUnknown(r.Context())
 	}
-	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}}
+	argument := routeStatusArgument{Status: routeStatus, Answered: roster.answered, Live: []string{}, Unresponsive: []string{}, Unknown: []string{}}
 	if roster.answered {
-		// A route reaches a holder only by naming a listed session or a role a listed session
-		// holds, so these are every route reach can judge live or holder_unresponsive.
+		// Every listed session and held role has a route that can be judged.
 		reachable := make([]string, 0, len(roster.sessions)+len(roster.holders))
 		for _, session := range roster.sessions {
 			reachable = append(reachable, "session:"+session.SessionID)
@@ -68,6 +67,8 @@ func (s *server) routeStatusRoster(w http.ResponseWriter, r *http.Request, route
 				argument.Live = append(argument.Live, route)
 			case model.RouteHolderUnresponsive:
 				argument.Unresponsive = append(argument.Unresponsive, route)
+			case model.RouteUnknown:
+				argument.Unknown = append(argument.Unknown, route)
 			}
 		}
 	}

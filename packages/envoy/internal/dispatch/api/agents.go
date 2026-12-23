@@ -148,11 +148,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !ok {
 		return nil, false
 	}
-	candidates := make([]rosterCandidate, len(listed))
-	for i, session := range listed {
-		candidates[i] = rosterCandidate{ID: session.SessionID, Projects: session.Projects}
-	}
-	visible, err := s.visibleRosterFields(r, candidates)
+	visible, err := s.visibleRosterFields(r, rosterCandidates(listed))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
@@ -250,6 +246,14 @@ type rosterCandidate struct {
 	Projects *[]string `json:"projects,omitempty"`
 }
 
+func rosterCandidates(sessions []envoy.Session) []rosterCandidate {
+	candidates := make([]rosterCandidate, len(sessions))
+	for i, session := range sessions {
+		candidates[i] = rosterCandidate{ID: session.SessionID, Projects: session.Projects}
+	}
+	return candidates
+}
+
 // A map entry admits the session's identity. Its value says whether the viewer can also see
 // the fields of this particular roster row.
 func (s *server) visibleRosterFields(r *http.Request, candidates []rosterCandidate) (map[string]bool, error) {
@@ -260,7 +264,11 @@ func (s *server) visibleRosterFields(r *http.Request, candidates []rosterCandida
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	return s.readRosterFieldVisibility(r.Context(), viewer, candidates)
+}
+
+func (s *server) readRosterFieldVisibility(ctx context.Context, viewer model.Viewer, candidates []rosterCandidate) (map[string]bool, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
 		select candidate.id, `+access.RosterFieldsClause("candidate.id", "candidate.projects", "$2")+`
 		from jsonb_to_recordset($1::jsonb) as candidate(id text, projects jsonb)
 		where `+access.SessionClause("candidate.id", "$2"), candidates, access.VisibilityArgument(viewer))

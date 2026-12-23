@@ -1600,7 +1600,7 @@ func (s *server) finishIssueListing(
 			// A filter for a judged state cannot be cut from an answer it could not read: a failed
 			// read of the stored answer is the database's failure and is answered as one, and only
 			// a listener that did not answer is the listener's.
-			if roster, err = s.readRouteRoster(r.Context()); err != nil {
+			if roster, err = s.readRouteRosterForViewer(r.Context()); err != nil {
 				s.writeHandlerError(w, r, err)
 				return nil, false
 			}

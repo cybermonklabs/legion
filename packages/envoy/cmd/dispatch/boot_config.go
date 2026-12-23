@@ -140,6 +140,12 @@ type bootConfig struct {
 	// SettleDelay is how long a document waits after a live change before it settles, zero for the
 	// document service's own default; only DISPATCH_TEST_SETTLE_DELAY, under the test hooks, sets it.
 	SettleDelay time.Duration
+	// SettlementResumePeriod sets the test cadence of the leased settlement resumer; zero uses
+	// the document service's own period.
+	SettlementResumePeriod time.Duration
+	// StreamKeepPeriod sets the publisher's keeper cadence under test hooks. It does not give
+	// the publisher stream ownership.
+	StreamKeepPeriod time.Duration
 	// MarkWait is how long a mark the browser says it wrote is waited for before the server
 	// answers that the document does not hold it, zero for the document service's own 1 s; only
 	// DISPATCH_TEST_MARK_WAIT, under the test hooks, sets it.
@@ -202,6 +208,8 @@ type bootConfig struct {
 	// (delivery.WithTakeDeadline). Its zero value keeps production's bounds. Only
 	// DISPATCH_TEST_INTAKE_TAKE_DEADLINE, under the test hooks, sets it.
 	IntakeTakeDeadline clock.Deadline
+	// DeliveryShortHolds selects the shorter delivery hold schedule in subprocess tests only.
+	DeliveryShortHolds bool
 	// RedeliveryInterval is how often the webhook redelivery sweep runs, zero for
 	// redeliver.Interval's two minutes; only DISPATCH_TEST_REDELIVERY_INTERVAL, under the test
 	// hooks, sets it, since no process-level test can wait two minutes for a sweep.
@@ -267,6 +275,9 @@ type bootConfig struct {
 	// Zero keeps the default of 10 s. Only DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, under the
 	// test hooks, sets it, so an end-to-end test can watch for an unexpected fill over several retries.
 	SearchFillStandbyRetry time.Duration
+	// SearchFillShortHold is the shorter keyword-fill hold used in subprocess failover tests.
+	// Only DISPATCH_TEST_SEARCH_FILL_SHORT_HOLD, under the test hooks, sets it.
+	SearchFillShortHold bool
 	// SearchIndexBackground has a step-off boot and envoy-dispatch migrate read search_items as
 	// larger than searchIndexSyncLimit, whatever its size, so they leave the search indexes to the
 	// serving process's background task (buildSearchIndexesWhereSmall). Only

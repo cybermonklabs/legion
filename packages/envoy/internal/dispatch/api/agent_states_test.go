@@ -339,6 +339,67 @@ func TestStoredRosterRefreshCannotAuthorizeOlderPrivateFields(t *testing.T) {
 	}
 }
 
+func TestPublicIssueKeepsClaimWithoutPrivateRosterState(t *testing.T) {
+	t.Parallel()
+	const id = "ses-private-claim"
+	rig := newStatesRig(t, map[string]any{
+		"session_id": id, "title": "Private claimant", "projects": []string{"PRIV", "TEST"},
+		"state": "suspended", "marked_at": "2026-12-22T08:09:10Z", "roles": []string{"private-reviewer"},
+		"last_seen": statesSeen,
+	})
+	createTestProject(t, rig.handler, "PRIV")
+	key := routedIssueKey(t, rig.handler, "role:private-reviewer")
+	seedExec(t, rig.served.deps.Store, "the session acted in TEST, but PRIV is private", `
+		update projects set owner = 'alice', visibility = 'private' where key = 'PRIV';
+		insert into session_projects_filled default values;
+		insert into session_projects (session_id, project_key)
+		values ('ses-private-claim', 'TEST') on conflict do nothing`)
+	claimed := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
+		"actor": claimActorBody(id, id),
+	})
+	if claimed.Code != http.StatusOK {
+		t.Fatalf("claim the public issue: %d %s", claimed.Code, claimed.Body.String())
+	}
+	ask := openAskAs(t, rig.handler, key, "ses-asker", "Is review ready?")
+	for _, current := range []struct{ state, reach string }{{"suspended", "holder_unresponsive"}, {"live", "live"}} {
+		if current.state == "live" {
+			rig.change(t, sessionSet(id, "state", "live"))
+		}
+		for _, route := range []struct {
+			path, identity string
+			hasClaimState  bool
+		}{
+			{"/api/v1/issues/" + key, `"id":"` + id + `"`, true},
+			{"/api/v2/issues/" + key + "?include=reach", `"id":"` + id + `"`, true},
+			{"/api/v1/issues?project=TEST", `"key":"` + key + `"`, false},
+			{"/api/v1/inbox?project=TEST", `"id":"` + ask + `"`, false},
+		} {
+			inside := dispatchRequest(t, rig.handler, http.MethodGet, route.path, nil, "alice")
+			outside := dispatchRequest(t, rig.handler, http.MethodGet, route.path, nil, "bob")
+			a, b := inside.Body.String(), outside.Body.String()
+			if inside.Code != http.StatusOK || outside.Code != http.StatusOK || !strings.Contains(a, route.identity) || !strings.Contains(b, route.identity) {
+				t.Errorf("%s (%s): Alice %d %s; Bob %d %s; expected the public record for both", route.path, current.state, inside.Code, a, outside.Code, b)
+				continue
+			}
+			if !strings.Contains(a, `"route_status":"`+current.reach+`"`) || !strings.Contains(a, `"route_holder":"`+id+`"`) ||
+				!strings.Contains(b, `"route_status":"unknown"`) || strings.Contains(b, `"route_holder":"`+id+`"`) ||
+				strings.Contains(b, `"route_status":"`+current.reach+`"`) {
+				t.Errorf("%s (%s): Alice %s; Bob %s; expected route details only for Alice", route.path, current.state, a, b)
+			}
+			if route.hasClaimState && (!strings.Contains(a, `"holder_state":"`+current.state+`"`) ||
+				!strings.Contains(b, `"holder_state":"unknown"`) || strings.Contains(b, `"holder_state":"`+current.state+`"`)) {
+				t.Errorf("%s (%s): Alice %s; Bob %s; expected claim state only for Alice", route.path, current.state, a, b)
+			}
+		}
+		for _, filter := range []string{current.reach, "unknown"} {
+			response := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "bob")
+			if response.Code != http.StatusOK || strings.Contains(response.Body.String(), `"key":"`+key+`"`) != (filter == "unknown") {
+				t.Errorf("Bob's %s filter: %d %s; only unknown should include the issue", filter, response.Code, response.Body.String())
+			}
+		}
+	}
+}
+
 // statesRig uses the stored roster rather than bypassing it. A listener change expires that
 // roster so the next read observes the change without waiting for routeRosterTTL.
 type statesRig struct {

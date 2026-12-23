@@ -77,6 +77,9 @@ type routeRoster struct {
 	// recently seen session is named, and the id breaks a tie, so a read never flips between
 	// them - and the most recently seen is the live one when a lapsed claim lingers beside it.
 	holders map[string]string
+	// fieldsVisible is set on a request's copy, never on the shared roster.
+	// Nil means the server is reading the roster without a viewer filter.
+	fieldsVisible map[string]bool
 	// err is why the roster did not answer: the listener client's own error when this process's
 	// fetch got it, errListenerSilence or errListenerRefill when the silence was read from a row
 	// another fetch stored, or, for a read whose request ended while it waited on the shared
@@ -95,6 +98,9 @@ func (r routeRoster) state(sessionID string) string {
 	index, held := r.entries[sessionID]
 	if !held {
 		return envoy.StateGone
+	}
+	if r.fieldsVisible != nil && !r.fieldsVisible[sessionID] {
+		return model.ClaimHolderUnknown
 	}
 	return r.sessions[index].State
 }
@@ -254,13 +260,22 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	}
 }
 
-// routeRosterOrUnknown is readRouteRoster for a read that only shows a route: a failed read of the
-// stored answer is logged and every route reads unknown, since the issue itself was read. Its
-// reason is the listener's own unreachable: an unanswered roster always names one (reach), and a
-// stored answer this process cannot read is the listener's answer out of reach, whatever put it
-// there.
-func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
+func (s *server) readRouteRosterForViewer(ctx context.Context) (routeRoster, error) {
 	roster, err := s.readRouteRoster(ctx)
+	if err != nil || len(roster.sessions) == 0 {
+		return roster, err
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return routeRoster{}, err
+	}
+	roster.fieldsVisible, err = s.readRosterFieldVisibility(ctx, viewer, rosterCandidates(roster.sessions))
+	return roster, err
+}
+
+// If the shared answer or its viewer check fails, report unknown without hiding the issue.
+func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
+	roster, err := s.readRouteRosterForViewer(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			slog.Warn("dispatch: routes read unknown", "error", err)
@@ -504,6 +519,8 @@ func (r routeRoster) reach(route *string) model.IssueRouteReach {
 		holder = parsed.ID
 	}
 	switch r.state(holder) {
+	case model.ClaimHolderUnknown:
+		return model.IssueRouteReach{RouteStatus: new(model.RouteUnknown)}
 	case envoy.StateLive:
 		return model.IssueRouteReach{RouteStatus: new(model.RouteLive), RouteHolder: &holder}
 	case envoy.StateUnresponsive, envoy.StateSuspended:
@@ -537,6 +554,9 @@ func (r routeRoster) claimLiveness(claim *model.IssueClaim, now time.Time) model
 		return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
 	}
 	held := r.state(claim.Actor.ID)
+	if held == model.ClaimHolderUnknown {
+		return model.IssueClaimLiveness{HolderState: new(model.ClaimHolderUnknown)}
+	}
 	var lastSeen int64
 	if index, found := r.entries[claim.Actor.ID]; found {
 		lastSeen = r.sessions[index].LastSeen
