@@ -104,6 +104,7 @@ Every `r12_NN_…` proposition includes a universal original claim and two compo
 - Decisions 2 and 5: ranked candidates precede all unranked candidates in committed rank order; the direct-working route still wins a tie at the same committed rank. Unranked candidates go oldest-created first across routes.
 - Decision 7: the architect can record one reasoned decision to retain a worker in answer to a nudge. The obligation stays open with its original deadline, with no repeated nudge for that deadline. Output and retention do not move the worker's progress clock or reset its budget; a worker whose budget is spent is exhausted. The engine does not guarantee that legitimate worker activity converges.
 - Decision 1: grant, terminal and parent sender traffic changes only transport state and never ticks the fleet clock. Republish after loss requires a new arrival; receipt records Dispatch's durable answer and prevents retry. Work silence marks the same submitted cursor expired without claiming a publication occurred.
+- Runtime readiness and stop feeds are daemon intake events, separate from connection and retirement. The input script and native event must agree at each arrival index, even when the input is late. Stop elapsed time still starts at the Dispatch commit.
 
 ## Statement boundaries that still need evidence
 

@@ -18,7 +18,7 @@ theorem skippedStartCounterexample : skippedStart { fleet := .skipsArchitectReco
   obtain ⟨before, good, _, wanted, correct, sent, bad, start, missed⟩ := TimedFleet.Audit.skipArchitectStartControl
   refine ⟨_, _, wanted, fleetTraceEmbeds (rules := {}) correct merge mode, sent,
     embedFleetRun bad merge mode, ?_, ?_⟩
-  · exact congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none⟩ : State)) start
+  · exact congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none, {}⟩ : State)) start
   · intro n
     obtain ⟨event, attempts, noSend⟩ := missed n
     exact ⟨congrArg Event.fleet event, attempts, noSend⟩
@@ -287,7 +287,7 @@ theorem liftOverdueParent {init due : TimedFleet.State} {duty : ParentDutyKey} {
     parentCapacityTraceEmbeds (rules := {}) delivered merge mode, recorded,
     parentCapacityTraceEmbeds (rules := { parent := .dropsOverdueChildDuty }) control.mutant merge mode,
     embedParentCapacityRun bad merge mode,
-    congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none⟩ : State)) same,
+    congrArg (fun s : TimedFleet.State => (⟨s, merge, mode, none, none, none, {}⟩ : State)) same,
     fun n => ⟨(stuck n).1, (stuck n).2.1, (stuck n).2.2.2⟩⟩
 
 theorem overdueParentCounterexample : overdueParent { parent := .dropsOverdueChildDuty } :=

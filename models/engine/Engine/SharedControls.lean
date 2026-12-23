@@ -8,7 +8,7 @@ open TimedFleet (FleetFact)
 private def fixtureMerge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
 private def fixtureMode := OpaqueModeDrain.initial .a2
 
-def fleetState (s : TimedFleet.State) : State := ⟨s, fixtureMerge, fixtureMode, none, none, none⟩
+def fleetState (s : TimedFleet.State) : State := ⟨s, fixtureMerge, fixtureMode, none, none, none, {}⟩
 
 theorem fleetMove {v : TimedFleet.Audit.Variant} {s t : TimedFleet.State} {owner e}
     (move : TimedFleet.Audit.MoveWith v s owner e t) :

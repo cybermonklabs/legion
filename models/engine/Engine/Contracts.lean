@@ -49,8 +49,7 @@ theorem Runner.senderLabelAt {rules : Rules} (r : Runner rules) (n : Nat) (actio
     cases selected : r.senderEvent n with
     | none =>
       rw [selected, tagged] at step
-      have impossible : RuleRunner.Step _ _ _ (.sender action) _ := step.1
-      cases impossible
+      exact (RuleRunner.Step.notSender step.1).elim
     | some actual =>
       rw [selected] at step
       exact congrArg some (RuleRunner.Event.sender.inj (step.1.symm.trans tagged))
@@ -764,6 +763,7 @@ def NewStop {rules : Rules} (r : Runner rules) (n : Nat) (stop : StopReceipt) : 
 def StopFeedWithinBound {rules : Rules} (r : Runner rules) (b : Boundary)
     (n : Nat) (stop : StopReceipt) (arrival : Nat) : Prop :=
   NewStop r n stop ∧ n < arrival ∧ b.stopFeedInput arrival stop ∧
+  r.event arrival = .ingress (.stopFeed stop) ∧
   b.stopFeedBound stop.stopped.issue ≤ b.stopLimit stop.stopped.issue ∧
   (timed (r.state arrival)).now ≤ (timed (r.state (n + 1))).now + b.stopFeedBound stop.stopped.issue
 
@@ -1120,6 +1120,8 @@ def DispatchCommand : TimedFleet.Event → Prop
   | _ => False
 
 def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
+  (∀ n id, input.at n = some (.ready id) ↔ r.event n = .ingress (.ready id)) ∧
+  (∀ n stop, input.at n = some (.stopFeed stop) ↔ r.event n = .ingress (.stopFeed stop)) ∧
   (∀ n id, Seen r n (.connected id) → ∃ k ≤ n, input.at k = some (.ready id)) ∧
   (∀ n ask, Seen r n (.base (.engine (.engine (.answerAsk ask)))) →
     ∃ a, (world (r.state n)).dispatch.personAsks ask = some a ∧ input.at n = some (.personAnswer ask a.recipient)) ∧
@@ -1137,6 +1139,25 @@ def FitsInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
     ∃ n, input.arrival n = some index) ∧
   (∀ n index, input.arrival n = some index → input.script index ≠ none) ∧
   (∀ n m i j, n < m → input.arrival n = some i → input.arrival m = some j → i < j)
+
+-- A script cannot attach a ready frame to an unrelated fleet event.
+example {rules : Rules} {r : Runner rules} {input : InputTrace} {n id}
+    (fits : FitsInputs r input) (ready : input.at n = some (.ready id)) :
+    timedEvent (r.event n) = none := by
+  rw [(fits.1 n id).mp ready]
+  rfl
+
+theorem Runner.ingressAt {rules : Rules} (r : Runner rules) (n : Nat) (event : RuleRunner.Ingress)
+    (taken : r.event n = .ingress event) :
+    RuleRunner.Step (r.policy n) (r.state n) (r.owner n) (.ingress event) (r.state (n + 1)) := by
+  have step := r.valid n
+  cases selected : r.senderEvent n with
+  | none =>
+    rw [selected, taken] at step
+    exact step.1
+  | some action =>
+    have impossible := ((r.senderLabelAt n action).mp selected).symm.trans taken
+    cases impossible
 
 def ActualSenderReceipt {rules : Rules} (r : Runner rules) (n : Nat) (req : RequestRef) : Option ReplyPayload :=
   match req with
@@ -1269,8 +1290,8 @@ def CommitTrainApproval {rules : Rules} (r : Runner rules) (input : InputTrace)
 
 def CausalInputs {rules : Rules} (r : Runner rules) (input : InputTrace) : Prop :=
   FitsInputs r input ∧
-  (∀ n id, input.at n = some (.ready id) → ∃ m < n, ∃ key, StartSent r m id key) ∧
-  (∀ n stop, input.at n = some (.stopFeed stop) → ∃ m < n, NewStop r m stop) ∧
+  (∀ n id, r.event n = .ingress (.ready id) → ∃ m < n, ∃ key, StartSent r m id key) ∧
+  (∀ n stop, r.event n = .ingress (.stopFeed stop) → ∃ m < n, NewStop r m stop) ∧
   (∀ n req, input.at n = some (.senderAccepted req) → ∃ m ≤ n, DurableReply (r.state m) req ≠ none)
 
 def ActionIntentAt {rules : Rules} (r : Runner rules) (n : Nat) (issue : IssueId) : ActionId → Prop
@@ -1303,7 +1324,7 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     blockers := fun n i => (eligibility n i).map Prod.fst
     verdictSource := fun n i => (eligibility n i).map Prod.snd
     creationOrder := fun i => (selectObserved fun n => Seen r n (.base (.engine (.engine (.create i))))).getD 0
-    runtimeReady := fun n id => input.at n = some (.ready id)
+    runtimeReady := fun n id => r.event n = .ingress (.ready id)
     deliveryReceipts := fun _ _ _ => False
     sourceCommit := fun n => selectObserved fun (source, key, owed) =>
       ∃ report, source = .report report ∧ ActualReport r n report key owed
@@ -1321,7 +1342,7 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     replaceLimit := input.limits.replace
     stopLimit := input.limits.stop
     stopFeedBound := input.limits.stopFeed
-    stopFeedInput := fun n s => input.at n = some (.stopFeed s)
+    stopFeedInput := fun n s => r.event n = .ingress (.stopFeed s)
     workerLimit := input.limits.worker
     workerActivity := fun n id => (world (r.state n)).daemon.clocks id ≠ (world (r.state (n + 1))).daemon.clocks id
     keepRunning := fun _ _ => False
@@ -1369,6 +1390,12 @@ noncomputable def project {rules : Rules} (r : Runner rules) (input : InputTrace
     replySilence := fun n req => r.senderEvent n = some (.silence req) ∨
       ∃ id, req = .work id ∧ r.event n = .request (.silence id)
     senderReceipt := ActualSenderReceipt r }
+
+theorem projectedIngress {rules : Rules} (r : Runner rules) (input : InputTrace) (n : Nat)
+    (fits : FitsInputs r input) :
+    (∀ id, (project r input).runtimeReady n id ↔ input.at n = some (.ready id)) ∧
+    (∀ stop, (project r input).stopFeedInput n stop ↔ input.at n = some (.stopFeed stop)) :=
+  ⟨fun id => (fits.1 n id).symm, fun stop => (fits.2.1 n stop).symm⟩
 
 /-- No clock tick or guessed identity can count as a transport effect. These
 labels witness the applicable native transition by `senderMoveAt` or `requestMoveAt`. -/
