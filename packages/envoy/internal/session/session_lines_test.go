@@ -12,10 +12,11 @@ import (
 )
 
 // A write that creates a session's entry writes one start line, and a delete that takes a stored
-// entry away writes one end line with how the session ended: a stop through Delete or DeleteIf,
-// and a reap at the gone horizon. A write over an entry that stands and a delete that finds no
-// entry write none. The Log is the process's and the package's other tests write lines beside
-// this one, so it reads only the lines that name its own sessions.
+// entry away writes one end line with how the session ended: a stop through the stop route's
+// delete (StopWithin) with no condition and with one, and a reap at the gone horizon. A write over
+// an entry that stands and a delete that finds no entry write none. The Log is the process's and
+// the package's other tests write lines beside this one, so it reads only the lines that name its
+// own sessions.
 func TestEachSessionStartAndEndWritesOneLine(t *testing.T) {
 	t.Parallel()
 	lines := eventlinetest.Install(t, eventline.Listener, "session-lines", time.Hour)
@@ -33,14 +34,14 @@ func TestEachSessionStartAndEndWritesOneLine(t *testing.T) {
 	put(stopped)
 	put(stopped)
 	for range 2 {
-		if err := r.Delete(ctx, stopped); err != nil {
-			t.Fatalf("delete %s: %v", stopped, err)
+		if outcome, err := r.StopWithin(ctx, stopped, DeleteConditions{}, nil); err != nil || outcome != EntryDeleted {
+			t.Fatalf("stop %s = %v, %v; want deleted", stopped, outcome, err)
 		}
 	}
 	put(conditional)
 	for range 2 {
-		if outcome, err := r.DeleteIf(ctx, conditional, DeleteConditions{ClientInstanceID: "4f1c2a9e8b7d6c5a"}); err != nil || outcome != EntryDeleted {
-			t.Fatalf("conditional delete of %s = %v, %v; want deleted", conditional, outcome, err)
+		if outcome, err := r.StopWithin(ctx, conditional, DeleteConditions{ClientInstanceID: "4f1c2a9e8b7d6c5a"}, nil); err != nil || outcome != EntryDeleted {
+			t.Fatalf("conditional stop of %s = %v, %v; want deleted", conditional, outcome, err)
 		}
 	}
 	put(reaped)

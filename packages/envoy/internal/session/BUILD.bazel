@@ -85,6 +85,7 @@ go_test(
         "repository_gap_test.go",
         "republished_record_test.go",
         "scope_test.go",
+        "session_end_proof_test.go",
         "session_lines_test.go",
         "session_test.go",
         "session_timing_test.go",

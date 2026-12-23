@@ -46,9 +46,10 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 		return err
 	}
 	r.reconcileDeleted(ctx, kv, epoch, sessionID, max(revision, read.Revision))
-	// The delete ended the session only where it took a writer's record: an absent key, a delete
-	// marker and a record the server wrote are no session to end, so a repeated stop writes none.
-	if read.Kind == bus.LeaderPut {
+	// The delete ended the session only where it took a writer's record DecodeEntry binds to it: an
+	// absent key, a delete marker, a record the server wrote and a writer's value that is no
+	// registration of the session are no session to end, so a repeated stop writes none.
+	if read.Kind == bus.LeaderPut && r.recordOf(sessionID)(read.Value) {
 		eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
 	}
 	return nil
@@ -239,7 +240,7 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	// has lost its compare-and-swap already.
 	lost := false
 	for {
-		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
+		entry, answered, err := bus.BoundedOn(ctx, kv, func() (stopRead, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
 		if !answered {
 			return EntryUnanswered, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 		}
@@ -259,10 +260,10 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		revision := entry.Revision()
 		// A server-written record that does not decode as sessionID's registration is read as no
 		// record here (DecodeEntry refuses it) and, where the delete runs, deleted at the fenced
-		// delete's leader read (DeleteAt below). One that does decode as the registration
-		// is read like the registration it looks like - a leader read would be needed to tell it
-		// from one, which this delete does not make - and no reader trusts it: every reader confirms
-		// a session by the leader read (StoredByWriter), which reads such a record as absent.
+		// delete's leader read (DeleteAt below). One that does decode as the registration is judged
+		// like the registration it looks like, its conditions and beforeDelete's Record alike, and
+		// no reader trusts it: every reader confirms a session by the leader read (StoredByWriter),
+		// which reads such a record as absent. Only the end line tells the two apart (stopRead).
 		stored, err := DecodeEntry(sessionID, entry.Value())
 		record := err == nil
 		if err != nil {
@@ -330,7 +331,13 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 			// DeleteAt landed the fenced delete, or deleted a record the server wrote at the
 			// sequence it is stored at (bus.KeyValue.DeleteAt's leader read): the entry is gone.
 			r.reconcileDeleted(ctx, kv, epoch, sessionID, max(fence, deletedAt))
-			eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+			// The delete ended the session only where it took the revision it read, and the
+			// leader's read answered that revision as a writer's put DecodeEntry binds to sessionID:
+			// a record the server wrote that DeleteAt deleted in its place, and a revision a direct
+			// get alone read, prove no registration ended.
+			if entry.writer && record && deletedAt == revision {
+				eventline.NewSessionEnd(sessionID, eventline.SessionEndCleanStop).Write()
+			}
 			return EntryDeleted, nil
 		case bus.IsCASConflict(err):
 			// A write landed between the read and the delete, or the read was a copy's one write
@@ -348,6 +355,14 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 	}
 }
 
+// stopRead is the entry readForStop answers, with writer: whether the bucket stream's leader
+// answered it as a writer's put (bus.LeaderEntryOf). It is false for a put the server wrote, and
+// for an entry a direct get answered, which carries none of the headers that tell the two apart.
+type stopRead struct {
+	nats.KeyValueEntry
+	writer bool
+}
+
 // readForStop is the read a conditional stop (DeleteIf) judges sessionID's entry by. Its first read
 // is the entry as bus.KeyValue.ReadStored reads it, a value that is no record of sessionID read
 // again from the stream's leader (recordOf), and an entry the direct get answered absent read again
@@ -355,16 +370,22 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 // registration made a moment ago answers that the entry is absent, and the stop would answer
 // EntryDeleted over an entry the bucket still holds. A read after a keep or after a fenced delete
 // the bucket refused (fromLeader) is the leader's alone: a copy behind answers the entry as it
-// stood before the leader's newest write, and a direct get may reach that copy again.
-func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (nats.KeyValueEntry, error) {
-	if fromLeader {
-		return kv.GetFromLeader(ctx, sessionID)
+// stood before the leader's newest write, and a direct get may reach that copy again. Only an
+// entry readForStop's own GetFromLeader answered is classified (stopRead.writer): one ReadStored
+// answered, by either of its reads, is left unclassified, so DeleteIf proves a registration only
+// on a read of the leader's alone, which StopWithin makes at every read.
+func (r *SessionRegistry) readForStop(ctx context.Context, kv bus.KeyValue, sessionID string, fromLeader bool) (stopRead, error) {
+	if !fromLeader {
+		entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
+		if !errors.Is(err, nats.ErrKeyNotFound) {
+			return stopRead{KeyValueEntry: entry}, err
+		}
 	}
-	entry, err := kv.ReadStored(ctx, sessionID, r.recordOf(sessionID))
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return kv.GetFromLeader(ctx, sessionID)
+	entry, err := kv.GetFromLeader(ctx, sessionID)
+	if err != nil {
+		return stopRead{}, err
 	}
-	return entry, err
+	return stopRead{KeyValueEntry: entry, writer: bus.LeaderEntryOf(entry).Kind == bus.LeaderPut}, nil
 }
 
 // reconcileDeleted brings the cache up to what the bucket holds for sessionID after a delete this

@@ -244,13 +244,19 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 // UpdatedAt of the record that judgement read, never the candidate's older time - immediately
 // before the delete is sent, and an error it answers keeps the record and is the error.
 //
+// The reaped line goes only with a delete of the session's registration: a writer's put that
+// DecodeEntry binds to the session, at the revision the delete is fenced on, which one read of the
+// key from the bucket stream's leader proves between beforeDelete and the delete (writerRecordAt).
+// A record the server wrote, and one that read could not prove, are deleted, counted and logged
+// as any other, with no line.
+//
 // The copy is told what the delete did either way, so the row and the key's revision fence follow
 // the bucket without waiting for the watcher's own delivery. From before the delete is sent until
 // it returns, the session is marked as this registry's own delete (beginOwnDeleteLocked), so that
 // delivery, when it comes before the copy is told, reports no delete another listener made
-// (OnDelete). The mark begins after judgeGone and beforeDelete, which write no marker of this
-// registry's: another listener's delete that lands during either is reported, and this delete,
-// fenced on the revision it judged, then takes nothing away.
+// (OnDelete). The mark begins after judgeGone, beforeDelete and the leader's read, which write no
+// marker of this registry's: another listener's delete that lands during any of them is reported,
+// and this delete, fenced on the revision it judged, then takes nothing away.
 func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate, beforeDelete func(judged goneCandidate) error) (bool, error) {
 	r.mu.RLock()
 	kv, epoch := r.watcher.Handle()
@@ -269,6 +275,7 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		}
 	}
 	revision := judged.revision
+	registration := r.writerRecordAt(ctx, kv, candidate.sessionID, revision)
 	r.mu.Lock()
 	r.beginOwnDeleteLocked(candidate.sessionID)
 	r.mu.Unlock()
@@ -288,8 +295,21 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	r.mu.Lock()
 	r.cache.Evict(r.watcher, epoch, candidate.sessionID, revision+1)
 	r.unlockAndNotify()
-	eventline.NewSessionEnd(candidate.sessionID, eventline.SessionEndReaped).Write()
+	if registration {
+		eventline.NewSessionEnd(candidate.sessionID, eventline.SessionEndReaped).Write()
+	}
 	return true, nil
+}
+
+// writerRecordAt reports whether the bucket stream's leader holds, as sessionID's newest message, a
+// writer's put at revision that DecodeEntry binds to sessionID (bus.KeyValue.ReadFromLeader): the
+// proof that a delete fenced on revision ends the session's registration. The pass judged the
+// record on its copy, whose entries carry none of the headers that tell a put the server wrote
+// from a writer's (StoredByWriter), and judgeGone's direct get carries none either. A read that
+// fails or does not answer proves nothing, and the delete goes on as it would without it.
+func (r *SessionRegistry) writerRecordAt(ctx context.Context, kv bus.KeyValue, sessionID string, revision uint64) bool {
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
+	return answered && err == nil && read.Kind == bus.LeaderPut && read.Revision == revision && r.recordOf(sessionID)(read.Value)
 }
 
 // judgeGone reads sessionID's record from the bucket and answers the revision to delete it at,

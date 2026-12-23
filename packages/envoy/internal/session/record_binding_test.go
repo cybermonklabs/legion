@@ -12,12 +12,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,14 +154,31 @@ func TestASessionRecordNamingAnotherKeyReadsAbsent(t *testing.T) {
 // direct get of the copy reports the revision the copy's own headers name, the source record's, so
 // a delete fenced on it is refused with wrong last sequence at every attempt; the delete is
 // fenced on the revision the copy is stored at instead, and the source's record is not touched.
+// The copy is no registration of the session, so no delete writes an end line for it, and the stop
+// route's delete (StopWithin) hands its beforeDelete the copy's revision as no record. Control: the
+// line written on every delete StopWithin's fenced DeleteAt landed fails the stop rows.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
-	t.Parallel()
+	lines := eventlinetest.Install(t, eventline.Listener, "copied-record-ends", time.Hour)
 	client := setupNATS(t)
 	r := openBindingRegistry(t, client)
 	if err := r.Put("ses_priv", SessionEntry{MachineID: "edge-a", Title: "priv", ClientInstanceID: "instance-priv", Projects: []string{"PRIV"}}); err != nil {
 		t.Fatalf("register ses_priv: %v", err)
 	}
 	source := storedValue(t, client.Conn, "ses_priv")
+	stop := func(victim string, conditions DeleteConditions) error {
+		outcome, records, err := stopRecording(context.Background(), r, victim, conditions)
+		switch {
+		case err != nil:
+			return err
+		case outcome != EntryDeleted:
+			return errors.New(outcome.String())
+		case !slices.Equal(records, []bool{false}):
+			return fmt.Errorf("the stop handed its beforeDelete records %v, want the copy's alone, as no record", records)
+		}
+		return nil
+	}
 	for _, tc := range []struct {
 		name   string
 		victim string
@@ -171,6 +191,10 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 				return errors.New(outcome.String())
 			}
 			return err
+		}},
+		{"a stop", "ses_stopped", func(victim string) error { return stop(victim, DeleteConditions{}) }},
+		{"a conditional stop", "ses_stopped_if", func(victim string) error {
+			return stop(victim, DeleteConditions{ClientInstanceID: "instance-victim"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,6 +212,8 @@ func TestADeleteRemovesASessionRecordNamingAnotherKey(t *testing.T) {
 			if after := storedValue(t, client.Conn, "ses_priv"); !bytes.Equal(after, source) {
 				t.Fatalf("ses_priv's record after %s is %s, want it unchanged: %s", tc.name, after, source)
 			}
+			requireEnds(t, lines, tc.victim, tc.name+" of a copy of ses_priv's record", nil)
+			requireEnds(t, lines, "ses_priv", tc.name+" of a copy of ses_priv's record", nil)
 		})
 	}
 }
