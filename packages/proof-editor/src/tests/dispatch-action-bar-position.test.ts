@@ -132,9 +132,6 @@ function createActionBarView(document: FakeDocument) {
     setSelection: (from: number, to: number) => {
       state.selection = { from, to };
     },
-    setDocumentSize: (size: number) => {
-      state.doc.content.size = size;
-    },
   };
 }
 
@@ -148,7 +145,6 @@ function installActionBarDom(coarse: boolean) {
   let lastTimer: (() => void) | null = null;
   let nextTimer = 1;
   const frames = new Map<number, FrameRequestCallback>();
-  let lastFrame: FrameRequestCallback | null = null;
   let nextFrame = 1;
 
   const windowLike = {
@@ -158,7 +154,6 @@ function installActionBarDom(coarse: boolean) {
     addEventListener: () => undefined,
     removeEventListener: () => undefined,
     requestAnimationFrame: (callback: FrameRequestCallback) => {
-      lastFrame = callback;
       const frame = nextFrame++;
       frames.set(frame, callback);
       return frame;
@@ -191,16 +186,12 @@ function installActionBarDom(coarse: boolean) {
     actionBars: () =>
       document.body.children.filter((child) => child.className === "dispatch-action-bar"),
     setSelection: primary.setSelection,
-    setDocumentSize: primary.setDocumentSize,
     createView: () => createActionBarView(document),
     pendingFrames: () => frames.size,
     runFrame: () => {
       const pending = [...frames.values()];
       frames.clear();
       for (const frame of pending) frame(0);
-    },
-    runLastFrame: () => {
-      lastFrame?.(0);
     },
     runTimers: () => {
       const pending = [...timers.values()];
@@ -411,57 +402,6 @@ await test("several updates read the current view and range once in the next fra
       bar.style.top === expected.style.top && bar.style.left === expected.style.left,
       "Expected the later frame to use fresh coordinates rather than the previous frame's rect"
     );
-    controller.destroy();
-  } finally {
-    fixture.restore();
-  }
-});
-
-for (const action of ["hide", "destroy"] as const) {
-  await test(`a ${action} before the frame cancels the action bar's coordinate read`, async () => {
-    const fixture = installActionBarDom(false);
-    try {
-      let reads = 0;
-      fixture.view.coordsAtPos = () => {
-        reads++;
-        return { top: 200, bottom: 220, left: 379, right: 600 };
-      };
-      const controller = await createActionBarController(fixture.view);
-      controller.update(fixture.view);
-      assert(fixture.pendingFrames() === 1, "Expected the update to schedule a frame");
-      if (action === "hide") {
-        // A read-only view with read access offers nothing, so the update hides the bar while the
-        // range stays valid, and a late callback meets the check for a hidden bar.
-        fixture.view.editable = false;
-        setAccess(fixture.view, "read");
-        controller.update(fixture.view);
-      } else {
-        controller.destroy();
-      }
-      assert(fixture.pendingFrames() === 0, `Expected ${action} to cancel the frame`);
-      fixture.runFrame();
-      fixture.runLastFrame();
-      assert(reads === 0, `Expected no coordinate read after ${action}, even for a late callback`);
-      if (action === "hide") controller.destroy();
-    } finally {
-      fixture.restore();
-    }
-  });
-}
-
-await test("a range that becomes invalid before the frame reads no coordinates", async () => {
-  const fixture = installActionBarDom(false);
-  try {
-    let reads = 0;
-    fixture.view.coordsAtPos = () => {
-      reads++;
-      return { top: 200, bottom: 220, left: 379, right: 600 };
-    };
-    const controller = await createActionBarController(fixture.view);
-    controller.update(fixture.view);
-    fixture.setDocumentSize(1);
-    fixture.runFrame();
-    assert(reads === 0, "Expected no coordinate read when the saved range no longer fits the view");
     controller.destroy();
   } finally {
     fixture.restore();

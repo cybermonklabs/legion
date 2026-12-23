@@ -124,8 +124,6 @@ func TestAPersonsPodTokenLogsInAsItsOwner(t *testing.T) {
 	if _, live, err := svc.Enroll.AuthenticateLauncher(context.Background(), cred.ID.String()); err != nil || !live {
 		t.Fatalf("AuthenticateLauncher(%s) = %v, %v; want it to authenticate", cred.ID, live, err)
 	}
-	// The control of the line above: with engineering no role namespace, the same credential no
-	// longer authenticates.
 	svc.Enroll.Persons.Rosters = map[string]string{"research": "research@example.com"}
 	if _, live, err := svc.Enroll.AuthenticateLauncher(context.Background(), cred.ID.String()); err != nil || live {
 		t.Fatalf("AuthenticateLauncher(%s) with engineering no role namespace = %v, %v; want it refused", cred.ID, live, err)

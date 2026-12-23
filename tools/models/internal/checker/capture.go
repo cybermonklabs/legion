@@ -23,10 +23,7 @@ type Output struct {
 	Elapsed               *time.Duration
 	Started               time.Time
 	Timeout               time.Duration
-	// The process's user and system CPU time, with that of each child it waited for (wait4's
-	// rusage); nil when it never started or the wait for it failed. A descendant the process did
-	// not wait for, as one a timeout's kill of the group ends, is not in it.
-	CPU *time.Duration
+	CPU                   *time.Duration
 }
 
 func (o Output) Incomplete() bool { return o.Problem != "" || o.Code < 0 }
@@ -40,13 +37,10 @@ func TimedOutAfter(timeout time.Duration) string {
 func (o Output) TimedOut() bool { return o.Timeout > 0 }
 
 type Command struct {
-	Args    []string
-	Dir     string
-	Env     Env
-	Timeout time.Duration
-	// Deadline, when set, stops the command then, in place of Timeout after its start: the end of a
-	// bound that began before the command did. Timeout is then that bound, which a stopped command
-	// reports; a command whose deadline has passed does not start.
+	Args        []string
+	Dir         string
+	Env         Env
+	Timeout     time.Duration
 	Deadline    time.Time
 	SplitStderr bool
 }
@@ -110,7 +104,6 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 	if ctx.Err() != nil {
 		return Output{Code: -1, Problem: stopReason(ctx)}
 	}
-	// Files, not pipes: a descendant holding an output descriptor cannot delay Wait.
 	stdout, err := outputFile()
 	if err != nil {
 		return Output{Code: -1, Problem: err.Error()}
@@ -151,7 +144,6 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 	}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	// What stopped the command, and the command's own timeout where that is what stopped it.
 	type stopped struct {
 		problem string
 		timeout time.Duration
@@ -174,7 +166,7 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 		switch {
 		case ctx.Err() != nil:
 			return Output{Code: -1, Problem: stopReason(ctx)}
-		case errors.Is(err, context.DeadlineExceeded): // Start refuses a command whose deadline has passed.
+		case errors.Is(err, context.DeadlineExceeded):
 			return Output{Code: -1, Problem: TimedOutAfter(timeout), Timeout: timeout}
 		}
 		return Output{Code: -1, Problem: err.Error()}
@@ -182,7 +174,7 @@ func captureWithDeadline(ctx context.Context, command Command, withDeadline func
 	err = cmd.Wait()
 	elapsed := time.Since(started)
 	out := Output{Code: cmd.ProcessState.ExitCode(), Elapsed: &elapsed, Started: started}
-	if state := cmd.ProcessState; state != nil { // A wait that failed left none; its error is the problem.
+	if state := cmd.ProcessState; state != nil {
 		cpu := state.UserTime() + state.SystemTime()
 		out.CPU = &cpu
 	}
@@ -225,7 +217,6 @@ func readOutput(file *os.File) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Read only what was written by the time the checker exited.
 	var data strings.Builder
 	data.Grow(int(info.Size()))
 	if _, err := io.CopyN(&data, io.NewSectionReader(file, 0, info.Size()), info.Size()); err != nil {

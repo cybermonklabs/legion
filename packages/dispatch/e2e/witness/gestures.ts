@@ -593,7 +593,7 @@ interface Qualified {
 /** The key of `witnessCase`'s qualification of a step on `process`: the candidates' trees depend
  *  only on the build, the seed and the process, so cases that share a step object but not a seed
  *  (the list-item cases' `deleteAlpha` and `deleteBravo`, `cases.ts`) qualify it each on its own. */
-export function qualificationKey(
+function qualificationKey(
   witnessCase: Pick<WitnessCase, "seed">,
   process: DispatchProcess
 ): string {

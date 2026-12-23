@@ -17,13 +17,19 @@ import (
 
 // countLogLines counts the lines of output, a listener's JSON log, at level whose msg is msg.
 func countLogLines(output, level, msg string) int {
+	return countLogLinesWhere(output, level, msg, func(string) bool { return true })
+}
+
+// countLogLinesWhere counts the lines countLogLines counts whose error field counts accepts.
+func countLogLinesWhere(output, level, msg string, counts func(errorField string) bool) int {
 	count := 0
 	for line := range strings.SplitSeq(output, "\n") {
 		var entry struct {
 			Level string `json:"level"`
 			Msg   string `json:"msg"`
+			Error string `json:"error"`
 		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == level && entry.Msg == msg {
+		if json.Unmarshal([]byte(line), &entry) == nil && entry.Level == level && entry.Msg == msg && counts(entry.Error) {
 			count++
 		}
 	}
@@ -38,11 +44,13 @@ const knownBucketNotOpenLine = "the known-session bucket is not open; this liste
 // finds it missing goes on, /healthz answers 200 "degraded" naming it, a registration is answered
 // with its 30-day record not written, and the listener creates no bucket. It logs the bucket once
 // at WARN (the store's line at its open), and through the self-health monitor's first tick neither
-// missingBucketLine at ERROR, which pages, nor a failed tick. The control is the same start with
-// the session bucket missing instead: it waits at its gates, 503 "waiting" naming that bucket,
-// refuses the registration and logs missingBucketLine at ERROR, which the count here reads. A
-// start that waits the same way with the known-session bucket missing, 503 "waiting" naming it
-// and every route answering 503, fails this test.
+// missingBucketLine at ERROR, which pages, nor a failed tick outside a NATS reconnect: a probe that
+// lands in a reconnect gap fails with bus.ErrReconnecting (runSelfHealthMonitor), and a loaded
+// run's stale connection makes such a gap whatever the buckets hold. The control is the same start
+// with the session bucket missing instead: it waits at its gates, 503 "waiting" naming that
+// bucket, refuses the registration and logs missingBucketLine at ERROR, which the count here
+// reads. A start that waits the same way with the known-session bucket missing, 503 "waiting"
+// naming it and every route answering 503, fails this test.
 func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "envoy-listener")
@@ -127,11 +135,16 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 				{"WARN", knownBucketNotOpenLine, 1},
 				{"WARN", optionalBucketMissingLine, 0},
 				{"ERROR", missingBucketLine, 0},
-				{"WARN", "self-health probe failed", 0},
 			} {
 				if n := countLogLines(output, line.level, line.msg); n != line.want {
 					t.Errorf("%d %s lines %q, want %d", n, line.level, line.msg, line.want)
 				}
+			}
+			outsideReconnect := func(errorField string) bool {
+				return !strings.Contains(errorField, bus.ErrReconnecting.Error())
+			}
+			if n := countLogLinesWhere(output, "WARN", "self-health probe failed", outsideReconnect); n != 0 {
+				t.Errorf("%d WARN lines %q outside a NATS reconnect, want 0", n, "self-health probe failed")
 			}
 		})
 	}
