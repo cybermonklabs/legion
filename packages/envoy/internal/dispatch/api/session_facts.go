@@ -105,8 +105,7 @@ func (s *server) recordSessionFact(ctx context.Context, tx pgx.Tx, issue engineI
 			recorded.Payload.AgentKey, recorded.Payload.TaskID = agentKey, taskID
 		}
 	}
-	projected := engineevent.SessionFactRecordedEngine{RunEpoch: issue.RunEpoch, Mode: issue.Mode, ModeEpoch: issue.ModeEpoch}
-	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, projected); err != nil {
+	if err := s.appendEngineWorkEvent(ctx, tx, issue, actor, engineevent.EngineEventSessionFactRecorded, recorded, nil); err != nil {
 		return engineevent.EngineHTTPAnswer{}, err
 	}
 	if bound {

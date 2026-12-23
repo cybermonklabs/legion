@@ -209,7 +209,8 @@ func PendingEngineWakes(ctx context.Context, tx pgx.Tx) ([]EngineWait, error) {
 
 func DeliverEngineWake(ctx context.Context, tx pgx.Tx, w EngineWait, at time.Time) error {
 	var current string
-	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2 for update`,
+	err := tx.QueryRow(ctx, `select state from session_attempts where attempt_id = $1 and session_id = $2
+		and cancel_due_at is null and completed_at is null for update`,
 		w.AttemptID, w.SessionID).Scan(&current)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
