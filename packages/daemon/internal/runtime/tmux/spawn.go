@@ -66,6 +66,7 @@ func windowKey(spec runtime.SpawnSpec) string {
 // tree, the issue, the issue key it stamps and the workspace.
 var runtimeOwned = map[string]bool{
 	runtime.IssueModeVariable: true, runtime.RunEpochVariable: true, runtime.ModeEpochVariable: true,
+	runtime.AuthorityEpochVariable: true,
 	runtime.SessionRequestVariable: true, runtime.SessionAttemptVariable: true,
 	"LEGION_TREE": true, "LEGION_ISSUE": true, "LEGION_ISSUE_TRAILER": true, "LEGION_ROLE": true,
 	"LEGION_GENERATION": true, "LEGION_PROJECT": true, "LEGION_DAEMON_URL": true,

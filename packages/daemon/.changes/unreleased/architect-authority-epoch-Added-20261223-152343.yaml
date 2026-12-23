@@ -1,0 +1,5 @@
+kind: Added
+body: An A2 architect starts only after Dispatch commits its authority grant. The launch carries that attempt's number in `LEGION_AUTHORITY_EPOCH`, which stays unchanged after a replacement starts.
+time: 2026-12-23T15:23:43Z
+custom:
+    Issue: INFRA-3570

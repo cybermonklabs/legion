@@ -66,7 +66,12 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	}
 	want := map[string]bool{}
 	for name := range runtimeOwned {
-		if name != "LEGION_TREE" && name != "LEGION_ISSUE" && name != "LEGION_ISSUE_TRAILER" && name != "LEGION_WORKSPACE" {
+		switch name {
+		case "LEGION_TREE", "LEGION_ISSUE", "LEGION_ISSUE_TRAILER", "LEGION_WORKSPACE",
+			runtime.IssueModeVariable, runtime.RunEpochVariable, runtime.ModeEpochVariable, runtime.AuthorityEpochVariable,
+			runtime.SessionRequestVariable, runtime.SessionAttemptVariable:
+			// A project controller is not an attempt of an issue.
+		default:
 			want[name] = true
 		}
 	}

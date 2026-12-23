@@ -60,8 +60,17 @@ func (r *outbox) engineRequest(ctx context.Context, row record.OutboxRow, post r
 
 func (r *outbox) applyEngineAnswer(ctx context.Context, tx pgx.Tx, issue string, answer engineevent.EngineHTTPAnswer, at time.Time) error {
 	changed, err := record.SettleEngineRequest(ctx, tx, issue, answer, at)
-	if err != nil || !changed || answer.Answer != "refused" {
+	if err != nil || !changed {
 		return err
+	}
+	if answer.Answer == "committed" && answer.RequestKind == "architect_authority" {
+		var granted engineevent.EngineRequestArchitectAuthorityResult
+		if err := json.Unmarshal(answer.Result, &granted); err == nil && granted.AuthorityEpoch > 0 {
+			return record.ProjectArchitectAuthority(ctx, tx, issue, granted.AuthorityEpoch, 0)
+		}
+	}
+	if answer.Answer != "refused" {
+		return nil
 	}
 	var reason string
 	if answer.Reason != nil {

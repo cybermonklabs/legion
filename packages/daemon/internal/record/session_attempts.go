@@ -19,7 +19,7 @@ const (
 
 type SessionAttempt struct {
 	ID, Issue, Role, AgentKey, RequestID, RuntimeHandle, Claim, SessionID, State, Cause string
-	Revision, RunEpoch, ModeEpoch                                                       int64
+	Revision, RunEpoch, ModeEpoch, AuthorityEpoch                                       int64
 	LaunchGeneration                                                                    uint64
 	IntentAt                                                                            time.Time
 	ReceiptAt, EndedAt                                                                  *time.Time
@@ -27,7 +27,7 @@ type SessionAttempt struct {
 
 const sessionAttemptColumns = `attempt_id::text, issue_key, revision, run_epoch, mode_epoch,
 	role, agent_key, coalesce(request_id::text, ''), runtime_handle, claim_token, launch_generation,
-	session_id, state, cause, intent_at, receipt_at, ended_at`
+	session_id, state, cause, intent_at, receipt_at, ended_at, authority_epoch`
 
 const liveSessionAttempt = `state in ('wanted', 'starting', 'running', 'waiting')`
 
@@ -35,7 +35,7 @@ func readSessionAttempt(row pgx.Row) (SessionAttempt, bool, error) {
 	var a SessionAttempt
 	err := row.Scan(&a.ID, &a.Issue, &a.Revision, &a.RunEpoch, &a.ModeEpoch, &a.Role, &a.AgentKey,
 		&a.RequestID, &a.RuntimeHandle, &a.Claim, &a.LaunchGeneration, &a.SessionID, &a.State,
-		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt)
+		&a.Cause, &a.IntentAt, &a.ReceiptAt, &a.EndedAt, &a.AuthorityEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SessionAttempt{}, false, nil
 	}

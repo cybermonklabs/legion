@@ -17,17 +17,18 @@ import (
 
 // Start is the identity of the launch, not the contents of its work.
 type Start struct {
-	Issue         engineevent.IssueKey
-	Role          engineevent.RoleKey
-	RequestID     engineevent.UUID
-	AttemptID     engineevent.UUID
-	SessionID     engineevent.SessionKey
-	RunEpoch      int64
-	Mode          engineevent.EngineMode
-	ModeEpoch     int64
-	RuntimeHandle engineevent.RuntimeHandleKey
-	Architect     bool
-	AgentKey      engineevent.AgentKey
+	Issue          engineevent.IssueKey
+	Role           engineevent.RoleKey
+	RequestID      engineevent.UUID
+	AttemptID      engineevent.UUID
+	SessionID      engineevent.SessionKey
+	RunEpoch       int64
+	Mode           engineevent.EngineMode
+	ModeEpoch      int64
+	AuthorityEpoch int64
+	RuntimeHandle  engineevent.RuntimeHandleKey
+	Architect      bool
+	AgentKey       engineevent.AgentKey
 }
 
 type Work = engineevent.EngineRuntimeHandle

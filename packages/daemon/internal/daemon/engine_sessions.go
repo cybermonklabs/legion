@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/engineevent"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/enginefault"
@@ -105,9 +107,39 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	if err := w.requireEngineFact(ctx, factID); err != nil {
 		return start, err
 	}
+	if c.Role == claim.RoleArchitect {
+		if err := w.pinArchitectAuthority(ctx, &attempt); err != nil {
+			return start, err
+		}
+	}
 	return runtime.SessionStart{Issue: attempt.Issue, Role: attempt.Role, RequestID: attempt.RequestID,
 		AttemptID: attempt.ID, SessionID: attempt.SessionID, RunEpoch: attempt.RunEpoch, Mode: "a2", ModeEpoch: attempt.ModeEpoch,
-		RuntimeHandle: attempt.RuntimeHandle, Architect: c.Role == claim.RoleArchitect, AgentKey: attempt.AgentKey}, nil
+		RuntimeHandle: attempt.RuntimeHandle, Architect: c.Role == claim.RoleArchitect, AgentKey: attempt.AgentKey,
+		AuthorityEpoch: attempt.AuthorityEpoch}, nil
+}
+
+func (w *workflowRuntime) pinArchitectAuthority(ctx context.Context, attempt *record.SessionAttempt) error {
+	if attempt.AuthorityEpoch == 0 {
+		issue, err := w.dispatch.IssueRow(ctx, attempt.Issue)
+		if err != nil {
+			return err
+		}
+		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			attempt.AuthorityEpoch, err = record.QueueArchitectAuthority(ctx, tx, w.records, *attempt, issue.LastSeq, w.clockNow())
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	answer, err := w.awaitEngineRequest(ctx, record.ArchitectAuthorityRequestID(attempt.ID))
+	if err != nil {
+		return err
+	}
+	var granted engineevent.EngineRequestArchitectAuthorityResult
+	if err := json.Unmarshal(answer.Result, &granted); err != nil || granted.AuthorityEpoch != attempt.AuthorityEpoch {
+		return fmt.Errorf("Dispatch did not confirm authority epoch %d of architect attempt %s", attempt.AuthorityEpoch, attempt.ID)
+	}
+	return nil
 }
 
 func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.Claim) error {
@@ -218,32 +250,37 @@ func (w *workflowRuntime) recordEngineEnd(ctx context.Context, c supervise.Claim
 }
 
 func (w *workflowRuntime) requireEngineFact(ctx context.Context, id string) error {
+	_, err := w.awaitEngineRequest(ctx, id)
+	return err
+}
+
+func (w *workflowRuntime) awaitEngineRequest(ctx context.Context, id string) (engineevent.EngineHTTPAnswer, error) {
 	request, found, err := record.ReadEngineRequest(ctx, w.pool, id)
 	if err != nil {
-		return err
+		return engineevent.EngineHTTPAnswer{}, err
 	}
 	if !found {
-		return fmt.Errorf("engine session fact %s was not queued", id)
+		return engineevent.EngineHTTPAnswer{}, fmt.Errorf("engine request %s was not queued", id)
 	}
 	if request.State == "owed" {
 		// Before boot starts the background lanes, a start may still need its answer. Use the
 		// same leased runner as those lanes so a concurrent wake cannot send a second write.
 		row := record.OutboxRow{ID: request.OutboxID, Issue: request.Issue, Kind: record.OutboxKindEngineRequest}
 		if err := w.outbox.runRow(ctx, row); err != nil {
-			return err
+			return engineevent.EngineHTTPAnswer{}, err
 		}
 		w.outbox.wake(request.Issue, row.Kind)
 		request, found, err = record.ReadEngineRequest(ctx, w.pool, id)
 		if err != nil {
-			return err
+			return engineevent.EngineHTTPAnswer{}, err
 		}
 	}
 	if found && request.State == "committed" {
-		return nil
+		return request.Answer, nil
 	}
 	reason := request.State
 	if request.Answer.Reason != nil {
 		reason = *request.Answer.Reason
 	}
-	return fmt.Errorf("Dispatch has not committed engine session fact %s: %s", id, reason)
+	return engineevent.EngineHTTPAnswer{}, fmt.Errorf("Dispatch has not committed engine request %s: %s", id, reason)
 }

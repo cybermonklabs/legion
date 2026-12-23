@@ -54,6 +54,7 @@ go_test(
         "secretfiles_paneuser_test.go",
         "secretfiles_test.go",
         "secretname_test.go",
+        "sessionstart_test.go",
         "sessionwork_test.go",
         "spawnspec_test.go",
         "spendattrs_test.go",
