@@ -14,15 +14,8 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-// dispatchMergeBotRunnerGoogleAccount stands for the Google account a deployment binds the merge
-// bot runner's ServiceAccount to.
 const dispatchMergeBotRunnerGoogleAccount = "runner@example.iam.gserviceaccount.com"
 
-// mergeBotRunnerFaults names each way registrations break the runner's account rule: exactly one
-// ServiceAccount merge-bot-runner, in namespace, with annotations as its only annotations and its
-// token not mounted; no other object named for the runner, such as a StatefulSet, Service,
-// NetworkPolicy or volume claim, since no runner image is given; and no workload whose pods run as
-// the account.
 func mergeBotRunnerFaults(registrations []pulumitest.Registration, namespace string, annotations map[string]any) []string {
 	var faults []string
 	accounts := 0
@@ -59,13 +52,7 @@ func mergeBotRunnerFaults(registrations []pulumitest.Registration, namespace str
 	return faults
 }
 
-// Every Dispatch renders the merge bot runner's ServiceAccount merge-bot-runner in its own
-// namespace, with no runner image, so that a deployment can bind it to a Google account before any
-// runner runs; it is the only runner object, it mounts no token, and no pod of the component runs
-// as it. With mergeBotRunnerGoogleServiceAccount it carries GKE's annotation naming that account,
-// and without it none. The controls: the render less the account, the render with a runner
-// StatefulSet added, and the render with a workload whose pods run as the account added, each fail
-// the rule.
+// If this test fails because it is brittle, delete it.
 func TestDispatchRendersTheMergeBotRunnerAccountAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
