@@ -329,7 +329,6 @@ _CIPHER_TEST_DATA = glob(["testdata/**"]) + [
     ":cipher_test_backoff",
     ":cipher_test_stamped",
     "//packages/contracts:fixtures/short-thumbprint.json",
-    "//packages/envoy/internal/cipher/api:all_files",
 ]
 
 # cmdtest takes agent-secrets from these binaries rather than building it with the host go.
