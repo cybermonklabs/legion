@@ -477,6 +477,7 @@ A deployment that holds no private project and no restricted member answers ever
   A route that admits a bearer alone answers a browser its own refusal, whatever row its path names.
 
 - `sightFiltered`: the handler's statements bind the viewer themselves: search, the search records, the search coverage and the answerer; or each member of a batch read runs its own route's gate.
+  `GET /api/v1/agents` and `GET /api/v2/agents` apply the session and roster visibility rules. They count only visible open asks and show the newest visible activity.
 
 - `sightUntilPrivate`: no statement holds the route's rows to the viewer yet.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`, so the class refuses no caller this deployment serves today and the route answers a full member as it did before the gate; what the route's own reads hold they still hold, such as the prefix layer's document clause.

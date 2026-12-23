@@ -156,7 +156,7 @@ var WritingSQLFunctions = []string{
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
 	"embeddings_enqueue_window", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
-	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
+	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_projects_inserted", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",

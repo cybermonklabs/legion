@@ -512,7 +512,8 @@ order:
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
   `pass document-search-fill`, `pass session-titles-fill`, `pass version-counts-fill` (while
   this build's receipt is missing), `pass issue-sessions-fill` (while its progress row remains or
-  its table is missing, with or without a dashboard build), `pass decisions-phase-1` (while this
+  its table is missing, with or without a dashboard build), `pass session-projects-fill` (while
+  `session_projects_filled` has no row or its table is missing), `pass decisions-phase-1` (while this
   build's receipt is missing), `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -1329,7 +1330,7 @@ files and configuration that its servers will use:
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `artifact_version_counts` fill, the `issue_sessions` fill, the decisions step's first phase, the
+   `artifact_version_counts` fill, the `issue_sessions` fill, the `session_projects` fill, the decisions step's first phase, the
    parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
    project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
    outside the anchor artifact index, zero included. After the release passes, it builds the
@@ -1382,6 +1383,8 @@ What the release passes leave, and how each one fails:
 - The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
   `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
   the Legion board read the table, so neither starts before the fill ends.
+- The `session_projects` fill commits the historical pairs and its `session_projects_filled` marker
+  in one transaction. A failed run commits neither, and a later run with the marker writes nothing.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not

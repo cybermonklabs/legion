@@ -25,6 +25,13 @@ func sightTourRig(tour *routeTour) *brokerTokenRig {
 
 func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
+	tour.listener.mu.Lock()
+	tour.listener.sessions = append(tour.listener.sessions, map[string]any{
+		"session_id": sightHiddenSession, "title": "Hidden agent",
+		"projects": []string{sightHidden}, "last_seen": 1,
+	})
+	tour.listener.mu.Unlock()
+	expireStoredRoster(t, tour.served)
 	issue := tourIssue{Key: f.hidden.issue,
 		Document: f.lookup(`select id::text from artifacts where issue_key = $1 order by created_at limit 1`, f.hidden.issue)}
 	if second := createProjectDocument(t, tour.handler, sightHidden, "notes.md", "# Notes\n\nHIDDEN's second version.\n"); second.ID != f.hidden.document {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -35,8 +37,7 @@ type agentResponse struct {
 	SuspendedSince string                  `json:"suspended_since,omitempty"`
 }
 
-func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+const agentOpenAskCountsSelect = `
 		select a.author->>'id', count(*)::int
 		from asks a
 		left join issues i on i.key = a.issue_key
@@ -44,8 +45,21 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 			and a.author->>'kind' = 'session'
 			and a.author->>'id' = any($1::text[])
 			and (i.key is null or i.closed_at is null)
-		group by a.author->>'id'
-	`, sessionIDs)
+	`
+
+const agentOpenAskCountsGroup = ` group by a.author->>'id'`
+
+var agentVisibleOpenAskCountsQuery = agentOpenAskCountsSelect +
+	` and ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + agentOpenAskCountsGroup
+
+func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string, visibility []byte) (map[string]int, error) {
+	var rows pgx.Rows
+	var err error
+	if visibility == nil {
+		rows, err = s.deps.Store.Pool.Query(ctx, agentOpenAskCountsSelect+agentOpenAskCountsGroup, sessionIDs)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(ctx, agentVisibleOpenAskCountsQuery, sessionIDs, visibility)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("query agent open asks: %w", err)
 	}
@@ -66,20 +80,31 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 	return counts, nil
 }
 
-const agentLastActivityQuery = `
-		select s.id, e.created_at
+const agentLastActivitySelect = `
+		select s.id, latest.created_at
 		from unnest($1::text[]) s(id)
 		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
-			order by created_at desc
-			limit 1
-		) e
+			select e.created_at
+			from events e
+			where e.actor->>'kind' = 'session' and e.actor->>'id' = s.id
 	`
 
-func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, agentLastActivityQuery, sessionIDs)
+const agentLastActivityOrder = ` order by e.created_at desc limit 1) latest`
+
+const agentLastActivityQuery = agentLastActivitySelect + agentLastActivityOrder
+
+var agentLastVisibleActivityQuery = agentLastActivitySelect + `
+		and case when e.project_key is not null then ` + access.ProjectClause("e.project_key", "$2") +
+	` else ` + access.ItemOwnerClause("e.issue_key", "e.artifact_id", "$2") + ` end ` + agentLastActivityOrder
+
+func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string, visibility []byte) (map[string]time.Time, error) {
+	var rows pgx.Rows
+	var err error
+	if visibility == nil {
+		rows, err = s.deps.Store.Pool.Query(ctx, agentLastActivityQuery, sessionIDs)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(ctx, agentLastVisibleActivityQuery, sessionIDs, visibility)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("query agent activity: %w", err)
 	}
@@ -116,7 +141,15 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	if !ok {
 		return nil, false
 	}
-	visible, err := s.visibleRosterFields(r, rosterCandidates(listed))
+	if len(listed) == 0 {
+		return []agentResponse{}, true
+	}
+	r, viewer, _, err := s.requestViewerOf(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	visible, err := s.readRosterFieldVisibility(r.Context(), viewer, rosterCandidates(listed))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
@@ -142,12 +175,17 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	for index, session := range sessions {
 		sessionIDs[index] = session.SessionID
 	}
-	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
+	// Keep the ordered index read and avoid owner lookups when the old list is already safe.
+	var visibility []byte
+	if !viewerSeesEveryRow(viewer) {
+		visibility = access.VisibilityArgument(viewer)
+	}
+	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs, visibility)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}
-	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
+	activity, err := s.agentLastActivity(r.Context(), sessionIDs, visibility)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false

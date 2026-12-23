@@ -39,7 +39,6 @@ begin
     end if;
     return null;
 end $$;
-revoke execute on function public.events_session_projects_inserted() from public;
 
 create trigger events_session_projects_inserted
     after insert on public.events for each row

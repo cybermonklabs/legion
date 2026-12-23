@@ -256,7 +256,7 @@ func timeDDLCommands(t *testing.T, db *store.Store) bool {
 
 var releaseWriteTables = []string{
 	"schema_migrations", "release_pass_receipts", "document_search_backfill", "session_titles_backfill",
-	"issue_sessions_fill", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
+	"issue_sessions_fill", "session_projects_filled", "dashboard_builds", "dashboard_assets", "dashboard_build_assets",
 }
 
 // installDDLWitness counts attempted DDL, even if the statement or transaction rolls back:

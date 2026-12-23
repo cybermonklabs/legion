@@ -67,7 +67,7 @@ func TestSessionProjectCutIncludesAnOldWriteThatCommitsWhileInstalling(t *testin
 	}
 }
 
-func TestAReadRoleCannotAttachTheSessionProjectsWriter(t *testing.T) {
+func TestTheSessionProjectsWriterRejectsAnotherTable(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openTestStore(t)
@@ -76,15 +76,42 @@ func TestAReadRoleCannotAttachTheSessionProjectsWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `set local role pg_read_all_data;
-		create temp table other_event_feed (id bigint)`); err != nil {
-		t.Fatalf("create a table owned by the read role: %v", err)
+	if _, err := tx.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CUT', 'Cut', 'alice');
+		set local role pg_read_all_data;
+		create temp table other_event_feed (
+			issue_key text, artifact_id uuid, project_key text, actor jsonb, created_at timestamptz);
+		create trigger other_writer after insert on other_event_feed for each row
+			execute function public.events_session_projects_inserted()`); err != nil {
+		t.Fatalf("attach the trigger function to a table owned by the read role: %v", err)
 	}
-	_, err = tx.Exec(ctx, `create trigger other_writer after insert on other_event_feed for each row
-		execute function public.events_session_projects_inserted()`)
+	probe, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = probe.Rollback(ctx) }()
+	_, err = probe.Exec(ctx, `insert into other_event_feed (project_key, actor, created_at)
+		values ('CUT', '{"kind":"session","id":"from-another-table","proven":true}', now())`)
 	var denied *pgconn.PgError
-	if !errors.As(err, &denied) || denied.Code != "42501" || !strings.HasSuffix(denied.Message, "events_session_projects_inserted") {
-		t.Fatalf("read role attached the owner-only trigger or met a different error: %v", err)
+	if !errors.As(err, &denied) || denied.Code != "P0001" || denied.Message != "session projects can only be recorded by the events trigger" {
+		if err != nil {
+			t.Fatalf("other table insert met a different error: %v", err)
+		}
+		var pairs int
+		if err := probe.QueryRow(ctx, `select count(*) from session_projects where session_id = 'from-another-table'`).Scan(&pairs); err != nil {
+			t.Fatal(err)
+		}
+		t.Fatalf("other table insert succeeded, writing %d session project pairs", pairs)
+	}
+	if err := probe.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var pairs int
+	if err := tx.QueryRow(ctx, `select count(*) from session_projects where session_id = 'from-another-table'`).Scan(&pairs); err != nil {
+		t.Fatal(err)
+	}
+	if pairs != 0 {
+		t.Fatalf("refused insert wrote %d session project pairs", pairs)
 	}
 }
 

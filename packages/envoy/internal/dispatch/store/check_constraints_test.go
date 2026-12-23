@@ -407,6 +407,7 @@ var checkKinds = map[string]checkClass{
 	"session_owners.session_owners_session_id_check":                                  canonicalText,
 	"session_projects.session_projects_project_key_check":                             canonicalText,
 	"session_projects.session_projects_session_id_check":                              canonicalText,
+	"session_projects_backfill.session_projects_backfill_singleton_check":             singleton,
 	"session_reached_projects.session_reached_projects_project_key_check":             canonicalText,
 	"session_reached_projects.session_reached_projects_session_id_check":              canonicalText,
 	"session_titles.session_titles_title_check":                                       canonicalText,
