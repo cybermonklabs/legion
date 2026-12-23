@@ -405,6 +405,7 @@ filegroup(
             "telemetry_containers_4_test",
             "telemetry_containers_5_test",
             "telemetry_containers_7_test",
+            "telemetry_containers_9_test",
         ] else []),
         env = {
             "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
