@@ -252,10 +252,9 @@ func loadMergedFailures(ctx context.Context, tx pgx.Tx, s *workflow.State) error
 	return nil
 }
 
-// completionFindings ties the defect effects to the failed step end in the same committed
-// completion. Match the handoff record when present. A step that writes no handoff instead
-// identifies the completion by the run and the runner time kept in its phase row. A late
-// report emits report_step, not the end_step receipt read here.
+// completionFindings reads the committed completion at the runner time stored in the phase row.
+// The run and any handoff record distinguish completions at that time. A late report emits
+// report_step, not the end_step receipt read here.
 // The runner stores JSON null for a spent event that emitted no effects.
 func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workflow.Row) (map[int64][]string, error) {
 	rows, err := tx.Query(ctx, `select (ended.effect #>> '{Workflow,Step,Entry}')::bigint,
@@ -263,7 +262,7 @@ func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workfl
 		from core_events e
 		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) ended(effect)
 		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) finding(effect)
-		where e.core = $1 and e.subject = $2 and ($7::text <> '' or e.at = $8::bigint)
+		where e.core = $1 and e.subject = $2 and e.at = $8::bigint
 		and ended.effect->'Workflow' @> jsonb_build_object('Kind', 'end_step', 'Step', jsonb_build_object(
 			'Task', $3::text, 'Place', $4::bigint, 'Role', $5::text, 'Claim', $6::text,
 			'Record', $7::text, 'Result', 'failed', 'ReturnedTo', 0))
