@@ -4598,17 +4598,23 @@ func identifierMintedTokenExpiry(ctx context.Context, db r4FactReader, name stri
 // ccd91893 and H). The bearer is read as auth.BearerToken reads it (auth/agent_token.go:40-50 at
 // H). It is empty for every other request, which the gate resolves to no personal token: one that
 // presents no bearer (a cookie, a broker token's DPoP, no credential), and one whose bearer no such
-// row holds (the shared agent token, a revoked, expired or unknown token).
+// row holds (the shared agent token, a revoked, expired or unknown token). W's token tables hold
+// no expires_at (actRowTokenExpiryColumn) and W names no expiry, so on W's database it is empty.
 func identifierGateTokenExpiry(ctx context.Context, db r4FactReader, authorization string) (string, error) {
 	bearer, ok := strings.CutPrefix(strings.TrimSpace(authorization), "Bearer ")
 	if !ok || bearer == "" {
 		return "", nil
 	}
+	if db == nil {
+		return "", errors.New("no database holds the presented token's row")
+	}
 	hash := sha256.Sum256([]byte(bearer))
 	rows, err := db.Query(ctx, `
-		SELECT expires_at FROM agent_tokens WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()
-		UNION ALL
-		SELECT expires_at FROM agent_read_tokens WHERE token_hash = $1 AND revoked_at IS NULL AND expires_at > now()`, hash[:])
+		SELECT expiry FROM (
+			SELECT (`+actRowTokenExpiryColumn+`)::timestamptz AS expiry, revoked_at FROM agent_tokens t WHERE token_hash = $1
+			UNION ALL
+			SELECT (`+actRowTokenExpiryColumn+`)::timestamptz, revoked_at FROM agent_read_tokens t WHERE token_hash = $1
+		) token WHERE revoked_at IS NULL AND expiry > now()`, hash[:])
 	if err != nil {
 		return "", err
 	}
@@ -4636,6 +4642,23 @@ func (s *identifierRoleStack) gateTokenExpiry(t *testing.T, authorization string
 		t.Fatalf("%s: read the expiry of the personal token a request presents: %v", s.Role, err)
 	}
 	return expires
+}
+
+// presentedToken is the personal token req presents to s, by the Authorization sendBuiltWitnessed
+// sends (famKeyedBuiltAuthorization), as s's database holds its row (identifierGateTokenExpiry); a
+// read that fails, or a stack with no database to read, leaves why in Unread.
+func (s *identifierRoleStack) presentedToken(req identifierBuiltRequest) identifierPresentedToken {
+	var db r4FactReader
+	if s.Pool != nil {
+		db = s.Pool
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	expires, err := identifierGateTokenExpiry(ctx, db, famKeyedBuiltAuthorization(s, req))
+	if err != nil {
+		return identifierPresentedToken{Unread: err.Error()}
+	}
+	return identifierPresentedToken{Expires: expires}
 }
 
 // TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint holds the expiry a stack notes to the row
@@ -4693,10 +4716,11 @@ func TestIdentifierFixtureTokenExpiryReadsTheStacksOwnMint(t *testing.T) {
 }
 
 // TestIdentifierGateTokenExpiryReadsThePresentedTokensOwnRow holds the expiry the head's refusal is
-// predicted to name (identifierGateTokenExpiry) to the row of the token the request presents: a
-// live personal or read token's expires_at, with every fractional digit and none past the last
-// that is not zero, and nothing for a revoked, expired or unknown bearer, a DPoP token or no
-// Authorization at all.
+// predicted to name, and the one a sent request records (identifierGateTokenExpiry), to the row of
+// the token the request presents: a live personal or read token's expires_at, with every fractional
+// digit and none past the last that is not zero, and nothing for a revoked, expired or unknown
+// bearer, a DPoP token, no Authorization at all, or a token row of W's, whose tables hold no
+// expires_at. A bearer with no database to read fails naming it.
 func TestIdentifierGateTokenExpiryReadsThePresentedTokensOwnRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -4732,6 +4756,29 @@ func TestIdentifierGateTokenExpiryReadsThePresentedTokensOwnRow(t *testing.T) {
 		if err != nil || got != c.want {
 			t.Errorf("%s: expiry %q, want %q: %v", c.name, got, c.want, err)
 		}
+	}
+	wPool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the W-shaped database: %v", err)
+	}
+	t.Cleanup(wPool.Close)
+	wHash := sha256.Sum256([]byte("dsp_w-person"))
+	for _, statement := range []string{
+		`create table agent_tokens (token_hash bytea not null unique, revoked_at timestamptz)`,
+		`create table agent_read_tokens (token_hash bytea not null unique, revoked_at timestamptz)`,
+	} {
+		if _, err := wPool.Exec(ctx, statement); err != nil {
+			t.Fatalf("make W's token tables: %v", err)
+		}
+	}
+	if _, err := wPool.Exec(ctx, `insert into agent_tokens (token_hash) values ($1)`, wHash[:]); err != nil {
+		t.Fatalf("seed W's token row: %v", err)
+	}
+	if got, err := identifierGateTokenExpiry(ctx, wPool, "Bearer dsp_w-person"); err != nil || got != "" {
+		t.Errorf("a token row of W's: expiry %q, want none: %v", got, err)
+	}
+	if _, err := identifierGateTokenExpiry(ctx, nil, "Bearer dsp_live-person"); err == nil || !strings.Contains(err.Error(), "no database") {
+		t.Errorf("a bearer with no database to read must fail naming it: %v", err)
 	}
 }
 
@@ -10331,8 +10378,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 // is pattern: the target's path and query as they went on the wire, the Content-Type the request
 // went with (doHTTPRequestWithTE sends a body that names none as application/json), the body, the
 // Idempotency-Key it went with (req.IdempotencyKey over a key its headers carry), whether its one
-// Prefer line is exactly the recipients preference, and the credential it was sent with.
-// A request_keys row's request_digest is taken over all but the last three on the side that stored
+// Prefer line is exactly the recipients preference, the credential it was sent with, and the
+// personal token its Authorization presented as s's database holds it (presentedToken). A
+// request_keys row's request_digest is taken over all but the last four on the side that stored
 // the row.
 func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern string) *identifierSentRequest {
 	target, err := url.Parse(s.Process.url(req.Path))
@@ -10349,6 +10397,7 @@ func (s *identifierRoleStack) sentRequest(req identifierBuiltRequest, pattern st
 		IdempotencyKey: cmp.Or(req.IdempotencyKey, req.Headers.Get("Idempotency-Key")),
 		Prefer:         slices.Equal(req.Headers.Values("Prefer"), []string{wbRecipientPreference}),
 		Credential:     req.Credential,
+		Token:          s.presentedToken(req),
 	}
 }
 

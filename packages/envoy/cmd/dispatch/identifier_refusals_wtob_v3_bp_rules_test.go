@@ -19,21 +19,16 @@ func wtobV3JSONHeader() http.Header {
 	return http.Header{"Content-Type": {"application/json"}}
 }
 
-// wtobV3TestWB54 holds B's Dispatch-Token-Expires on the answer to a personal token's request to
-// the expires_at of B's row of that token, as its stack read the row when it minted the token
-// (identifierTokenExpiries), where W's answer has none.
+// wtobV3TestWB54 holds B's Dispatch-Token-Expires on the answer to a request that presented a
+// personal token to the expires_at of B's row of the token its Authorization presented, read as the
+// request was sent (identifierSentRequest.Token), where W's answer has none, whichever credential
+// kind carried the token.
 func wtobV3TestWB54(t *testing.T) {
 	person := time.Date(2098, 3, 17, 12, 0, 0, 123456000, time.UTC)
-	readToken, otherStack := person.Add(time.Second), person.Add(9*time.Second)
-	identifierTokenExpiries.note(person, "B-wb54", "idref-person")
-	identifierTokenExpiries.note(readToken, "B-wb54", "idref-read")
-	identifierTokenExpiries.note(otherStack, "B-wb54-other", "idref-person")
 	expires := person.Format(time.RFC3339Nano)
-	row := func(name string, at time.Time) identifierWindowToken {
-		return identifierWindowToken{ID: name + at.Format(time.RFC3339Nano), Owner: wtobFxPersonLogin, Name: name, ExpiresAt: at.Format("2006-01-02T15:04:05.999999-07:00")}
-	}
-	build := func(cred identifierCredentialKind, w, b []string, tokens []identifierWindowToken) identifierWToBCase {
-		sent := &identifierSentRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred}
+	personal := identifierPresentedToken{Expires: expires}
+	build := func(token identifierPresentedToken, cred identifierCredentialKind, w, b []string) identifierWToBCase {
+		sent := &identifierSentRequest{Method: http.MethodGet, Pattern: "/api/v1/issues/{key}", Path: "/api/v1/issues/K-1", Credential: cred, Token: token}
 		header := func(values []string) http.Header {
 			h := wtobV3JSONHeader()
 			if values != nil {
@@ -41,37 +36,30 @@ func wtobV3TestWB54(t *testing.T) {
 			}
 			return h
 		}
-		bDelta := wtobFxDelta(wtobFxRWin, nil, nil, nil)
-		bDelta.Tokens = tokens
 		const body = `{"key":"K-1"}` + "\n"
-		return identifierWToBCase{Mode: compareWToB, Answer: "answer",
-			Request: identifierWToBRequest{Method: http.MethodGet, Pattern: sent.Pattern, Path: sent.Path, Credential: cred},
-			W:       wtobFxAnswer(http.MethodGet, http.StatusOK, body, header(w), wtobFxDelta(wtobFxLWin, nil, nil, nil), sent),
-			B:       wtobFxAnswer(http.MethodGet, http.StatusOK, body, header(b), bDelta, sent)}
+		return identifierWToBCase{Mode: compareWToB, Answer: "answer", Request: identifierWToBRequestOf(sent),
+			W: wtobFxAnswer(http.MethodGet, http.StatusOK, body, header(w), wtobFxDelta(wtobFxLWin, nil, nil, nil), sent),
+			B: wtobFxAnswer(http.MethodGet, http.StatusOK, body, header(b), wtobFxDelta(wtobFxRWin, nil, nil, nil), sent)}
 	}
-	own := []identifierWindowToken{row("idref-person", person)}
-	recorded := build(credPersonalPerson, nil, []string{expires}, own)
+	recorded := build(personal, credPersonalPerson, nil, []string{expires})
 	wtobFxExpect(t, "the token's expiry on B", true, wtobFxAnswers(compareWToB, recorded, wtobWB54Answer))
-	wtobFxExpect(t, "a read token's expiry on B", true, wtobFxAnswers(compareWToB,
-		build(credPersonalRead, nil, []string{readToken.Format(time.RFC3339Nano)}, []identifierWindowToken{row("idref-read", readToken)}), wtobWB54Answer))
-	// Run 20261223T060900Z-3d1195491db5-69e4, r4/architecture-failure/shared-flight: B's window
-	// read no row of the presented token.
-	wtobFxExpect(t, "a window that read no row of the token", true, wtobFxAnswers(compareWToB, build(credPersonalPerson, nil, []string{expires}, nil), wtobWB54Answer))
-	// The same run, r4/roster/late-loser: the database B's stacks share holds another stack's
-	// idref-person row, which sorts first.
-	wtobFxExpect(t, "another stack's row of the token's name beside it", true, wtobFxAnswers(compareWToB,
-		build(credPersonalPerson, nil, []string{otherStack.Format(time.RFC3339Nano)}, []identifierWindowToken{row("idref-person", person), row("idref-person", otherStack)}), wtobWB54Answer))
+	// An approval's personal token rides in the request's own Authorization, under no fixture
+	// credential (actRowApplyCredential).
+	wtobFxExpect(t, "a personal token in the request's own Authorization", true, wtobFxAnswers(compareWToB,
+		build(personal, credUnauthenticated, nil, []string{expires}), wtobWB54Answer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB54Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 	for name, tc := range map[string]struct {
 		c    identifierWToBCase
 		want string
 	}{
-		"the header on W":             {build(credPersonalPerson, []string{expires}, []string{expires}, own), "is on W"},
-		"two lines":                   {build(credPersonalPerson, nil, []string{expires, expires}, own), "must be one line on B"},
-		"another time":                {build(credPersonalPerson, nil, []string{person.Add(time.Microsecond).Format(time.RFC3339Nano)}, own), "the expires_at of B's row"},
-		"another token's expiry":      {build(credPersonalPerson, nil, []string{readToken.Format(time.RFC3339Nano)}, own), "where the request presented idref-person"},
-		"an answer to another caller": {build(credSharedAgent, nil, []string{expires}, own), wtobWB54Header},
+		"the header on W":      {build(personal, credPersonalPerson, []string{expires}, []string{expires}), "is on W"},
+		"two lines":            {build(personal, credPersonalPerson, nil, []string{expires, expires}), "must be one line on B"},
+		"another token's time": {build(personal, credPersonalPerson, nil, []string{person.Add(time.Second).Format(time.RFC3339Nano)}), "the expires_at of B's row"},
+		"a header on a request whose Authorization holds no personal token": {build(identifierPresentedToken{}, credPersonCookie, nil, []string{expires}),
+			"header:" + wtobWB54Header + " presence mismatch"},
+		"a token whose row was not read": {build(identifierPresentedToken{Unread: "no database holds the presented token's row"}, credPersonalPerson, nil, []string{expires}),
+			"was not read"},
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB54Answer))
 	}
