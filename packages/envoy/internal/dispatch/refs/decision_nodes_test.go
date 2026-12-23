@@ -380,7 +380,7 @@ func TestTheTypedFactsReadTheVersionsBlocksWhereTheyStand(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the read: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	facts, err := versionFacts(ctx, tx, document.artifact, 1, version, writerSources(tx, document.artifact, alice))
 	if err != nil {
 		t.Fatalf("read the version's typed facts: %v", err)

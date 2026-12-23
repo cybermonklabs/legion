@@ -141,7 +141,7 @@ func carriedOnce(t *testing.T, service *Service, artifactID string, number, appr
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	newest, err := NewestReview(ctx, tx, artifactID)
 	if err != nil {
 		t.Fatalf("read the copy's newest review: %v", err)

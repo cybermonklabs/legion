@@ -94,7 +94,7 @@ func seedWriteCorpusDocument(t *testing.T, service *Service, slug, markdown stri
 	if err != nil {
 		t.Fatalf("begin the upload: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var artifactID string
 	if err := tx.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
