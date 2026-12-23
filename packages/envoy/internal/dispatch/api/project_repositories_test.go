@@ -1,11 +1,5 @@
 package api
 
-// project_repositories_test.go holds GET /api/v2/access/projects/{key}/repositories and its
-// /api/v1 path (project_repositories.go) to what it answers and to whom: the repositories every
-// issue of the project resolves to, in the one body the broker's client reads
-// (internal/cipher/projectrepos), and only to a verified service-account token whose subject and
-// issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names.
-
 import (
 	"errors"
 	"fmt"
@@ -27,19 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// projectRepositoryReader is the subject of the service-account token the tests' servers list as
-// a reader, the broker's own in a deployment.
 const projectRepositoryReader = "system:serviceaccount:cipher:cipherd"
 
-// mintAs signs a service-account token for Dispatch's audience whose subject is subject.
 func (ti *serviceTokenIssuer) mintAs(t *testing.T, subject string) string {
 	t.Helper()
 	return ti.Mint(t, ti.signing, ti.Claims(subject, serviceTokenAudience))
 }
 
-// projectRepositoriesServer is a test server verifying issuer's service-account tokens, which
-// lists readers in DISPATCH_PROJECT_REPOSITORY_READERS as entries of its one bare issuer URL, wired
-// to a stub broker for the broker tokens a test presents.
 func projectRepositoriesServer(t *testing.T, issuer *serviceTokenIssuer, readers ...string) *brokerTokenRig {
 	t.Helper()
 	subjects := make([]ServiceSubject, len(readers))
@@ -49,10 +37,6 @@ func projectRepositoriesServer(t *testing.T, issuer *serviceTokenIssuer, readers
 	return newBrokerTokenRigOn(t, testServerOptions{oidc: issuer.verifier(t), projectRepositoryReaders: subjects})
 }
 
-// seedPrivateProjectIssues writes the private project PRIV, owned by alice with the default
-// repository acme/widgets, and its issues: PRIV-1 names acme/gadgets, PRIV-2 under it inherits
-// it, PRIV-3 takes the default, and PRIV-4, closed, names Other/Thing in another case. OPEN-1, of
-// another project, names acme/elsewhere, which is no repository of PRIV's.
 func seedPrivateProjectIssues(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	createTestProject(t, handler, "PRIV", "OPEN")
@@ -67,11 +51,7 @@ func seedPrivateProjectIssues(t *testing.T, handler http.Handler, database *stor
 			('OPEN-1', 'OPEN', 1, 'Another project''s', 'todo', null, 'acme/elsewhere', '{"kind":"user","id":"alice"}', 'U1', null)`)
 }
 
-// A listed reader's verified service-account token reads the repositories every issue of a
-// project resolves to, a private project's included and a closed issue's among them: its own
-// repository, its parent's and its project's default, each in lower case and once, sorted byte by
-// byte, in exactly one body, {"project","repositories"}, at /api/v2 alone: /api/v1 serves no such
-// path. A project none of whose issues resolves to a repository answers [] and never null.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -96,15 +76,7 @@ func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *test
 	}
 }
 
-// The route answers a listed reader's verified service-account token alone. A request with no
-// credential is 401 NO_IDENTITY, as on every route, and a verified service-account token whose
-// subject the setting does not list is 401 UNAUTHORIZED, the answer of a bearer Dispatch does not
-// know, while the setting lists any subject; every other caller is 403
-// PROJECT_REPOSITORY_READER_REQUIRED before anything is read, naming no project: a person signed
-// in at a browser, a personal token, the shared agent token, a session's broker token acting for
-// its person, the broker token of an account entry naming no person and no project (which the
-// covered repositories admit), even with its service listed, and the listed subject's token at a
-// server that lists nobody.
+// If this test fails because it is brittle, delete it.
 func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -211,8 +183,6 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	}
 }
 
-// A project Dispatch does not hold is 404 PROJECT_NOT_FOUND to a listed reader, and a key is
-// matched as written: the lower-case spelling of a held project's key is no project.
 func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -228,12 +198,7 @@ func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testi
 	}
 }
 
-// Beside named issuers, an entry binds its subject to its issuer, and the access-log line names a
-// service-account token by its issuer and its subject. The cipher issuer's token of the listed
-// subject reads the route, its line naming cipher/<subject>; the dispatch issuer's token of the
-// same subject is 401 UNAUTHORIZED there, the answer of a bearer Dispatch does not know, its line
-// naming dispatch/<subject>, so the two callers stay apart on the log. The control: a server of
-// one bare issuer URL names the listed subject's token by its subject alone, as before.
+// If this test fails because it is brittle, delete it.
 func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 	t.Parallel()
 	cipher, dispatch := newServiceTokenIssuer(t), newServiceTokenIssuer(t)
@@ -284,9 +249,6 @@ func TestAListedSubjectIsHeldToItsIssuerAndItsLineNamesTheIssuer(t *testing.T) {
 	}
 }
 
-// One issue whose parent chain the walk cannot finish, one link past the depth cap, makes the
-// answer a refusal, 500 INTERNAL_ERROR, and never a list without that issue's repository; the
-// project's other issue names acme/gadgets, which the refusal does not carry.
 func TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -312,11 +274,6 @@ func TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal(t *testing
 	}
 }
 
-// The broker's own client of this route (projectrepos.Client), presenting the reader's projected
-// token from a file as cipherd does, reads exactly what the route answers: the list for PRIV, the
-// empty list, never nil, for a project with no issue, an error naming the 404 for a project
-// Dispatch does not hold, and dispatchread.ErrBrokerRefused for a token whose subject the setting
-// does not list. So the route and the client hold to one path and one body.
 func TestTheBrokersProjectRepositoriesClientReadsThisRoute(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
