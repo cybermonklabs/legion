@@ -574,7 +574,7 @@ def ReadyFrameService {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :
         (¬ Seen r n (.timeout id) ∧ ¬ Seen r n (.runtimeRefused id) ∧ ¬ b.queueExpired n id) ∧
         ((timed (r.state n)).now < ticket.dueAt ∨
           ∃ frame, (r.state n).native.savedReady id = some frame ∧ frame.ticket = ticket ∧
-            frame.arrival = (timed (r.state arrival)).now)
+            frame.arrival ≤ (timed (r.state arrival)).now)
 
 def FreshDelivery {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
   ∀ n key duty, FirstExecutable r n key duty →
