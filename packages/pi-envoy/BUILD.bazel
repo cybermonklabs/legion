@@ -182,7 +182,7 @@ bun_test(
 
 bun_script_test(
     name = "typecheck",
-    size = "small",
+    size = "medium",
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
