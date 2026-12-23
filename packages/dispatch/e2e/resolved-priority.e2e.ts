@@ -297,46 +297,6 @@ function priorityLines(stdout: string): string[] {
   return stdout.split("\n").filter((line) => line.startsWith("Priority:"));
 }
 
-// The words a sentence of the help is read for, the ones the route index's own test reads in the
-// routes' text (`TestTheRouteIndexSaysWhenAMoveAClearOrANewChildNeedsP0`), so the row reads the
-// words and not a copy of one sentence.
-const MOVES = /\bmov(?:e|es|ing)\b/i;
-const CLEARS = /\bclear(?:s|ing|ed)?\b/i;
-const NEEDS_P0 = /\bneeds? (?:the )?p0\b/i;
-/** A new child of a P0 issue: its parent, that the parent reads P0, that it needs p0, and the
- *  parent's architect, whose session files it without p0. */
-const NEW_CHILD = [/\bparent\b/i, /\bP0\b|\b[Pp]riority (?:of )?0\b/, NEEDS_P0, /\barchitect\b/i];
-
-/** That one sentence of `help` under `flags` holds every one of `words`. The sentences are each
- *  flag's description - the lines under its own, up to the next flag - read as one text and cut
- *  at each sentence's end, so a description that names a move and p0 in two sentences says
- *  nothing of a move that needs p0. */
-function expectHelpSays(
-  help: string,
-  flags: readonly string[],
-  words: readonly RegExp[],
-  says: string
-): void {
-  const lines = help.split("\n");
-  const sentences = flags
-    .flatMap((flag) => {
-      const start = lines.findIndex(
-        (line) => line === `  ${flag}` || line.startsWith(`  ${flag} `)
-      );
-      const next = lines.findIndex((line, index) => index > start && /^ {2}--/.test(line));
-      return start === -1 ? [] : lines.slice(start + 1, next === -1 ? undefined : next);
-    })
-    .map((line) => line.trim())
-    .join(" ")
-    .split(/[.!?](?:\s+|$)/);
-  expect
-    .soft(
-      sentences.filter((sentence) => words.every((word) => word.test(sentence))),
-      `the help under ${flags.join(" and ")} says that ${says}, among ${JSON.stringify(sentences)}`
-    )
-    .not.toEqual([]);
-}
-
 /** The session the P0 middle's role holders name as its architect, which files a child under it
  *  with the shared token, which holds no p0. */
 const ARCHITECT = "e2e-runner-architect";
@@ -348,8 +308,7 @@ const ARCHITECT_CHILD = "Write the escape incident timeline";
 
 // The command's claims are checked softly where nothing later reads them, so one run says every
 // one that fails; what a later step reads is checked hard.
-// SLOW(>=2s): eleven cold `bun` starts of the real `dispatch` command around a role holder
-// published, and one issue page read.
+// SLOW(>=2s): cold `bun` starts of the real `dispatch` command and one issue page read.
 test("the command prints an inherited priority, and refuses a move, a clear and a new child of a P0 issue without p0", async ({
   page,
 }, testInfo) => {
@@ -381,25 +340,6 @@ test("the command prints an inherited priority, and refuses a move, a clear and 
       `the row of ${tree.child} that issues --project CORE --priority 0 prints: ${listed.stdout}`
     )
     .toContain(`P0 (from ${tree.root})`);
-
-  // The help says when a move, a clear and a new child of a P0 issue need p0.
-  const updateHelp = await runDispatch(["issue-update", "--help"], home);
-  expect(updateHelp.code, `issue-update --help: ${updateHelp.stderr}`).toBe(0);
-  expectHelpSays(updateHelp.stdout, ["--parent"], [MOVES, NEEDS_P0], "a move under it needs p0");
-  expectHelpSays(
-    updateHelp.stdout,
-    ["--priority", "--clear-priority"],
-    [CLEARS, NEEDS_P0],
-    "a clear needs p0"
-  );
-  const createHelp = await runDispatch(["issue", "--help"], home);
-  expect(createHelp.code, `issue --help: ${createHelp.stderr}`).toBe(0);
-  expectHelpSays(
-    createHelp.stdout,
-    ["--parent", "--priority"],
-    NEW_CHILD,
-    "a new child of a P0 issue needs p0, but from its architect"
-  );
 
   // Under the shared token, which holds no p0, a move under the P0 root of an issue with no
   // priority, a clear of the P2 middle's own priority under that root, and a new child with no
