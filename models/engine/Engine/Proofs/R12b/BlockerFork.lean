@@ -25,19 +25,20 @@ private def created (s : RuleRunner.State) (i : IssueId) : RuleRunner.State := {
 
 private def before := created (created boot 0) 1
 
-private theorem birthStep {s : RuleRunner.State} (i : IssueId)
+private theorem birthStep (rules : Rules) {s : RuleRunner.State} (i : IssueId)
     (fresh : (world s).dispatch.issues i = none) (unattached : s.modeIssue = none)
     (ungapped : s.gap = none) (noInput : s.native.pendingInput = none)
     (configured : s.native.limits = some config) :
-    RuleRunner.Step Original s .dispatch (.fleet (birth i)) (created s i) := by
+    RuleRunner.Step rules s .dispatch (.fleet (birth i)) (created s i) := by
   have native : TimedFleet.Step s.fleet .dispatch (birth i) (birthFleet s i) :=
     .base _ _ _ _ (.engine _ _ _ _ (.engine _ _ _ _ (.create _ i none todo.row fresh rfl) rfl)
       trivial trivial) trivial trivial
-  have drain : Original.permitsDrainFleet s (birth i) (birthFleet s i) := by
+  have drain : rules.permitsDrainFleet s (birth i) (birthFleet s i) := by
     unfold RuleRunner.Rules.permitsDrainFleet
     rw [configured]
     refine ⟨?_, ?_, ?_⟩
     · intro j x found
+      change (world s).dispatch.issues j = some x at found
       by_cases same : j = i
       · subst j
         rw [fresh] at found
@@ -49,18 +50,19 @@ private theorem birthStep {s : RuleRunner.State} (i : IssueId)
       cases kind <;> cases h
     · rintro j ⟨kind, id⟩ h
       cases kind <;> cases h
-  have authorized : Original.permitsNativeFleet s (birth i) (birthFleet s i) := by
+  have authorized : rules.permitsNativeFleet s (birth i) (birthFleet s i) := by
     simp [RuleRunner.Rules.permitsNativeFleet, RuleRunner.Rules.allowsNormal, configured, noInput, birth]
   exact .fleet _ (.native native) (by intro j h; rw [unattached] at h; cases h) ungapped trivial
-    (Or.inl rfl) authorized drain
+    (Or.inr (by simp [birth, TimedFleet.ParentCapacityControls.removedRule])) authorized drain
 
 /-- Both issues in the blocker probe have real Dispatch creation edges. -/
 theorem blockerProbeCreatedAtBoot :
     RuleRunner.Path Original boot before ∧
+    RuleRunner.Path { admission := .usesStaleBlockerVerdict } boot before ∧
       (world boot).dispatch.issues 0 = none ∧ (world boot).dispatch.issues 1 = none ∧
       (world before).dispatch.issues 0 = some todo ∧ (world before).dispatch.issues 1 = some todo := by
-  exact ⟨.next (.next .initial (birthStep 0 rfl rfl rfl rfl rfl)) (birthStep 1 rfl rfl rfl rfl rfl),
-    rfl, rfl, rfl, rfl⟩
+  refine ⟨?_, ?_, rfl, rfl, rfl, rfl⟩ <;>
+    exact .next (.next .initial (birthStep _ 0 rfl rfl rfl rfl rfl)) (birthStep _ 1 rfl rfl rfl rfl rfl)
 
 #print axioms blockerProbeCreatedAtBoot
 
@@ -119,7 +121,8 @@ private def prior := after before eligible (publish before eligible)
 
 private theorem initialVerdict : eligible.authorized before := by
   refine ⟨rfl, ?_, todo, rfl, rfl, trivial⟩
-  simp [before, eligible, RuleRunner.EligibilityVerdict.nextBlockers]
+  change true = true ↔ ∀ blocker ∈ ([] : List IssueId), _
+  simp
 
 private theorem openBlocker : edit.authorized prior := by
   refine ⟨rfl, ?_, todo, rfl, rfl, ?_⟩
@@ -135,6 +138,19 @@ private theorem openBlocker : edit.authorized prior := by
       · cases done
       · cases landed.2.1
   · exact ⟨by decide, by decide, by intro absent; cases absent⟩
+
+/-- The two policies have the same configured prefix through the positive
+verdict. The typed blocker edit is the next edge in both. -/
+theorem blockerProbeMatchedPrehistory :
+    RuleRunner.Path Original boot prior ∧
+    RuleRunner.Path { admission := .usesStaleBlockerVerdict } boot prior := by
+  have starts := blockerProbeCreatedAtBoot
+  exact ⟨.next starts.1 (eligibilityStep rfl initialVerdict Original
+    (by simp [RuleRunner.Rules.losesVerdict, eligible])),
+    .next starts.2.1 (eligibilityStep rfl initialVerdict { admission := .usesStaleBlockerVerdict }
+      (by simp [RuleRunner.Rules.losesVerdict, eligible]))⟩
+
+#print axioms blockerProbeMatchedPrehistory
 
 /-- Both configured runners execute the same typed add. Dispatch has the
 same blocker relation and new issuance ordinal in the two successors. Only

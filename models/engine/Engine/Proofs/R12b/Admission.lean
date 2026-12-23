@@ -116,4 +116,37 @@ theorem nativeGrantChecksCurrentBasis {s : Admission.State} {reservation : Admis
 #print axioms nativeReserveUsesCandidate
 #print axioms nativeGrantChecksCurrentBasis
 
+/-- Reserving checks the old capacity, and releasing a slot never clears
+the durable request that prevents a repeated reservation under that ID. -/
+theorem nativeAdmissionKeepsHistory {s t : Admission.State} {p e}
+    (step : Admission.Step s p e t)
+    (capacity : s.occupied.length ≤ s.capacity)
+    (heldRequests : ∀ res ∈ s.occupied, s.requests res.id = some res) :
+    t.occupied.length ≤ t.capacity ∧
+    (∀ res ∈ t.occupied, t.requests res.id = some res) ∧
+    ∀ id res, s.requests id = some res → t.requests id = some res := by
+  cases step <;> try exact ⟨capacity, heldRequests, fun _ _ present => present⟩
+  case reserve =>
+    expose_names
+    have retains : ∀ req res, s.requests req = some res →
+        put s.requests id (some ⟨id, x.key i, x.row.basis, route⟩) req = some res := by
+      intro req res present
+      by_cases same : req = id
+      · subst req
+        rw [fresh] at present
+        cases present
+      · simpa [put, same] using present
+    refine ⟨Nat.succ_le_of_lt free, ?_, retains⟩
+    intro res held
+    rcases List.mem_cons.mp held with same | prior
+    · subst res
+      simp [put]
+    · exact retains res.id res (heldRequests res prior)
+  case release =>
+    refine ⟨Nat.le_trans (List.length_filter_le ..) capacity, ?_, fun _ _ present => present⟩
+    intro res held
+    exact heldRequests res (List.mem_of_mem_filter held)
+
+#print axioms nativeAdmissionKeepsHistory
+
 end Engine.V7.Proofs.R12b
