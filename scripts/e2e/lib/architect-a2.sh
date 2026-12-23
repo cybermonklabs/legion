@@ -17,7 +17,7 @@ EOF
 }
 
 architect_a2_start_dispatch() {
-  local log="$evidence/logs/github-read.log" port app_pem
+  local log="$evidence/logs/dispatch_github.log" port app_pem
   start_process dispatch_github bun "$root/scripts/e2e/lib/github-read-standin.ts" "$repo"
   await_start dispatch_github "$dispatch_github_pid" 60 "the GitHub read stand-in to report its port" \
     report_port "$log" 'GitHub read stand-in on 127\.0\.0\.1:'
