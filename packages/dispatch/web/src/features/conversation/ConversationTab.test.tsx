@@ -215,6 +215,39 @@ function askRow(overrides: Partial<Ask> = {}, replies: Comment[] = []): IssueAsk
   };
 }
 
+test("the first load reads 25 threads of each and no more", async () => {
+  const newest = comment("newest", { created_at: "2026-09-20T01:00:00Z" });
+  const older = comment("older", { created_at: "2026-09-20T00:00:00Z" });
+  const question = askRow({
+    created_at: "2026-09-20T02:00:00Z",
+    question: "Newest question",
+  });
+  const stub = stubLists({ asks: [question], comments: [newest, older] });
+  const asks = spyOn(api, "listAskThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [{ ...question, last_activity_at: question.created_at }],
+  });
+  const comments = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
+  comments.mockImplementation(async (_key, options) =>
+    options?.before === undefined
+      ? { ...commentThreadPage([newest]), before: "older", remaining: 1 }
+      : commentThreadPage([older])
+  );
+  const view = render(tab({}, true, newQueryClient()));
+  try {
+    await screen.findByText(question.question);
+    await screen.findByText(newest.body);
+    expect(comments.mock.calls.map(([, options]) => options?.limit)).toEqual([25]);
+    expect(asks.mock.calls.map(([, options]) => options?.limit)).toEqual([25]);
+    expect(screen.queryByText(older.body)).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    asks.mockRestore();
+    stub.restore();
+  }
+});
+
 function headEvent(seq: number, at = "2026-09-20T00:00:00Z"): DispatchEvent {
   return {
     actor: alice,
