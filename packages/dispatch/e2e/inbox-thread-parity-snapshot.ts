@@ -365,13 +365,30 @@ async function watchThreadSurface(
         onMark: (context) => {
           const diag = window as unknown as { __diagMarks?: object[]; __inboxOpenTrace?: object[] };
           diag.__diagMarks ??= [];
+          const pane = document.querySelector('[data-testid="inbox-pane"]');
           diag.__diagMarks.push({
             at: performance.now(),
+            bodies: [...(pane?.querySelectorAll("[data-inbox-open-body]") ?? [])].map((body) => ({
+              children: body.childElementCount,
+              pending: body.hasAttribute("data-markdown-pending"),
+              tagged: body.querySelectorAll("[elementtiming]").length,
+              text: (body.textContent ?? "").length,
+            })),
             context,
+            later: pane?.querySelectorAll("[data-inbox-open-later]").length ?? null,
+            pendingAnywhere: pane?.querySelectorAll("[data-markdown-pending]").length ?? null,
             row: state.row,
             selected: document.querySelector('[data-inbox-selected="true"]')?.getAttribute("data-inbox-row") ?? null,
             taken: state.mark !== null,
             trace: [...(diag.__inboxOpenTrace ?? [])],
+            turns: [...(pane?.querySelectorAll("[data-inbox-thread-turn]") ?? [])].map((turn) => {
+              const copy = turn.cloneNode(true) as Element;
+              const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                node.textContent = (node.textContent ?? "").slice(0, 12);
+              }
+              return copy.outerHTML.replace(/ class="[^"]*"/g, "").slice(0, 2500);
+            }),
           });
           if (state.mark !== null) return;
           const selected = document.querySelector('[data-inbox-selected="true"]');
