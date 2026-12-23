@@ -71,7 +71,7 @@ private theorem quietOnline (r : Runner Original) (limits : Limits) (envoy : Env
           have equal := Option.some.inj (found.symm.trans seen)
           subst other
           exact up
-        exact ⟨cursor, found, by cases h : cursor.connected <;> simp_all⟩
+        exact ⟨cursor, rfl, by cases h : cursor.connected <;> simp_all⟩
     obtain ⟨cursor, found, down⟩ := offline
     obtain ⟨mark, t, step, urgency⟩ := reconnectEnabled (r.state m) cursor found down (keeps m after) quiet
     have policy : r.policy m = Original := by simp [Runner.policy]
@@ -98,6 +98,7 @@ theorem activeReleaseEventuallyFinishes (r : Runner Original) (boot : Boots r) (
     fun finish => never ⟨m, later, finish⟩
   have activeAt (m : Nat) (later : n ≤ m) : (fleet (r.state m)).release = .active episode := by
     obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
+    clear later
     induction offset with
     | zero => exact active
     | succ k ih =>

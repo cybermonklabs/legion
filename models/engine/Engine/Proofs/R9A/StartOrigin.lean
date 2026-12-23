@@ -175,7 +175,8 @@ theorem startWrittenHasLabel (r : Runner Original) (n id : Nat) (ticket : StartC
     (written : StartWritten r n id ticket) :
     Seen r n (.start ticket.key id) ∨ Seen r n (.worker ticket.key id) := by
   rcases ticketFrameAt r n id with same | ⟨actual, _, found, _, label⟩
-  · exact (Option.noConfusion (written.1.symm.trans (same.symm.trans written.2.1)) : False).elim
+  · have impossible : none = some ticket := written.1.symm.trans (same.symm.trans written.2.1)
+    cases impossible
   · have eq := Option.some.inj (found.symm.trans written.2.1)
     subst actual
     exact label
