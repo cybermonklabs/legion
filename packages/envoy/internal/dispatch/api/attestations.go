@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// at both too. An authorized daemon must prove its session to write, even for an unchanged record.
-// Missing proof or another writer is 403 STEP_WRITER; invalid input is 400 STEP_INPUT; an unknown
-// issue is 404 ISSUE_NOT_FOUND. The write appends no issue event and accepts closed issues so
-// their task evidence can still be recorded.
-
 type attestationInput struct {
 	Actor           *model.Actor `json:"actor"`
 	TaskBlockID     string       `json:"task_block_id,omitempty"`
@@ -63,8 +58,6 @@ func (input attestationInput) write(r *http.Request) (workflowstore.AttestationW
 	}, nil
 }
 
-// the issue held to exist first (404 ISSUE_NOT_FOUND), the writer to a proven daemon
-// (requireProvenIssueDaemon), then the write under the issue's lock (lockRecordedIssue), answering the
 func (s *server) putIssueAttestation(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return

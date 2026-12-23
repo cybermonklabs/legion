@@ -144,7 +144,6 @@ func (b *scratchBroker) presented(r *http.Request) (ciphertest.Introspection, bo
 	return answer, answer.Active
 }
 
-// scratchDaemonProof trades the fixture identity and signs requests to a real scratch Dispatch.
 func scratchDaemonProof(t *testing.T, project, base string) http.RoundTripper {
 	t.Helper()
 	env := make(map[string]string)

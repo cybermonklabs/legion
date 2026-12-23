@@ -9,13 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Daemon role-holder publications require proof regardless of proven_sessions. With the
-// setting on, the child status rule, the architect's P0 exception, and result role
-// attribution require proof of both the publishing daemon and the acting session.
-// A stored holder without publisher proof stays listed but grants no authority.
-// Before enabling the setting, restart the daemon with its broker token after every
-// Dispatch replica has the update so it can prove the publications for live holders.
-
 func (s *server) putProjectProvenSessions(w http.ResponseWriter, r *http.Request) {
 	var input actorInput
 	if !s.decodeOptionalJSON(w, r, &input) {

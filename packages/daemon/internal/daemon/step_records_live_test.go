@@ -301,7 +301,6 @@ func (l *stepRecordsLive) readByIssue() {
 	l.note("control: the same parse now fails: %v", err)
 }
 
-// writerRefused checks that the shared bearer cannot write a step, even when it names the daemon.
 func (l *stepRecordsLive) writerRefused() {
 	t := l.t
 	id := uuid.NewString()
@@ -373,7 +372,6 @@ func (l *stepRecordsLive) stepsHoldTen(when string) (string, error) {
 	return out, holdsTen(printed)
 }
 
-// putStep returns the response to a step write sent with the selected credential.
 func (l *stepRecordsLive) putStep(client *http.Client, bearer, id string, body any) (int, []byte) {
 	l.t.Helper()
 	encoded, err := json.Marshal(body)

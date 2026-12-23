@@ -30,7 +30,6 @@ func TestDaemonProofCensusReportsOpenPullRequestLosses(t *testing.T) {
 	db := r.served.deps.Store
 	writeHead(t, db, r.repo, 70, head, "open", r.issue)
 	h.Exec(`update merge_window_repositories set base_sha = $1 where repo = $2`, base, r.repo)
-	// Mark the covered head as a draft: its old acceptance still belongs in the census.
 	h.Exec(`insert into pull_request_window_facts (repo, number, head_sha, draft) values ($1, 70, $2, true)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, draft = true`, r.repo, head)
 	acceptancePlan(t, r, []string{"acceptance:owner", "acceptance:owner"}, 2)

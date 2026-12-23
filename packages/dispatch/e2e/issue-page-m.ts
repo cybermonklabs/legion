@@ -497,7 +497,6 @@ export function fieldsPastTheirEntry(page: Page): Promise<string[]> {
   });
 }
 
-/** The Legion daemon session of `project`, used by fixture writes that admit the shared bearer. */
 export function daemonOf(project: string) {
   return {
     actor: { id: `legion-daemon:${project}`, kind: "session" as const },

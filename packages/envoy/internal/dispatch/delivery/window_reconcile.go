@@ -1046,8 +1046,6 @@ func (r *WindowReconcile) openListQuery(repositoryFields string) string {
 	return `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner ` + repositoryFields + `pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
 }
 
-// censusOpenPage uses the live list's response shape but rejects all GraphQL errors, including
-// partial responses whose usable fields the live pass would keep.
 type censusOpenPage windowOpenRead
 
 // CensusOpenInventory reads the complete open pull request list without recording window facts.
@@ -1168,8 +1166,6 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
-		// A missing field cannot prove the census saw a complete inventory. The ordinary
-		// reconcile still uses the data the way it does when no census is requested.
 		if pulls.PageInfo.HasNextPage == nil || pulls.Nodes == nil {
 			inventory.Heads = nil
 		}

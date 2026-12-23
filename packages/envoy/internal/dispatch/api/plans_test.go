@@ -398,7 +398,6 @@ func TestARatingBelongsToARetroRecordAlone(t *testing.T) {
 				replies <- rig.serve(req)
 			}()
 		}
-		// A reader outside the lock cannot see the maker's uncommitted record.
 		testwait.Until(t, "a shared-token rating to wait for the maker's transaction", func() (int, bool) {
 			select {
 			case early := <-replies:

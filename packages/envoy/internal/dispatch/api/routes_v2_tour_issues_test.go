@@ -350,7 +350,6 @@ func (tour *routeTour) decision(t *testing.T, issue tourIssue) (block, sum strin
 	return decisions[0].BlockID, decisions[0].TextSHA256
 }
 
-// result records a pass of tourChecks' one check, answering the result's id.
 func (tour *routeTour) result(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	tour.issueDocument(t, issue.Key, "verification.md", tourChecks)

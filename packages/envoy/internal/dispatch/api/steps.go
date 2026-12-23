@@ -21,17 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// The step, commits and experiment writes require a credential that proves the daemon's
-// session and holds legion-status, even when the request changes nothing. A token for another
-// project's daemon must also name that project (isIssueDaemon). Naming the session in the body
-// is not proof. Rating keeps the issue project's daemon path without session proof, but adding
-// or changing repo or pull_request on an existing run made by a proven daemon requires proof of
-// that same session, whichever route sets the fields (workflowstore.PutStep).
-// A write that sets a field appends one step.recorded in the write's own transaction,
-// carrying the record the read of the issue's steps answers, but for its
-
-// writer who does not meet the route's authorization or the run's pull-request field protection; and
-
 type stepIdentityInput struct {
 	Actor      *model.Actor `json:"actor"`
 	Task       *string      `json:"task"`
@@ -126,9 +115,6 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 	s.putIssueStepFrom(w, r, input, apicode.StepInput, nil)
 }
 
-// writer held to a proven daemon session or, for an acceptance, to the issue's assignee
-// (requireStepWriter, requireDaemonStepProof). The write answers the record (writeIssueStep).
-// /api/v1 passes 400 STEP_INPUT and no no-op rule; /api/v2 passes 404 STEP_NOT_FOUND and
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
 	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
 	if !ok {
@@ -209,9 +195,6 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }
 
-// held to exist first (404 ISSUE_NOT_FOUND), the writer to a proven daemon session or, for an
-// acceptance, to the issue's assignee. A write that names no identity to an id no record has
-// is 404 STEP_NOT_FOUND; a body every member of which the record holds as sent answers
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
@@ -339,7 +322,6 @@ func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor mode
 	return false
 }
 
-// requireIssueDaemon checks that the actor is an authorized daemon. Rating does not require proof.
 func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
 	actor, ok := s.requireActor(w, r, supplied)
 	if !ok {
@@ -398,8 +380,6 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
 	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
 
-// credential must meet isIssueDaemon; the caller then requires proof (requireDaemonStepProof)
-// before it checks for a no-change request or starts a write.
 func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, key string, assignee, ok bool) {
 	key = r.PathValue("key")
 	if s.callerHoldsScope(r, model.ScopePerson) {

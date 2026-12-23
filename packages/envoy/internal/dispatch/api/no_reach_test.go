@@ -893,8 +893,6 @@ func ownedNamed(answer string, owned crossProject) string {
 	return ""
 }
 
-// - step, commit-set, experiment and plan require a proven daemon;
-// - rating still admits the shared bearer naming the key's daemon;
 func crossProjectRequest(t *testing.T, handler *daemonStepHandler, route apiRoute, target string, owned crossProject) *httptest.ResponseRecorder {
 	t.Helper()
 	switch unversionedRoute(route) {

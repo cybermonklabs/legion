@@ -72,7 +72,6 @@ func newStepTestServer(t *testing.T, options testServerOptions) (*daemonStepHand
 		if options.store == nil {
 			options.store = storetest.Open(t)
 		}
-		// The trace measures the application transaction, not the broker replay write.
 		rig := newBrokerTokenRigOn(t, options, func(token *ciphertoken.Options) {
 			token.Replay = dpopreplay.NewDPoPProofs(options.store.Pool)
 		})
@@ -220,7 +219,6 @@ func checkStepRouteRequiresProof(t *testing.T, suffix string, facts map[string]a
 								requireUnchangedDaemonProofIssueEvents(t, rig.database, issue, events)
 							})
 						}
-						// The same request can add facts to this run when its maker proves the session.
 						requireStepWrite(t, proven(t, path(existing)+suffix, body))
 						assertFacts(t, storedStep(t, rig.database, issue, existing))
 					})

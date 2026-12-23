@@ -102,7 +102,6 @@ func TestRoleHolderWritesRequireProvenDaemonSession(t *testing.T) {
 						got := decodeBody[issueRoleHolderSet](t, answer)
 						want := readSession(t)
 						for i := range want.Holders {
-							// Publisher proof is stored, not returned in the API.
 							want.Holders[i].daemonProven = false
 						}
 						if !reflect.DeepEqual(got, want) {

@@ -14,7 +14,6 @@ import (
 
 const twoBuildRoleHolderOrigin = "http://127.0.0.1:6901"
 
-// roleHolderBody adds the daemon session to the publication body.
 func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	t.Helper()
 	named := map[string]any{"actor": map[string]string{"kind": "session", "id": session}}
@@ -24,7 +23,6 @@ func roleHolderBody(t *testing.T, session string, body map[string]any) string {
 	return jsonBody(t, named)
 }
 
-// Both builds receive proof from the same test broker. The stored proof fields can still differ.
 func publishRoleHolders(t *testing.T, p *dispatchProcess, broker *ciphertokentest.StubBroker, project, issue string, holders []map[string]string) {
 	t.Helper()
 	path := "/api/v1/issues/" + issue + "/role-holders"

@@ -302,7 +302,6 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	issue := rig.personIssue(t, map[string]any{"spec": "A spec\n"}).Key
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 	rig.publishRoles(t, issue, issueRoleHolder{Role: "tester", Session: brokerTestSession})
-	// Seed an older holder record whose publisher was not proven.
 	if tag, err := rig.database.Pool.Exec(t.Context(), `
 		update issue_role_session_holders set daemon_proven = false where issue_key = $1 and session = $2`,
 		issue, brokerTestSession); err != nil || tag.RowsAffected() != 1 {

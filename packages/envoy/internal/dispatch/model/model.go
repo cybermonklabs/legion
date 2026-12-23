@@ -594,13 +594,8 @@ type Project struct {
 	// neither the issue nor an issue above it names one (refs.IssueRepoResolved). It is set
 	// and cleared by PUT /api/v1/projects/{key}/default-repository. A project with none
 	// carries no member, so a client that does not know the member reads the same project.
-	DefaultRepo *string `json:"default_repo,omitempty"`
-	// ProvenSessions requires session proof for a result to store its recorder's role and
-	// for the architect's exception to file a child without priority or the p0 scope under
-	// a P0 parent. Daemon role-holder publications require proof with the setting on or off.
-	// PUT and DELETE /api/v1/projects/{key}/proven-sessions change it. Off by default and
-	// always present in the response.
-	ProvenSessions bool `json:"proven_sessions"`
+	DefaultRepo    *string `json:"default_repo,omitempty"`
+	ProvenSessions bool    `json:"proven_sessions"`
 	// RankRevision is the project's delivery-rank revision, which a change of its visibility, or
 	// of the rank setting that the delivery-rank cutover stores, advances; a project whose setting
 	// and visibility never changed is at 0. The project reads answer it, and project.created and

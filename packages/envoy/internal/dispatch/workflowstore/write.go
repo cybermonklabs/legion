@@ -456,7 +456,6 @@ func putNode(ctx context.Context, tx pgx.Tx, write nodeWrite) (writtenNode, []st
 	return node, set, nil
 }
 
-// Check the proposal before write-once fields are discarded from the update.
 func checkProposedStepPullRequest(write nodeWrite, node writtenNode, held map[string]json.RawMessage) error {
 	for _, attribute := range write.stated {
 		if attribute.name != AttributeRepo && attribute.name != AttributePullRequest {

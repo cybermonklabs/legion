@@ -800,9 +800,6 @@ func (i liveDispatchIssue) boardRank() (string, int64) {
 	return i.rank, i.seq
 }
 
-// putStep checks the writer's session name. Dispatch also requires proof on the step, commit-set
-// and experiment routes. Each field is written once and kept. A field a write leaves out keeps
-// what an earlier write gave it. The answer is
 func (b *liveDispatch) putStep(key, id string, req *http.Request, w http.ResponseWriter) {
 	write, ok := b.daemonWrite(key, "a step record", req, w)
 	if !ok {
@@ -835,8 +832,6 @@ func (b *liveDispatch) putCommits(key, id string, req *http.Request, w http.Resp
 	b.writeStep(key, id, write, false, req, w)
 }
 
-// daemonWrite decodes a write and returns its fields without the actor. The fake checks the
-// session name and refuses any other writer with 403 STEP_WRITER. It does not check proof.
 func (b *liveDispatch) daemonWrite(key, what string, req *http.Request, w http.ResponseWriter) (map[string]any, bool) {
 	var write map[string]any
 	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
@@ -927,9 +922,6 @@ func setOnce(nodes map[string]map[string]any, key, id string, write map[string]a
 	return stored
 }
 
-// putPlan takes the plan id of key. The fake checks the writer's session name and returns
-// 403 STEP_WRITER for another writer. Dispatch also requires proof of the daemon session.
-// A plan names at least one task, each with at least one step
 func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.ResponseWriter) {
 	write, ok := b.daemonWrite(key, "a plan", req, w)
 	if !ok {

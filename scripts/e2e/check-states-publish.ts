@@ -1,8 +1,3 @@
-// The driver of check-states-publish.sh. It acts as a session with the shared agent token or a
-// person with the dev sign-in cookie. The role-holder seed uses the local broker instead.
-// The driver records each result and handoff with the real `dispatch` command
-// (packages/envoy-client/bin/dispatch.ts) and publishes each pull-request event as the normalized
-//     AGENT_SECRETS_URL=<local-broker> AGENT_SECRETS_MACHINE_TOKEN_FILE=<fixture-identity> \
 import { connect, StringCodec } from "nats";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
@@ -700,8 +695,6 @@ await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }
   }
 }
 
-// ACME-1: a spec that marks one requirement, checks k1 and k2, and the run's session as its tester.
-// The project's daemon publishes that role-holder set with session proof.
 {
   const created = (await asPerson("POST", "/api/v1/issues", {
     force: true,

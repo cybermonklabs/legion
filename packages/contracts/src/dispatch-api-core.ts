@@ -306,8 +306,6 @@ export const ProjectSchema = z
     // kept for one release: contract-read-side
     gated_steps: z.array(z.enum(GATED_STEPS)).optional(),
     default_repo: z.string().optional(),
-    /** Whether result roles and the architect's P0 child-filing exception require session proof.
-     *  Off by default. Daemon role-holder publications need proof in either case. */
     proven_sessions: z.boolean(),
     rank_revision: z.number().int().nonnegative().optional(),
     created_at: z.string(),

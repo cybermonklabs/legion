@@ -1,7 +1,3 @@
-// (the run's shared agent token) and one person (the dev sign-in cookie). Its role-holder seeds
-// use a broker-proven daemon. The driver seeds the run's fake GitHub and publishes pull-request
-// events as normalized `pull_request` envelopes on the run's own NATS, the one path Dispatch's
-//     AGENT_SECRETS_URL=<local-broker> AGENT_SECRETS_MACHINE_TOKEN_FILE=<fixture-identity> \
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

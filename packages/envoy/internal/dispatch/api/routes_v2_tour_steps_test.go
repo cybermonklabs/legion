@@ -20,8 +20,6 @@ func init() { addTourSteps("steps", stepsTourSteps) }
 
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
-	// The positive daemon credential names a project; on a missing issue that scope
-	// would refuse the request before the route can report that the issue does not exist.
 	daemonWriteIssueMissing := issueMissing
 	daemonWriteIssueMissing.As = new(tourPerson("alice"))
 	return []tourStep{

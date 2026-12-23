@@ -1,4 +1,3 @@
-// `dispatch` command, and one indented line of the driver's report. Importing it starts nothing.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,7 +46,6 @@ export function issuePath(key: string, rest = ""): string {
   return `/api/v1/issues/${encodeURIComponent(key)}${rest}`;
 }
 
-/** Publishes the whole role-holder set as the issue project's broker-proven daemon. */
 export async function publishRoleHolders(
   base: string,
   key: string,

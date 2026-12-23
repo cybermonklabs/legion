@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# daemon of PROJECT publishes it with the local harness's fake broker (`hold_roles`, lib.sh).
 
 # shellcheck disable=SC2016 # the single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail

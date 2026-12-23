@@ -145,8 +145,6 @@ func (g *GateReader) acceptanceAt(ctx context.Context, issueKey, head, repo, bas
 	return g.acceptanceCarries(ctx, issueKey, repo, base, pairs)
 }
 
-// acceptancePairs appends the distinct merges from each run's accepted commit to head.
-// It reports false when a run has not passed at a valid commit.
 func acceptancePairs(pairs []conflicts.ForwardMergePair, steps []workflowstore.StepRead, head string) ([]conflicts.ForwardMergePair, bool) {
 	for _, step := range steps {
 		commit, accepted := workflowstore.AcceptedCommit(step.Step)

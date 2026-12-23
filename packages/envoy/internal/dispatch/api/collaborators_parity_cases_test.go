@@ -146,11 +146,6 @@ var collaboratorsParityCases = []collaboratorsParityCase{
 	},
 }
 
-// The fixture models historical publications whose events named an unproven daemon session.
-// Each publication replaces the whole set. It keeps the first timestamp of each retained pair
-// and sorts the pairs in workflow order (legionclaim.CompareRoles).
-// A change appends one issue.role_holders_changed event at the publication's time. The fixture
-// leaves the last set in issue_role_holders and does not seed project marks or pair proof.
 func seedCollaboratorsParityCase(t *testing.T, c collaboratorsParityCase, options testServerOptions) (http.Handler, string) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, options)

@@ -247,7 +247,6 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	return in
 }
 
-// windowSnapshotIssue selects issue attribution and reports a declared claim with no matching issue.
 func windowSnapshotIssue(p WindowPullRequest, claimsOnly bool) (string, *time.Time, bool) {
 	if !claimsOnly {
 		return windowIssueKey(p), p.Head.CheckedAt, false

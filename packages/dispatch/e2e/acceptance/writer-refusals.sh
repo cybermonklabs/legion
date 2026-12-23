@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-#   close       c-close: as `ses-other` on a fresh Legion-labelled tree whose root's architect
-#               is `ses-architect`:
-#                                                       ses-other: 403 ROLE_HOLDER_FORBIDDEN;
-#                                                       a proven project daemon can publish
-#                 role-holder-not-proven                a shared bearer naming the daemon: 403
-#                                                       ROLE_HOLDER_NOT_PROVEN with proven_sessions
-#                                                       off or on; the daemon's own broker token
 
 # shellcheck disable=SC2016 # single-quoted jq filters name jq variables, not shell ones
 set -euo pipefail
@@ -359,7 +352,6 @@ make_unmarked_tree() {
   fi
 }
 
-# Only the pinned baseline may seed a project mark using its legacy shared credential.
 legacy_role_holder_base=""
 uses_legacy_role_holder_base() {
   if [[ -z "$legacy_role_holder_base" ]]; then
@@ -380,7 +372,6 @@ uses_legacy_role_holder_base() {
   [[ "$legacy_role_holder_base" == yes ]]
 }
 
-# mark_tree ROOT_KEY: adds the legion label and publishes ses-architect as the root's architect.
 mark_tree() {
   local root_key="$1"
   person_send PATCH "/api/v1/issues/${root_key}" '{"labels":["legion"]}'
@@ -2417,7 +2408,6 @@ kept_read_only_token() {
   row_pass "$row"
 }
 
-# A shared bearer naming a non-daemon cannot publish role holders; the proven daemon can.
 kept_role_holder_forbidden() {
   local row="role-holder-forbidden"
   make_issue
@@ -2435,7 +2425,6 @@ kept_role_holder_forbidden() {
   row_pass "$row"
 }
 
-# Naming the daemon without proof is refused whether or not proven_sessions is on.
 kept_role_holder_not_proven() {
   local row="role-holder-not-proven"
   make_project B

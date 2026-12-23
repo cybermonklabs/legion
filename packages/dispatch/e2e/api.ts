@@ -1200,7 +1200,6 @@ function legionDaemonOf(issue: string): Actor {
   return { id: `legion-daemon:${issueProject(issue)}`, kind: "session" };
 }
 
-/** Writes one run with proof of the issue project's Legion daemon session. */
 export function putStep(
   issue: string,
   id: string,
@@ -1213,7 +1212,6 @@ export function putStep(
   );
 }
 
-/** Sets the experiment and variant on the daemon's existing run. */
 export function putStepExperiment(
   issue: string,
   id: string,
@@ -1226,7 +1224,6 @@ export function putStepExperiment(
   );
 }
 
-/** Writes the plan record with proof of the issue project's Legion daemon session. */
 export function putIssuePlanRecord(
   key: string,
   id: string,
@@ -1239,7 +1236,6 @@ export function putIssuePlanRecord(
   );
 }
 
-/** Publishes the issue's whole role-holder set with proof of its project's Legion daemon session. */
 export function putIssueRoleHolders(
   key: string,
   holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>

@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Legion daemon of PROJECT publishes it with the local harness's fake broker (`hold_roles`, lib.sh).
 
 # shellcheck disable=SC2016 # the single-quoted jq filters and SQL name jq and psql variables
 set -euo pipefail

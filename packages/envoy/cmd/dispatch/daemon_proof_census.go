@@ -14,7 +14,6 @@ func runDaemonProofCensus(ctx context.Context, request, release string, repos []
 	if request == "" {
 		return
 	}
-	// A rolling deploy can leave the first full reconciliation with an older replica.
 	ctx, cancel := context.WithTimeout(ctx, 3*delivery.WindowReconcileInterval)
 	defer cancel()
 	report := read(ctx)
@@ -41,8 +40,7 @@ func runDaemonProofCensus(ctx context.Context, request, release string, repos []
 }
 
 type censusInventories struct {
-	direct []string
-	// One slot per repository lets a read finish even if the census has stopped waiting.
+	direct  []string
 	results chan delivery.OpenPullInventory
 	done    chan struct{}
 
@@ -74,7 +72,6 @@ func (i *censusInventories) observe(pass delivery.OpenPullInventory) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if _, ok := i.pending[pass.Repo]; ok {
-		// A second pass from one repository must not take another repository's slot.
 		delete(i.pending, pass.Repo)
 		i.results <- pass
 	}
@@ -91,7 +88,6 @@ func (i *censusInventories) await(ctx context.Context, read func(context.Context
 		go func() {
 			pass, err := read(ctx, repo)
 			if err != nil || pass.Repo != repo {
-				// An unsuccessful read ends collection for this repository without a witness.
 				pass = delivery.OpenPullInventory{}
 			}
 			i.results <- pass

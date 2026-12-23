@@ -1,5 +1,4 @@
 # shellcheck shell=bash
-# `base` URL it talks to, the driver's own `session` and its `cli_entry`.
 : "${work:=}" "${status:=}" "${base:=}" "${database_url:=}"
 : "${driver:=}" "${session:=}" "${stamp:=}" "${login:=}" "${key:=}" "${cli_entry:=}"
 
@@ -294,7 +293,6 @@ another_project() {
   pass "$1" "created the project $other_project, whose default assignee is $2"
 }
 
-# The fake daemon credential is only for the loopback Dispatch stack that started the fake broker.
 require_role_holder_harness() {
   if [[ ! "${DISPATCH_E2E_PORT:-}" =~ ^[0-9]+$ ||
         ! "${FAKE_BROKER_PORT:-}" =~ ^[0-9]+$ ||
@@ -305,8 +303,6 @@ require_role_holder_harness() {
   fi
 }
 
-# hold_roles SECTION ISSUE ROLE=SESSION...: publishes the issue's whole role-holder set as
-# its broker-proven project daemon, before a driver records results that must carry a role.
 # shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
 hold_roles() {
   local section="$1" issue="$2" json fixture_dir
@@ -481,7 +477,6 @@ fleet_waits() {
   exit 3
 }
 
-# the test of completeness it is given.
 
 probe_numbers() {
   local rank

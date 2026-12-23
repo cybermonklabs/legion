@@ -42,8 +42,6 @@ func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	s.putIssuePlanFrom(w, r, input, nil)
 }
 
-// putIssuePlanFrom requires a proven daemon before writing or answering an unchanged plan.
-// unchanged is the v2 no-op rule; v1 passes nil and uses the store's write path.
 func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input planRecordInput, unchanged func(workflowstore.Plan) bool) {
 	actor, key, ok := s.requireProvenIssueDaemon(w, r, input.Actor, "a plan record")
 	if !ok {

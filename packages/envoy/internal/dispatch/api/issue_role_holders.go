@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-// An authorized Legion daemon must prove its session to publish role holders, even on a replay.
-// An unauthorized actor gets 403 ROLE_HOLDER_FORBIDDEN; an otherwise authorized daemon without
-// proof gets 403 ROLE_HOLDER_NOT_PROVEN. Neither refusal opens a transaction.
-
 type issueRoleHoldersChange struct {
 	Key             string                  `json:"key"`
 	Holders         []issueRoleHolderRecord `json:"holders"`
@@ -131,8 +127,6 @@ func legionRoleTokenOf(key, role string) string {
 	return legionclaim.RoleToken(strings.ToLower(legionProjectOf(key)), key, role)
 }
 
-// Step, commit-set, experiment, plan, attestation and role-holder writes also require proof.
-// Rating retains the shared-token path.
 func (s *server) isIssueDaemon(r *http.Request, actor model.Actor, key string) bool {
 	if actor.Kind != "session" {
 		return false
@@ -327,12 +321,6 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
 	return fold
 }
 
-// putIssueRoleHoldersFrom publishes the issue's whole by-session set. The v1 and role-holder-set
-// bodies map to it without claims. The caller must be an authorized daemon with session proof.
-// A body that fails is 400 INVALID_ROLE_HOLDER and stores nothing.
-// After validation, v2 returns the stored answer without writing only if the by-session
-// set, publisher proof, and legacy fold match. A publication can repair a drifted copy
-// or prove an existing set without moving its recorded times.
 func putIssueRoleHoldersFrom[A any](
 	s *server, w http.ResponseWriter, r *http.Request,
 	input issueRoleHolderSetInput,

@@ -93,7 +93,6 @@ func (g *GateReader) DaemonProofCensus(ctx context.Context, repos []string, inve
 		return report.readCandidates(ctx, tx, inventory, &candidates)
 	})
 	if err != nil {
-		// An error can contain query data or credentials from a failed connection.
 		report.Status, report.Reason = censusIncomplete, "database_read_failed"
 		for i := range report.Repositories {
 			repo := &report.Repositories[i]
@@ -344,8 +343,6 @@ func (g *GateReader) compareDaemonProof(ctx context.Context, c *daemonProofCandi
 	return len(c.row.Unread) == 0
 }
 
-// assigneeAcceptanceStands reports whether the assignee's acceptance off Legion stands at the
-// candidate's head, the cutover gate's fallback when its daemon runs do not stand.
 func assigneeAcceptanceStands(c *daemonProofCandidate, carry func([]conflicts.ForwardMergePair) (bool, error)) (bool, error) {
 	commit, ok := workflowstore.AcceptedCommit(c.gate.Assignee)
 	if !ok {
