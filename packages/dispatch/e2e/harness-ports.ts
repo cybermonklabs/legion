@@ -42,7 +42,7 @@ function stacks(env: NodeJS.ProcessEnv): readonly Record<string, string>[] | und
   return parsedStacks;
 }
 
-export function stackIndex(env: NodeJS.ProcessEnv = process.env): number {
+function stackIndex(env: NodeJS.ProcessEnv = process.env): number {
   const given = env.TEST_PARALLEL_INDEX ?? "";
   if (given === "") return 0;
   if (!/^(0|[1-9][0-9]*)$/.test(given)) {
@@ -184,7 +184,7 @@ const stackConflictReasons: Record<string, string> = {
   PLAYWRIGHT_BASE_URL: "a deployed run has one server, which every stack would share",
 };
 
-export function stackConflicts(env: NodeJS.ProcessEnv): readonly string[] {
+function stackConflicts(env: NodeJS.ProcessEnv): readonly string[] {
   const named = Object.keys(stackConflictReasons).filter((variable) =>
     variable === "DISPATCH_E2E_PROCESSES"
       ? env[variable] === "2"

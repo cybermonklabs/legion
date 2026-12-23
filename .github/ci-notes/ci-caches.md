@@ -418,7 +418,6 @@ In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the
 The moved suites run as Bazel targets, whose test binaries Bazel's own caches hold; a target that invokes the host go still needs the package objects and modules of that nested build.
 A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools.sh) reads none of this entry, since its caches are its own under `$TEST_TMPDIR`, so the fill builds none of these, one a line:
 
-- cmd/cipher's agent-secrets builds (cipher_modules_test)
 - the counted coverage builds of internal/dispatch/api, specform and pmdoc
 - the envoy module's gofmt targets
 - the envoy module's tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`)

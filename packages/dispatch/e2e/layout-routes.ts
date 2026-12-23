@@ -375,23 +375,6 @@ const reviewed: readonly LayoutRoute[] = reviewRoutes
     ...additions[name],
   }));
 
-export const layoutUnread: Readonly<Record<string, string>> = {
-  "answers-redirect":
-    "It sends its reader on to Done (`/?show=done`, ROUTES, web/src/route-data.ts), which the done route reads.",
-  credentials:
-    "It draws InboxPage, the same component as / (the inbox entry of ROUTES, web/src/route-data.ts), which the inbox route reads.",
-  "project-delivery":
-    "Its numbers come from the telemetry store, which a layout browser's stack runs without, so the tab would read the words telemetry not configured alone; the tab's unit tests draw its tables.",
-  "project-pipeline":
-    "Its numbers come from the telemetry store, which a layout browser's stack runs without, so the tab would read the words telemetry not configured alone; the tab's unit tests draw its tables.",
-  "replies-redirect":
-    "It sends its reader on to the Inbox's Reply rows (ROUTES, web/src/route-data.ts), InboxPage, which the inbox route reads.",
-  "unsent-edits":
-    "It lists only the edits this browser saved and could not send, which a layout browser starts with none of, so it would read the empty state alone; e2e/kept-edits.e2e.ts reads the page with rows in it.",
-  "unsent-edits-document":
-    "The same page narrowed to one document's saved edits, which a layout browser holds none of (e2e/kept-edits.e2e.ts).",
-};
-
 export const layoutRoutes: readonly LayoutRoute[] = [
   ...reviewed,
   {

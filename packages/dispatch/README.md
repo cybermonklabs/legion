@@ -1007,7 +1007,6 @@ DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCar
 
 It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
 It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short (it warns, or holds as many groups as the read's limit, 10,000, since RUM drops the rarest groups first), no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
-`e2e/__tests__/page-weight-rum.test.ts` runs it over the saved answers of `e2e/acceptance/page-weight-rum.fixture/`.
 
 ### Check browser timings before rollout
 
@@ -1055,10 +1054,9 @@ The `jq -j` option extracts the full `markdown` string without appending a newli
 )
 ```
 
-Run the fixtures and the same record validator that the reader uses:
+Run the same record validator that the reader uses:
 
 ```bash
-bun test packages/dispatch/e2e/__tests__/expert-path-timing-
 bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record "$RENDERED_RECORD"
 dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -

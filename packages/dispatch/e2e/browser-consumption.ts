@@ -74,7 +74,7 @@ interface RuntimeInsertion {
   readonly bytes_base64: string;
 }
 
-export interface BrowserBodyMeasurement {
+interface BrowserBodyMeasurement {
   readonly url: string;
   readonly status: number;
   readonly body_bytes: number;
@@ -89,7 +89,7 @@ export interface BrowserBodyMeasurement {
   readonly proxy_request: ProxiedRequest | null;
 }
 
-export interface BrowserResponseExpectation {
+interface BrowserResponseExpectation {
   readonly component: string;
   readonly sha256: string | undefined;
   readonly process: DispatchProcess;
@@ -155,7 +155,7 @@ function compiledDocument(bytes: Buffer): {
   };
 }
 
-export async function measureBrowserResponse(
+async function measureBrowserResponse(
   response: Pick<Response, "body" | "headerValue" | "url" | "status" | "fromServiceWorker">,
   {
     component,

@@ -1,11 +1,6 @@
 import type { BoxExpectation, Deletion, FixtureExpectation, MarkExpectation } from "./judge";
 
-export type WitnessClass =
-  | "list-items"
-  | "api-delete"
-  | "tables"
-  | "cell-producers"
-  | "list-kind-and-tab";
+type WitnessClass = "list-items" | "api-delete" | "tables" | "cell-producers" | "list-kind-and-tab";
 
 export type Writer = "A" | "B" | "api";
 

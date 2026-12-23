@@ -330,10 +330,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
 # the legs ran.
 export DISPATCH_E2E_LEG_ROWS_DIR="$report/rows"
 export DISPATCH_E2E_LEG_NAME="$leg"
-# The full lane's projects, named rather than left to the config. This one assignment names all
-# of them, the stub ones among them, and is the one list of them: e2e/__tests__/full-lane.test.ts
-# reads it and holds the groups to the files its projects select. A group runs the part of the
-# lane that is its stack's: the stub projects for a stub group and the others for a real-stack group.
+# A stub group selects the recorded-response projects. A real-stack group selects the others.
 projects="--project=chromium --project=iphone --project=webkit --project=webkit-iphone
   --project=firefox --project=firefox-download-navigation --project=chromium-plain-http
   --project=chromium-plain-http-sign-out --project=stub --project=stub-phone"

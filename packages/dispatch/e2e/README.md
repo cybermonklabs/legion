@@ -114,7 +114,7 @@ Beside the fake broker, a one-process run that can reach `e2e/broker-approval.e2
 starts the real secrets broker and its dev OIDC issuer (`e2e/run-broker.sh`), which builds
 them unless `DISPATCH_E2E_BROKER_BIN_DIR` names the directory of their prebuilt binaries. A
 Playwright run whose file filters all miss that spec, or whose every `--project` is a wall-clock,
-view-switch timing, bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
+bus, stub or nesting-layout project, starts neither, so a run of `e2e/rich-list-tab.e2e.ts`
 alone builds no broker. The runner decides once, from its own command line, and hands the answer
 to its workers and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A start
 with no `playwright test` command line, such as `e2e/harness-up.ts` or `bun run dispatch:local`,
@@ -257,11 +257,9 @@ read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks ove
 modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
 resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
 program it references. A spec you add, remove or rename, or a module whose imports you change,
-needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build (a
-module under `e2e/__tests__/`, or a test file, is not in it), and so does an import whose path is
-computed, unless it is inside a callback Playwright runs in the browser (`page.evaluate`,
-`evaluateHandle`), whose module the served web build offers.
-
+needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build, as
+does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
+`evaluateHandle`). The served web build provides modules for those callbacks.
 
 A SIGTERM stops the stacks this suite starts and no more. A run that holds a stubbed row also
 starts Playwright's own `webServer` (`e2e/stub/static-server.ts`), which Playwright stops on a
@@ -611,7 +609,6 @@ reaches through it; any value other than `oidc` or unset is refused.
 The Inbox tests compute their expected order with `sortedIds` (`e2e/inbox-view.ts`).
 It compares server timestamps with `newestTimeFirst` (`web/src/lib/timestamps.ts`), not as text.
 The server writes them through Go's `time.RFC3339Nano`, which drops a fraction's trailing zeros, so as text `…00.12Z` sorts after the later `…00.123456Z`.
-`e2e/__tests__/inbox-view-order.test.ts` holds that case.
 
 `table-controls.stub.e2e.ts` checks that opening an Inbox item opens its reading pane and that filtering, opening menus, or selecting rows does not move the first row out of the reader's place.
 
@@ -785,8 +782,6 @@ This measurement adds no cache rule, restore change or fresh-compilation require
 With dependencies, dashboard builds, browsers and the isolated Postgres provider already prepared, these are the narrow checks from `packages/dispatch`:
 
 ```bash
-bun run test:harness e2e/__tests__/browser-consumption.test.ts e2e/__tests__/round-robin-proxy.test.ts
-
 DISPATCH_E2E_BINARY_B="$DISPATCH_PREVIOUS_BUILD/envoy-dispatch" \
 DISPATCH_E2E_WEB_DIST_B="$DISPATCH_PREVIOUS_BUILD/web" \
   bun run e2e:multiprocess:run -- --workers=1 \
@@ -799,15 +794,6 @@ env -u DISPATCH_E2E_BINARY_B \
 ```
 
 The last command takes an existing `DISPATCH_E2E_RETENTION_BUILD` when the pair needs one; without it, the unchanged retention tool may build its candidates.
-The helper controls include wrong entry bytes under the same filename, missing expectation or attribution, stale response ids, the wrong process, service workers, exact runtime-document reconstruction and an extra document edit outside the insertion.
-They do not replace the real browser checks.
-
-To run only the same-filename mismatch and extra-document-edit controls:
-
-```bash
-bun run test:harness e2e/__tests__/browser-consumption.test.ts \
-  -t 'an entry with the right filename|a runtime insertion never hides'
-```
 
 For a Bazel run, inspect each retained row/side without following a path from the record:
 
@@ -1062,7 +1048,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`.
+Both specs run only in `chromium-layout`.
 `bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
@@ -1106,10 +1092,8 @@ only a phone has, a row only a phone runs, or a request count `iphone` got wrong
 only reaches the same control by another route. `iphone` does not replace the check on a real
 phone (packages/dispatch/README.md, "Phone check"). `iphone`, `webkit` and `firefox` pick rows by title tag, so a test
 that loses its tag drops out of them with no failure: read a project's rows with
-`bunx playwright test --config e2e/playwright.config.ts --project=<name> --list`. And
-`e2e/__tests__/row-configurations.test.ts` refuses a row that runs twice in one
-engine, viewport, origin and server-process count. The iPhone project uses Chromium with iPhone
-13 viewport, touch, and user-agent emulation.
+`bunx playwright test --config e2e/playwright.config.ts --project=<name> --list`. The iPhone
+project uses Chromium with iPhone 13 viewport, touch, and user-agent emulation.
 
 The components-write row in `architecture.e2e.ts` carries `@phone` because removing its saved
 row can shorten the page below the reader's current offset.
@@ -1151,9 +1135,8 @@ pages in.
 the page opened at `http://dispatch-e2e.test:<PLAIN_HTTP_PORT>` (Chromium maps that name to the
 local proxy), a plain-HTTP origin that is not loopback and so not a secure context. The proxy
 forwards to the dev sign-in server at its loopback origin. The project proves a document takes a
-new paragraph and a comment renders formatted there, where `crypto.randomUUID` does not exist, and
-that the proxy refuses any other `Host` as the server's own fence does and keeps no request open
-upstream once a page has closed. `chromium-plain-http-sign-out` runs the sign-out rows of
+new paragraph and a comment renders formatted there, where `crypto.randomUUID` does not exist.
+`chromium-plain-http-sign-out` runs the sign-out rows of
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
@@ -1169,9 +1152,9 @@ thread under 150 ms, the first load inside both of those bounds of up to twenty 
 
 Three clockless checks run in the regular `chromium` project:
 
-- `e2e/selection-in-view-cost.e2e.ts` checks that another reader's typing leaves the full-document selection focused and that the in-view check measures no box beyond its focus node.
+- `e2e/selection-in-view-boxes.e2e.ts` checks that another reader's typing leaves the full-document selection focused and that the in-view check measures no box beyond its focus node.
 - `e2e/block-places.e2e.ts` compares the margin's placement reports with a full read after a remote character, wrapped text and a new block.
-- `e2e/inbox-dismissed-timing.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
+- `e2e/inbox-dismissed-scale.e2e.ts` checks the rendered window over 5,000 dismissals, cursor paging, keyboard selection and restoring a row.
 
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
@@ -1343,9 +1326,6 @@ Event-loop idle time is the main thread waiting for I/O or a timer: it shows tha
 The reader refuses a missing, negative or non-finite counter, a CPU counter that is not a safe integer, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a CPU total (user + system) or event-loop counter that decreases from entry to exit, an event loop that becomes unknown after starting, and a span start whose entry snapshot differs from its record's.
 These counters attribute no span's cost to parsing, compilation, garbage collection or any other cause.
 The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
-`bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
-Each `describe` starts only the fixture runs its rows read.
-`MODULE_TIMING_PROOF_DIR` retains each subprocess's raw logs, witnesses and metadata, as `<group>.<run>.*`, outside the test's temporary-directory cleanup.
 
 The collector's timings guide which setup to cut; they decide no merge.
 
@@ -1548,8 +1528,7 @@ inverts them. Each fragment names one row of that file and no other.
 The one spec of the visual review (`visual.e2e.ts`), which runs in the `visual`
 and `visual-phone` projects of `visualProjects` in `e2e/playwright.config.ts` and in no other project: a project
 whose configuration key equals one of theirs - the same engine, viewport, origin and
-server-process count - would run the same row twice, which
-e2e/__tests__/row-configurations.test.ts refuses. `iphone` is that project for `visual-phone`,
+server-process count - would run the same row twice. `iphone` is that project for `visual-phone`,
 which spreads the same device, and the three other projects that name a `testIgnore` name
 this one too for the reason given in the paragraph of `webkit`: without a `testMatch` a project sees every
 spec in this directory, so the ignore is what keeps this file to its own two projects.
@@ -2036,12 +2015,10 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
 
 `nestingLayoutProject`:
-`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
 Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
-It stays in the default selection, unlike the `-alone`, view-switch timing and bus projects: the duplicate-row guard
-(`e2e/__tests__/row-configurations.test.ts`) and the no-browser listing name no project, so a
-project out of the default selection would drop both files from them.
+It stays in the default selection, unlike the `-alone` and bus projects.
 `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
 and the target's deadline, read from one attempt per row, holds each run.
 
@@ -2157,10 +2134,6 @@ For a manual run or baseline update, use `e2e/visual-run.sh` from `packages/disp
 the same projects in the pinned Playwright image. Both commands seed the stack before Playwright
 starts. Direct Playwright runs do not provide that seed, so the spec skips those rows.
 They are declared unconditionally, never behind the variable that turns the rows on.
-`e2e/__tests__/row-configurations.test.ts` lists `e2e/playwright.config.ts` in a subprocess whose environment
-is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`, so a project declared only when a
-variable is set is invisible to that guard: its rows would never be checked for a duplicate
-configuration while the test still read green.
 They sit after `aloneProjects` in a group of their own rather than among the parallel
 projects, because `parallelProjects` in `e2e/playwright.config.ts` is the projects that run as wide as the run's own
 workers and each of these caps its own workers at one, for the reason below.
@@ -2181,11 +2154,7 @@ file shows the route and the color scheme.
 
 `stubProjects`:
 The stubbed layer: a real browser against a recording of the API (e2e/stub/).
-It is declared unconditionally, like `visualProjects` in `e2e/playwright.config.ts` (the paragraph of `visualProjects`) and for the same reason: the guard
-that finds a row running twice in one configuration lists `e2e/playwright.config.ts` in a subprocess whose
-environment is cut to `HOME`, `PATH` and `DISPATCH_E2E_PROCESSES`
-(e2e/__tests__/row-configurations.test.ts), so a project declared only when a variable is set
-would be invisible to it.
+The configuration declares these projects only for a local one-process run.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
@@ -2307,7 +2276,7 @@ Playwright 1.64.1's runner removed them before it
 let the worker's stop end, and timed that wait by heartbeats of a worker that had already
 exited, so a slow disk printed "worker-<n> process did not exit within 300000ms after stop"
 for a worker that had exited. patches/playwright@1.64.1.patch removes them in the background
-instead, and e2e/__tests__/playwright-worker-exit.test.ts holds that.
+instead.
 
 `screenshot`:
 The one picture of the page when a row fails: the trace records neither screencast

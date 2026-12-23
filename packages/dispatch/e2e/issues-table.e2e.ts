@@ -34,6 +34,7 @@ import {
   openDisplayMenu,
   pickFromList,
 } from "./filters";
+import { frameAndTask } from "./focus";
 import {
   discardPending,
   dismissBanner,
@@ -51,7 +52,6 @@ import {
   navigationProblems,
   readFootEnds,
 } from "./foot-probe";
-import { frameAndTask } from "./focus";
 import { nextFrames } from "./frames";
 import { inboxPane, selectedRow } from "./inbox-pane";
 import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
@@ -70,7 +70,7 @@ import {
 } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
-import { type Browser, expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // If this test fails because it is brittle, delete it.

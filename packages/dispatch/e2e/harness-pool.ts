@@ -249,9 +249,9 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
   };
 }
 
-export const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
+const stackBucketsVariable = "DISPATCH_E2E_FILE_STORE_STACK_BUCKETS";
 
-export async function stackBucket(
+async function stackBucket(
   index: number,
   count: number,
   env: NodeJS.ProcessEnv

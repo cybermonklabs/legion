@@ -380,7 +380,7 @@ export async function createEnrollment(
   }
   if (kind === "pod") {
     const pod = accountClaims((body.pod_token as string | null | undefined) ?? "");
-    if (pod !== undefined && pod.audiences.includes(config.podAudience) && pod.expired) {
+    if (pod?.audiences.includes(config.podAudience) && pod.expired) {
       return brokerError(
         403,
         "POD_TOKEN_EXPIRED",
@@ -575,7 +575,7 @@ export async function renewEnrollment(
     const token = (body as Record<string, unknown>).pod_token;
     if (typeof token === "string") {
       const pod = accountClaims(token);
-      if (pod !== undefined && pod.audiences.includes(config.podAudience) && pod.expired) {
+      if (pod?.audiences.includes(config.podAudience) && pod.expired) {
         return brokerError(403, "POD_TOKEN_EXPIRED", "the pod's projected token has expired");
       }
       if (

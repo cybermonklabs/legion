@@ -41,7 +41,7 @@ if (getRoutes.length === 0) {
 
 const isWildcard = (segment: string): boolean => segment.startsWith("{") && segment.endsWith("}");
 
-export function routeOf(path: string): string | undefined {
+function routeOf(path: string): string | undefined {
   const segments = path.split("/");
   let best: readonly string[] | undefined;
   for (const route of getRoutes) {
@@ -74,7 +74,7 @@ export function unlistedShotReads(reads: ReadonlySet<string>): string[] {
   return unlisted.sort();
 }
 
-export function isShotView(kind: string): boolean {
+function isShotView(kind: string): boolean {
   return listedViews.includes(kind);
 }
 

@@ -17,7 +17,7 @@ const repositoryVariables = new Set([
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ]);
 
-export function withoutRepositoryVariables(
+function withoutRepositoryVariables(
   env: Readonly<Record<string, string | undefined>>
 ): Record<string, string> {
   const kept: Record<string, string> = {};

@@ -146,7 +146,7 @@ export function normalise(har: Har, from: string): Har {
   return normalised;
 }
 
-export function refuseACredential(har: Har): void {
+function refuseACredential(har: Har): void {
   for (const entry of har.log.entries) {
     for (const held of [entry.request, entry.response]) {
       const cookies = held.cookies;
@@ -176,7 +176,7 @@ export function refuseACredential(har: Har): void {
 
 const uuidPattern = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
-export function statusesByRoute(har: Har): Map<string, string> {
+function statusesByRoute(har: Har): Map<string, string> {
   const statuses = new Map<string, Set<number>>();
   for (const entry of har.log.entries) {
     if (entry.response.status <= 0) continue;

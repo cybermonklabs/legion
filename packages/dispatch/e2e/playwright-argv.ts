@@ -1,6 +1,6 @@
-export type OptionValueClass = "optional" | "required" | "variadic";
+type OptionValueClass = "optional" | "required" | "variadic";
 
-export const optionValueClasses: Readonly<Record<OptionValueClass, ReadonlySet<string>>> = {
+const optionValueClasses: Readonly<Record<OptionValueClass, ReadonlySet<string>>> = {
   optional: new Set(["--debug", "--only-changed", "--shuffle", "-u", "--update-snapshots"]),
   required: new Set([
     "--add-reporter",

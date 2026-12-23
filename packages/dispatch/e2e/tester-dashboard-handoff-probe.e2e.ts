@@ -97,7 +97,7 @@ test("tester probe withdrawing a focused Dashboard answer leaves focus on the bo
       };
     });
     console.log(
-      "TESTER-DASHBOARD-HANDOFF " + testInfo.project.name + " " + JSON.stringify(observed)
+      `TESTER-DASHBOARD-HANDOFF ${testInfo.project.name} ${JSON.stringify(observed)}`
     );
     await expectStillOnBody(page, offsets, before, "another session withdrew the Dashboard answer");
   } finally {

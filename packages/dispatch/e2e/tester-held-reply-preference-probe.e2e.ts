@@ -156,7 +156,7 @@ test("tester probe returning to today's issue page through another tab's stored 
       };
     });
     console.log(
-      "TESTER-HELD-REPLY-PREFERENCE " + testInfo.project.name + " " + JSON.stringify(observed)
+      `TESTER-HELD-REPLY-PREFERENCE ${testInfo.project.name} ${JSON.stringify(observed)}`
     );
     await expectStillOnBody(
       page,

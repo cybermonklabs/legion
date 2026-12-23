@@ -1,8 +1,8 @@
 export const CLOCK_AFTER_SEED_MS = 60_000;
 
-export const ROW_CLOCK_REACH_MS = CLOCK_AFTER_SEED_MS + 60_000;
+const ROW_CLOCK_REACH_MS = CLOCK_AFTER_SEED_MS + 60_000;
 
-export function utcDay(ms: number): string {
+function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
 

@@ -320,7 +320,7 @@ const NETWORK_CHANGE_RETRIES = 2;
 
 const NETWORK_CHANGED = "net::ERR_NETWORK_CHANGED";
 
-export async function loadRetryingNetworkChange(
+async function loadRetryingNetworkChange(
   load: () => Promise<unknown>,
   documentFailure: () => Promise<string | undefined> = async () => undefined
 ): Promise<void> {
@@ -390,7 +390,7 @@ export function layoutWidthsOf(route: Pick<LayoutRoute, "fillsWidth">): readonly
 
 const RESIZED_WIDTHS: ReadonlySet<LayoutWidth> = new Set<LayoutWidth>([1440, 1920, ...WIDE_WIDTHS]);
 
-export async function resizeDrawn(page: Page, width: number): Promise<void> {
+async function resizeDrawn(page: Page, width: number): Promise<void> {
   await page.evaluate(async (width) => {
     const drawn = Promise.withResolvers<void>();
     const observer = new ResizeObserver(() => {
@@ -441,7 +441,7 @@ export async function expectColumnFills(page: Page): Promise<void> {
   expect(found, "content columns narrower than the room beside navigation, or past it").toEqual([]);
 }
 
-export function requiredGroupsOf(
+function requiredGroupsOf(
   route: Pick<LayoutRoute, "requiredGroups">,
   state?: Pick<LayoutState, "requiredGroups">
 ): string[] {

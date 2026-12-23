@@ -16,7 +16,7 @@ function ownStatus(): string | undefined {
 
 const ignored = ignoreMask(ownStatus());
 
-export function ignoredAtStart(signal: NodeJS.Signals): boolean | undefined {
+function ignoredAtStart(signal: NodeJS.Signals): boolean | undefined {
   if (ignored === undefined) return undefined;
   const number = constants.signals[signal];
   return number !== undefined && ((ignored >> BigInt(number - 1)) & 1n) === 1n;

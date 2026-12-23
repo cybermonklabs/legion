@@ -4,7 +4,7 @@ import { changesOnlyDerived, Y } from "@legion/proof-editor/sync-wire";
 import { sql } from "../psql";
 import { updateOf, type WireFrame } from "./doc-wire";
 
-export const FRAGMENT = "prosemirror";
+const FRAGMENT = "prosemirror";
 
 const hashedMarkName = /(.*)(--[a-zA-Z0-9+/=]{8})$/u;
 
@@ -145,7 +145,7 @@ export function applyAndRead(
   return { deleted, inserted };
 }
 
-export interface StoredRow {
+interface StoredRow {
   readonly version: number;
   readonly bytes: number;
   readonly contentChanged: boolean;

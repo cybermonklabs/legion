@@ -7,25 +7,6 @@ export type ListedRow = {
   title: string;
 };
 
-export type Duplicate = {
-  configuration: string;
-  file: string;
-  projects: string[];
-  title: string;
-};
-
-export type ConfigurationUse = {
-  baseURL?: string;
-  browserName?: string;
-  defaultBrowserType?: string;
-  viewport?: { height: number; width: number } | null;
-};
-
-export type ProjectsConfig = {
-  projects?: readonly { name?: string; use?: ConfigurationUse }[];
-  use?: ConfigurationUse;
-};
-
 export type Listing = {
   config?: { projects?: readonly { name?: string }[] };
   suites?: readonly ListingSuite[];
@@ -43,53 +24,7 @@ type ListingSpec = {
   title: string;
 };
 
-const defaultViewport = { height: 720, width: 1280 };
-
 export const titleSeparator = " › ";
-
-function secureContext(origin: URL): boolean {
-  if (origin.protocol === "https:") return true;
-  const host = origin.hostname;
-  return (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "[::1]" ||
-    /^127\.\d+\.\d+\.\d+$/.test(host)
-  );
-}
-
-function configurationKey(use: ConfigurationUse, processes: number): string | undefined {
-  const engine = use.browserName ?? use.defaultBrowserType ?? "chromium";
-  const viewport = use.viewport === undefined ? defaultViewport : use.viewport;
-  if (viewport === null || use.baseURL === undefined) return undefined;
-  let origin: URL;
-  try {
-    origin = new URL(use.baseURL);
-  } catch {
-    return undefined;
-  }
-  const context = secureContext(origin) ? "secure" : "insecure";
-  return `${engine} ${viewport.width}x${viewport.height} ${origin.origin} ${context} ${processes}-process`;
-}
-
-export function projectConfigurations(
-  config: ProjectsConfig,
-  processes: number
-): Map<string, string> {
-  const configurations = new Map<string, string>();
-  for (const project of config.projects ?? []) {
-    if (project.name === undefined) continue;
-    const key = configurationKey({ ...config.use, ...project.use }, processes);
-    if (key !== undefined) configurations.set(project.name, key);
-  }
-  return configurations;
-}
-
-export function listedProjects(listing: Listing): string[] {
-  const names = new Set<string>();
-  for (const project of listing.config?.projects ?? []) names.add(project.name ?? "");
-  return [...names].sort();
-}
 
 function collectRows(suite: ListingSuite, titles: readonly string[], rows: ListedRow[]): void {
   for (const spec of suite.specs ?? []) {
@@ -115,24 +50,6 @@ export function rowsOfListing(listing: Listing): ListedRow[] {
   const rows: ListedRow[] = [];
   for (const file of listing.suites ?? []) collectRows(file, [], rows);
   return rows;
-}
-
-export function duplicateRows<Row extends ListedRow>(
-  rows: Iterable<Row>,
-  keyOf: (row: Row) => string
-): Duplicate[] {
-  const seen = new Map<string, Duplicate>();
-  for (const row of rows) {
-    const configuration = keyOf(row);
-    const id = JSON.stringify([configuration, row.file, row.title]);
-    const found = seen.get(id);
-    if (found === undefined) {
-      seen.set(id, { configuration, file: row.file, projects: [row.project], title: row.title });
-      continue;
-    }
-    found.projects.push(row.project);
-  }
-  return [...seen.values()].filter((duplicate) => duplicate.projects.length > 1);
 }
 
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
@@ -182,7 +99,7 @@ export const clockProjectNames: readonly string[] = [
   "webkit-alone",
 ];
 
-export const clockSpecNames: readonly string[] = [
+const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
   "conversation-large",

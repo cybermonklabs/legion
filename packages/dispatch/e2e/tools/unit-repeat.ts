@@ -13,7 +13,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-export type Lane = "web" | "web-cold" | "harness";
+export type Lane = "web" | "web-cold";
 
 interface LaneScript {
   readonly script: string;
@@ -23,7 +23,6 @@ interface LaneScript {
 const lanes: Readonly<Record<Lane, LaneScript>> = {
   web: { script: "test:web", target: "web/src" },
   "web-cold": { script: "test:web:cold", target: "web/src" },
-  harness: { script: "test:harness", target: "e2e/__tests__" },
 };
 
 const laneNames = Object.keys(lanes);

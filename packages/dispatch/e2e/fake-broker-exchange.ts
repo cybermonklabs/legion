@@ -238,7 +238,7 @@ export async function registerPodSession(
   const thumbprint = (body.thumbprint as string | undefined) ?? "";
   const generation = (body.generation as number | undefined) ?? 0;
   const pod = accountClaims(body.pod_token);
-  if (pod !== undefined && pod.audiences.includes(config.podAudience) && pod.expired) {
+  if (pod?.audiences.includes(config.podAudience) && pod.expired) {
     return brokerError(401, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired");
   }
   if (pod === undefined || !pod.audiences.includes(config.podAudience)) {
@@ -366,7 +366,7 @@ export async function releasePodSessions(
     );
   }
   const sent: unknown[] = Array.isArray(body.sessions) ? body.sessions : [];
-  const nulled = sent.findIndex((entry) => entry === null);
+  const nulled = sent.indexOf(null);
   if (nulled >= 0) {
     return brokerError(
       400,

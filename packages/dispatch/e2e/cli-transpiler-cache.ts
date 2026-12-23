@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const cliTranspilerCacheVariable = "DISPATCH_E2E_CLI_TRANSPILER_CACHE";
+const cliTranspilerCacheVariable = "DISPATCH_E2E_CLI_TRANSPILER_CACHE";
 
 export function openCliTranspilerCache(env: NodeJS.ProcessEnv = process.env): () => void {
   const directory = mkdtempSync(join(tmpdir(), "dispatch-e2e-cli-transpiler-"));

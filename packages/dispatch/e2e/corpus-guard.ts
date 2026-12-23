@@ -28,7 +28,7 @@ export function stringList(value: unknown): readonly string[] | undefined {
     : undefined;
 }
 
-export function isSeededReadMark(
+function isSeededReadMark(
   method: string,
   path: string,
   body: unknown,
@@ -109,7 +109,7 @@ export function documentWrite(
   }
 }
 
-export function liveFrame(
+function liveFrame(
   frame: string | Buffer,
   listed: (kind: string) => boolean
 ):

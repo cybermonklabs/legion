@@ -104,7 +104,7 @@ test("tester probe a sidebar preference stored in another tab leaves a disappear
         window: [scrollX, scrollY],
       };
     });
-    console.log("TESTER-SHELL-MORE " + testInfo.project.name + " " + JSON.stringify(observed));
+    console.log(`TESTER-SHELL-MORE ${testInfo.project.name} ${JSON.stringify(observed)}`);
     await expectStillOnBody(
       page,
       offsets,

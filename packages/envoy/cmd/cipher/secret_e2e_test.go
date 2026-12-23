@@ -362,7 +362,6 @@ func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 			steps = append(steps, step{args: []string{"restore", "TEST_AUTO_SECRET"}, stdout: "broker: serving TEST_AUTO_SECRET"})
 		} else {
 			steps = append(steps, step{args: []string{"restore", "TEST_AUTO_SECRET"}, code: 1, stderr: "from the 1Password app's Archive"})
-			// TEST_AUTO_SECRET stays deleted, so the retag is of TEST_SECRET, human tier until now.
 			retag = []string{"retag", "TEST_SECRET", "--tier", "agent"}
 		}
 		steps = append(steps, step{args: retag, stdout: "broker: serving " + retag[1]})
@@ -381,8 +380,6 @@ func TestSecretE2EDeleteAndRestoreAreServedByTheBrokerAtOnce(t *testing.T) {
 				}
 			}
 		}
-		// A secret the store holds with no value is one the broker refuses: the CLI's write stands
-		// and the broker's refusal is reported, exit 1.
 		held.put(policytest.Secret("NO_VALUE_KEY", rig.Operator, policy.TierAgent, ""))
 		stdout, stderr, code := runE2E(t, stores, "retag", "NO_VALUE_KEY", "--tier", "human")
 		if code != 1 || !strings.Contains(stdout, "broker: refusing NO_VALUE_KEY from ") || !strings.Contains(stdout, "(reason=no-current-value)") {

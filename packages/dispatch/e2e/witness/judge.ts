@@ -18,8 +18,6 @@ export interface FixtureExpectation {
 
 export type Deletion = FixtureExpectation;
 
-export const NOTHING: Deletion = { words: [], marks: [], boxes: [] };
-
 export interface SurfaceRead {
   readonly name: string;
   readonly process?: string;
@@ -225,7 +223,9 @@ interface Run {
 function take(runs: readonly Run[], word: string): Run | undefined {
   for (const exact of [true, false]) {
     for (const run of runs) {
-      const at = run.pieces.findIndex((piece) => (exact ? piece === word : piece.includes(word)));
+      const at = exact
+        ? run.pieces.indexOf(word)
+        : run.pieces.findIndex((piece) => piece.includes(word));
       if (at < 0) continue;
       const piece = run.pieces[at] ?? "";
       const start = piece.indexOf(word);

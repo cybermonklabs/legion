@@ -47,7 +47,7 @@ export interface ProcessBuild {
   readonly entry: string | null;
 }
 
-export interface ServingBuild {
+interface ServingBuild {
   readonly commit: string | null;
   readonly dashboardEntry: string | null;
 }
@@ -157,7 +157,7 @@ export interface WitnessRecord {
   readonly errors: string[];
 }
 
-export const recordFields: Readonly<Record<string, readonly string[]>> = {
+const recordFields: Readonly<Record<string, readonly string[]>> = {
   admitted: [],
   afterMerge: [],
   case: ["id", "className", "seed"],
@@ -224,7 +224,7 @@ function fieldsOf(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
-export function missingFields(record: unknown): string[] {
+function missingFields(record: unknown): string[] {
   const fields = fieldsOf(record);
   return Object.entries(recordFields).flatMap(([field, keys]) => {
     if (!Object.hasOwn(fields, field)) return [field];

@@ -1,12 +1,12 @@
 import { projectsOnCommandLine } from "../configurations";
 
-export const stubRecordVariable = "DISPATCH_E2E_STUB_RECORD";
+const stubRecordVariable = "DISPATCH_E2E_STUB_RECORD";
 
 export function stubRecording(env: NodeJS.ProcessEnv = process.env): boolean {
   return (env[stubRecordVariable] ?? "") === "1";
 }
 
-export const stubOnlyVariable = "DISPATCH_E2E_STUB_ONLY";
+const stubOnlyVariable = "DISPATCH_E2E_STUB_ONLY";
 
 export interface StubSelection {
   readonly recording: boolean;

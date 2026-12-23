@@ -6,7 +6,7 @@
     "rootDir": ".",
     "outDir": "../.tsbuild/e2e"
   },
-  "include": ["**/*.ts", "**/*.tsx", "__tests__/fixtures/**/*.json"],
+  "include": ["**/*.ts", "**/*.tsx"],
   "references": [
     { "path": "../web/tsconfig.app.json" },
     { "path": "../web/tsconfig.test.json" },

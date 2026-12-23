@@ -32,7 +32,7 @@ function runLibrary(): string {
   return path;
 }
 
-export const chromiumNetlinkLibrary = runLibrary();
+const chromiumNetlinkLibrary = runLibrary();
 
 function libraryOwned(): boolean {
   return process.env[OWNED_VARIABLE] === "1";

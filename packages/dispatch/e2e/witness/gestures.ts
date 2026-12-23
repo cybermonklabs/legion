@@ -542,7 +542,7 @@ interface Qualified {
   readonly trials: readonly ProducerTrial[];
 }
 
-export function qualificationKey(
+function qualificationKey(
   witnessCase: Pick<WitnessCase, "seed">,
   process: DispatchProcess
 ): string {

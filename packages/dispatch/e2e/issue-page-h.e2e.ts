@@ -360,7 +360,7 @@ test("every property with a value is visible in Details at every width @phone", 
 }) => {
   test.setTimeout(240_000);
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
-    const { one, parent, three } = seeded.keys;
+    const { one, three } = seeded.keys;
     await putProjectDefaultRepository(PROJECT, REPOSITORY);
     await patchIssue(one, { due_date: ONE_DUE_DATE });
     const desktopProject = test.info().project.name !== "iphone";

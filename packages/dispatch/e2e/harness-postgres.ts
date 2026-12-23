@@ -90,7 +90,7 @@ export interface StackPostgres {
   start(index: number, signal?: AbortSignal): Promise<StackDatabase>;
 }
 
-export function socketUrl(user: string, database: string, socketDirectory: string): string {
+function socketUrl(user: string, database: string, socketDirectory: string): string {
   if (socketDirectory.includes(",")) {
     throw new Error(
       `The Dispatch e2e harness cannot start: the stack's socket directory ${socketDirectory} ` +

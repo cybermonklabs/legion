@@ -1,5 +1,5 @@
 /** @stack real two readers share one document's live room: one edits while the other's page
- *  reports where each block and mark of it stands to its margin, and each row reads that report */
+ *  reports where each block and mark of it stands to its margin, and the row reads that report */
 import type { PlacementReport } from "../web/src/features/doc/block-places";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST } from "./big-document";
@@ -136,7 +136,7 @@ async function freshReport(
   return seen.last;
 }
 
-// SLOW(>=2s): two readers open a 1804-block document with three anchored writes, and each report
+// SLOW(>=2s): two readers open a 1804-block document and compare each edit's report with a full read.
 test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
   test.setTimeout(240_000);
   await page.addInitScript(checkReports);

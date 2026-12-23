@@ -9,13 +9,13 @@ export interface DocumentWrites {
   heard(): Promise<void>;
 }
 
-export interface DocumentFrames {
+interface DocumentFrames {
   readonly writes: readonly string[];
   fromPage(path: string, frame: Uint8Array): void;
   fromServer(path: string, frame: Uint8Array): void;
 }
 
-export function documentFrames(): DocumentFrames {
+function documentFrames(): DocumentFrames {
   const writes: string[] = [];
   const copies = new Map<string, Y.Doc>();
   const copyOf = (path: string): Y.Doc => {
