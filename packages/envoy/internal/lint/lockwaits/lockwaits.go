@@ -184,6 +184,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
 	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
 	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
+	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
 	"internal/dispatch/api/state.go":                                 {"lockPersonMarks"},
 	"internal/dispatch/boardrank/lock.go":                            {"Lock", "lockKey"},
@@ -377,6 +378,8 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/mergewindow/cancel/calls.go": {
 		"recordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}},
 		"RecordAttempt": {{"with held as ( select repo, source_guid from merge_group_cancel_events", lockInsideALargerStatement}}},
+	"internal/dispatch/outbox/publisher.go": {
+		"recordBatch": {{"order by e.id for no key update of e", lockInsideALargerStatement}}},
 	"internal/dispatch/outbox/role_expiry.go": {
 		"lockPublisherHold": {{"from duty_holds where name = $1 for share", rowLockReadsItsAnswer}}},
 	"internal/dispatch/prioritystore/read.go": {

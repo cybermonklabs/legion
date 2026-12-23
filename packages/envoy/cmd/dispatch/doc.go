@@ -447,7 +447,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261223010000_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261223150000_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
@@ -639,11 +639,11 @@
 //     root's spec terms, a person's marks, the row of the message a delivery is accepted on
 //     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
 //     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
-//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), and the row of
-//     the attempt the delivery relay checks its claim on, a message's (lockMessageAttemptTx) or a
-//     mention's (lockCommentAttemptTx). Also the Inbox's rows, under its own 10 s: the Agent
-//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
-//     and the caller's threads (lockInboxThreads).
+//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
+//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
+//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
+//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
+//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's

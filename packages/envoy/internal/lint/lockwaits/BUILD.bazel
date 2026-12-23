@@ -23,6 +23,7 @@ go_library(
 
 go_analysis_test(
     name = "lockwaits_test",
+    size = "small",
     srcs = ["lockwaits_test.go"],
     data = glob(["testdata/**"]),
     embed = [":lockwaits"],
