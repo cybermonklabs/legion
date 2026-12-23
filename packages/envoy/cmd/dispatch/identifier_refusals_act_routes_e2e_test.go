@@ -675,6 +675,15 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 		return ask("ask.answered", "")
 	case "PUT /api/v1/asks/{id}/followers/{session_id}":
 		return &identifierRecipientSeeds{Events: onIssue("ask.follower_added"), Actor: person, AuthorSessions: []string{actRowFollowerTarget}}
+	case "DELETE /api/v1/asks/{id}/followers/{session_id}":
+		return &identifierRecipientSeeds{Events: onIssue("ask.follower_removed"), Actor: person, AuthorSessions: []string{actRowFollowerTarget}}
+	case "DELETE /api/v1/issues/{key}/subscribers/{session_id}":
+		// The removal appends subscription.remove_requested (api/subscribers.go:666 at ccd91893),
+		// which the answer does not name, then subscription.removed (:575), whose author route
+		// names the removed session (addAuthorRoutes).
+		return &identifierRecipientSeeds{Events: onIssue("subscription.removed"), Actor: person, AuthorSessions: []string{actRowSubscriberTarget}}
+	case "DELETE /api/v1/artifacts/{id}/subscribers/{session_id}":
+		return &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "subscription.removed", Notify: true, Owned: true}}, Actor: person, AuthorSessions: []string{actRowSubscriberTarget}}
 	case "POST /api/v1/asks/{id}/rewrites":
 		return &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "ask.rewriting", Owned: true, OnIssue: true}},
 			Unknown: true, Actor: person, AskPerson: idRefPersonEmail}
@@ -977,6 +986,9 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 		{"ask-answer", http.MethodPost, "/api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer", "broker-own-session", "ask.answered", []string{routed(idRefSharedAgentSess)}, true},
 		{"ask-declined", http.MethodPut, "/api/v2/asks/{id}/state", "/api/v2/asks/a-1/state", "state:declined/person-token", "ask.resolved", []string{routed(idRefSharedAgentSess)}, true},
 		{"ask-follower", http.MethodPut, "/api/v2/asks/{id}/followers/{session_id}", "/api/v2/asks/a-1/followers/" + actRowFollowerTarget, "other-session/person-token", "ask.follower_added", []string{routed(actRowFollowerTarget)}, true},
+		{"ask-unfollow", http.MethodDelete, "/api/v2/asks/{id}/followers/{session_id}", "/api/v2/asks/a-1/followers/" + actRowFollowerTarget, "other-session/person-token", "ask.follower_removed", []string{routed(actRowFollowerTarget)}, true},
+		{"issue-unsubscribe", http.MethodDelete, "/api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/K-1/subscribers/" + actRowSubscriberTarget, "other-session/broker-own-session", "subscription.removed", []string{routed(actRowSubscriberTarget)}, true},
+		{"document-unsubscribe", http.MethodDelete, "/api/v2/artifacts/{id}/subscribers/{session_id}", "/api/v2/artifacts/d-1/subscribers/" + actRowSubscriberTarget, "other-session/person-token", "subscription.removed", []string{routed(actRowSubscriberTarget)}, true},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			seeds := actRowRecipientSeeds(identifierInventoryEntry{Method: r.method, Pattern: r.pattern, Branch: r.branch})

@@ -264,13 +264,17 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 			}
 		}
 	}
-	if entry.Method == http.MethodPut && entry.Version == 2 && !isComment {
-		// The person's follow is a person's event, which notifies (events.Broker.Notify,
+	if entry.Version == 2 && !isComment {
+		// The person's follow or unfollow is a person's event, which notifies (events.Broker.Notify,
 		// events/broker.go:661-673 at ccd91893), on an issue the case made with no route and no
-		// claim; its author route names the session it added, the path value as B trims it, and no
-		// other rule reaches anyone (addAuthorRoutes, outbox/publisher.go:1806-1901).
+		// claim; its author route names the session it added or removed, the path value as B trims
+		// it, and no other rule reaches anyone (addAuthorRoutes, outbox/publisher.go:1806-1901).
+		kind := "ask.follower_added"
+		if entry.Method == http.MethodDelete {
+			kind = "ask.follower_removed"
+		}
 		req.RecipientSeeds = &identifierRecipientSeeds{
-			Events:         []identifierSelectEvent{{Kind: "ask.follower_added", Notify: true, Owned: true, OnIssue: true}},
+			Events:         []identifierSelectEvent{{Kind: kind, Notify: true, Owned: true, OnIssue: true}},
 			Actor:          identifierSelectActor{Kind: "user", ID: idRefPersonEmail},
 			AuthorSessions: []string{trimmed},
 		}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -848,11 +849,14 @@ func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool
 	if ownSession && c.form == "ordinary" {
 		c.registerListenerSession(pathSession, []string{"notifications.dispatch.issue." + issue.Key + ".>"})
 	}
+	// The removal's answer names its subscription.removed (api/subscribers.go:575 at ccd91893),
+	// the case's session's event, which notifies no one (recipientSeeds).
 	r := actorRowReq{
 		path:    prefix + "/issues/" + issue.Key + "/subscribers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowIssueSources,
 		stored:  c.verifySubscriberEvent(),
+		seeds:   c.recipientSeeds(true, "subscription.removed"),
 	}
 	if ownSession {
 		return c.ownSessionRemoval(r, issue.Key, pathSession)
@@ -874,6 +878,7 @@ func (c *actorRowCase) buildArtifactSubscriberDelete(prefix string, ownSession b
 		body:    map[string]any{"actor": c.actorMap()},
 		sources: actorRowArtifactSources,
 		stored:  c.verifySubscriberEvent(),
+		seeds:   c.recipientSeeds(false, "subscription.removed"),
 	}
 	if ownSession {
 		return c.ownSessionRemoval(r, doc.ID, pathSession)
@@ -1275,6 +1280,13 @@ func actorOwnSessDrive(
 		removedSelf, events := actorOwnSessEvents(t, stack, target, session)
 		t.Logf("own-session %s %s: status=%d code=%q key_echo=%v replayed=%q events=[%s]",
 			label, step, ans.status, actorOwnSessCode(ans.body), ans.header.Get("Idempotency-Key") != "", ans.header.Get("Idempotency-Replayed"), events)
+		if step != "replay" {
+			p, err := actorOwnSessPrediction(session, rt.artifact)
+			if err != nil {
+				t.Fatalf("%s %s: predict the removal's recipients: %v", label, step, err)
+			}
+			stepObs.predicted = &p
+		}
 		obs[step] = stepObs
 		if kind == "W" {
 			continue
@@ -1674,6 +1686,55 @@ func actorOwnSessBuild(
 	req.IdempotencyKey = key
 	req.ExtraTables = extra
 	return req
+}
+
+// actorOwnSessPrediction is the write_recipients B gives the own-session removal of session: it
+// appends subscription.remove_requested, then subscription.removed, which alone its answer names
+// (api/subscribers.go:575,666 at ccd91893). That is the body session's own event, which routes to
+// no one (identifierSelectRouted).
+func actorOwnSessPrediction(session string, artifact bool) (identifierWToBPrediction, error) {
+	return identifierSeededPrediction(identifierRecipientSeeds{
+		Events: []identifierSelectEvent{{Kind: "subscription.removed", Owned: true, OnIssue: !artifact}},
+		Actor:  identifierSelectActor{Kind: "session", ID: session},
+	})
+}
+
+// TestIdentifierOwnSessionRemovalPredictsBsAudience holds the own-session subscriber controls'
+// prediction to B's answer: known, no item, and the one subscription.removed row of the window,
+// never its subscription.remove_requested. A window without that row fails naming the kind. A
+// replay of a step with no prediction fails as the run's replay did, and one of a predicted step
+// takes the audience of the step it repeats.
+func TestIdentifierOwnSessionRemovalPredictsBsAudience(t *testing.T) {
+	t.Parallel()
+	const session = "ar1os-2-person-scope-keyed"
+	p, err := actorOwnSessPrediction(session, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removal := func(rows ...r4TableRow) identifierObservedAnswer {
+		b := wtobTestAnswer(1, http.StatusNoContent, "", nil)
+		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": rows}, nil)
+		return b
+	}
+	requested := wtobTestEvent(20, "subscription.remove_requested", map[string]any{"session_id": session})
+	removed := wtobTestEvent(21, "subscription.removed", map[string]any{"session_id": session})
+	predicted := func(b identifierObservedAnswer) (expectedWriteRecipients, error) {
+		return wtobPredictedWant(&identifierWToBCase{B: b, Fixture: identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": p}}})
+	}
+	if want, err := predicted(removal(requested, removed)); err != nil || !want.Known || len(want.Items) != 0 || fmt.Sprint(want.EventIDs) != "[21]" {
+		t.Fatalf("B's removal must name subscription.removed alone and no item: %+v, %v", want, err)
+	}
+	if _, err := predicted(removal(requested)); err == nil || !strings.Contains(err.Error(), "subscription.removed") {
+		t.Errorf("a window without subscription.removed must fail naming it, got %v", err)
+	}
+	first := actorReplyObs{observed: removal(requested, removed)}
+	if _, err := actorStoredAudience(first); !errors.Is(err, errWtobUnpredicted) {
+		t.Errorf("a step with no prediction must leave its replay unpredicted, got %v", err)
+	}
+	first.predicted = &p
+	if audience, err := actorStoredAudience(first); err != nil || fmt.Sprint(audience.EventIDs) != "[21]" {
+		t.Errorf("a predicted step's replay must take its audience: %+v, %v", audience, err)
+	}
 }
 
 // actorOwnSessEvents reads the subscription events of session on target, as kinds and flags that

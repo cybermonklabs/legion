@@ -333,13 +333,14 @@ func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecip
 }
 
 // redeliverySeeds is the recipient seeds of a request that delivers item, a comment or a message,
-// again to target, a session whose listener the case lapsed (lapseDeliveryTarget): the seed's own
-// send made attempt 1, so the request makes attempt 2 in the mode it asks for (steer), and the
-// listener answers the lapsed session's send stopped, which settles the attempt queued
-// (deliveryOutcome, api/envoy_resolve.go:536-552 at ccd91893). Nil where the route does not lapse
-// its target.
+// again to target, a session the case registered again (v1) or whose listener it lapsed (v2)
+// (identifierDeliveryTargetStep): the seed's own send made attempt 1, so the request makes attempt
+// 2 in the mode it asks for (steer). Either way no relay subscriber holds the session, so the
+// listener answers its send stopped (envoy.SendStateStopped, envoy/client.go:206-218 at
+// ccd91893), which settles the attempt queued (deliveryOutcome, api/envoy_resolve.go:536-552).
+// Nil where the route does not step its target.
 func (c *actorRowCase) redeliverySeeds(kind, item, target string) *identifierRecipientSeeds {
-	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
+	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) == identifierTargetUntouched {
 		return nil
 	}
 	session := strings.TrimPrefix(target, "session:")
