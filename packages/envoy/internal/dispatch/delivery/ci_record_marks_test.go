@@ -260,7 +260,18 @@ func (r *recordWatchRig) barrier() {
 		at, kept := r.expiresAt(sentinelPull)
 		return kept && at.After(before)
 	}, func() string {
-		return fmt.Sprintf("the watch never applied the barrier's write: #79's expiry stays %s", before)
+		var revision uint64
+		if entry, err := r.bucket().Get(testnats.Context(r.t), watchKey(sentinelPull, watchH1)); err == nil {
+			revision = entry.Revision()
+		}
+		infos, err := bus.ListConsumers(testnats.Context(r.t), r.conn, "KV_"+bus.CIStateBucket)
+		var states []string
+		for _, info := range infos {
+			states = append(states, fmt.Sprintf("%s filter=%s%v deliver=%s delivered=%d/%d ackfloor=%d pending=%d ackpending=%d bound=%t created=%s last=%v",
+				info.Name, info.Config.FilterSubject, info.Config.FilterSubjects, info.Config.DeliverSubject, info.Delivered.Consumer, info.Delivered.Stream,
+				info.AckFloor.Stream, info.NumPending, info.NumAckPending, info.PushBound, info.Created.Format(time.RFC3339Nano), info.Delivered.Last))
+		}
+		return fmt.Sprintf("the watch never applied the barrier's write: #79's expiry stays %s; the barrier's put is revision %d; the bucket's consumers %q (list error %v)", before, revision, states, err)
 	})
 }
 
