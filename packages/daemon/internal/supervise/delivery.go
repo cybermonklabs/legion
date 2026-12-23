@@ -3354,7 +3354,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	if p == nil || p.ConfirmedAt.IsZero() {
 		return "", nil
 	}
-	m.log.Warn("supervise: "+why+"; the task waits for the relaunch", "delivery", p.ID)
+	m.log.Warn("supervise: "+why+"; the task is taken back from that turn", "delivery", p.ID)
 	next := *p
 	next.ConfirmedAt, next.Interrupted, next.OutOfMemory = time.Time{}, true, outOfMemory
 	// The confirmation goes, and with it the credit its copy held: the write ends it with the

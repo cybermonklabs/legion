@@ -444,9 +444,8 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 // The lapse is judged against the database's own clock, the one moment a read with no caller's
 // now can ask for. The lane that wrote the lease and the rows' other readers compare against the
 // daemon's clock, which the deployment keeps on the same time.
-// Claim, Stands and ReturnsFromChildren project the queued payload's actual claim, shared task/run
-// fence and run entry without filtering stale rows out: admission still needs each stale row's own
-// lease token to finish it.
+// Claim and Stands project the queued payload's actual claim and shared task/run fence without
+// filtering stale rows out: admission still needs each stale row's own lease token to finish it.
 func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([]OwedStart, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -460,7 +459,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	for rows.Next() {
 		var start OwedStart
 		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
-			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.ReturnsFromChildren, &start.OwedEffect); err != nil {
+			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}
 		owed = append(owed, start)

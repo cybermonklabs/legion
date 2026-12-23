@@ -283,6 +283,8 @@ type memStore struct {
 	// and ReadClaim (stopIfNamed).
 	stopIn string
 	stop   func()
+	// stamped is each claim a stop of a retired claim asked the store to mark (StampStop), in order.
+	stamped []claim.Token
 }
 
 // stopIfNamed stops the daemon and answers ctx's error, the stop's cancellation for a context the
@@ -434,6 +436,16 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 
 // sessionID is the hold of a session id.
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
+
+func (s *memStore) StampStop(_ context.Context, token claim.Token) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["StampStop"]; err != nil {
+		return false, err
+	}
+	s.stamped = append(s.stamped, token)
+	return true, nil
+}
 
 func (s *memStore) PutClaim(ctx context.Context, c Claim) error {
 	if err := s.stopIfNamed(ctx, "PutClaim"); err != nil {

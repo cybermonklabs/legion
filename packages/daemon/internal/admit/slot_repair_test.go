@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -631,37 +632,133 @@ func TestTheRetryOfAStoppedWorkerKeepsTheStartItWrote(t *testing.T) {
 	}
 }
 
-// The stop rule keeps the start the return out of awaiting_children wrote for a worker retired
-// after the row was written. The wait on the issue's open children retires its worker at the end
-// of its process (supervise's retireWhileChildrenWait), and that retirement can land inside the
-// pass that writes the return, which commits the wait's end only with all its writes, so its mark
-// is above the row's. The second pass here reads the state such a pass leaves for the stop rule.
-//
-// The negative control is stopOutlivedStart without its ReturnsFromChildren term: the second pass
-// then ends the row and takes the parent out of the waiting line.
-func TestTheReturnsStartOfAWorkerTheWaitRetiredIsKept(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	// The cap's one slot is taken, so the return's start waits for a slot and stays owed.
+// writeWorkerClaim writes the claim token of role on key, in root's tree, at state through the
+// store's claim write, as a machine writes it (putWorkerClaim's columns). noStop marks a move into
+// retired as no stop (supervise.Claim.RetireNoStop), as the wait on the issue's open children
+// marks its retirement.
+func writeWorkerClaim(t *testing.T, st *store.Store, root, key string, token claim.Token, role claim.Role, state supervise.ClaimState, noStop bool) {
+	t.Helper()
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: project, Tree: root, Issue: key, Role: role,
+		Generation: 1, ServingGeneration: 1, State: state, Session: "ses_worker", SessionFile: "/sessions/ses_worker.jsonl",
+		RetireNoStop: noStop}); err != nil {
+		t.Fatalf("write the %s claim %s: %v", state, token, err)
+	}
+}
+
+// seedReturningParent records the started parent spParent waiting on its children with its one
+// child closed, so the next pass takes it back (workflow.Engine.ReturnFromChildren), the cap's one
+// slot held by another issue so the return's start stays owed, and the parent's implementer live
+// and idle. It answers the implementer's token.
+func seedReturningParent(t *testing.T, pool *pgxpool.Pool) claim.Token {
+	t.Helper()
 	seedStarted(t, pool, spFiller, phase.Implementing, nil)
 	spWaiting(t, pool, spParent, phase.Implementing, "Continue LEGION-300. Issue: LEGION-300. Phase: implementing.", "a review asked for changes", nil)
 	seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
 	seedMirrorChild(t, pool, spChild, "done", spParent)
-	token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
+	return putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle, "")
+}
 
-	spPass(t, pool, admission)
+// The wait on an issue's open children retires its worker with no stop mark
+// (supervise.Claim.RetireNoStop, the store's upsertClaim), so the stop rule ends no start of that
+// worker the issue owes, whichever of the two was written first, while an operator's stop still
+// ends such a start. Every claim write here is the store's own.
+//
+// The negative controls are the wait's retirement taking a mark (the start written first is then
+// ended), the stop of a claim the wait retired stamping none (the return's start then survives the
+// stop), and the stop rule exempting the return's start (the stop of a live claim then loses).
+func TestTheWaitsRetirementIsNoStop(t *testing.T) {
+	t.Parallel()
+	t.Run("the wait retires the claim, then the return writes its start", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission, st := quiet(t, 1), claimStore(t, pool)
+		token := seedReturningParent(t, pool)
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, true)
 
-	if owed := theOwedStart(t, pool, spParent); !owed.ReturnsFromChildren || owed.Claim != token {
-		t.Fatalf("the start %s owes after the return = %+v, want the return's start of %s", spParent, owed, token)
-	}
-	if _, err := pool.Exec(context.Background(), `update claims set state = $2 where token = $1`, string(token), string(supervise.StateRetired)); err != nil {
-		t.Fatalf("retire %s: %v", token, err)
-	}
-	markStopAfterTheRow(t, pool, spParent, token)
+		spPass(t, pool, admission)
+		spPass(t, pool, admission)
 
-	spPass(t, pool, admission)
+		assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent, kept: true,
+			why: "the return's start is the next start of the worker the wait retired, which no stop ended"})
+	})
+	t.Run("the return writes its start, then the wait retires the claim", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission, st := quiet(t, 1), claimStore(t, pool)
+		token := seedReturningParent(t, pool)
+		spPass(t, pool, admission)
+		if owed := owedStarts(t, pool, spParent); len(owed) != 1 {
+			t.Fatalf("the starts %s owes after the return = %+v, want the return's one", spParent, owed)
+		}
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, true)
 
-	assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent, kept: true,
-		why: "the return's start is what starts the worker the wait retired, so the stop rule keeps it"})
+		spPass(t, pool, admission)
+
+		assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent, kept: true,
+			why: "the wait's retirement after the return's start was written is no stop, so the start still reaches the worker"})
+	})
+	t.Run("another start of the claim, written before the wait retires it", func(t *testing.T) {
+		pool := migratedPool(t)
+		st := claimStore(t, pool)
+		capFiller(t, pool, "LEGION-900", "LEGION-901")
+		row := owedRepairRow{root: "LEGION-910", key: "LEGION-911", stands: phase.Implementing, state: supervise.StateIdle, kept: true,
+			why: "a start the issue owes from before the wait's retirement still reaches the worker, since that retirement is no stop"}
+		seedOwedRepairRow(t, pool, row)
+		project, err := claim.ProjectToken(testProject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		token, err := claim.NewToken(project, row.key, claim.RoleImplementer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeWorkerClaim(t, st, row.root, row.key, token, claim.RoleImplementer, supervise.StateRetired, true)
+
+		tick(t, pool, quiet(t, 1), "tick")
+
+		assertOwedAfterThePass(t, pool, row)
+	})
+	t.Run("an operator's stop after the wait's retirement ends the return's start", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission, st := quiet(t, 1), claimStore(t, pool)
+		token := seedReturningParent(t, pool)
+		spPass(t, pool, admission)
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, true)
+		if stamped, err := st.StampStop(context.Background(), token); err != nil || !stamped {
+			t.Fatalf("the stop of the retired %s stamped %t, %v; want it stamped: the wait's retirement left no mark", token, stamped, err)
+		}
+
+		spPass(t, pool, admission)
+
+		assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent,
+			why: "the operator stopped the worker after the return's start was written, and the stop wins"})
+	})
+	t.Run("an operator's stop of the live claim after the return's start ends it", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission, st := quiet(t, 1), claimStore(t, pool)
+		token := seedReturningParent(t, pool)
+		spPass(t, pool, admission)
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, false)
+
+		spPass(t, pool, admission)
+
+		assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent,
+			why: "the operator stopped the worker after the return's start was written, and the stop wins over the return as over any start"})
+	})
+	t.Run("a stop after the wait's retirement and a start that brought the claim back is a stop", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission, st := quiet(t, 1), claimStore(t, pool)
+		token := seedReturningParent(t, pool)
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, true)
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateIdle, false)
+		spPass(t, pool, admission)
+		writeWorkerClaim(t, st, spParent, spParent, token, claim.RoleImplementer, supervise.StateRetired, false)
+
+		spPass(t, pool, admission)
+
+		assertOwedAfterThePass(t, pool, owedRepairRow{key: spParent,
+			why: "the claim left the wait's retirement, so its next retirement is a stop with a mark of its own"})
+	})
 }

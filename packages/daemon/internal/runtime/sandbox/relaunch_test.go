@@ -2490,6 +2490,11 @@ func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token 
 	return nil
 }
 
+// StampStop is the store's mark of a retired claim's stop, which no case here reads.
+func (s *supervisedSandboxStore) StampStop(context.Context, claim.Token) (bool, error) {
+	return false, nil
+}
+
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
 	held := s.claim.PodReplacement
 	c.PodReplacement = supervise.PodReplacementHold{}

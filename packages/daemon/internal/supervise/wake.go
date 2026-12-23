@@ -240,6 +240,10 @@ type wake struct {
 	// other launch still owes the live process what it was raised for, and keeps its turn. It is
 	// memory only, as the wake is: the boot's replay raises the death's relaunch again, marked.
 	deathRelaunch bool
+	// asked is whether an operator's request runs this launch now (runParkedLaunchNow,
+	// runDroppedLaunchForRetry), so no wait on the claim's open children retires the claim at it
+	// (runWake): the person asked for the claim to run. It is memory only, as the wake is.
+	asked bool
 	// paid is whether this launch's let-out, once a pause's gate holds it, runs it with no place
 	// of its own (letOutHeldLaunch): the launch has had its turn from the pacing already. The
 	// pacing let its place out, which a pause then met at its turn (reserveWake, wakeNow), an
@@ -786,10 +790,11 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			}
 		}
 	}
-	// A death's relaunch ends at its turn as that death would end now, which is how the boot's
-	// replay of the same death ends it (relaunchRecordedDeath): its issue may have begun to wait on
-	// its open children while it waited.
-	if waiting.deathRelaunch {
+	// A launch over a process the claim records as ended ends at its turn as that end would end
+	// now, whichever end it was: a death, an end from outside the pod or a displacement, and the
+	// boot's replay of one (relaunchRecordedDeath). The claim's issue may have begun to wait on its
+	// open children while the launch waited. A launch an operator's request runs is left to it.
+	if !waiting.asked && !m.claim.ProcessEndedAt().IsZero() {
 		if retired, err := m.retireWhileChildrenWait(ctx); retired {
 			return err
 		}
@@ -1225,9 +1230,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 	// estimates the zero time.
 	due := waiting.due()
 	m.wake = nil
-	// The launch runs for the operator's task, which is queued only after it, so it is no death's
-	// relaunch for a wait on the claim's open children to retire (retireWhileChildrenWait).
-	waiting.deathRelaunch = false
+	waiting.asked = true
 	m.disarm(TimerWake)
 	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
 		"kind", waiting.kind, "due", due, "state", m.claim.State)
@@ -1262,9 +1265,9 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // (runParkedLaunchNow): its place is given up, the turn it would have taken going to the wake
 // behind it, and the daemon is told the launch is let out now (tellWaitEnded). Nor is it judged by the
 // workflow start it was raised for: the operator's request is judged by nothing, so the claim's
-// start is cleared (Claim.Start), the wake is no death's relaunch for a wait on the claim's open
-// children to retire (wake.deathRelaunch), and neither runWake nor the end of a later wait of the
-// same launch ends it for that start's work.
+// start is cleared (Claim.Start), no wait on the claim's open children retires it (wake.asked),
+// and neither runWake nor the end of a later wait of the same launch ends it for that start's
+// work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
 		return false, nil
@@ -1279,7 +1282,7 @@ func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, droppe
 	m.log.Info("supervise: an operator's retry reached a claim whose paced launch waits over no process; that launch runs now",
 		"kind", dropped.kind, "due", dropped.due(), "state", dropped.state)
 	dropped.leave()
-	m.claim.State, m.claim.Start, dropped.deathRelaunch = StateLaunching, StartWork{}, false
+	m.claim.State, m.claim.Start, dropped.asked = StateLaunching, StartWork{}, true
 	m.tellWaitEnded(m.deps.Clock.Now())
 	return true, m.runWake(ctx, dropped, false)
 }

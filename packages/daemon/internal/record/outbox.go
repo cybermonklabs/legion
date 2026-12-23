@@ -550,10 +550,6 @@ type OwedStart struct {
 	// stored open runs (queuedStartStandsSQL), not the issue's aggregate phase.
 	Claim  claim.Token
 	Stands bool
-	// ReturnsFromChildren is whether the row is a start the return out of awaiting_children wrote,
-	// read from the run that keeps the payload's entry (queuedStartReturnsSQL): a start the stop rule
-	// never ends (admit's stopOutlivedStart).
-	ReturnsFromChildren bool
 	// OwedEffect is the workflow core's owed effect the row carries (SuperviseRequest.OwedEffect),
 	// 0 for none: a writer that finishes the row unrun tells the core (workflow's
 	// OwedStartFinished), which would otherwise owe the start for good.

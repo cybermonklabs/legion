@@ -2,12 +2,13 @@ kind: Fixed
 body: >-
   While an issue waits on its open Dispatch children, the daemon no longer relaunches every role
   whose process ends: at a death, an end from outside the pod, the daemon's replacement of the pod,
-  the boot's replay of a decided death, or the wake's turn of a death's relaunch. It still
-  relaunches the architect, a claim working a running step of the issue, and a claim holding a
-  task of work the issue still holds. Any other claim is retired with its session kept and nothing
-  charged. The next start of that role launches it in its kept session; for the worker of the step
-  the wait holds, that is the start that ends the wait, which admission keeps even when the claim
-  was retired after that start was written.
+  the boot's replay of a decided end, or the wake's turn of a relaunch parked after such an end. It
+  still relaunches the architect, a claim working a running step of the issue, and a claim holding
+  a task of work the issue still holds. Any other claim is retired with its session kept and
+  nothing charged. That retirement is no stop: the next start of the role launches it in its kept
+  session, a start written before the retirement included; for the worker of the step the wait
+  holds, that is the start that ends the wait. An operator's stop of a claim so retired marks it
+  stopped, so a start written before that stop ends unrun, as after any stop.
 time: 2026-12-23T10:27:04Z
 custom:
     Issue: waiting-parent-relaunch

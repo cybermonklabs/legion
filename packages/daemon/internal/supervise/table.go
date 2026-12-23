@@ -1622,8 +1622,9 @@ func fillTable(t *builder) {
 
 	// The turn the wake pacing gave a launch it held back. A claim with no process of its own
 	// waits launching; one whose process still runs waits in the state the wake found it, which
-	// is every other live state. A death's relaunch whose issue began to wait on its open children
-	// meanwhile is retired at its turn instead (runWake, retireWhileChildrenWait).
+	// is every other live state. A launch over a process the claim records as ended, whose issue
+	// began to wait on its open children meanwhile, is retired at its turn instead (runWake,
+	// retireWhileChildrenWait).
 	t.row(onWakeTimer, "the wake the pacing held runs its launch now, or a suspension held meanwhile ends it instead", wakeNow,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateRetired}, live...)
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and a suspension, a failure, a retirement and an undecided pane each leave the claim without one",
@@ -1814,7 +1815,7 @@ func fillTable(t *builder) {
 	stoppable := []ClaimState{StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateRegistered,
 		StateReady, StateWorking, StateIdle, StateSuspended, StateFailed}
 	t.row(onStop, "release the claim and retire it; the tree's root only at the tree's close", stop, []ClaimState{StateRetired}, stoppable...)
-	t.row(onStop, "already retired", nothingToDo, nil, StateRetired)
+	t.row(onStop, "already retired: mark the retirement a stop where none marked it", stopRetired, []ClaimState{StateRetired}, StateRetired)
 
 	t.row(onTreeClose, "the workflow's close of the tree: release the claim and retire it", treeClose, []ClaimState{StateRetired}, stoppable...)
 	t.row(onTreeClose, "already retired", nothingToDo, nil, StateRetired)
@@ -4355,6 +4356,31 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
 	}
 	return &RefusedError{State: m.claim.State, Request: "stop", Err: rootStopRefusal(m.claim.State, closable)}
+}
+
+// stopRetired is a stop of a claim that is already retired, after the same checks a stop of a live
+// claim makes (askedBy, Claim.HeldAgainst). Nothing of the claim runs, so it releases and retires
+// nothing again. A retirement that was no stop (Claim.RetireNoStop) took no stop mark, so a start
+// the claim's issue owes from before this stop would still start it; the stop stamps that mark
+// (Store.StampStop), so the stop wins over such a start as a stop of a live claim does.
+func stopRetired(m *Machine, ctx context.Context, ev Event) error {
+	by := ev.(RequestStop).By
+	if err := askedBy(m, "stop", by); err != nil {
+		return err
+	}
+	if err := m.current().HeldAgainst(by); err != nil {
+		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	stamped, err := m.deps.Store.StampStop(writing, m.claim.Token)
+	if err != nil {
+		return fmt.Errorf("stop %s: %w", m.claim.Token, err)
+	}
+	if stamped {
+		m.log.Info("supervise: the stop of a claim whose retirement was no stop marks that retirement a stop")
+	}
+	return nil
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the

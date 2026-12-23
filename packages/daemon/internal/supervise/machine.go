@@ -269,6 +269,13 @@ type Claim struct {
 	WorkAdvance WorkAdvance
 	// CompletionWrite is a transient proposal used only by a delivery's retirement.
 	CompletionWrite PhaseCompletion
+	// RetireNoStop says that the claim's move into retired is no stop, so its write stamps no stop
+	// mark (internal/store's upsertClaim writes retired_at_write_mark 0, which fences no owed start:
+	// admit's stopOutlivedStart). The wait on the issue's open children sets it
+	// (retireWhileChildrenWait), since the next start of the role must still reach the claim. It is
+	// memory only and is cleared once the claim leaves retired (NormalizeClaim), so the repair of
+	// an owed retirement write still carries it and a later retirement is a stop again.
+	RetireNoStop bool `json:"-"`
 	// SessionAgent is the agent whose session the claim holds, in the identity a workflow start
 	// names it by (plan.Agent.ID, StartWork.Agent): the agent of a key, or of a step with no key.
 	// One name can go to two agents of an issue in turn — a later version of a plan can give the
@@ -1449,6 +1456,10 @@ type Store interface {
 	// runtime; it returns the named cleanup wait without charging a launch failure.
 	CheckLaunch(ctx context.Context, c Claim) error
 	PutClaim(ctx context.Context, c Claim) error
+	// StampStop marks the stop of a retired claim whose retirement was no stop (Claim.RetireNoStop)
+	// with the stop mark a stop's retirement takes, and writes nothing else; a retired claim already
+	// marked keeps its mark. It answers whether it stamped (stopRetired).
+	StampStop(ctx context.Context, token claim.Token) (bool, error)
 	PutDelivery(ctx context.Context, token claim.Token, d Delivery) error
 	// PutClaimAndDelivery writes both in one transaction: a confirmation records the claim and
 	// the delivery its turn started, and half of that is a task nothing sends again.
@@ -6771,12 +6782,15 @@ func (m *Machine) retiresWhileChildrenWait(ctx context.Context) bool {
 
 // retireWhileChildrenWait retires the claim, charged nothing, where retiresWhileChildrenWait says
 // so, and answers whether it did. The end's record is made already, so the retirement records
-// nothing more (noEnd).
+// nothing more (noEnd). The retirement is no stop (Claim.RetireNoStop): a start of the role that
+// the store holds from before its write, the return out of the wait among them, still reaches the
+// claim.
 func (m *Machine) retireWhileChildrenWait(ctx context.Context) (bool, error) {
 	if !m.retiresWhileChildrenWait(ctx) {
 		return false, nil
 	}
 	m.log.Info("supervise: the claim's process ended while its issue waits on its open children, and the claim works none of the issue's running steps; the claim is retired with its session kept, nothing charged")
+	m.claim.RetireNoStop = true
 	return true, m.retire(ctx, noEnd, releaseOwed)
 }
 
@@ -8833,6 +8847,9 @@ func NormalizeClaim(c *Claim) (enrollment *Enrollment, changed bool) {
 	// claim the store shows left suspended clears it, beside the suspender (Claim.StepSuspended).
 	if c.State != StateSuspended && c.StepSuspended {
 		c.StepSuspended, changed = false, true
+	}
+	if c.State != StateRetired {
+		c.RetireNoStop = false
 	}
 	if c.Locator != nil && c.Start != (StartWork{}) {
 		// A rollback that did not run the way back of migration 20261130114611 (its header) keeps

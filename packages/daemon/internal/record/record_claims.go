@@ -256,8 +256,10 @@ type RoleClaim struct {
 	ActivityNextReminderAt  time.Time
 	// RetiredAtWriteMark is the number outbox_write_mark_seq handed the write that recorded this
 	// claim's retirement (store's putClaim, whose doc holds what that sequence orders and what it
-	// does not), and 0 for a claim that has never retired and for one an earlier release retired,
-	// which recorded the moment nowhere. What it is for: its one reader weighs the write mark of a
+	// does not), and 0 for a claim that has never retired, for one an earlier release retired,
+	// which recorded the moment nowhere, and for one whose retirement was no stop (the wait on its
+	// issue's open children, supervise.Claim.RetireNoStop) until a later stop stamps its own number
+	// (store's StampStop). What it is for: its one reader weighs the write mark of a
 	// start row the issue owes against it, to tell a row the workflow wrote after the stop from one
 	// already written when the stop was recorded (admit's stopOutlivedStart). It says nothing about
 	// a claim that is not retired now, which is the only state that reader looks at.

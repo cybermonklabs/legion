@@ -241,6 +241,25 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	return known, nil
 }
 
+// StampStop marks the stop of a claim that is already retired, where no stop marked it: a
+// retirement that was no stop wrote retired_at_write_mark 0 (upsertClaim), so this write takes the
+// number a stop's retirement takes, and a start its issue owes from before it is one the stop
+// outlived (admit's stopOutlivedStart). A retired claim already marked keeps its mark, and a claim
+// that is not retired is left alone. It answers whether it stamped.
+func (s *Store) StampStop(ctx context.Context, token claim.Token) (bool, error) {
+	var stamped bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update claims set retired_at_write_mark = nextval('outbox_write_mark_seq'), updated_at = now()
+			where token = $1 and state = 'retired' and retired_at_write_mark = 0`, string(token))
+		stamped = tag.RowsAffected() == 1
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("stamp the stop of claim %s: %w", token, err)
+	}
+	return stamped, nil
+}
+
 // PutClaimStep writes the eight step columns of token's claim row and nothing else: what the
 // daemon last saw that claim's agent do (INFRA-1274). The record is no part of the claim's
 // machine state — it is built from the tool frames that arrive between a machine's writes, and
@@ -534,7 +553,10 @@ func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, state *state
 // with nothing ordering the two, so its row is read on whichever side it landed. A claim an
 // earlier release retired carries the column's default, 0, which is below every number the
 // sequence hands out, so no owed row of it is ever ended and it behaves as it did before the
-// column existed (20261109191929_outbox_write_mark).
+// column existed (20261109191929_outbox_write_mark). A retirement that is no stop
+// (supervise.Claim.RetireNoStop, the wait on the issue's open children) writes 0 too, whatever
+// mark an earlier stop left, so it ends no owed row either; a later stop of such a claim stamps
+// its own mark (StampStop).
 //
 // The write that moves a claim into suspended or retired from a state that is neither stamps
 // stopped_at with this write's own time, Postgres's now(), a move between the
@@ -746,7 +768,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
-		case when $11 = 'retired' then nextval('outbox_write_mark_seq') else 0 end,
+		case when $11 = 'retired' and not $97::boolean then nextval('outbox_write_mark_seq') else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb, $95, $96)
@@ -777,9 +799,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		terminal_capability_generation = excluded.terminal_capability_generation,
 		last_start_row = excluded.last_start_row,
 		-- The number outbox_write_mark_seq hands this write, taken on the transition into
-		-- retired and left alone by every other write (this function's doc).
+		-- retired and left alone by every other write; 0 on a transition that is no stop (this
+		-- function's doc).
 		retired_at_write_mark = case when excluded.state = 'retired' and claims.state <> 'retired'
-			then nextval('outbox_write_mark_seq') else claims.retired_at_write_mark end,
+			then case when $97::boolean then 0 else nextval('outbox_write_mark_seq') end
+			else claims.retired_at_write_mark end,
 		-- When the claim stopped, for a suspended or a retired claim (record.HolderClaim.StoppedAt):
 		-- this write's own time on the move into either from a state that is neither, the moment
 		-- already held on a move between the two, and nothing once it runs again (this function's
@@ -926,7 +950,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
-		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
+		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration), c.RetireNoStop,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)

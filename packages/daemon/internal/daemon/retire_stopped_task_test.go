@@ -289,6 +289,9 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 				t.Fatalf("the store holds %s as %s over the session %q, recording %+v; want it retired over %q with no process",
 					implementer, stored.State, stored.Session, stored.Locator, worker.Session)
 			}
+			if mark := retiredAtWriteMark(t, pool, implementer); mark != 0 {
+				t.Fatalf("the store marks %s's retirement at write %d, want 0: the wait's retirement is no stop", implementer, mark)
+			}
 
 			// The child closes. The next tick's admission pass reads it closed in the mirror and
 			// ends the wait, and the start its return writes reaches the retired claim.
@@ -309,6 +312,22 @@ func TestTheDaemonRetiresAWaitingParentsImplementerWhoseProcessEnds(t *testing.T
 			if stands := d.state().Issues[root].Phase; stands != phase.Implementing {
 				t.Fatalf("%s stands at %s after its child closed, want %s: the return starts the phase the wait held", root, stands, phase.Implementing)
 			}
+
+			// The operator stops the relaunched implementer: that retirement is a stop, with a mark.
+			theOperatorStops(t, d, implementer)
+			if mark := retiredAtWriteMark(t, pool, implementer); mark == 0 {
+				t.Fatalf("the store marks %s's retirement by the operator's stop at write 0, want a mark: the claim left the wait's retirement, so the stop is a stop", implementer)
+			}
 		})
 	}
+}
+
+// retiredAtWriteMark is the mark the store holds of token's retirement (claims.retired_at_write_mark).
+func retiredAtWriteMark(t *testing.T, pool *store.Pool, token claim.Token) int64 {
+	t.Helper()
+	var mark int64
+	if err := pool.QueryRow(context.Background(), `select retired_at_write_mark from claims where token = $1`, string(token)).Scan(&mark); err != nil {
+		t.Fatalf("read the retirement mark of %s: %v", token, err)
+	}
+	return mark
 }

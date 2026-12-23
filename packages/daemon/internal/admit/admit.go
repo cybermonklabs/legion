@@ -5387,21 +5387,10 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
 			continue
 		}
-		// A retired claim was stopped, and three ends reach this repair: an operator's `legion
-		// claims stop`; an agent's own report of its exit, which retires a worker's claim in the
-		// same way (api's exit, supervise's table) though no shipped agent sends one; and the end
-		// of a worker's process while its issue waits on its open children and it works none of
-		// the issue's running steps (supervise's retireWhileChildrenWait), which the next start
-		// of its role brings back. The workflow's own retires never reach it: it retires a claim at
-		// its tree's close and at its issue's close, and each of those takes the issue out of the
-		// live records or lingers its root, which the loop above passes over already. Starting the
-		// phase again here would hand the operator back, a second later, the worker they stopped.
-		// The ways back are the workflow's own starts — the held phase's retry, the tree's
-		// re-admission — and this skip touches none of them; no operator command starts a retired
-		// phase worker at this head, and INFRA-956 is where one is added. What it costs: the issue
-		// keeps its admission slot with no worker in it until one of those starts or a person
-		// moves the issue, and a claim reading retired from an earlier run is passed over for as
-		// long as it reads so.
+		// A retired claim was stopped on purpose, and starting the phase again here would hand back,
+		// a second later, the worker that stop ended. The ways back are the workflow's own starts of
+		// that role, which this skip touches none of. The issue keeps its admission slot with no
+		// worker in it until one of those starts or a person moves the issue.
 		if c := run.Claim; c != nil && c.State == supervise.StateRetired {
 			continue
 		}
@@ -5809,10 +5798,10 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 }
 
 // stopOutlivedStart says whether owed is a start the stop of its worker outlived, and so a row
-// that would only ever start a stopped worker. Its terms together say the stop is the whole of
-// this row's story, and held, the claim as record.Store.RoleClaims reads it (nil for a role the
-// store holds no claim of), carries the claim's three: its state, the write mark its retirement
-// took, and the task it holds. That read runs after the owed rows the fences kept, so a stop made
+// that would only ever start a stopped worker. Its three terms together say the stop is the whole
+// of this row's story, and held, the claim as record.Store.RoleClaims reads it (nil for a role
+// the store holds no claim of), carries all three: its state, the write mark its retirement took,
+// and the task it holds. That read runs after the owed rows the fences kept, so a stop made
 // between the two reads is in the claim read here.
 //
 // That second term compares write marks and not row ids, and both sides take their numbers from
@@ -5828,14 +5817,6 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	if held == nil || held.State != supervise.StateRetired {
 		return false
 	}
-	// The return out of awaiting_children starts the worker that a wait on its issue's open
-	// children retired at its process's end (supervise's retireWhileChildrenWait), and the pass
-	// that writes the return commits the wait's end only with all its writes, so that retirement
-	// can take its mark after the row's. A return written after a stop already starts the stopped
-	// worker, so this term changes only that order of the two.
-	if owed.ReturnsFromChildren {
-		return false
-	}
 	// A row at or below the mark took its number before the retirement took its own (store's
 	// putClaim says what that order does and does not show of two writes in flight together),
 	// so the stop is the whole of its story: whatever it was written for, the worker it would
@@ -5849,9 +5830,11 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	// retired claim on purpose (resumeSlottedWorkers).
 	//
 	// A claim an earlier release retired carries 0, below every write mark, so none of its owed
-	// rows is ended and its stop reads as that release read it. What the rule still does not
-	// reach is an owed row a lane has already leased, which is not in this read at all
-	// (record.Store.OwedStarts).
+	// rows is ended, and so does one whose retirement was no stop (supervise.Claim.RetireNoStop):
+	// the wait on its issue's open children retired it, and the start that ends the wait must still
+	// reach it. A later stop of either stamps its own mark (store's StampStop), which counts as any
+	// stop's does. What the rule still does not reach is an owed row a lane has already leased,
+	// which is not in this read at all (record.Store.OwedStarts).
 	if owed.WriteMark > held.RetiredAtWriteMark {
 		return false
 	}

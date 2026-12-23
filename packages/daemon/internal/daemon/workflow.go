@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -858,9 +859,9 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 }
 
 // waitsOnChildren answers supervise's Deps.WaitsOnChildren from the issue record: c's issue waits
-// on its open children (record.Issue.WaitsOnChildren) and c works none of its running steps
-// (workflow.WorksItsRolesStep), the steps of its tasks the wait does not hold. An issue the
-// daemon does not record waits on nothing.
+// on its open children (record.Issue.WaitsOnChildren) and c works none of its running steps that
+// take work (record.Issue.TakesWork, workflow.WorksItsRolesStep): a held step, the wait's own
+// among them, keeps no worker at work. An issue the daemon does not record waits on nothing.
 func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
 	waits := false
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -868,16 +869,18 @@ func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim
 		if err != nil || issue == nil || !issue.WaitsOnChildren() {
 			return err
 		}
+		steps := slices.DeleteFunc(slices.Clone(issue.Running), func(step record.RunningStep) bool { return !issue.TakesWork(step) })
+		if len(steps) == 0 {
+			waits = true
+			return nil
+		}
 		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
 		if err != nil {
 			return err
 		}
-		for _, step := range issue.Running {
-			if workflow.WorksItsRolesStep(c, *issue, step, runs) {
-				return nil
-			}
-		}
-		waits = true
+		waits = !slices.ContainsFunc(steps, func(step record.RunningStep) bool {
+			return workflow.WorksItsRolesStep(c, *issue, step, runs)
+		})
 		return nil
 	}); err != nil {
 		return false, fmt.Errorf("read %s for its wait on its open children: %w", c.Issue, err)
