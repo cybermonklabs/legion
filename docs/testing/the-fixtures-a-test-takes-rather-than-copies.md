@@ -7,6 +7,11 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `packages/envoy/internal/cmdtest`'s `LockedBuffer` and `storetest`'s `LockedLog` are both aliases of it, so either name reaches the same body.
   It is a mutex around a byte sink and nothing else: a type that needs a reader of its own embeds it and keeps that reader, and a writer that is no log sink — an `http.ResponseWriter`, a TCP relay, a writer that gates what it passes on — keeps its own body.
 
+- `argumentbytes.Held` (`packages/envoy/internal/dispatch/store/storetest/argumentbytes`) is the reachable-text/binary traversal shared by the real `LargeArguments` tracer and the advisory registry's concurrency regression.
+  It counts text and binary bytes reachable through pointers, interfaces, struct fields, slices, arrays and maps, visiting each pointer once.
+  This leaf imports only `reflect`, initializes no database fixtures and does not configure lock recording.
+  It is not the production release-size accountant.
+
 - A bounded wait is the module's `internal/testwait`.
   `Eventually` is the wait a test usually wants, at the package's own pace (`Poll`), failing with what it waited for: `packages/daemon`'s gives up at the end of its span, `DefaultSpan` from the moment it begins or a longer `Span` its call gives, or 30 s before the binary's deadline where that comes first, and under `-timeout 0` at the end of its span, as `Until`, `Context` and `Remaining` do (below); `packages/envoy`'s gives up after a minute or the binary's own deadline less a second; `WithinPolling` takes a bound and a pace of its own; `Holds` answers rather than fails, for a caller whose failure text is its own diagnostic dump or is built at give-up; and `Bounded` clamps a span of the caller's own to what is left of the binary's deadline less a spare of the caller's, for a wait that keeps a loop or a margin of its own, as `cmd/legion`'s launcher and `legion gh` rows do.
   In `packages/envoy`, `Until`, `Receive` and `Context` are the waits a new test takes, each bounded only by the binary's deadline less 30 s; `Eventually` keeps its cap of a minute, so a fact that can take longer waits through `Until`, and `WithinPolling`, `Holds` and `Bounded` serve callers not yet moved off them (`internal/testwait/legacy.go`).

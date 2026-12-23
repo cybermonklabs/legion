@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

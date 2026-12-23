@@ -16,7 +16,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "changelocktakers",
-	Doc:  "reports a top-level function of a non-test file of internal/dispatch/delivery whose body names queueLockChanges or lockChangesStatement and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",
+	Doc:  "reports a top-level function of a non-test file of internal/dispatch/delivery whose body names queueLockChanges or the registry's take advisorystore.LockDeliveryChangeLog and that changeLockGoTakers (change_outbox_test.go) does not name as <file>:<function> -> <name>, and a name of that census no such function has",
 	Run:  run,
 }
 
@@ -25,7 +25,7 @@ const (
 	census          = "changeLockGoTakers"
 )
 
-var lockNames = []string{"queueLockChanges", "lockChangesStatement"}
+var lockNames = []string{"queueLockChanges", "LockDeliveryChangeLog"}
 
 type entry struct {
 	taker string

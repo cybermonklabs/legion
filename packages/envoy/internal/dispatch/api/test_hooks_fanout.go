@@ -21,18 +21,19 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 const (
-	testHooksChannel            = "dispatch_test_hooks"
-	testHookAcksChannel         = "dispatch_test_hook_acks"
-	testHookLockNamespace int32 = 0x484F4F4B
-	testHookTimeout             = 10 * time.Second
-	testHookPoll                = 100 * time.Millisecond
-	testHookPartBytes           = 7900
-	testHookMaxCallBytes        = 6*(maxJSONRequestBytes+contracts.AgentStreamHistoryCursorBytes) + 1024
-	testHookMaxParts            = int((testHookMaxCallBytes + testHookPartBytes - 4) / (testHookPartBytes - 3))
+	testHooksChannel      = "dispatch_test_hooks"
+	testHookAcksChannel   = "dispatch_test_hook_acks"
+	testHookLockNamespace = advisorystore.TestHookNamespace
+	testHookTimeout       = 10 * time.Second
+	testHookPoll          = 100 * time.Millisecond
+	testHookPartBytes     = 7900
+	testHookMaxCallBytes  = 6*(maxJSONRequestBytes+contracts.AgentStreamHistoryCursorBytes) + 1024
+	testHookMaxParts      = int((testHookMaxCallBytes + testHookPartBytes - 4) / (testHookPartBytes - 3))
 )
 
 const (
@@ -113,7 +114,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	key := int32(conn.PgConn().PID())
 	var held bool
 	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
-		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2)`, testHookLockNamespace, key).Scan(&held)
+		held, err = advisorystore.LockTestHook(conn).Try(ctx, conn)
 	}
 	if err == nil && !held {
 		err = fmt.Errorf("test-hook lock %d is held by another connection", key)

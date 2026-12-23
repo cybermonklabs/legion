@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
@@ -55,19 +56,18 @@ type rangeLoop struct {
 }
 
 type file struct {
-	syntax     *ast.File
-	rel        string
-	sites      []site
-	statements map[string][]string
-	calls      []call
-	ranges     []rangeLoop
-	locals     map[ast.Node]foldedLocals
+	syntax *ast.File
+	rel    string
+	sites  []site
+	calls  []call
+	ranges []rangeLoop
+	locals map[ast.Node]foldedLocals
 }
 
 var helperNames = []string{"ExecLockWait", "ExecLockWaitTag", "QueueLockWait"}
 
 func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel string) *file {
-	f := &file{syntax: syntax, rel: rel, statements: map[string][]string{}, locals: map[ast.Node]foldedLocals{}}
+	f := &file{syntax: syntax, rel: rel, locals: map[ast.Node]foldedLocals{}}
 	for _, declared := range syntax.Decls {
 		if function, ok := declared.(*ast.FuncDecl); ok {
 			if locals := r.foldableLocals(function); len(locals) > 0 {
@@ -85,7 +85,6 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 				s.location, s.kind = statement.value+"."+field, inAField
 			}
 		}
-		f.statements[s.location] = append(f.statements[s.location], s.statement)
 		if seen[s] || !takesALockThatWaits(s.statement, r.lockFunctions) {
 			continue
 		}
@@ -93,10 +92,78 @@ func (r *reader) readFile(syntax *ast.File, statements []sqltext.Statement, rel 
 		s.at = statement.at
 		f.sites = append(f.sites, s)
 	}
+	for _, embedded := range r.embeddedTakes(syntax, f.locals) {
+		s := site{file: rel, location: embedded.function, kind: inAFunction, statement: embedded.statement}
+		if seen[s] {
+			continue
+		}
+		seen[s] = true
+		s.at = embedded.at
+		f.sites = append(f.sites, s)
+	}
 	for _, declared := range syntax.Decls {
 		r.readCalls(f, declared)
 	}
 	return f
+}
+
+const registryPackage = "internal/dispatch/store/advisorystore"
+
+const statementTimeoutSpelled = "set local statement_timeout = ?"
+
+func (r *reader) embeddedTakes(syntax *ast.File, locals map[ast.Node]foldedLocals) []located {
+	var takes []located
+	for _, declared := range syntax.Decls {
+		function, ok := declared.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		ast.Inspect(function, func(node ast.Node) bool {
+			called, ok := node.(*ast.CallExpr)
+			if !ok || len(called.Args) == 0 || !r.embedsATake(called) {
+				return true
+			}
+			for _, text := range r.embeddedTakeTexts(called.Args[0], locals[function]) {
+				takes = append(takes, located{function: function.Name.Name, statement: normalSQL(text), at: called.Pos()})
+			}
+			return true
+		})
+	}
+	return takes
+}
+
+func (r *reader) embedsATake(called *ast.CallExpr) bool {
+	method, ok := calleeObject(r.pass.TypesInfo, called).(*types.Func)
+	if !ok || method.Name() != "Embed" || method.Signature().Recv() == nil {
+		return false
+	}
+	receiver := method.Signature().Recv().Type()
+	if pointer, ok := receiver.(*types.Pointer); ok {
+		receiver = pointer.Elem()
+	}
+	named, ok := receiver.(*types.Named)
+	return ok && named.Obj().Name() == "Take" && named.Obj().Pkg() != nil &&
+		named.Obj().Pkg().Path() == report.ModulePath+"/"+registryPackage
+}
+
+func (r *reader) embeddedTakeTexts(expression ast.Expr, locals foldedLocals) []string {
+	return r.argumentTexts(withStatementTimeoutsSpelled(ast.Unparen(expression)), locals)
+}
+
+func withStatementTimeoutsSpelled(expression ast.Expr) ast.Expr {
+	switch node := expression.(type) {
+	case *ast.CallExpr:
+		if astread.CalledName(node.Fun) == "StatementTimeoutSetting" {
+			return &ast.BasicLit{ValuePos: node.Pos(), Kind: token.STRING, Value: strconv.Quote(statementTimeoutSpelled)}
+		}
+	case *ast.ParenExpr:
+		return withStatementTimeoutsSpelled(node.X)
+	case *ast.BinaryExpr:
+		if node.Op == token.ADD {
+			return &ast.BinaryExpr{X: withStatementTimeoutsSpelled(node.X), OpPos: node.OpPos, Op: token.ADD, Y: withStatementTimeoutsSpelled(node.Y)}
+		}
+	}
+	return expression
 }
 
 func (r *reader) lockStatements(syntax *ast.File, statements []sqltext.Statement, locals map[ast.Node]foldedLocals) []located {
@@ -230,15 +297,7 @@ func (r *reader) readCalls(f *file, declared ast.Decl) {
 }
 
 func liftsTheDefault(called *ast.CallExpr) bool {
-	switch astread.CalledName(called.Fun) {
-	case "QueueLiftDefaultStatementTimeout":
-		return true
-	case "Queue":
-		return slices.ContainsFunc(called.Args, func(arg ast.Expr) bool {
-			return astread.CalledName(ast.Unparen(arg)) == "LiftDefaultStatementTimeout"
-		})
-	}
-	return false
+	return astread.CalledName(called.Fun) == "QueueLiftDefaultStatementTimeout"
 }
 
 func (r *reader) rangeOverACall(loop *ast.RangeStmt) (rangeLoop, bool) {

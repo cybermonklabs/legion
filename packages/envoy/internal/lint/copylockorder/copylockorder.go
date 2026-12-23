@@ -8,8 +8,9 @@
 //
 // The rule reads the server program as package program summarises it, in each root pass (a main
 // package, a test package), over the non-test files of every package of the module that root's
-// closure holds. A lock is read from the SQL that takes it: the copy lock from the statement of
-// docs' projectCopiesLock, a pending row from an insert into, an update of or a delete from
+// closure holds. The copy lock is its take in the advisory lock registry,
+// advisorystore.LockProjectCopies (program.CopyLockTake), and the other locks are read from the
+// SQL that takes them: a pending row from an insert into, an update of or a delete from
 // doc_settlements_pending, and an event append from an insert into events. A function takes a
 // lock when its own statements do or a function it calls takes it, a call of a go statement left
 // out. Each function body, a function literal's included, is read in path order, and a call that
@@ -31,8 +32,8 @@
 // it that takes the copy lock is still reported after its caller took a pending row or appended
 // an event. LockTakers holds the rule to the chains it is about, so it cannot pass by losing
 // them: each lock taker must still take what it names. An entry of either census whose function
-// is gone, or the copy lock's statement gone, is reported, at the entry's function or its
-// package's clause.
+// is gone, or the copy lock's take gone, is reported, at the entry's function or its package's
+// clause.
 package copylockorder
 
 import (
@@ -51,7 +52,7 @@ import (
 // program no longer holds as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "copylockorder",
-	Doc:      "reports a call that takes the copy lock (docs.projectCopiesLock) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program's non-test files, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
+	Doc:      "reports a call that takes the copy lock (advisorystore.LockProjectCopies) after a call that wrote a doc_settlements_pending row or appended an event, on some path of a function of the server program's non-test files, and a stale entry of copylockorder.OwnTransactionFunctions or copylockorder.LockTakers",
 	Requires: []*analysis.Analyzer{program.Analyzer},
 	Run:      run,
 }
@@ -181,13 +182,13 @@ func run(pass *analysis.Pass) (any, error) {
 	if docs == nil {
 		return nil, nil
 	}
-	if docs.CopyLock == "" {
-		program.Report(pass, docs.Site(docs.Clause), "docs.projectCopiesLock, the statement the copy lock is taken with, is gone, so the rule cannot tell the copy lock: point the rule at its replacement")
-		return nil, nil
-	}
-	if !strings.Contains(docs.CopyLock, program.AdvisoryLockWord) {
-		program.Report(pass, docs.Site(docs.CopyLockAt), "docs.projectCopiesLock, %q, holds no %s, and the program summary keeps the text of an advisory lock's statement alone, so the rule cannot tell the copy lock: teach package program to keep the statement the copy lock is taken with",
-			docs.CopyLock, program.AdvisoryLockWord)
+	if registry := p.Package(program.AdvisoryPackage); registry == nil || p.Func(registry.Path, program.CopyLockTake) == nil {
+		at := docs.Site(docs.Clause)
+		if registry != nil {
+			at = registry.Site(registry.Clause)
+		}
+		program.Report(pass, at, "advisorystore.%s, the take of the copy lock, is gone, so the rule cannot tell the copy lock: point the rule at its replacement (program.CopyLockTake)",
+			program.CopyLockTake)
 		return nil, nil
 	}
 	own := map[*program.Func]bool{}
@@ -202,7 +203,7 @@ func run(pass *analysis.Pass) (any, error) {
 			own[fn] = true
 		}
 	}
-	reach := takes(p, docs.CopyLock)
+	reach := takes(p)
 	for _, taker := range LockTakers {
 		fn, pkg := p.Declaration(taker.File, taker.Name)
 		switch {
@@ -224,12 +225,12 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
+func takes(p *program.Program) map[*program.Func]Effect {
 	reach := map[*program.Func]Effect{}
 	for _, fn := range p.Functions {
 		var effect Effect
 		for _, statement := range fn.Function.Statements {
-			if statement.Kinds&program.AdvisoryLock != 0 && strings.Contains(statement.Text, copyLock) {
+			if statement.Kinds&program.CopyLock != 0 {
 				effect |= CopyLock
 			}
 			if statement.Kinds&program.PendingRow != 0 {

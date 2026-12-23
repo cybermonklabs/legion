@@ -1,16 +1,14 @@
-// Package docs stands in for the document service: it declares the copy lock's statement and each
-// function of docs that copylockorder.LockTakers and copylockorder.OwnTransactionFunctions name,
-// each taking what the census says, and the plant.
+// Package docs stands in for the document service: it takes the copy lock through the registry's
+// take, and holds each function of docs that copylockorder.LockTakers and
+// copylockorder.OwnTransactionFunctions name, each taking what the census says, and the plant.
 package docs
 
-// projectCopiesLock is the statement the copy lock is taken with.
-const projectCopiesLock = `select pg_advisory_xact_lock($1,
-	hashtext($2))`
+import "github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 
 // exec stands in for a statement's run: what a function takes is read from the SQL its body holds.
 func exec(statement string) error { return nil }
 
-func lockProjectCopies() error { return exec(projectCopiesLock) }
+func lockProjectCopies() error { return advisorystore.LockProjectCopies("project").Exec() }
 
 func markSettlementPending() error {
 	return exec("insert into doc_settlements_pending (artifact_id) values ($1)")

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err error) {
@@ -107,18 +108,14 @@ func needsAddWaits(adds []string) issueWaitsInput {
 }
 
 func lockProjectIssueDependencies(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))
-	`, project); err != nil {
+	if _, err := advisorystore.LockProjectIssueDependencies(project).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock project issue dependencies: %w", err)
 	}
 	return nil
 }
 
 func lockDeploymentIssueDependencies(ctx context.Context, tx pgx.Tx) error {
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
-	`); err != nil {
+	if _, err := advisorystore.LockDeploymentIssueDependencies().Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock deployment issue dependencies: %w", err)
 	}
 	return nil
