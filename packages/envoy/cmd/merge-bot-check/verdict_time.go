@@ -67,6 +67,10 @@ type journalRow struct {
 	Changed   bool       `json:"changed"`
 	Mergeable string     `json:"mergeable"`
 	Holders   []pullHead `json:"holders"`
+	// PeerReadUntil is set on an unread decision whose only blocker is another pull request's
+	// unread head facts or pending mergeability: until then the window keeps the posted verdict
+	// and label (checkLabelWrites). Absent before the merge window writes it.
+	PeerReadUntil *time.Time `json:"peer_read_until,omitempty"`
 }
 
 type pullHead struct {
@@ -651,6 +655,9 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	for _, row := range r.Decisions {
 		if row.DecidedAt == nil || !row.Changed || row.Verdict == "" || row.Number == 0 || !within(row.EventAt, day, end) {
 			continue
+		}
+		if row.Verdict == "unread" && row.PeerReadUntil != nil && row.DecidedAt.Before(*row.PeerReadUntil) {
+			continue // the window keeps the label while only another pull request's facts are unread
 		}
 		decided := pass{row.Number, *row.DecidedAt}
 		if checked[decided] {
