@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -29,8 +30,7 @@ type planBackend struct {
 	issues     map[string]model.Issue
 	// holders is what the plan call read about the holder of each claim it judged, by issue key,
 	// before its leased transaction (fetchHolderLiveness asks the listener with nothing held);
-	// unjudged collects each claim this transaction found that no entry speaks for, which the call
-	// reads before it builds the plan again.
+	// unjudged collects each claim this transaction found that no entry speaks for (build).
 	holders  map[string]planHolder
 	unjudged map[string]model.IssueClaim
 }
@@ -40,6 +40,28 @@ type planBackend struct {
 type planHolder struct {
 	judged judgement
 	err    error
+}
+
+// planClaimsUnjudged is what a build answers when every change of the plan passed but a claim's
+// holder is one the call holds no listener answer for: those claims, by issue key, whose holders
+// the call reads with nothing held before it builds the plan again.
+type planClaimsUnjudged struct {
+	claims map[string]model.IssueClaim
+}
+
+func (planClaimsUnjudged) Error() string {
+	return "the plan's claims have holders the call has not read"
+}
+
+// build builds the proposal's plan (goingplan.Build). A change that fails answers its own error,
+// whatever claim before it went unjudged, so only a build whose every change passed answers
+// planClaimsUnjudged for the claims that did.
+func (b *planBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
+	plan, err := goingplan.Build(ctx, run, proposal, b)
+	if err == nil && len(b.unjudged) != 0 {
+		return goingplan.Plan{}, planClaimsUnjudged{claims: b.unjudged}
+	}
+	return plan, err
 }
 
 func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.Actor, holders map[string]planHolder) (*planBackend, error) {
@@ -119,7 +141,14 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			return err
 		}
 		if change.Tool == "dispatch_claim" {
-			return b.claimPermitted(issue, args.Release)
+			err := b.claimPermitted(issue, args.Release)
+			if errors.Is(err, errHolderUnjudged) {
+				// The build goes on to the plan's other changes, so one that fails answers before
+				// the call reads this holder (build).
+				b.unjudged[issue.Key] = *issue.Claim
+				return nil
+			}
+			return err
 		}
 		if change.Tool == "dispatch_issue_update" && !b.writer.credential.Holds(model.ScopeP0) {
 			var fields map[string]json.RawMessage
@@ -185,8 +214,8 @@ func (b *planBackend) priorityParent(ctx context.Context, parent string, earlier
 // claimPermitted judges a claim change of the plan against issue's claim as this transaction read
 // it, with what the call read about that claim's holder before the transaction (holders), while
 // that read is still of the holder the row names. A holder no entry speaks for is not judged here,
-// since the listener is asked only with nothing held: the claim goes into unjudged, and the call
-// reads its holder and builds the plan again. A claim let go since the read is judged as it stands.
+// since the listener is asked only with nothing held: that is errHolderUnjudged. A claim let go
+// since the read is judged as it stands.
 func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 	if !release && issue.ClosedAt != nil {
 		return goingplan.Refusal{Reason: "a closed issue cannot be claimed"}
@@ -200,10 +229,6 @@ func (b *planBackend) claimPermitted(issue model.Issue, release bool) error {
 		judge = held.judged
 	}
 	err := claimBlockedBy(issue.Claim, b.writer.actor, rule, judge, time.Now())
-	if errors.Is(err, errHolderUnjudged) {
-		b.unjudged[issue.Key] = *issue.Claim
-		return nil
-	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
 		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}

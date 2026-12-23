@@ -651,6 +651,65 @@ func TestE4PlanJudgesASessionHoldersClaimByTheListenersAnswer(t *testing.T) {
 	}
 }
 
+// A build whose change fails answers that failure, though a claim before it has a holder the call
+// holds no listener answer for: of a plan's two claims, the first one's session holder moves to
+// another session each time the listener is asked about it, and the read of the second one's holder
+// fails, so the call answers the failed read, CALL_FAILED, and not the contended refusal.
+func TestE4PlanAnswersAFailedHolderReadOverAClaimThatMoved(t *testing.T) {
+	t.Parallel()
+	next := map[string]string{"s-moving-1": "s-moving-2", "s-moving-2": "s-moving-3", "s-moving-3": "s-moving-4"}
+	var move atomic.Pointer[func(context.Context, string) error]
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, found := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+		if r.Method != http.MethodGet || !found {
+			http.NotFound(w, r)
+			return
+		}
+		if session == "s-failing" {
+			http.Error(w, "the registry cannot be read", http.StatusInternalServerError)
+			return
+		}
+		if hand := move.Load(); hand != nil && next[session] != "" {
+			if err := (*hand)(r.Context(), next[session]); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		writeSessionRecord(t, w, `[{"session_id":"`+session+`","title":"working"}]`, session)
+	}))
+	testcleanup.Add(t, listener.Close)
+	mux, db, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	moving := createTestIssue(t, mux, "TAKE", "Its holder moves while the listener is asked")
+	failing := createProjectIssue(t, mux, "TAKE", "Its holder cannot be read", "")
+	seedMember(t, db, deps, "bob", "full", "")
+	for issue, holder := range map[string]string{moving: "s-moving-1", failing: "s-failing"} {
+		seedExec(t, db, "give the issue's claim to a session", `update issues
+			set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = now() where key = $1`, issue, holder)
+	}
+	hand := func(ctx context.Context, holder string) error {
+		_, err := db.Pool.Exec(ctx, `update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text) where key = $1`, moving, holder)
+		return err
+	}
+	move.Store(&hand)
+	id := e4StartRun(t, mux, db, "bob")
+	client, req := e4Lease(t, served, id)
+	req.Proposal = &agentwire.PlanProposal{Summary: "Claim both held issues", Changes: []agentwire.PlanChange{
+		e4Claim(t, moving), e4Claim(t, failing),
+	}}
+	reply, err := client.Call(testwait.Context(t), req)
+	e4RequirePlanRefusal(t, reply, err, agentwire.CodeCallFailed, "")
+	e4RequirePlanCounts(t, db, id, e4PlanCounts{})
+}
+
+func e4Claim(t *testing.T, issue string) agentwire.PlanChange {
+	t.Helper()
+	args, err := json.Marshal(map[string]string{"issue": issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return agentwire.PlanChange{Tool: "dispatch_claim", Arguments: args}
+}
+
 func e4RequirePlanRefusal(t *testing.T, reply agentwire.CallAnswer, err error, code, reason string) {
 	t.Helper()
 	var refusal *agentwire.Error
