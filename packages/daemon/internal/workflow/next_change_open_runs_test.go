@@ -13,20 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Tests of the guard of a next change (R22). With a reason recorded and the change's moment come
-// (changeDue), the change a defect or a failed check asks for does not start while any run of its
-// issue is open, of any generation (startChangeIfDue's read of the open runs): the retro beside the
-// merge holds it here, and an older generation's run holds it in next_change_guard_test.go. A task
-// that waits on its inputs, or whose start waits, holds no change, since it has no open run. When a
-// run of an issue in verifying ends, the start of its next change is judged again (SettleFact,
-// changeAfterRunEnds), so the change starts at the end of the last open run, the retro's report for
-// one, with no other event.
-
-// openRunsDefect is the text of the defect these tests record.
 const openRunsDefect = "The retry never stops past its budget."
 
-// openRunsNow is each open run of key as the store holds it (record.Store.OpenRuns), of every
-// generation.
 func openRunsNow(t *testing.T, pool *pgxpool.Pool, key string) []record.Run {
 	t.Helper()
 	var runs []record.Run
@@ -38,8 +26,6 @@ func openRunsNow(t *testing.T, pool *pgxpool.Pool, key string) []record.Run {
 	return runs
 }
 
-// defectCarry is the number of key's open defects that no change carries, and the highest
-// generation that carries one of its open defects (0 for none).
 func defectCarry(t *testing.T, pool *pgxpool.Pool, key string) (int, uint64) {
 	t.Helper()
 	var uncarried int
@@ -51,10 +37,6 @@ func defectCarry(t *testing.T, pool *pgxpool.Pool, key string) (int, uint64) {
 	return uncarried, uint64(carried)
 }
 
-// verifyingBesideItsRetro is LEGION-208 merged into verifying at generation 1 while the retro beside
-// its merge runs: its merger's completion taken, so no completion is owed, and its checks read once,
-// passing, so the moment of a next change has come (changeDue). The merge ends the merger's run, and
-// the retro's run is the one run of the issue still open.
 func verifyingBesideItsRetro(t *testing.T, key string) *retroRig {
 	t.Helper()
 	r := newRetroRig(t)
@@ -135,9 +117,6 @@ func TestADefectsNextChangeWaitsForTheOpenRetroBesideTheMerge(t *testing.T) {
 	}
 }
 
-// seedGoneTasksRun opens a run of LEGION-208's generation 2, the generation before its current one,
-// on task gone, which the plan in force no longer holds: generation 2's plan, task gone with one
-// implementer step, and that step's run started and left open.
 func seedGoneTasksRun(t *testing.T, rig *waitRig) {
 	t.Helper()
 	const gone, generation = "gone", waitGeneration - 1
@@ -156,11 +135,6 @@ func seedGoneTasksRun(t *testing.T, rig *waitRig) {
 	}
 }
 
-// seedTasksWaitingOnInputs adds to LEGION-208's plan in force two tasks beside the one that merged,
-// each needing it and with no run, in the states an issue in verifying keeps over its tasks
-// (derivedStanding: a running task would stand the issue in its step): b waits at no act on its
-// input, and c passed its step and waits there for the attestation of its input
-// (record.StepWaitAttestation), the wait a task that implements nothing declares on its inputs.
 func seedTasksWaitingOnInputs(t *testing.T, rig *waitRig) {
 	t.Helper()
 	if _, err := rig.pool.Exec(t.Context(), `insert into plan_tasks

@@ -39,7 +39,6 @@ type Body struct {
 	Stamp      *string
 }
 
-// wire is Body as it is stored: the five fields in their stored order, nil pointers as null.
 type wire struct {
 	Generation int64   `json:"generation"`
 	RecoveryID string  `json:"recovery_id"`
@@ -48,7 +47,6 @@ type wire struct {
 	Stamp      *string `json:"stamp"`
 }
 
-// The body's keys.
 const (
 	keyGeneration = "generation"
 	keyRecoveryID = "recovery_id"
@@ -57,7 +55,6 @@ const (
 	keyStamp      = "stamp"
 )
 
-// bodyKeys is every key of a body, each exactly once.
 var bodyKeys = [...]string{keyGeneration, keyRecoveryID, keyState, keyFrom, keyStamp}
 
 // Decode reads a stored body strictly, refusing with an error that wraps ErrUnreadable anything
@@ -171,8 +168,6 @@ func (b Body) Encode() ([]byte, error) {
 	return raw, nil
 }
 
-// check refuses a body whose fields Decode would refuse. A string must be valid UTF-8, since
-// encoding/json writes each invalid byte as U+FFFD and the stored body would hold another string.
 func (b Body) check() error {
 	if b.Generation < 1 || b.Generation > MaxGeneration {
 		return fmt.Errorf("%w: its generation %d is not from 1 to %d", ErrWriteRefused, b.Generation, MaxGeneration)
@@ -199,9 +194,6 @@ func (s State) valid() bool { return s == Moving || s == Serving }
 
 func isNull(value json.RawMessage) bool { return string(value) == "null" }
 
-// decodeInteger reads value as an integer literal of digits alone from least to MaxGeneration,
-// answering why it is not one. A JSON integer has no leading zero, which the decoder refuses before
-// this sees the value.
 func decodeInteger(value json.RawMessage, least int64) (int64, error) {
 	if len(value) == 0 {
 		return 0, errors.New("is empty")
@@ -218,7 +210,6 @@ func decodeInteger(value json.RawMessage, least int64) (int64, error) {
 	return n, nil
 }
 
-// decodeString reads value as a JSON string, answering why it is not one.
 func decodeString(value json.RawMessage) (string, error) {
 	if len(value) == 0 || value[0] != '"' {
 		return "", fmt.Errorf("is %s, not a string", value)
@@ -230,7 +221,6 @@ func decodeString(value json.RawMessage) (string, error) {
 	return s, nil
 }
 
-// unreadable is a refusal of a body, wrapping ErrUnreadable.
 func unreadable(format string, args ...any) error {
 	return fmt.Errorf("%w: %s", ErrUnreadable, fmt.Sprintf(format, args...))
 }

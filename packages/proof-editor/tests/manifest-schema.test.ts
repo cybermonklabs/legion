@@ -10,7 +10,6 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import { withMarksEditor } from "./marks-editor";
 import { pasteHtml, pastePlainText, withHTMLElementGlobal } from "./paste";
 
-/** The document schema manifest the document service embeds and serves. */
 const manifest = JSON.parse(
   readFileSync(
     new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
@@ -27,9 +26,8 @@ test("the ProseMirror schema the editor builds has exactly the manifest's nodes 
   const wantMarks = names(manifest.marks);
   expect(names(manifest.nodes)).toHaveLength(21);
   expect(wantMarks).toHaveLength(11);
-  // The manifest gives the image's link and link title versions of their own, a field of the
-  // image's node entry (attribute_versions) that the editor reads past: it builds each node from
-  // the entry's name, and the image's attributes from its own schema (linked-image.ts).
+  // The editor reads past the image's attribute_versions: it builds each node from the entry's
+  // name, and the image's attributes from its own schema (linked-image.ts).
   const image = manifest.nodes?.find(({ name }) => name === "image");
   expect(Object.keys(image?.attribute_versions ?? {}).sort()).toEqual(["link", "linkTitle"]);
 
@@ -258,8 +256,6 @@ test("an HTML paste drops each element the editor cannot create yet and keeps it
   );
 });
 
-/** The version from which an editor creates a task's size, which also creates plan_role, a task's
- * issue and a check's ci_repo and branches. */
 const sizeCreatableSince = 19;
 
 const sizeCreatableManifest = { ...manifest, version: sizeCreatableSince } as BlockSchema;
@@ -289,10 +285,6 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     expect(attrs.docs).toEqual(["README.md"]);
     expect(reader.serializeMarkdown(doc)).toContain(`size="${minutes}"`);
   }
-  // A document an earlier build of 16 stored can hold a size as its total minutes followed by one
-  // `m`, any whole count (`0m`, `12000m`), and a later write keeps a count outside the bound as the
-  // plain count (`12000`): the editor reads each as that count and writes the plain count, as
-  // pmdoc's parseStoredTypedAttributeValue reads them.
   for (const { written, minutes } of [
     ...minutesAttributeValues.stored,
     ...minutesAttributeValues.held,
@@ -301,8 +293,6 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     expect(blockOfType(doc, "plan_task").attrs.size).toBe(minutes);
     expect(reader.serializeMarkdown(doc)).toContain(`size="${minutes}"`);
   }
-  // A block that names none of them holds null for each, which y-prosemirror writes no key for,
-  // so a build before 16, which reads plan_task but none of them, still reads the block.
   const plain = reader.parseMarkdown(":::plan_task{#task}\nBody.\n:::");
   const ydoc = new Y.Doc();
   prosemirrorToYXmlFragment(plain, ydoc.getXmlFragment("prosemirror"));
@@ -312,8 +302,6 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     expect(blockOfType(plain, "plan_task").attrs[name]).toBeNull();
     expect(Object.keys(element.getAttributes())).not.toContain(name);
   }
-  // A load refuses every invalid value, hours among them: no build stores a size in hours, so
-  // pmdoc's parseStoredTypedAttributeValue reads none.
   for (const size of minutesAttributeValues.invalid) {
     expect(() =>
       reader.parseMarkdown(
@@ -516,7 +504,6 @@ test("a size a task holds as a build of 16 stored it is kept, which a version-18
   );
 });
 
-/** The size each task of `doc` holds, by the task's text. */
 function taskSizes(doc: ProseMirrorNode): Record<string, unknown> {
   const sizes: Record<string, unknown> = {};
   doc.descendants((node) => {
@@ -526,11 +513,7 @@ function taskSizes(doc: ProseMirrorNode): Record<string, unknown> {
 }
 
 test("this manifest's editor pastes a size only as a base-10 integer from 1 to the bound", async () => {
-  // A paste brings a new block, so it sets every size it carries, and reads it as pmdoc's write
-  // parse reads a value it sets: the plain count alone, so the stored `<n>m` form, hours and a
-  // held count outside the bound are refused, where a load keeps the stored form and the count.
   const set = minutesAttributeValues.valid;
-  // A value that holds white space or none is left out: it would change the paste around it.
   const refused = [
     ...minutesAttributeValues.stored.map(({ written }) => written),
     ...minutesAttributeValues.held.map(({ written }) => written),
@@ -594,7 +577,6 @@ test("this manifest's editor loads a stored size in the plain count and the `<n>
   expect(() => reader.parseMarkdown(hours)).toThrow(
     `must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`
   );
-  // The live editor's load draws a typed block it refuses as its lines (remarkLiveTypedBlocks).
   await withMarksEditor(
     "",
     ({ handle, view }) => {

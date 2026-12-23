@@ -29,8 +29,6 @@ func TestAMoveIntoTheMergeAfterTheMovingTasksOwnPullRequestMergedTakesThatMerge(
 			state: record.TaskRunning, place: stepPlace(2)})
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		ctx, store := t.Context(), f.engine.store
-		// X passed once at head-x before, so the read of M's head can stand for it; a read of X's
-		// own head stands too, so X is done at its pass where its own pull request is open.
 		if err := store.SetPassedHead(ctx, tx, f.issue.Key, 1, "x", "head-x"); err != nil {
 			return err
 		}
@@ -45,7 +43,6 @@ func TestAMoveIntoTheMergeAfterTheMovingTasksOwnPullRequestMergedTakesThatMerge(
 			record.HeadReadKey("m"): "head-m", record.ReadInputsKey("m"): record.ReadInputsDigest(map[string]string{"x": "head-x"})}); err != nil {
 			return err
 		}
-		// M's owner signed off at head-m: its step's work stands, and M waits at its merge's gate.
 		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: f.issue.Key, Role: "acceptance", StepTask: "m", StepPlace: 2,
 			HandoffCommit: "head-m", HandoffRecord: "owner-m", HandoffVersion: 1, Verdict: "pass", CompletedAt: stepClock}); err != nil {
 			return err

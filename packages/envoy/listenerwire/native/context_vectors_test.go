@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The context-id vectors, packages/contracts/fixtures/envoy-native/context.json, which
-// src/envoy-native-context.test.ts runs too.
-
 package native_test
 
 import (

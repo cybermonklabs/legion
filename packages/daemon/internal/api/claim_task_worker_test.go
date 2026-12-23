@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// implementersOfTwoTasks records a child of a root, standing in implementing at
-// generation 1, whose plan holds tasks a and b, each `implementer`, a's step under the agent impl-a
-// and b's under impl-b, and c, `tester`, which needs both and waits. b runs at its implementer's
-// step, and so does a where aRuns; otherwise a waits.
 func implementersOfTwoTasks(t *testing.T, h *harness, aRuns bool) {
 	t.Helper()
 	const root, key = "LEGION-208", "LEGION-209"
@@ -91,13 +87,11 @@ func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testin
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name     string
-		aRuns    bool
-		planTask string
-		// controller asks the controller's retry in place of the operator's spawn.
+		name       string
+		aRuns      bool
+		planTask   string
 		controller bool
-		// refused says the request is refused 409 naming tasks a and b; else it launches impl-b.
-		refused bool
+		refused    bool
 	}{
 		{name: "the spawn of a role two tasks run a step of, naming no task", aRuns: true, refused: true},
 		{name: "the controller's retry of a role two tasks run a step of", aRuns: true, controller: true, refused: true},

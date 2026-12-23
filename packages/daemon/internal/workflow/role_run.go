@@ -36,19 +36,6 @@ func StopActs(id int64, stop record.SuperviseRequest, lastStart int64, root *rec
 	}
 }
 
-// actingStop is the newest queued stop of run that will still act when the outbox runs it
-// (StopActs), by row id, and 0 when no queued stop will. root is the issue's tree root as
-// recorded, which StopActs reads for a tree close, and the last start the outbox ran against the
-// claim (record.RoleClaim.LastStartRow, 0 for a role the daemon holds no claim row of) is what
-// every other stop is weighed against.
-//
-// Such a stop undoes every start older than it, and it may run before them, so every rule that
-// reads it counts only a queued start newer than it: StartFor, asking what a re-admitted tree's
-// promotion must start, OwedEntry, asking whether a role is owed its entry's work,
-// unpromptedPhaseWorker, asking whether nothing will prompt a live claim, ArchitectRelaunchOf,
-// asking whether a start is a root architect's next move, and catch_up.go's queuedRowCovers,
-// asking whether a queued row covers a ready claim. One body is what keeps them from reading the
-// same rows differently.
 func actingStop(run record.RoleRun, root record.Issue) int64 {
 	lastStart := lastStartRow(run)
 	var stop int64
@@ -60,7 +47,6 @@ func actingStop(run record.RoleRun, root record.Issue) int64 {
 	return stop
 }
 
-// lastStartRow is the newest start the outbox ran against run's claim, 0 when run has no claim.
 func lastStartRow(run record.RoleRun) int64 {
 	if run.Claim == nil {
 		return 0
@@ -107,10 +93,6 @@ func StartFor(run record.RoleRun, root record.Issue, generation uint64, current 
 	return !slices.Contains(supervise.LiveStates(), held.State) && !(holds && held.State == supervise.StateLaunchUncertain)
 }
 
-// queuedStartActs is whether a queued start of run acts on the claim (startActs). StartFor,
-// unpromptedPhaseWorker and catch_up.go's queuedRowCovers all read it, so they answer that term
-// alike, and effects_starts.go's architectStartQueued reads it with a stop of 0, which every row's
-// id is above (the outbox's ids start at one), so any queued start for current counts.
 func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	for _, queued := range run.Queued {
 		if startActs(queued, stop, current) {
@@ -120,11 +102,6 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	return false
 }
 
-// startActs is whether queued is a start for current with an id above stop, the newest stop that
-// still acts (actingStop), which is a start that will reach the claim. queuedStartActs and
-// ArchitectRelaunchOf both read it, so they count the same starts. A start queued for news alone
-// is no such start (StartsWork): it finishes without acting at a claim that failed or retired, so
-// it is no relaunch of an architect's claim either.
 func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
 	return StartsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
 }
@@ -209,10 +186,6 @@ func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 	return run.Claim.GivenEntryOf(role)
 }
 
-// queuedStart says whether a start of the role that brings it work still waits in the outbox
-// (StartsWork), which is one arm of owed and the only one the sweep's own reading keeps for a role
-// with no claim at all (ArchitectStartPending). A start queued for news alone is not one: it
-// reaches no claim that does not exist, and it hands no entry's work to one that does.
 func queuedStart(run record.RoleRun) bool {
 	for _, queued := range run.Queued {
 		if StartsWork(queued.Request) {

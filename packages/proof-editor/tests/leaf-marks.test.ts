@@ -4,24 +4,6 @@ import { createHeadlessProof } from "../src/lib-headless.js";
 import { withMarksEditor } from "./marks-editor";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 
-/**
- * Two readings this editor's engine shares with Go's reader of the same document, asserted at
- * each of the engine's three parse seams. A row whose reading this rule changed names the reading
- * it had before this rule beside it, as the history it is.
- *
- * - An inline *leaf* node - `html`, `image`, `hardbreak`, `footnote_reference` - carries no
- *   mark, whatever emphasis, strong, strikethrough or link is wrapped around it, as Go's schema
- *   holds marks on text alone and this editor's own collaborative store drops them on the way to
- *   a peer. Every text node keeps exactly the marks it always had.
- * - An autolink inside a link label carries its own link alone, and the label's link covers both
- *   ordinary runs: in `[a <https://u.test> b](u)` that label's link covers `a ` and ` b`, and the
- *   autolink's own link covers its text.
- *
- * Each seam builds its own parser - the headless one, the editor's shared `parserCtx` that every
- * text/plain paste runs through, and the `ParserState` `setMarkdown` builds for a markdown import
- * - so each is asserted separately, and a failing test's name says which one reads a row wrong.
- */
-
 const LEAF_IDENTITY: Record<string, string | undefined> = {
   footnote_reference: "label",
   html: "value",
@@ -29,9 +11,7 @@ const LEAF_IDENTITY: Record<string, string | undefined> = {
 };
 
 interface InlineReading {
-  /** An image's own link (its `link` attribute), where it holds one. */
   readonly link?: string;
-  /** Mark types in schema order; a link mark as `link(<href>)`, since the href is what moves. */
   readonly marks: readonly string[];
   readonly text: string;
   readonly type: string;
@@ -55,7 +35,6 @@ function contentOf(node: ProseMirrorNode): string {
   return identity === undefined ? "" : String(node.attrs[identity]);
 }
 
-/** Every inline node of `doc`, in document order, as the plain values asserted below. */
 function inlineReading(doc: ProseMirrorNode): InlineReading[] {
   const reading: InlineReading[] = [];
   doc.descendants((node) => {
@@ -81,16 +60,11 @@ interface Row {
 
 const CHANGED_ROWS: readonly Row[] = [
   {
-    // Before this rule: text `a` [strong], html `<b>` [strong], text `c` [strong].
     markdown: "**a<b>c**",
     name: "an inline html node inside strong",
     reading: [textRun("a", "strong"), leaf("html", "<b>"), textRun("c", "strong")],
   },
   {
-    // The image is the paragraph's only inline node, and carries neither of the two marks
-    // wrapped around it: before this rule it read with both `strong` and the label's link. The
-    // label is a link around the whole image, so the image holds that link as its own `link`
-    // attribute (src/editor/schema/linked-image.ts).
     markdown: "**[![x](i.png)](https://u.test)**",
     name: "an image inside a link inside strong",
     reading: [{ ...leaf("image", "i.png"), link: "https://u.test" }],
@@ -116,8 +90,6 @@ const CHANGED_ROWS: readonly Row[] = [
     reading: [leaf("html", "<b>")],
   },
   {
-    // Before this rule the last run carried no mark at all: the label's link ended at the
-    // autolink.
     markdown: "[a <https://u.test> b](u)",
     name: "an autolink inside a link label",
     reading: [
@@ -132,8 +104,6 @@ const CHANGED_ROWS: readonly Row[] = [
     reading: [textRun("mailto:a@b.test", link("mailto:a@b.test"))],
   },
   {
-    // The same three runs, each also inside the `**`: before this rule the last one kept
-    // `strong` only.
     markdown: "**[a <https://u.test> b](u)**",
     name: "an autolink inside a link label inside strong",
     reading: [
@@ -161,18 +131,11 @@ const CONTROL_ROWS: readonly Row[] = [
   },
 ];
 
-/** Seam 1: every headless consumer - comments, previews, the fixture generator. */
 async function readHeadless(markdown: string): Promise<InlineReading[]> {
   const { parseMarkdown } = await createHeadlessProof();
   return inlineReading(parseMarkdown(markdown));
 }
 
-/**
- * Seam 2: the editor's shared `parserCtx`, reached the way a reader reaches it - a text/plain
- * paste into an empty document, through the real clipboard plugin's `handlePaste`. The paste's
- * DOM round trip hits `parseDOM` rules that test `dom instanceof HTMLElement` (a link's and a
- * footnote reference's among them), so every one of these pastes needs `withHTMLElementGlobal`.
- */
 async function readPastedPlainText(markdown: string): Promise<InlineReading[]> {
   let reading: InlineReading[] = [];
   await withMarksEditor("", ({ view }) => {
@@ -182,7 +145,6 @@ async function readPastedPlainText(markdown: string): Promise<InlineReading[]> {
   return reading;
 }
 
-/** Seam 3: the `ParserState` `setMarkdown` builds for an import - the past-version view's. */
 async function readSetMarkdown(markdown: string): Promise<InlineReading[]> {
   let reading: InlineReading[] = [];
   await withMarksEditor("", ({ handle, view }) => {

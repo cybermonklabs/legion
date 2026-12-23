@@ -1,18 +1,5 @@
 package api
 
-// premortem_convert.go is the pre-mortem conversion (spec requirement
-// r-premortem-nodes): one function, ConvertPremortem, which turns a pre-mortem document of an
-// issue into one lens of kind pre-mortem under the issue and one risk under that lens for each
-// risk the document holds, retires the document and moves its address to the lens; and its route,
-// POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert. `envoy-dispatch premortem-convert`
-// (cmd/dispatch/premortem_convert.go) is its other caller, and both answer the one report the
-// function answers.
-//
-// The function lives in this package because it writes through writeReasoningNodes and
-// writeReasoningPointer, the one write path of the reasoning kinds, and the route here calls it:
-// a package of its own would make the import cycle api -> premortem -> api, which Go refuses. The
-// command reaches it as cmd/dispatch reaches the rest of api.
-
 import (
 	"bytes"
 	"context"
@@ -52,14 +39,9 @@ var PremortemConverter = model.Actor{Kind: "system", ID: "premortem-convert"}
 // it: one line of the file `envoy-dispatch premortem-convert --prevented-by` reads, and one member
 // of the route's prevented_by.
 type PremortemEntry struct {
-	// Risk is the risk's number as the document numbers it: 0 for risk 0, 1 to 10 for the
-	// numbered risks.
-	Risk int `json:"risk" required:"true"`
-	// Checks are the dispatch:// addresses of the check blocks that prevent the risk, each a
-	// prevented_by tuple from the risk; empty where no check does.
+	Risk   int      `json:"risk" required:"true"`
 	Checks []string `json:"checks" required:"true"`
-	// Reason is why those checks prevent the risk, or why none does.
-	Reason string `json:"reason" required:"true"`
+	Reason string   `json:"reason" required:"true"`
 }
 
 // PremortemReport is what one conversion did, or with dry_run would do: the document it reads, the
@@ -67,16 +49,12 @@ type PremortemEntry struct {
 // reason its entry gave. A conversion of a document converted already writes nothing and names the
 // lens the document's moved_to tuple points at, with no risk.
 type PremortemReport struct {
-	Document PremortemDocument `json:"document"`
-	// DryRun is a call that wrote nothing: every write ran and was rolled back.
-	DryRun bool `json:"dry_run"`
-	// AlreadyConverted is a document whose address moved to a lens already, so the call wrote
-	// nothing.
-	AlreadyConverted bool            `json:"already_converted"`
-	Lens             PremortemLens   `json:"lens"`
-	Risks            []PremortemRisk `json:"risks"`
-	// Summary says in one sentence what the call did.
-	Summary string `json:"summary"`
+	Document         PremortemDocument `json:"document"`
+	DryRun           bool              `json:"dry_run"`
+	AlreadyConverted bool              `json:"already_converted"`
+	Lens             PremortemLens     `json:"lens"`
+	Risks            []PremortemRisk   `json:"risks"`
+	Summary          string            `json:"summary"`
 }
 
 // PremortemDocument is the document a conversion reads and retires: its address, its id, the
@@ -113,10 +91,6 @@ type PremortemRisk struct {
 	Reason      string   `json:"reason"`
 }
 
-// texts walks the lens's verdict, where the report holds one, and the three texts of each risk of
-// the report (riskTexts.texts), each beside its tree field, in the report's order (textVisit):
-// the one list its shape registers and a conversion that committed its writes stores
-// (convertPremortemRoute).
 func (report *PremortemReport) texts(visit textVisit) {
 	visitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict)
 	for index := range report.Risks {
@@ -124,8 +98,6 @@ func (report *PremortemReport) texts(visit textVisit) {
 	}
 }
 
-// shape registers the report's texts (texts) with reader, as the lens read registers a lens's own
-// (lensRead.shape).
 func (report *PremortemReport) shape(reader *displayTreeReader) {
 	report.texts(reader.text)
 }
@@ -172,11 +144,6 @@ func (e *PremortemDocumentError) Error() string { return e.Problem }
 
 func (e *PremortemDocumentError) Unwrap() error { return e.deleted }
 
-// The sections a pre-mortem holds, by the words of their headings (the capture of the graph
-// pre-mortem of cybermonklabs/legion#3142, packages/dispatch/e2e/fixtures/
-// acme-1098-premortem.json): a verdict, risk 0, the numbered risks under one heading, and the two
-// closing sections that go into the lens's verdict after the document's own. Each risk carries an
-// early warning and a prevention, each a list item that opens with its label in bold.
 const (
 	premortemVerdictHeading    = "Verdict"
 	premortemRisksHeading      = "The ten ways it goes wrong"
@@ -187,37 +154,26 @@ const (
 )
 
 var (
-	// premortemRiskZero is the heading of a risk the document numbers in words, "Risk 0, ...".
-	premortemRiskZero = regexp.MustCompile(`^Risk (\d+)\b`)
-	// premortemNumberedRisk is the heading of a numbered risk, "1\. Live-data migration: ...".
+	premortemRiskZero     = regexp.MustCompile(`^Risk (\d+)\b`)
 	premortemNumberedRisk = regexp.MustCompile(`^(\d+)\\?[.)][ \t]`)
-	// premortemListItem is a line that opens a list item.
-	premortemListItem = regexp.MustCompile(`^ {0,3}(?:[-*+]|\d+[.)])[ \t]`)
+	premortemListItem     = regexp.MustCompile(`^ {0,3}(?:[-*+]|\d+[.)])[ \t]`)
 )
 
-// premortemRisk is one risk a pre-mortem holds: its number, its heading as the document writes it,
-// and the text of its early warning and its prevention.
 type premortemRisk struct {
 	number                            int
 	heading, earlyWarning, prevention string
 }
 
-// premortem is what a pre-mortem document holds: its verdict, its risks in the order of their
-// numbers, and its two closing sections, each word for word.
 type premortem struct {
 	verdict, worldClass, firstSlice string
 	risks                           []premortemRisk
 }
 
-// lensVerdict is the verdict of the lens a conversion writes: the document's verdict, then each
-// closing section under its own heading, word for word.
 func (p premortem) lensVerdict() string {
 	return p.verdict + "\n\n## " + premortemWorldClassHeading + "\n\n" + p.worldClass +
 		"\n\n## " + premortemFirstSliceHeading + "\n\n" + p.firstSlice
 }
 
-// held is the numbers of the risks the document holds, as a refusal names them: "0 to 10", or each
-// number where they are not one run.
 func (p premortem) held() string {
 	numbers := make([]string, len(p.risks))
 	run := true
@@ -231,7 +187,6 @@ func (p premortem) held() string {
 	return strings.Join(numbers, ", ")
 }
 
-// risk is the risk the document numbers number, and false where it holds none.
 func (p premortem) risk(number int) (premortemRisk, bool) {
 	index := slices.IndexFunc(p.risks, func(risk premortemRisk) bool { return risk.number == number })
 	if index < 0 {
@@ -240,15 +195,11 @@ func (p premortem) risk(number int) (premortemRisk, bool) {
 	return p.risks[index], true
 }
 
-// documentHeading is one heading of a document: its line, its level and its text.
 type documentHeading struct {
 	line, level int
 	text        string
 }
 
-// codeFence is the fence a line opens or closes a fenced code block with (three or more
-// backticks or tildes, at most three spaces in), else "". A heading inside such a block is the
-// code's own text.
 func codeFence(line string) string {
 	trimmed := strings.TrimLeft(line, " ")
 	if len(line)-len(trimmed) > 3 {
@@ -266,10 +217,6 @@ func codeFence(line string) string {
 	return ""
 }
 
-// fenceAfter is the fence a fenced code block stands open under once line is read, where fenced is
-// the one it stood open under before ("" for none), and whether line is a fence line, which is the
-// block's own and no text of the document's: a fence line opens a block where none is open, and
-// closes the open one where it is a fence of the same marker at least as long.
 func fenceAfter(fenced, line string) (string, bool) {
 	fence := codeFence(line)
 	switch {
@@ -283,9 +230,6 @@ func fenceAfter(fenced, line string) (string, bool) {
 	return fenced, true
 }
 
-// markdownHeading is a line's ATX heading level and title, or level 0 for a line that is no
-// heading: one to six `#` and a space, the title being the rest of the line trimmed, closing
-// hashes and all.
 func markdownHeading(line string) (int, string) {
 	level := 0
 	for level < len(line) && line[level] == '#' {
@@ -297,17 +241,6 @@ func markdownHeading(line string) (int, string) {
 	return level, strings.TrimSpace(line[level:])
 }
 
-// parsePremortem reads a pre-mortem's markdown: the verdict, under the level-2 heading that opens
-// with "Verdict"; risk 0, under the level-2 heading "Risk 0, ..."; each numbered risk, under a
-// level-3 heading "<n>\. ..." beneath "The ten ways it goes wrong"; and the two closing sections,
-// each under its level-2 heading. A section runs to the next heading of its level or above, and its
-// text is its lines word for word, without the blank lines around them. Headings and fenced code
-// blocks are read line by line (markdownHeading, fenceAfter), so a heading inside a fenced code
-// block is the code's own text. A byte order mark the markdown starts with is dropped before its
-// first line is read, as the browser's reader drops it, so a heading or a fence on that line opens
-// what it opens without the mark; a second mark is that line's first character. A section
-// missing, a risk numbered twice, and a risk without its early warning or its prevention are
-// refused, naming what is wrong.
 func parsePremortem(markdown string) (premortem, error) {
 	unmarked, _ := text.WithoutLeadingMark(markdown)
 	lines := strings.Split(strings.ReplaceAll(unmarked, "\r\n", "\n"), "\n")
@@ -322,8 +255,6 @@ func parsePremortem(markdown string) (premortem, error) {
 			headings = append(headings, documentHeading{line: index, level: level, text: title})
 		}
 	}
-	// section is the text under the heading at headings[at], to the next heading of its level or
-	// above.
 	section := func(at int) []string {
 		end := len(lines)
 		for _, next := range headings[at+1:] {
@@ -337,8 +268,6 @@ func parsePremortem(markdown string) (premortem, error) {
 
 	var document premortem
 	var found struct{ verdict, worldClass, firstSlice bool }
-	// inRisks is whether the heading read is under "The ten ways it goes wrong", which a heading
-	// of its level or above closes.
 	inRisks := false
 	addRisk := func(number int, heading string, body []string) error {
 		if _, held := document.risk(number); held {
@@ -402,8 +331,6 @@ func parsePremortem(markdown string) (premortem, error) {
 	return document, nil
 }
 
-// sectionText is the lines of a section word for word, joined, without the blank lines that open
-// and close it.
 func sectionText(lines []string) string {
 	start, end := 0, len(lines)
 	for start < end && blankText(lines[start]) {
@@ -415,9 +342,6 @@ func sectionText(lines []string) string {
 	return strings.Join(lines[start:end], "\n")
 }
 
-// listItemText is the text of the list item in lines that opens with label in bold - `- **Early
-// warning:** text` - after the label, with the lines that continue the item beneath it, each
-// without its indent; false where no item opens with label.
 func listItemText(lines []string, label string) (string, bool) {
 	for index, line := range lines {
 		marker := premortemListItem.FindString(line)
@@ -446,9 +370,6 @@ func listItemText(lines []string, label string) (string, bool) {
 	return "", false
 }
 
-// premortemSource is the document a conversion reads: its id, its store address (the ref_key a
-// tuple names it by), its dispatch:// address, whether it is retired, and its newest version's
-// number and markdown.
 type premortemSource struct {
 	id, refKey, address string
 	retired             bool
@@ -456,12 +377,6 @@ type premortemSource struct {
 	markdown            string
 }
 
-// readPremortemSource reads the newest version of the document slug of the issue key, its text
-// through the version text accessor (versions.TextOf), which answers null for a file version. A
-// document an earlier build's delete marked is refused
-// (artifactDeletedError), wrapped in a PremortemDocumentError, before its text is read for
-// anything. No route of this build writes or clears the mark, so the mark read is the one that
-// stands as the conversion runs.
 func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (premortemSource, error) {
 	source := premortemSource{refKey: graphstore.ArtifactRefKey(key, "", "", slug)}
 	var markdown *string
@@ -501,30 +416,17 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	return source, nil
 }
 
-// premortemCheck is one check block an entry of the map names, resolved: its node, and the kind
-// and the id a prevented_by tuple names it by (farEndOf).
 type premortemCheck struct {
 	node model.GraphNode
 	end  storedEnd
 }
 
-// premortemPrevention is the checks one entry of the map names, resolved, and the entry's position
-// in the map, from 1.
 type premortemPrevention struct {
 	entry    PremortemEntry
 	position int
 	checks   []premortemCheck
 }
 
-// checkPremortemMap holds the map to the document and resolves the checks it names, read for who:
-// one entry for each risk the document holds, each naming a risk it holds, once, with a reason and
-// with check addresses each named once, each a check block that is not gone and that who may see
-// (premortemChecks). The first entry that breaks one of those, in the map's order, is refused, and
-// then the first risk no entry names; each is a PremortemMapError. A check of a document whose block
-// index is owed is no check the map can name while the index is owed: its entry's
-// PremortemMapError wraps the check's 409 BLOCK_INDEX_OWED. It answers each entry by its risk's
-// number. That each check stands in the issue's project is the store's rule, which the write holds
-// (refusedPrevention).
 func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
 	checks, owed, err := premortemChecks(ctx, q, who, entries)
 	if err != nil {
@@ -574,24 +476,6 @@ func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, do
 	return resolved, nil
 }
 
-// premortemChecks is each check block the addresses of entries name, by its address, read through
-// the read registry with who's visibility (decodeNodeAddress, then refs.Nodes), as the lens read
-// reads its node: a block of any issue's document, since a risk of one issue may be prevented by
-// a check of another; that the check stands in the risk's project is the store's to hold when the
-// conversion writes (refusedPrevention), as it holds the pointer route's. Each address is read
-// once, however many entries name it: one read names which of the documents the addresses name
-// owe their block index (owedDocuments), and every other address is read at once, in one read of
-// the registry and one read of the blocks' types. An address that decodes to no document block, a
-// block no current version holds, one who may not see, one that is gone and one that is no check
-// are all absent, alike, so the answer tells nothing of a node who may not see.
-//
-// Only a block of a document that read names is read on its own (owedBlock), and joins the read at
-// once where owedBlock finds the index no longer owed: no check of such a document resolves while
-// its index is owed, since only a decision or a reading resolves through its node
-// (refs.OwedBlockNode), so each address naming a block of such a document who may see is
-// answered in owed, by address, with its 409 BLOCK_INDEX_OWED: a block who may not see in it too,
-// as a block id the document does not hold is. A decision or a reading who may see is no check,
-// and a block of a document who may not see is none either, so both are absent.
 func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
@@ -604,8 +488,6 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			if !ok || kind != refs.BlockNodeKind {
 				continue
 			}
-			// A check of a document the caller does not see is absent, as one nobody holds is,
-			// before the owed index or the store's rule of projects could answer it (farEndUnseen).
 			unseen, err := farEndUnseen(ctx, q, kind, id)
 			if err != nil {
 				return nil, nil, err
@@ -726,7 +608,6 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	if err := lockReasoningOwners(ctx, tx, key, checks); err != nil {
 		return PremortemReport{}, nil, fmt.Errorf("take the owner locks of %s and of the documents of the checks its map names: %w", key, err)
 	}
-	// The issue's owner lock is held already, so taking it again returns at once.
 	_, _, err := issueStatus(ctx, key, lockedOwnerRead(tx))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
@@ -842,16 +723,6 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 	return report, []model.Event{retired}, nil
 }
 
-// retireConvertedDocument retires source, the document of the issue key the conversion writes the
-// lens lensID, at lens, in the place of, as actor, at the transaction's own time at, before that
-// lens and its risks are written (ConvertPremortem). It appends the moved_to tuple from the
-// document's own address - the store's form of `dispatch://<KEY>/artifact/<slug>`, kind artifact
-// at its ref_key, as a tuple names a document (farEndOf) - to the lens, through
-// writeReasoningPointer at graphstore.NoEvent, so the readers of a move (graphstore.MovedTo: GET
-// /api/v1/references?to= and refs.Closure) answer the document's old address with the lens. Then
-// it retires the document through docs.RetireDocument, the one retire path, whose reason names the
-// lens, "converted into the pre-mortem lens <lens>", and answers the document.retired event that
-// retirement appended.
 func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
 	if err := writeReasoningPointer(ctx, tx, reasoningPointer{issue: key, action: pointerAppend, pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
@@ -866,13 +737,6 @@ func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSou
 	return retirement.Event, nil
 }
 
-// refusedPrevention is err as the entry of the map it refuses, where err is the store's refusal of
-// a risk's prevented_by at a check of another project than the risk's or of a retired document,
-// the document the conversion retires among them (graphstore's pointerRules): the
-// PremortemMapError of the entry of the first risk, in the order the conversion writes them, whose
-// entry names that check - the store holds a write's tuples in its order and refuses the first
-// that breaks its rule - wrapping the refusal with the check named by its address (refusalNamed).
-// Any other err it answers as it is.
 func refusedPrevention(err error, document premortem, preventions map[int]premortemPrevention) error {
 	for _, risk := range document.risks {
 		prevention := preventions[risk.number]
@@ -885,37 +749,22 @@ func refusedPrevention(err error, document premortem, preventions map[int]premor
 	return err
 }
 
-// --- POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert ------------------------------
-
 const premortemConvertRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts/{slug}/premortem-convert"
 
-// premortemConvertInput is the body of a conversion.
 type premortemConvertInput struct {
-	Actor *model.Actor `json:"actor"`
-	// PreventedBy is the map from each risk of the document to the checks that prevent it, one
-	// entry {risk, checks, reason} for each risk the document holds, checks empty for none. The
-	// handler reads each entry on its own (decodePremortemEntries), so an entry of the wrong shape
-	// is refused by its position.
+	Actor       *model.Actor    `json:"actor"`
 	PreventedBy json.RawMessage `json:"prevented_by" required:"true"`
-	// DryRun answers what the conversion would write, and writes nothing.
-	DryRun bool `json:"dry_run"`
+	DryRun      bool            `json:"dry_run"`
 }
 
-// premortemEntryInput is one entry of prevented_by as the route reads it, each member a pointer so
-// a member the entry leaves out is told from its zero value.
 type premortemEntryInput struct {
 	Risk   *int      `json:"risk"`
 	Checks *[]string `json:"checks"`
 	Reason *string   `json:"reason"`
 }
 
-// premortemEntryShape is the shape of an entry as a refusal of another names it.
 const premortemEntryShape = `{"risk": <the risk's number>, "checks": [<check address>, ...], "reason": "<text>"}, with checks [] for none`
 
-// decodePremortemEntries reads prevented_by entry by entry: a body that leaves it out, or holds no
-// list there, and an entry that is no object of the three members, holds another member, or holds
-// a member of the wrong type, are refused, naming the entry by its position from 1 and the risk it
-// names where that could be read. It answers the refusal's words, empty for a map it reads whole.
 func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, "prevented_by is required: one entry " + premortemEntryShape + " for each risk the document holds"
@@ -930,8 +779,6 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 		decoder := json.NewDecoder(bytes.NewReader(member))
 		decoder.DisallowUnknownFields()
 		err := decoder.Decode(&input)
-		// A risk of the wrong type is left at its zero value, never at what the entry holds, so it
-		// names the entry only where it was read.
 		var mistyped *json.UnmarshalTypeError
 		isMistyped := errors.As(err, &mistyped)
 		named := fmt.Sprintf("prevented_by entry %d", index+1)
@@ -962,23 +809,6 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 	return entries, ""
 }
 
-// convertPremortemRoute is POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert: the
-// conversion of the issue's pre-mortem document {slug} (ConvertPremortem) in the request's one
-// transaction, as the credential that proved the caller, answering the report and publishing the
-// document.retired event of the retirement once the transaction commits. A body that is not JSON
-// is decodeJSON's 400 INVALID_JSON; a map of any other shape, and a map the document refuses, are
-// 400 ARTIFACT_INPUT naming the entry by its position and its risk, or the risk no entry names; an
-// entry naming a check of another project, of a retired document or of the document {slug} itself,
-// which the conversion retires, is the store's 400 INVALID_POINTER, naming the entry, its risk and
-// the check, in a dry run as in a real one; no document {slug} of the issue is 404
-// ARTIFACT_NOT_FOUND, a document its delete marked is 410 ARTIFACT_DELETED with the mark
-// (writeHandlerError), in a dry run as in a real one, and a
-// document that is no pre-mortem, or that something other than a conversion retired, 400
-// ARTIFACT_INPUT; an entry naming a check of a document whose block index is owed is 409
-// BLOCK_INDEX_OWED with its Retry-After, naming the entry, its risk, the document and the owed
-// version. Each writes nothing, and leaves the document unretired. A document converted already
-// answers 200 naming its lens and writes nothing, and so does a dry run, naming what it would
-// write.
 func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var input premortemConvertInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -1034,11 +864,6 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, events...)
-	// The report reads its lens's verdict and its risks' texts where they stand, as a write's own
-	// answer does. A conversion that wrote them then stores their trees behind its commit, so for a
-	// caller that asked for the trees the store finds those readings in the process's cache
-	// (priorityAnswer). A dry run rolled its writes back, and a document converted already wrote
-	// nothing and answers no verdict and no risk, so neither stores a tree.
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)

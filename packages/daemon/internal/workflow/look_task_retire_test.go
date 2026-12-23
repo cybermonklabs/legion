@@ -28,18 +28,12 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 	t.Parallel()
 
 	type retireCase struct {
-		name     string
-		issue    string
-		wantRole claim.Role
-		wantLook int
-		// wantReported lists the Reported flag of every retire_look row the cause's transaction must
-		// queue, regardless of order.
+		name         string
+		issue        string
+		wantRole     claim.Role
+		wantLook     int
 		wantReported []bool
-		// run prepares the fixture, records how many retire_look rows stood before the cause, drives
-		// the cause through the engine, and returns the rig's pool, so the test can read the rows
-		// added by that cause alone, and the opening of the check whose look ended, as the fixture
-		// set it or read it before the cause.
-		run func(t *testing.T) (pool *pgxpool.Pool, before int, opened time.Time)
+		run          func(t *testing.T) (pool *pgxpool.Pool, before int, opened time.Time)
 	}
 
 	firstOpened := checkOpened.Add(-24 * time.Hour)
@@ -158,9 +152,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			wantReported: []bool{false},
 			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
 				rig := rootCheckRig(t)
-				// Root runs again while its check stays open with look 1 already ended, so the
-				// check's bound closes it as not_run via closeCheck -> markCheckClosed. Its new run,
-				// generation 8, stands at admitted (seedAt).
 				again := issueRecord(t, rig.pool, "LEGION-208")
 				again.Phase, again.Status, again.LingerUntil, again.Generation = phase.Admitted, "todo", nil, 8
 				seedAt(t, rig.pool, *again, phase.Admitted)
@@ -192,10 +183,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 					Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing,
 					Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1,
 				})
-				// Seed an open production check from an earlier merge of LEGION-209 (generation 6),
-				// so merging PR #43 at generation 7 replaces it: the merge stands the child in
-				// verifying, which closes the earlier check as replaced by that merge
-				// (closeEarlierCheck).
 				putProductionCheck(t, rig.pool, record.ProductionCheck{
 					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 41, MergeSHA: "merge-41", Role: claim.RoleTester,
@@ -237,8 +224,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 					Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent,
 					Phase: phase.Implementing, Generation: 8, Status: "in_progress", Rank: "V", LastDispatchSeq: 1,
 				}, phase.Implementing)
-				// Seed an open production check opened at generation 7; LEGION-209 is now running
-				// again at generation 8 and leaves with no merge (parked in backlog).
 				putProductionCheck(t, rig.pool, record.ProductionCheck{
 					Issue: "LEGION-209", Project: "LEGION", Tree: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 43, MergeSHA: "merge-43", Role: claim.RoleTester,
@@ -273,10 +258,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 		},
 	}
 
-	// A next change of an issue that waits in verifying, whose check a read opened at look 1: the
-	// start of a change on a reason closes the check as not run (StartNextChange), and a fail
-	// reported on the look closes it as a defect before its reason starts the change
-	// (checkReported), so the look's task ends once either way.
 	nextChange := func(t *testing.T, cause func(*waitRig)) (*pgxpool.Pool, int, time.Time) {
 		t.Helper()
 		rig := newWaitRig(t, claim.RoleTester)

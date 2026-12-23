@@ -17,25 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// answerSurvivesQuestion is the question a person answers, and answerSurvivesRemovedQuestion the
-// question the upload of the second case removes on purpose.
 const (
 	answerSurvivesQuestion        = "Which transport should we expose?"
 	answerSurvivesRemovedQuestion = "When do we roll out?"
 )
 
-// answerSurvivesSpec is the document the agent opens the issue with: the question a person
-// answers, under the block id the document gives it, and a second question beside it.
 const answerSurvivesSpec = "Context\n\n" +
 	":::ask{#transport urgency=\"med\" multiple=\"false\"}\n" + answerSurvivesQuestion +
 	"\n\n- REST: Matches the platform.\n- gRPC: Streams.\n:::\n\n" +
 	":::ask{#rollout urgency=\"med\" multiple=\"false\"}\n" + answerSurvivesRemovedQuestion + "\n:::\n"
 
-// answerSurvivesComposedOpener is the opener an agent composing the body writes in place of the
-// one it reads: the block names no id of its own, since a body written rather than rendered names
-// none, and none of the attributes the server keeps, which the text it reads prints none of (a
-// person's answer is held once, on the ask, and the text read answers it in its asks member). Both
-// ask blocks of the document are written with it, their urgency and their multiple being the same.
 const answerSurvivesComposedOpener = `:::ask{urgency="med" multiple="false"}`
 
 // An agent that composes a document's body again writes each ask it holds from the question
@@ -51,14 +42,8 @@ func TestAnAgentsComposedUploadLeavesTheAnsweredAskAndOpensNoSecondInboxItem(t *
 	before := fixture.answered
 
 	fixture.upload(t, composedBody(t, before.text))
-	// A second ask row is opened by a settlement, and await waits for the settlement itself (the
-	// document owes none), so the measurement that says none was opened follows every settlement
-	// the upload owed.
 	state := fixture.await(t, "the settlement of the body the agent composed", nil)
 
-	// Each measurement is reported, so a run against a server that gives the block a fresh id
-	// names that id, the rows it opened and the item it put in the person's Inbox, rather than
-	// the first of them alone.
 	if want := []string{"transport", "rollout"}; !slices.Equal(state.blocks, want) {
 		t.Errorf("the document after the upload holds the ask blocks %v, want the blocks %v the questions were asked on\n%s", state.blocks, want, state)
 	}
@@ -104,12 +89,8 @@ func TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk(t *testing.T) {
 	fixture := seedAnswerSurvives(t)
 
 	fixture.upload(t, composedBody(t, withoutAskBlock(t, fixture.answered.text, "rollout")))
-	// The retraction is written in the settlement's own transaction, which also clears the
-	// document's pending settlement, so once await has seen the document owe none the retraction
-	// is there to read.
 	state := fixture.await(t, "the settlement of the body the agent composed", nil)
 
-	// Each measurement is reported, as above; the two readings the others stand on are fatal.
 	if slices.Contains(state.blocks, "rollout") {
 		t.Errorf("the document after the upload still holds the ask block rollout the body removed\n%s", state)
 	}
@@ -133,25 +114,16 @@ func TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk(t *testing.T) {
 	}
 }
 
-// answerSurvivesFixture is the issue the cases above drive: a spec holding two questions, the
-// first of them answered by a person.
 type answerSurvivesFixture struct {
-	handler http.Handler
-	// database is the server's store, where await reads whether the document owes a settlement.
+	handler     http.Handler
 	database    *store.Store
 	issueKey    string
 	artifactID  string
 	answeredAsk string
 	removedAsk  string
-	// answered is what the issue and its document read once the person's answer was held on its
-	// ask and the text read answered it, which is the state the upload must leave as it is.
-	answered answerSurvivesState
+	answered    answerSurvivesState
 }
 
-// seedAnswerSurvives opens an issue on answerSurvivesSpec, lets the settlement index both of its
-// ask blocks, and answers the first of them as alice through the route the dashboard answers
-// with. It leaves the issue with two ask rows, one answered and one open, and alice's Inbox
-// holding the open one alone.
 func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 	t.Helper()
 	handler, database := blockAskHandler(t)
@@ -186,8 +158,6 @@ func seedAnswerSurvives(t *testing.T) answerSurvivesFixture {
 	return fixture
 }
 
-// upload sends content as the agent's whole new body of the issue's spec, naming the base it
-// read, which is the upload `dispatch artifact` makes.
 func (f answerSurvivesFixture) upload(t *testing.T, content string) {
 	t.Helper()
 	uploaded := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issueKey+"/artifacts", map[string]any{
@@ -201,12 +171,6 @@ func (f answerSurvivesFixture) upload(t *testing.T, content string) {
 	}
 }
 
-// await polls until the document owes no settlement and, when holds is given, holds is true of
-// what the issue and its document read, and answers that state, so a case waits for the
-// settlement itself rather than for a duration or for a rendering that precedes it. The pending
-// settlement is read before the state, so a settlement that commits between the two reads is in
-// the state answered. A settlement that never runs fails the case with everything the wait read.
-// Its one bound is the test binary's deadline (testwait.UntilPolling).
 func (f answerSurvivesFixture) await(t *testing.T, what string, holds func(answerSurvivesState) bool) answerSurvivesState {
 	t.Helper()
 	return testwait.UntilPolling(t, 20*time.Millisecond, "the server to show "+what+", with no settlement owed (what it read last)", func() (answerSurvivesState, bool) {
@@ -216,19 +180,12 @@ func (f answerSurvivesFixture) await(t *testing.T, what string, holds func(answe
 	})
 }
 
-// measure reads what every assertion above is made of: every ask row of the issue, the ask block
-// ids its document holds, that document's markdown and the asks member of its text read, whether
-// it owes a settlement, and the asks alice's Inbox shows her.
 func (f answerSurvivesFixture) measure(t *testing.T) answerSurvivesState {
 	t.Helper()
 	asks := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/issues/"+f.issueKey+"/asks?state=all", nil, "alice")
 	if asks.Code != http.StatusOK {
 		t.Fatalf("list the issue's asks: status=%d body=%s", asks.Code, asks.Body.String())
 	}
-	// The Inbox is the person's own read of the asks waiting on her, GET /api/v1/inbox, which is
-	// every open ask row of an open issue; an ask reaches it by being an open row, and leaves it
-	// by being answered or resolved. So an item appearing there is a row opening, and the issue
-	// holds no asks but this document's.
 	inbox := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
 	if inbox.Code != http.StatusOK {
 		t.Fatalf("read alice's Inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
@@ -257,10 +214,6 @@ func (f answerSurvivesFixture) measure(t *testing.T) answerSurvivesState {
 	return state
 }
 
-// answerSurvivesState is what a case measured at one moment: every ask row of the issue, the ask
-// block ids its document holds in document order, that document's markdown and the asks member of
-// its text read, whether it owes a settlement, and the asks alice's Inbox shows her. Every failure
-// message above prints it, so a run that reads something else says what it read.
 type answerSurvivesState struct {
 	rows   []model.Ask
 	blocks []string
@@ -275,9 +228,6 @@ func (state answerSurvivesState) String() string {
 		askRowLines(state.rows), state.blocks, textAskLines(state.asks), state.owed, askRowLines(state.inbox), state.text)
 }
 
-// holdsAlicesAnswer reports whether the text read answers the ask block blockID with alice's
-// answer selecting REST, which is where an agent reads a person's answer: the asks member, read
-// from the ask, since the markdown holds none of it.
 func (state answerSurvivesState) holdsAlicesAnswer(blockID string) bool {
 	for _, entry := range state.asks {
 		if entry.BlockID == blockID {
@@ -288,7 +238,6 @@ func (state answerSurvivesState) holdsAlicesAnswer(blockID string) bool {
 	return false
 }
 
-// row is the ask row of the issue with this id, and whether the issue holds one.
 func (state answerSurvivesState) row(id string) (model.Ask, bool) {
 	for _, ask := range state.rows {
 		if ask.ID == id {
@@ -298,9 +247,6 @@ func (state answerSurvivesState) row(id string) (model.Ask, bool) {
 	return model.Ask{}, false
 }
 
-// composedBody is markdown as an agent composing the document's body writes it again: every ask
-// block's opener written from its question alone (answerSurvivesComposedOpener), and the rest of
-// the document word for word as it reads now.
 func composedBody(t *testing.T, markdown string) string {
 	t.Helper()
 	lines := strings.Split(markdown, "\n")
@@ -318,8 +264,6 @@ func composedBody(t *testing.T, markdown string) string {
 	return strings.Join(lines, "\n")
 }
 
-// withoutAskBlock is markdown with the whole ask block blockID taken out, the blank line after it
-// included: the body of an agent that removes a question on purpose.
 func withoutAskBlock(t *testing.T, markdown, blockID string) string {
 	t.Helper()
 	lines := strings.Split(markdown, "\n")
@@ -344,8 +288,6 @@ func withoutAskBlock(t *testing.T, markdown, blockID string) string {
 	return strings.Join(slices.Concat(lines[:start], lines[end:]), "\n")
 }
 
-// rowIDs is the id of every ask of a set, sorted, which is what two sets holding the same asks
-// means.
 func rowIDs(asks []model.Ask) []string {
 	ids := make([]string, len(asks))
 	for index, ask := range asks {
@@ -355,7 +297,6 @@ func rowIDs(asks []model.Ask) []string {
 	return ids
 }
 
-// textAskLines names the entries of a text read's asks member in a failure message.
 func textAskLines(asks []model.TextAsk) string {
 	encoded, err := json.Marshal(asks)
 	if err != nil {
@@ -364,7 +305,6 @@ func textAskLines(asks []model.TextAsk) string {
 	return string(encoded)
 }
 
-// askRowLines names every ask of a set in a failure message.
 func askRowLines(asks []model.Ask) string {
 	if len(asks) == 0 {
 		return "none"
@@ -376,8 +316,6 @@ func askRowLines(asks []model.Ask) string {
 	return strings.Join(lines, "; ")
 }
 
-// askRowLine names one ask row in a failure message: what it is, where it is, what it asks, and
-// what it holds, which is its answer or the record of its closure.
 func askRowLine(ask model.Ask) string {
 	block := "no block"
 	if ask.BlockID != nil {

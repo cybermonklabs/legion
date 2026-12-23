@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// documentedConclusions is the class each conclusion GitHub documents has. The empty string is a
-// check that has no conclusion yet.
 var documentedConclusions = map[string]ConclusionClass{
 	"success":         ClassPass,
 	"failure":         ClassFail,

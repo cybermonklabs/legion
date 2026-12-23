@@ -7,13 +7,10 @@ import (
 )
 
 type IssueStatusRequest struct {
-	GrantID string `json:"grantId"`
-	Issue   string `json:"issue"`
-	Status  string `json:"status"`
-	// ExpectedSequence is the Dispatch sequence (last_seq) of the reading of the issue that the
-	// caller decided this status on. It is required and at least 1: Go's int64 cannot tell an
-	// absent member from 0, so the route refuses both as a blank field.
-	ExpectedSequence int64 `json:"expectedSequence,omitempty"`
+	GrantID          string `json:"grantId"`
+	Issue            string `json:"issue"`
+	Status           string `json:"status"`
+	ExpectedSequence int64  `json:"expectedSequence,omitempty"`
 }
 
 // IssueStatusResponse confirms Dispatch took the status write at the sequence of the caller's
@@ -23,15 +20,6 @@ type IssueStatusRequest struct {
 // instead, and nothing is written.
 type IssueStatusResponse struct{}
 
-// issueStatus is the controller's set_status, and the operator's `legion issue status`. It answers
-// its refusals in this order: a blank field, where a missing or non-positive expectedSequence is
-// blank too (400 MISSING_FIELD); the grant (redeem's GRANT_* refusals); a grant that is not a
-// controller grant (403 CONTROLLER_REQUIRED); the project step (issueOfOwnProject: 400
-// INVALID_ISSUE, 403 ISSUE_OF_ANOTHER_PROJECT), which makes no Dispatch call; then a status other
-// than todo, backlog or icebox (400 INVALID_STATUS). Only then does it write the status in Dispatch,
-// fenced on the caller's reading of the issue at expectedSequence (setDispatchStatus), for the
-// controller session or the operator that minted the grant. A controller may park verification;
-// this route cannot mark an issue done.
 func (s *server) issueStatus(w http.ResponseWriter, r *http.Request) {
 	var req IssueStatusRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}, field{"status", req.Status}) {

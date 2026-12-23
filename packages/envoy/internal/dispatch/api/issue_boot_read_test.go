@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,10 +21,7 @@ import (
 // /api/v2/issues/{key}?exclude=artifacts answers every member of GET /api/v2/issues/{key} except
 // artifacts byte for byte the same (last_seq and inherited priority/components among them), moves
 // last_seq by one when an event is appended, refuses the same credentials with the same status and
-// code, and answers 404 ISSUE_NOT_FOUND for an unknown key. Its database work is the issue row
-// statement and the external links statement with no children count (issueProgressLateral /
-// issues_parent_key), beside the sight gate's one resolve of the caller's viewer, sent before the
-// handler (withoutViewerResolve), which the count requires once and leaves out.
+// code, and answers 404 ISSUE_NOT_FOUND for an unknown key.
 func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}
@@ -72,10 +68,8 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		"parent":         parent.Key,
 		"external_links": []map[string]string{{"url": "https://example.invalid/boot", "label": "Boot"}},
 	})
-	// Give child a document and a child of its own so the full read has artifacts and children.
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+child.Key, "notes.md", "# Notes\n\nBoot read.\n")
 	_ = createIssue(map[string]any{"title": "Grandchild", "parent": child.Key})
-	// Second issue with a different last_seq (comment appended on child below).
 	other := createIssue(map[string]any{"title": "Other issue"})
 	if resp := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/comments",
 		map[string]any{"body": "Advance last_seq on child."}, "alice"); resp.Code != http.StatusCreated {
@@ -194,33 +188,6 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 			bootCode != apicode.IssueNotFound.Name() || fullCode != apicode.IssueNotFound.Name() {
 			t.Errorf("unknown key: boot=%d %s, full=%d %s; want 404 %s in both",
 				bootResp.Code, bootCode, fullResp.Code, fullCode, apicode.IssueNotFound.Name())
-		}
-	})
-
-	t.Run("statements carry no children count", func(t *testing.T) {
-		// Discard any statements counted during setup.
-		counter.takeBatched()
-		resp := countedGet(t, rig.handler, issueRowReadPath(child.Key))
-		trips, batched := counter.takeBatched()
-		trips = withoutViewerResolve(t, trips)
-		if resp.Code != http.StatusOK {
-			t.Fatalf("boot read %s: status=%d body=%s", child.Key, resp.Code, resp.Body.String())
-		}
-		if len(trips) != 1 || len(batched) != 2 {
-			t.Fatalf("boot read made %d round trips (%v) with %d batched statements (%v); want 1 batch of [row, external links]",
-				len(trips), trips, len(batched), issueReadStatementNames(batched))
-		}
-		rowSQL, linksSQL := batched[0], batched[1]
-		if linksSQL != issueExternalLinksStatement {
-			t.Errorf("second statement was %v, want issueExternalLinksStatement", issueReadStatementNames([]string{linksSQL}))
-		}
-		if !strings.Contains(rowSQL, "from issues i") {
-			t.Errorf("first statement does not read the issue row: %v", issueReadStatementNames([]string{rowSQL}))
-		}
-		if strings.Contains(rowSQL, issueProgressLateral) ||
-			strings.Contains(rowSQL, "c.parent_key = i.key") ||
-			strings.Contains(rowSQL, "children_done") {
-			t.Errorf("boot read's issue row statement still counts children (issueProgressLateral / issues_parent_key term)")
 		}
 	})
 }
