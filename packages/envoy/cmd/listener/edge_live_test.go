@@ -2,19 +2,22 @@
 
 package main
 
-// The edge listener under its rendered grant, on the hub's NATS image: every user of these servers
+// The edge listener under its rendered grant, on the pinned hub release: every user of these servers
 // is an nkey user held to a grant of natsgrant's, as a hub renders its static users (natsgrant.Edge
 // for the edge listener; infra/core.EdgePermissions wraps the same lists, and
 // TestEdgePermissionsAreTheEdgeGrant there holds the two equal), and no client is admitted without
 // a credential.
 
 import (
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -52,6 +55,8 @@ const (
 // the subject it names.
 var edgeServerViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
+var edgeServerAddress = regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:\d+)`)
+
 // edgeLiveGrant is the edge listener's grant for edgeLiveMachine and edgeProject (natsgrant.Edge).
 func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	t.Helper()
@@ -62,13 +67,10 @@ func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	return grant
 }
 
-// edgeLiveHub is one hub-image server whose only users are nkey users, each held to a grant of
-// natsgrant's as a hub renders its static users, with each user's seed, and the client of
-// Dispatch's user on it, which the fixture uses to provision the stream before the edge starts.
+// edgeLiveHub holds the server, the seeds of its granted nkey users and Dispatch's client,
+// which provisions the stream before the edge starts.
 type edgeLiveHub struct {
-	server interface {
-		Logs(context.Context) (io.ReadCloser, error)
-	}
+	server   *cmdtest.Process
 	uri      string
 	seeds    map[string]string
 	dispatch *bus.Client
@@ -91,7 +93,31 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 		grant := grants[name]
 		static = append(static, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	}
-	hub.server, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
+	binary := os.Getenv("TESTNATS_SERVER_2_15_4")
+	if binary == "" {
+		t.Fatal("TESTNATS_SERVER_2_15_4 must name the pinned nats-server")
+	}
+	dir := t.TempDir()
+	config := filepath.Join(dir, "nats.conf")
+	if err := os.WriteFile(config, []byte(testnats.GrantedUsersConfig(static...)), 0o600); err != nil {
+		t.Fatalf("write the hub's NATS config: %v", err)
+	}
+	cmd := exec.Command(binary, "-c", config, "-a", "127.0.0.1", "-p", "-1", "-js", "-sd", dir)
+	hub.server = cmdtest.Start(t, "the pinned NATS server", cmd)
+	hub.server.WaitForOutput(t, "Server is ready")
+	log := hub.server.Output.String()
+	address := edgeServerAddress.FindStringSubmatch(log)
+	if address == nil {
+		t.Fatalf("the NATS server reported no loopback client address:\n%s", log)
+	}
+	hub.uri = "nats://" + address[1]
+	conn, err := natsgo.Connect(hub.uri, natsgo.Timeout(time.Second))
+	if conn != nil {
+		conn.Close()
+	}
+	if !errors.Is(err, natsgo.ErrAuthorization) {
+		t.Fatalf("the NATS server must refuse a client without credentials: %v", err)
+	}
 	dispatchSeed := hub.seeds[dispatch]
 	client, err := bus.ConnectOwningStream([]string{hub.uri}, append([]bus.ConnectOption{bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed))}, eventPublisherBounds(t)...)...)
 	if err != nil {
@@ -110,17 +136,8 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 // violations is every permissions violation the server has logged, as kind and subject.
 func (h edgeLiveHub) violations(t *testing.T) [][]string {
 	t.Helper()
-	logs, err := h.server.Logs(context.Background())
-	if err != nil {
-		t.Fatalf("read the server's log: %v", err)
-	}
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	if err != nil {
-		t.Fatalf("read the server's log: %v", err)
-	}
 	var found [][]string
-	for _, match := range edgeServerViolation.FindAllStringSubmatch(string(text), -1) {
+	for _, match := range edgeServerViolation.FindAllStringSubmatch(h.server.Output.String(), -1) {
 		found = append(found, match[1:])
 	}
 	return found
