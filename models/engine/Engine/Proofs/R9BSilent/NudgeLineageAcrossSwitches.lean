@@ -92,7 +92,7 @@ private theorem noExitBeforeActiveKeepsRowMode (r : Runner Original) (limits : L
         exact ⟨next, actual, (fixed.1 before next visible actual).1.symm.trans stamp⟩
       · have frame := Outbox.keepsDrainingThrough r limits (config 0) (j+1) issue after.modeEpoch old target phase eq.symm
           finish upper (fun k lo hi => noExit k (by dsimp [j] at lo; omega) hi)
-        exact (OpaqueModeDrain.Phase.noConfusion (frame.1.symm.trans active)).elim
+        exact False.elim (OpaqueModeDrain.Phase.noConfusion (frame.1.symm.trans active))
       · exact (noExit j lower earlier (exitOfConclusionLabel selected)).elim
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le past
   obtain ⟨actual, known, stamp⟩ := each offset (Nat.le_refl _)
@@ -117,8 +117,8 @@ theorem inheritedNudgeInstalledThroughRun (r : Runner Original) (boot : Boots r)
     (pending : ∀ k, start ≤ k → k ≤ finish → (world (r.state k)).dispatch.decided owed = none)
     (unwritten : ∀ k, start ≤ k → k ≤ finish → (world (r.state k)).daemon.nudged owed = none) :
     let issue := entry.source.clock.key.issue
-    (r.state finish).native.dutyDrain.workerNudges (issue, owed) = some {entry with installed := some
-      ((r.state finish).native.drain.ledger (timed (r.state finish)) issue).epoch} := by
+    (r.state finish).native.dutyDrain.workerNudges (issue, owed) =
+      some { entry with installed := some (((r.state finish).native.drain.ledger (timed (r.state finish)) issue).epoch) } := by
   classical
   let issue := entry.source.clock.key.issue
   let Exit (m : Nat) := Outbox.DrainExitLabel (r.state m) (r.event m) issue
