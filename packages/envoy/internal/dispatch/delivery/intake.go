@@ -879,19 +879,21 @@ const headWriteRedeliverAfter = 10 * time.Second
 // and every workflow run — waits on a row nothing was ever going to write.
 //
 // Thirty is where the two costs it sits between cross. Too few, and a database away for a
-// minute loses a head row that nothing else repairs: a minute is six deliveries at
-// headWriteRedeliverAfter, and an outage is counted in minutes rather than in seconds, so a
-// cap of five or ten would throw away heads that waiting a little longer was always going to
-// write. Too many, and four envelopes hold the consumer's whole in-flight window for longer than
-// the reconcile waits between its passes (ReconcileInterval). At thirty deliveries and a ten-second
-// delay, one envelope's hand-backs are 29 × 10 s = 4 min 50 s of wall clock, plus what each
-// refused attempt itself spends. A write Postgres refuses outright spends milliseconds, so
-// the window is held for about five minutes, the reconcile's own period. A database that hangs
-// rather than refusing spends up to intakeMessageTimeout on each attempt instead, which is a
-// minute, so thirty of them hold the window for about 35 minutes. That is the longest a capped
-// envelope holds it, and the cap is what bounds it: without one the window is held for ever, as a
-// GitHub authority application that is never applied holds its slot, since it has no cap. A
-// database away for anything up to its own case's span still gets the head row written.
+// minute loses a head row that no reconcile pass repairs, since only a later `pull_request` event
+// for the pull request, or the read-through a recorded result makes, writes it: a minute is six
+// deliveries at headWriteRedeliverAfter, and an outage is counted in minutes rather than in
+// seconds, so a cap of five or ten would throw away heads that waiting a little longer was always
+// going to write. Too many, and four envelopes hold the consumer's whole in-flight window for
+// longer than the reconcile waits between its passes (ReconcileInterval). At thirty deliveries
+// and a ten-second delay, one envelope's hand-backs are 29 × 10 s = 4 min 50 s of wall clock,
+// plus what each refused attempt itself spends. A write Postgres refuses outright spends
+// milliseconds, so the window is held for about five minutes, the reconcile's own period. A
+// database that hangs rather than refusing spends up to intakeMessageTimeout on each attempt
+// instead, which is a minute, so thirty of them hold the window for about 35 minutes. That is the
+// longest a capped envelope holds it, and the cap is what bounds it: without one the window is
+// held for ever, as a GitHub authority application that is never applied holds its slot, since it
+// has no cap. A database away for anything up to its own case's span still gets the head row
+// written.
 //
 // The count it is measured against is the consumer's. A take-over that creates the durable again
 // at its ack floor starts it afresh: the consumer it creates has delivered nothing, so an envelope

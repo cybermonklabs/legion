@@ -60,11 +60,12 @@ const (
 	// always enough; claimRenewal is what keeps that case's claim from lapsing mid-bisection; a
 	// crashed claimer's rows become eligible again once it passes unrenewed, not stuck forever.
 	claimWindow = 2 * time.Minute
-	// batchPause separates one embed call from the next when neither is throttled: pending rows
-	// arrive in bursts (a bulk import, a coverage pass adding every issue no trigger saw), and
-	// nothing upstream paces how fast this package reads them back out and calls the embedder -
-	// without this, draining a large burst would fire batch after batch back to back, which is
-	// how a well-behaved client still trips a provider's rate limit.
+	// batchPause separates one batch from the next within a scan (scan), after a batch that came
+	// back full, unthrottled and not blocked; the embed calls inside one batch are not paced by it.
+	// Pending rows arrive in bursts (a bulk import, a coverage pass adding every issue no trigger
+	// saw), and nothing upstream paces how fast this package reads them back out and calls the
+	// embedder - without this, draining a large burst would fire batch after batch back to back,
+	// which is how a well-behaved client still trips a provider's rate limit.
 	batchPause = 200 * time.Millisecond
 )
 
@@ -235,8 +236,8 @@ func (d Deps) signalEnqueued() {
 // notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
 // in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
 // scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
-// throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
-// no statement.
+// throttled batch waits retryInterval plus batchBackoff. Once a scan leaves no row pending, the
+// scan loop arms no timer and sends no statement until a wake comes.
 // Cover also runs at startup, so an issue no trigger saw is embedded. The pass runs separately:
 // it can take a while on a large database, and the scan keeps draining what it has already added
 // meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
@@ -777,15 +778,17 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 const commitChunkRows = 3
 
 // commitEmbeddings bulk-writes every row whose vector is finite, commitChunkRows rows per statement
-// (unnest instead of one UPDATE per row), then reports which of them the database actually
+// (unnest instead of one UPDATE per row), then reports how many of them the database actually
 // recorded: a row whose content_hash no longer matches (a write changed its text between the scan
-// and this call) is silently skipped, not retried - the write's own enqueue already reset its retry
-// state with the new text, and nothing this call could do would be better than what it already
-// did. Each statement commits on its own, so a failed statement leaves the earlier ones committed;
-// the rows it and the later statements held are claimed by the scan again once their claim ends. A
-// row whose vector came back non-finite (NaN or +/-Inf, which a model should never answer but
-// pgvector's own input parser would otherwise accept or reject with a much less specific error) is
-// reported as permanent: it is the one failure this package can attribute to the row's own content.
+// and this call) is skipped, not retried, and counted in one INFO line - the write's own enqueue
+// already reset its retry state with the new text, and nothing this call could do would be better
+// than what it already did. Each statement commits on its own, so a failed statement leaves the
+// earlier ones committed; the rows it and the later statements held are claimed by the scan again
+// once their claim ends. A row whose vector came back non-finite (NaN or +/-Inf, which a model
+// should never answer but pgvector's own input parser would otherwise accept or reject with a much
+// less specific error) is reported as permanent: it is one of the two failures this package
+// attributes to the row's own content, the other being a single row's own failure that a
+// successful canary confirms (confirmSoloFailure).
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
 	kinds := make([]string, 0, len(rows))
 	ids := make([]string, 0, len(rows))
