@@ -104,6 +104,10 @@ func checkDeclared(t *testing.T) {
 	if target != registryTestTarget && target != registryNativeTarget {
 		t.Fatalf("%s is %q, not the target that runs: %s or %s", registryTargetEnv, target, registryTestTarget, registryNativeTarget)
 	}
+	// A target given the other's label would check the other's maps and skip its own.
+	if running := strings.TrimLeft(os.Getenv("TEST_TARGET"), "@"); running != "" && running != target {
+		t.Fatalf("%s names %s, and Bazel runs %s", registryTargetEnv, target, running)
+	}
 
 	ctx := t.Context()
 	var r *gitx.Repo

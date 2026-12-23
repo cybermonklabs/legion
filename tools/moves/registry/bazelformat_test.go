@@ -41,7 +41,7 @@ go_library(
 // alone on PATH refuses the map with no-bazel-tool.
 func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *testing.T) {
 	if os.Getenv("TEST_SRCDIR") == "" {
-		t.Skip("run //tools/moves/registry:registry_test, which gives this test the head's tree and the sealed Bazel, buildozer and buildifier of its module graph")
+		t.Skip("run //tools/moves/registry:registry_native_test, which gives this test the head's tree and the sealed Bazel, buildozer and buildifier of its module graph")
 	}
 	testrepo.Isolate(t)
 	projector := fixtureProjector(t)
