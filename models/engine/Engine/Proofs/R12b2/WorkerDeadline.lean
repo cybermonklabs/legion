@@ -27,7 +27,7 @@ theorem workerExhaustionFinishes {rules : Rules} (r : Runner rules) (input : Inp
     (exhausted : (project r input).workerExhausted n id) :
     (world (r.state (n + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩ := by
   obtain ⟨actual, _, _, found, ended⟩ := exhausted
-  have same := congrArg Attempt.key (Option.some.inj (running.symm.trans found))
+  have same : key = actual := congrArg Attempt.key (Option.some.inj (running.symm.trans found))
   subst actual
   exact ended
 
@@ -46,7 +46,7 @@ theorem workerSourceOfRecurringOffer {rules : Rules} (r : Runner rules) (input :
     obtain ⟨m, later, owed, t, step, urgent⟩ := offered k early
     exact ⟨m, later, _, t, ⟨owed, rfl⟩, step, urgent⟩)
   obtain ⟨actual, running, source, opened⟩ := workerSourceOpensDuty r input label
-  have same := congrArg Attempt.key (Option.some.inj ((stillExact m later).symm.trans running))
+  have same : key = actual := congrArg Attempt.key (Option.some.inj ((stillExact m later).symm.trans running))
   subst actual
   exact ⟨m, later, owed, source, opened⟩
 
