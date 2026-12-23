@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/programfile"
-	"github.com/sjawhar/envoy/testgo"
 )
 
 // ShimConfig is ghshim.json, which the gh shim (cmd/ghshim) reads beside its own executable.
@@ -33,8 +32,8 @@ func GhShimBinary(t testing.TB) string {
 	}
 	binary := filepath.Join(t.TempDir(), "ghshim")
 	build := exec.Command("go", "build", "-o", binary, "github.com/sjawhar/legion/daemon/internal/githubtest/cmd/ghshim")
-	if _, err := testgo.Output(build); err != nil {
-		t.Fatalf("build the gh shim: %v", err)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the gh shim: %v\n%s", err, out)
 	}
 	return binary
 }

@@ -39,8 +39,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 		waiting record.Awaiting
 		gate    *record.DesignGate
 		answer  intake.Fact
-		// names is what the task sent again must say: the ask or the review the person answered.
-		names []string
+		names   []string
 	}{
 		{name: "a question with no gate rows", waiting: record.Awaiting{Ask: "ask-q", Since: seqMark(10)},
 			answer: answeredBy("ask-q", 11), names: []string{"ask-q"}},
@@ -72,8 +71,6 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 				}
 			}
 
-			// The lane finishes the resume's start row without the task reaching the claim, and the
-			// sweep is the one thing left that sends the raised entry's work.
 			runStart(t, pool, root)
 			applySweep(t, pool, admission, "resume-lost")
 			starts := architectStartsOf(t, pool, root)
@@ -139,8 +136,6 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 		t.Fatalf("the architect starts of %s after the resume = %+v, want the one of entry %d the resume queued", root, starts, resumed.Entry)
 	}
 
-	// The resume's start row is lost: nothing of it reaches the claim, which stands at the entry
-	// the wait began on.
 	if _, err := pool.Exec(context.Background(), `delete from outbox where issue = $1 and kind = 'supervise'
 		and payload->>'op' = 'start' and payload->>'role' = $2`, root, string(claim.RoleArchitect)); err != nil {
 		t.Fatalf("delete the architect start of %s: %v", root, err)

@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
 )
 
-// placeholderBroker is a broker's token endpoint that records each trade's form and whether it
-// carried a DPoP proof, and answers each with answer.
 func placeholderBroker(t *testing.T, status int, answer map[string]any) (*httptest.Server, *[]url.Values, *[]string) {
 	t.Helper()
 	var forms []url.Values
@@ -41,8 +39,6 @@ func placeholderBroker(t *testing.T, status int, answer map[string]any) (*httpte
 	return server, &forms, &proofs
 }
 
-// placeholderClient is a client of broker trading the run's token held in a file, on a transport
-// of the test's own.
 func placeholderClient(t *testing.T, broker string) *Client {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -60,9 +56,6 @@ func placeholderClient(t *testing.T, broker string) *Client {
 	return client
 }
 
-// tradeProofRefusal is why proof is not a DPoP proof that a broker's token endpoint at tokenURL
-// takes for a trade signed with key, or "" when it is one: dpopprooftest.TradeRefusal's checks,
-// and the key the proof carries and is signed by is key.
 func tradeProofRefusal(proof, tokenURL string, key *ecdsa.PublicKey) string {
 	why, signer := dpopprooftest.TradeRefusal(proof, tokenURL)
 	if why == "" && (signer == nil || !signer.Equal(key)) {
@@ -74,7 +67,6 @@ func tradeProofRefusal(proof, tokenURL string, key *ecdsa.PublicKey) string {
 // resultPlaceholder is a placeholder of the form the broker mints a result grant's in.
 const resultPlaceholder = "agent-secrets-placeholder-result-QqRrSsTtUuVvWwXxYyZz0123456789ab"
 
-// c8Answer is the token endpoint's answer to a result entry's run asking for the placeholder.
 func c8Answer(held string) map[string]any {
 	return map[string]any{
 		"access_token": held, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
@@ -84,11 +76,6 @@ func c8Answer(held string) map[string]any {
 	}
 }
 
-// TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder: the run's trade asks for the
-// proxy placeholder, declines the launcher credential and carries a DPoP proof of the client's
-// key that the token endpoint takes (signed by that key, for a POST to the endpoint, just now);
-// the grant it reads back is the placeholder, its grant, its end and the release. A refusal is a
-// RefusedError, and an answer that is no placeholder - an access token - is refused.
 func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.T) {
 	t.Parallel()
 	broker, forms, proofs := placeholderBroker(t, http.StatusOK, c8Answer(resultPlaceholder))

@@ -53,6 +53,7 @@ async function sessionMod(run: Pick<ReopenServer, "stateDirectory" | "server" | 
   return { mod, notices }
 }
 
+// If this test fails because it is brittle, delete it.
 test(
   "a NATS connection closed for good while the session runs is dialed again: the outage is told once naming why, and the relay reopens on the new connection",
   async () => {

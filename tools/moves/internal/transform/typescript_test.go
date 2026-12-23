@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -1280,19 +1283,46 @@ func tsReadStep() []tsRow {
 }
 
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
-	wanted := errors.New("bridge could not read project configuration")
-	ctx := transform.WithTestParser(t.Context(), func([]tsbridge.File) ([]tsbridge.Parsed, error) {
-		return nil, wanted
-	})
-	lab := newGitTSLab(t, ctx)
+	lab := newTSLab(t)
+	const failure = "test: could not read the TypeScript project configuration"
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	module := filepath.Join(dir, "config-failure.mjs")
+	ts := `import { pathToFileURL } from "node:url";
+const real = await import(pathToFileURL(process.env.LEGION_TEST_REAL_TYPESCRIPT).href);
+export default {
+  ...(real.default ?? real),
+  getParsedCommandLineOfConfigFile() { throw new Error(` + fmt.Sprintf("%q", failure) + `); },
+};
+`
+	const shim = `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = --no-install ]; then
+  export LEGION_TEST_REAL_TYPESCRIPT="$3"
+  exec "$LEGION_TEST_REAL_BUN" "$1" "$2" "$LEGION_TEST_CONFIG_FAILURE_MODULE"
+fi
+exec "$LEGION_TEST_REAL_BUN" "$@"
+`
+	if err := os.WriteFile(module, []byte(ts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bun"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_TEST_REAL_BUN", bun)
+	t.Setenv("LEGION_TEST_CONFIG_FAILURE_MODULE", module)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/ui/foo.ts": tsModule("foo.ts"),
 		"src/main.ts":   `import { foo } from "./ui/foo";` + "\n",
+		"tsconfig.json": "{}\n",
 	}})
-	_, err := transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
+	_, err = transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
 	var refusal *refuse.Refusal
-	if !errors.Is(err, wanted) || errors.As(err, &refusal) {
-		t.Fatalf("Apply = %v, want the bridge's error %v and no refusal", err, wanted)
+	if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), failure) {
+		t.Fatalf("Apply = %v, want the config-reader failure, not a refusal", err)
 	}
 }
 

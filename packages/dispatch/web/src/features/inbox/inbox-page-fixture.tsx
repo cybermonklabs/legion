@@ -1,11 +1,7 @@
-/**
- * What `Inbox.test.tsx` and `Inbox.reading-view.test.tsx` both render and read the Inbox page
- * with: the page under a history the test chooses, the rows it lists, the address it writes, and
- * a window width the test can move while it is mounted.
- */
 import { spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -37,7 +33,6 @@ export function inboxIssue(
   });
 }
 
-/** The narrow `Issue` a PATCH answers with, for an inbox row's issue. */
 export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
   return {
     advances: [],
@@ -75,7 +70,6 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
   };
 }
 
-/** The address the Inbox is on, and a way back through the history it has written. */
 export function RouteProbe() {
   const { pathname, search } = usePageAddress();
   const { back } = useHistoryEntry();
@@ -89,12 +83,8 @@ export function RouteProbe() {
   );
 }
 
-/** One entry of the history `renderInbox` starts from: a path, or a location with its state. */
 type InitialEntry = NonNullable<ComponentProps<typeof MemoryRouter>["initialEntries"]>[number];
 
-/** The list of cards as the Peek drawer mounts it (`InboxDrawer`): a filter the host holds
- *  itself, starting from the address the test opens on and never written back to it, every
- *  narrowing reported to that host, and the keys on the dialog's scope. */
 function DrawerHostedInbox(): ReactNode {
   const { search } = usePageAddress();
   const [filter, setFilter] = useState<InboxRoute>(() => parseInboxSearch(search));
@@ -103,22 +93,6 @@ function DrawerHostedInbox(): ReactNode {
   );
 }
 
-/** `route` is the whole history when it is a list, the last entry being where the reader is:
- *  whether a filter change replaces its entry or pushes one is only visible from a history that
- *  has something underneath it. An entry may carry the state its history entry holds, as one the
- *  reader reloads onto does. `runtime` is for the tests whose reading column opens a
- *  document: that column mounts `ProofDocument`, which wants the document runtime and the
- *  margin the app shell gives it, and every other test's column shows a card and needs
- *  neither. `commits` records each commit of the Inbox; it has no one value a host passes, so
- *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
- *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
- *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. `client` is the client the page draws
- *  over, for a row whose store already holds a write (`reloadWith`), and `beside` what the shell
- *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
- *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
- *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
- *  where it lands in the page; every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
@@ -178,19 +152,16 @@ export function headings(): string[] {
   return screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent ?? "");
 }
 
-/** The rows' ask ids in DOM order: the order the reader sees. */
 export function rowIds(): string[] {
   return [...document.querySelectorAll("[data-inbox-row]")].map(
     (row) => row.getAttribute("data-inbox-row") ?? ""
   );
 }
 
-/** An hour from now, as the server stores it: inside any snooze window the reader can pick. */
 export function soon(hours = 3): string {
   return new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
 }
 
-/** happy-dom answers `matchMedia` from the dimensions of its window. */
 export function setInboxViewport(size: { width: number; height?: number }): () => void {
   const window_ = window as unknown as {
     happyDOM: { setViewport(size: { width: number; height?: number }): void };
@@ -201,18 +172,10 @@ export function setInboxViewport(size: { width: number; height?: number }): () =
   return () => window_.happyDOM.setViewport(was);
 }
 
-/** The reading column is drawn from 1280 px. */
 export function widenToReadingPane(): () => void {
   return setInboxViewport({ width: 1440 });
 }
 
-/** A width the test can move while the Inbox is mounted, which `widenToReadingPane` cannot:
- *  happy-dom answers `matchMedia` from its own window, but it delivers no `change` to a list
- *  made before `setViewport`, so a column already standing never hears the viewport narrow.
- *  This is the stub `__tests__/responsive-shell.test.tsx` installs - one object per query,
- *  answering `matches` for the query it was asked - with the one addition a move needs: it keeps
- *  the listeners `useMediaQuery` registers, so `setWidth` delivers the `change` a browser sends.
- */
 export function movableReadingPaneWidth(width: number): {
   restore: () => void;
   setWidth: (next: number) => void;
@@ -248,20 +211,17 @@ export function movableReadingPaneWidth(width: number): {
   };
 }
 
-/** Every element of the render with role alert that says `words`. */
 export function alertsSaying(words: string): HTMLElement[] {
   const alerts = screen.queryAllByRole("alert");
   return alerts.filter((alert) => alert.textContent?.includes(words) === true);
 }
 
-/** One row by its ask id: a short row holds no card, so there is no `ask-<id>` to find it by. */
 export function shortRow(askId: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-inbox-row="${askId}"]`);
   if (row === null) throw new Error(`${askId} row missing`);
   return row;
 }
 
-/** The ask ids of the rows marked selected: exactly one, or the test has found a second. */
 export function selectedIds(): string[] {
   return [...document.querySelectorAll('[data-inbox-selected="true"]')].map(
     (row) => row.getAttribute("data-inbox-row") ?? ""
@@ -272,12 +232,10 @@ export function address(): string {
   return screen.getByTestId("location").textContent ?? "";
 }
 
-/** The pane reads one field of the question's issue: whether it is closed. */
 export function mockIssueReads() {
   return spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails);
 }
 
-/** A read of the reader's threads as `GET /api/v1/me/replies` answers it. */
 function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return {
     as_of: "2026-10-12T02:00:00Z",
@@ -288,9 +246,6 @@ function threadsReadOf(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-/** The Inbox's thread read for `state`, held until the test lands it. The page may see that
- *  read complete after the asks' read on a reload or a link. Every other replies read, including
- *  an owner's unread set, answers at once with nothing. */
 export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   land: (rows: readonly MyReplyRow[]) => Promise<void>;
   refuse: (error: Error) => Promise<void>;
@@ -329,7 +284,6 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
       const response = held;
       return {
         requested: requested.promise,
-        // Keep this response addressable after another read is armed, including after a cancel.
         land: async (rows) => {
           await act(async () => {
             response.resolve(threadsReadOf(rows));
@@ -339,4 +293,31 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
       };
     },
   };
+}
+
+/** The mark of the row `id` names, as the list draws it now. */
+export function markOf(id: string): HTMLElement {
+  const mark = document.querySelector<HTMLElement>(
+    `[data-inbox-row="${id}"] input[type="checkbox"]`
+  );
+  if (mark === null) throw new Error(`${id} mark missing`);
+  return mark;
+}
+
+/** Who the filter's popover lists: `GET /users`, read on its first open. */
+export function mockPeople() {
+  return spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]);
+}
+
+/** Hands the question of the card under `scope` to `login`, from the card's split-button menu
+ *  and the people picker it opens (`PeoplePicker`). */
+export async function handOnFromMenu(
+  user: UserEvent,
+  scope: HTMLElement,
+  login: string
+): Promise<void> {
+  await user.click(await within(scope).findByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: /^Hand this question to/ }));
+  const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+  await user.click(await within(picker).findByRole("button", { name: new RegExp(`^${login}`) }));
 }

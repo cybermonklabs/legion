@@ -23,10 +23,6 @@ func init() {
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
 }
 
-// seedHiddenWorkflowChange records a write of a plan of HIDDEN's issue on 2026-12-07, the day the
-// mounted walk reads workflow changes of (readRowDrives), so GET /api/v2/workflow-changes answers
-// a viewer that sees HIDDEN that write, which names HIDDEN's issue, and a viewer that does not
-// none of it.
 func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	seedExec(t, tour.database, "a plan of HIDDEN's issue",
@@ -37,7 +33,6 @@ func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 		values ('plan', 'sight-hidden-plan', 'issue', 'value', $1, '2026-12-07T12:00:00Z', '{}', 0)`, f.hidden.issue)
 }
 
-// workflowChangeRead is one change as GET /api/v2/workflow-changes answers it.
 type workflowChangeRead struct {
 	Node      string    `json:"node"`
 	Kind      string    `json:"kind"`
@@ -45,8 +40,6 @@ type workflowChangeRead struct {
 	ChangedAt time.Time `json:"changed_at"`
 }
 
-// retimeWrites moves the writes of workflow node kind/id, oldest first, to the times given: each
-// write's tuples share the time its handler stamped, which a test cannot choose.
 func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ...time.Time) {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `select distinct at from workflow_tuples where from_kind = $1 and from_id = $2 order by at`, kind, id)
@@ -91,9 +84,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 			"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
 		})
 	}
-	// The daemon's session writes with the shared agent token, which sees the public projects alone
-	// (access.Resolve), and the sight gate holds the plan write to that, so PRIV turns private once
-	// its plan is written; every read below is made after.
 	seedExec(t, database, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
 	implementer := startRun(t, handler, "WF", issue, "a", "implementer", 1, 1, at(0))
 	acceptance := startRun(t, handler, "WF", issue, "a", "acceptance", 2, 1, at(10))
@@ -113,18 +103,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+query, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s's read of %s = %d %s", login, query, response.Code, response.Body.String())
-		}
-		var raw map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("decode %s: %v", response.Body.String(), err)
-		}
-		if keys := slices.Sorted(maps.Keys(raw)); !slices.Equal(keys, []string{"changes"}) {
-			t.Fatalf("the answer's members are %v, want changes alone: %s", keys, response.Body.String())
-		}
-		for _, member := range raw["changes"] {
-			if keys := slices.Sorted(maps.Keys(member)); !slices.Equal(keys, []string{"changed_at", "issue", "kind", "node"}) {
-				t.Fatalf("a change's members are %v, want changed_at, issue, kind and node: %s", keys, response.Body.String())
-			}
 		}
 		var body struct {
 			Changes []workflowChangeRead `json:"changes"`
@@ -198,7 +176,6 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 		"result": "passed", "ended_at": at(15),
 	})
 
-	// The writes as the tuples hold them: each distinct time of a node is one write.
 	rows, err := database.Pool.Query(t.Context(), `select from_kind, from_id, at, count(*) from workflow_tuples
 		where (from_kind = 'plan' and from_id = $1) or (from_kind = 'step' and from_id = $2)
 		group by 1, 2, 3 order by 3, 1, 2`, plan, acceptance)

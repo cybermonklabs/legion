@@ -352,7 +352,7 @@ const issueResolvedFillWaitingLine = "dispatch: the issue_resolved fill is waiti
 //
 //nolint:paralleltest // it reads the fill's log through the default logger, which a fill in another test of this package would write to as well.
 func TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
-	database := openBefore(t, firstIssueResolvedMigration, "openBeforeIssueResolved")
+	database := openBefore(t, firstIssueResolvedMigration)
 	seedPriorityProject(t, database, "RFIL")
 	execResolved(t, database, "seed 1200 pre-migration issues", `
 		insert into issues (key, project_key, number, title, parent_key, priority, repo, created_by, rank)

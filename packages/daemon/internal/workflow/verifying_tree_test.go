@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A child can start before its root merges, but its work still holds the root's close.
-
-// lineOffersASlot says whether the waiting line offers key one of the project's slots, read as
-// an admission pass reads it (record.ReadLineFacts, record.Waiting).
 func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 	t.Helper()
 	offered := false
@@ -38,7 +34,6 @@ func lineOffersASlot(t *testing.T, rig *waitRig, key string) bool {
 	return offered
 }
 
-// beneath is the keys the stored wait of key names as the issues beneath it.
 func (r *waitRig) beneath(key string) []string {
 	r.t.Helper()
 	var keys []string

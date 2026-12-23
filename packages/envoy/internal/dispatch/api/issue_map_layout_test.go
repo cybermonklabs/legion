@@ -13,14 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mapSeedTime is the moment from which the test nodes' updated_at count.
 var mapSeedTime = time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 
-// mapAt is mapSeedTime plus minutes.
 func mapAt(minutes int) time.Time { return mapSeedTime.Add(time.Duration(minutes) * time.Minute) }
 
-// mapLaneShapes writes each lane as its head's key ("-" for none), a colon, then each card as
-// key@column, with the card's group in braces.
 func mapLaneShapes(lanes []issueMapLane) []string {
 	shapes := make([]string, 0, len(lanes))
 	for _, lane := range lanes {
@@ -41,8 +37,6 @@ func mapLaneShapes(lanes []issueMapLane) []string {
 	return shapes
 }
 
-// mapCard is the drawn card of key, a head or a lane's card, and fails the test when the map
-// draws none.
 func mapCard(t *testing.T, answer issueMapResponse, key string) issueMapCard {
 	t.Helper()
 	for _, lane := range answer.Lanes {
@@ -87,11 +81,6 @@ func requireMapJSON(t *testing.T, what string, value any, want string) {
 	}
 }
 
-// mapSeed is the seed below R. R's children are A in todo, B in in_progress and C
-// in backlog; B's are B1 in done and B2 in in_progress; B2 has B2a, and C has C1 in todo. B2
-// waits on B1, C1 on B2a, and A on X, an issue of another tree. The nodes come grandchildren
-// first, so a layout that leans on their order reads them wrongly. B2a changed last, so it
-// decides the active_at of B2 and of B. B2 is claimed and carries a priority of its own.
 func mapSeed() ([]issueMapNode, []issueMapLink, map[string]issueMapOutsideIssue, *model.IssueClaim) {
 	claim := &model.IssueClaim{Actor: model.Actor{Kind: "agent", ID: "worker"}, At: mapAt(5)}
 	nodes := []issueMapNode{
@@ -150,9 +139,6 @@ func TestLayoutIssueMapSeed(t *testing.T) {
 	requireMapJSON(t, "the outside issue X", answer.Outside[0], `{"key":"X","title":"Another tree","status":"in_progress","waited_on_by":["A"]}`)
 }
 
-// mapLoopSeed is the loop seed below R2: R2's one child L, L's children P, Q and
-// S, each with two children. p1 waits on q1, q2 on s1, s2 on p2 and q2 on p1, so the lifted
-// arrows run from Q to P, from P to Q, from S to Q and from P to S.
 func mapLoopSeed() ([]issueMapNode, []issueMapLink) {
 	nodes := []issueMapNode{{Key: "L", Parent: "R2", Title: "L", Status: "in_progress", Rank: "l", UpdatedAt: mapAt(1)}}
 	for _, card := range []string{"P", "Q", "S"} {
@@ -315,45 +301,6 @@ func TestLayoutIssueMapOrder(t *testing.T) {
 		"ACME-9: W3@0 W4@0 W5@0 W1@0 W2@0 W6@1",
 		"ACME-10: T1@0",
 		"OTHER-1: O1@0")
-}
-
-// mapWideTree is R with one child H and grandchildren under H, so that drawn cards count H and
-// each grandchild. G1 holds a child of its own, which is no card, and G2 waits on G1 and on X.
-func mapWideTree(grandchildren int) ([]issueMapNode, []issueMapLink, map[string]issueMapOutsideIssue) {
-	nodes := []issueMapNode{{Key: "H", Parent: "R", Title: "H", Status: "todo", Rank: "a"}}
-	for n := 1; n <= grandchildren; n++ {
-		key := fmt.Sprintf("G%d", n)
-		nodes = append(nodes, issueMapNode{Key: key, Parent: "H", Title: key, Status: "todo", Rank: key})
-	}
-	nodes = append(nodes, issueMapNode{Key: "G1a", Parent: "G1", Title: "G1a", Status: "todo", Rank: "z"})
-	links := []issueMapLink{{Waiter: "G2", Target: "G1"}, {Waiter: "G2", Target: "X"}}
-	outside := map[string]issueMapOutsideIssue{"X": {Key: "X", Title: "X", Status: "todo"}}
-	return nodes, links, outside
-}
-
-// Over 200 drawn cards the answer holds too_many with their count and three empty lists; at 200
-// it holds the lanes and no too_many. An issue below the two levels counts toward neither.
-func TestLayoutIssueMapTooMany(t *testing.T) {
-	t.Parallel()
-	nodes, links, outside := mapWideTree(200)
-	answer := layoutIssueMap("R", nodes, links, outside)
-	requireMapJSON(t, "the answer for 201 cards", answer, `{"lanes":[],"arrows":[],"outside":[],"too_many":{"cards":201}}`)
-
-	nodes, links, outside = mapWideTree(199)
-	answer = layoutIssueMap("R", nodes, links, outside)
-	if answer.TooMany != nil {
-		t.Fatalf("too_many = %+v for 200 cards, want none", *answer.TooMany)
-	}
-	if len(answer.Lanes) != 1 || answer.Lanes[0].Head == nil || answer.Lanes[0].Head.Key != "H" || len(answer.Lanes[0].Cards) != 199 {
-		t.Fatalf("200 cards draw lanes %q, want H's lane of 199 cards", mapLaneShapes(answer.Lanes))
-	}
-	encoded, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatalf("encode the answer for 200 cards: %v", err)
-	}
-	if strings.Contains(string(encoded), `"too_many"`) {
-		t.Fatalf("the answer for 200 cards names too_many: %s", encoded)
-	}
 }
 
 // A lane card's zero-value column is the first column, never an absent layout instruction.

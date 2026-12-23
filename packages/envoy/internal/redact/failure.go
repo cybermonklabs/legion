@@ -117,9 +117,6 @@ func Answered(status int, body []byte) string {
 // other code is the server's own text.
 func RegisteredCode(code string) bool { return answerCodes[code] }
 
-// answerCodes are the error codes a refusal may print: the ones the OAuth specifications register
-// (RFC 6749, 6750, 8628, 8693, 9449 and OpenID Connect Core) and Google's canonical API statuses.
-// A code outside them is the server's own text, which prints nowhere.
 var answerCodes = map[string]bool{
 	"invalid_request": true, "invalid_client": true, "invalid_grant": true, "unauthorized_client": true,
 	"unsupported_grant_type": true, "invalid_scope": true, "invalid_token": true, "insufficient_scope": true,
@@ -164,8 +161,6 @@ func File(err error) error {
 	}
 }
 
-// operation is op with the system's reason for its failure, cause, where cause is an errno, whose
-// text is the system's own fixed words.
 func operation(op string, cause error) string {
 	var errno syscall.Errno
 	if errors.As(cause, &errno) {

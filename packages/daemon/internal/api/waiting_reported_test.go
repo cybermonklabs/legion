@@ -37,20 +37,13 @@ import (
 )
 
 const (
-	// waitProject is the Dispatch project every record of this file is filed under, and
-	// waitRepo the repository they resolve to.
-	waitProject = "LEGION"
-	waitRepo    = "acme/widgets"
-	// waitOperator is the operator bearer of this file's daemon, which its state read presents.
+	waitProject  = "LEGION"
+	waitRepo     = "acme/widgets"
 	waitOperator = "waiting-reported-operator-bearer"
 )
 
-// waitNow is the instant this file's pass and projection are taken at.
 var waitNow = time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
-// waitRepositories resolves the one repository these records name. A repository it does not hold
-// answers as the daemon's own does since INFRA-2543: GitHub has not been read for it yet, which
-// records no refusal note.
 type waitRepositories struct{}
 
 func (waitRepositories) ResolveRepository(resolved string) (workflow.Resolution, error) {
@@ -60,9 +53,6 @@ func (waitRepositories) ResolveRepository(resolved string) (workflow.Resolution,
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-// projectedSource is the daemon's own state source (the daemon's `source`): the state route's
-// repeatable-read snapshot is what internal/projection reads the records in, so the body served
-// here is built exactly as a deployment's is.
 type projectedSource struct {
 	records record.Store
 	steps   []record.DesignStep
@@ -88,16 +78,11 @@ func (projectedSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cl
 	return supervise.Claim{}, false, nil
 }
 
-// waitingStore is a migrated database of this package's template, with the records store and the
-// design-gate steps the deployment gates.
 func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep) {
 	t.Helper()
 	return testpg.CloneStore(t, "legion_api_test"), record.NewStore(), config.DesignGateRootIssues.Steps()
 }
 
-// seedWaitIssue records one issue of this file's fixture standing at its Phase (recordtest.SeedAt), and its
-// tree lifecycle when it is a root the daemon has started: a lifecycle open under the workflow is
-// what says the tree runs.
 func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue record.Issue, lifecycle bool) {
 	t.Helper()
 	ctx := context.Background()
@@ -119,7 +104,6 @@ func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue re
 	}
 }
 
-// seedWaitSlot gives key one of the cap's rows, as the promotion that started it did.
 func seedWaitSlot(t *testing.T, st *store.Store, records record.Store, key string, index int) {
 	t.Helper()
 	ctx := context.Background()
@@ -130,8 +114,6 @@ func seedWaitSlot(t *testing.T, st *store.Store, records record.Store, key strin
 	}
 }
 
-// seedWaitMirror writes what Dispatch says of key: its status, its parent, and in order the keys
-// it waits on, as the blockers.Mirror handler writes a row from an event.
 func seedWaitMirror(t *testing.T, st *store.Store, records record.Store, key, status, parent string, waits ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -143,14 +125,10 @@ func seedWaitMirror(t *testing.T, st *store.Store, records record.Store, key, st
 	}
 }
 
-// projectWaitingState is the state of the test project through tx, as the daemon's own source
-// builds it (internal/projection), with no claims and no capability reports: this reading is the
-// admission object alone.
 func projectWaitingState(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep) (api.State, error) {
 	return projection.Project(ctx, projection.Inputs{Tx: tx, Store: records, Project: waitProject, Steps: steps, Now: waitNow})
 }
 
-// waitingIssue is one issue of the fixture, written out so each case names the record it reads.
 type waitingIssue struct {
 	key     string
 	stands  phase.Phase
@@ -180,6 +158,7 @@ type waitingIssue struct {
 // rank state: every current reader (the controller, the plugin, and `legion state`) reads the
 // same object.
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
+	t.Parallel()
 	const (
 		startedLink  = "LEGION-210"
 		startedChild = "LEGION-211"
@@ -197,26 +176,11 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	ctx := context.Background()
 
 	for _, seed := range []waitingIssue{
-		// An issue the daemon has started, at work, that a Dispatch link holds.
 		{key: startedLink, stands: phase.Implementing, status: "in_progress", tree: startedLink, slotted: true},
-		// A tree's own root the daemon has started whose design gate has opened, so its own
-		// first phase is what waits, and an open Dispatch child under it is what it waits for.
 		{key: startedChild, stands: phase.Admitted, status: "in_progress", tree: startedChild, slotted: true},
-		// A root the daemon has not started, which a link holds: it stands in the line and the
-		// promotion passes over it.
 		{key: queuedRoot, stands: phase.Admitted, status: "todo", tree: queuedRoot},
-		// The live tree the held child belongs to, and the child itself, held at admitted by a
-		// link: a child the workflow holds is out of the line altogether. The root was started in
-		// implementing, a phase that keeps a slot, holding the row it was started with
-		// (record.KeepsSlot), and the held child is an open Dispatch child of it, so the admission
-		// pass stops that phase and the root waits in awaiting_children, holding no row
-		// (dispatch://INFRA-3320 R9, R11). A phase R9 does not reach would not keep this case: a
-		// root in retro or merging holds no row either, and admission.active below lists the
-		// issues holding one, so the root is asserted as R9 makes it rather than moved into one of
-		// them.
 		{key: treeRoot, stands: phase.Implementing, status: "in_progress", tree: treeRoot, slotted: true},
 		{key: heldChild, stands: phase.Admitted, status: "in_progress", tree: treeRoot, parent: treeRoot},
-		// An issue a person moved out of the workflow, and one at work waiting on nothing.
 		{key: parked, stands: phase.Implementing, status: "backlog", tree: parked, slotted: true},
 		{key: atWork, stands: phase.Implementing, status: "in_progress", tree: atWork, slotted: true},
 	} {
@@ -232,8 +196,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	for index, key := range []string{startedLink, startedChild, treeRoot, parked, atWork} {
 		seedWaitSlot(t, st, records, key, index)
 	}
-	// The design gate of the started root, opened: its architect has handed the work on, so its
-	// own first phase is what the open child holds.
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		approved := 1
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: startedChild, ArtifactID: "artifact-211",
@@ -261,7 +223,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		t.Fatalf("run an admission pass: %v", err)
 	}
 
-	// The state route answers from the store's pool, as the daemon's server does.
 	server := api.NewServer("127.0.0.1", 8437, api.Options{
 		Steps: steps, State: projectedSource{records: records, steps: steps}, Pool: st.Pool(), StateTransactions: st.Pool(),
 		OperatorToken: waitOperator,
@@ -281,8 +242,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	if err := json.Unmarshal(body, &served); err != nil {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
-	// The projection gives `p0Holders` on every state (the P0 start's entry); `p0Bound` is the daemon's
-	// source's, which this test's source is not.
 	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "p0Holders", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
 		t.Fatalf("the admission object carries %v, want %v, including the delivery rank state and the slots reading", got, want)
 	}
@@ -293,8 +252,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	}
 	admissionView := state.Admission
 
-	// The two issues the daemon started that wait: in the line, in blocked with what each waits
-	// on, and in neither case holding one of the cap's rows.
 	for _, waiting := range []struct {
 		key   string
 		waits []string
@@ -323,7 +280,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 		}
 	}
 
-	// The readings this change leaves as they were.
 	if got := blockedBy(admissionView.Blocked, queuedRoot); !slices.Equal(got, []string{rootBlocker}) {
 		t.Errorf("admission.blocked names the queued root %s waiting on %v, want %v", queuedRoot, got, []string{rootBlocker})
 	}
@@ -358,8 +314,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	if got, want := slices.Sorted(slices.Values(admissionView.Active)), []string{atWork}; !slices.Equal(got, want) {
 		t.Errorf("admission.active = %v, want %v: the issues at work on their own phases, and no issue that waits", got, want)
 	}
-	// The tree's root waits on its open child in awaiting_children: out of admission.active,
-	// and held with that child named as what holds it (dispatch://INFRA-3320 R9, R11).
 	if got := state.Issues[treeRoot].Phase; got != phase.AwaitingChildren {
 		t.Errorf("issues.%s.phase = %s, want awaiting_children: its open child %s stops its phase", treeRoot, got, heldChild)
 	}
@@ -380,7 +334,6 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	}
 }
 
-// blockedBy is what `admission.blocked` says key waits on, nil for a key it does not name.
 func blockedBy(blocked []api.BlockedIssue, key string) []string {
 	for _, issue := range blocked {
 		if issue.Issue == key {
@@ -390,7 +343,6 @@ func blockedBy(blocked []api.BlockedIssue, key string) []string {
 	return nil
 }
 
-// blockedKeys is every issue `admission.blocked` names.
 func blockedKeys(blocked []api.BlockedIssue) []string {
 	keys := make([]string, len(blocked))
 	for i, issue := range blocked {
@@ -399,7 +351,6 @@ func blockedKeys(blocked []api.BlockedIssue) []string {
 	return keys
 }
 
-// heldRow is the row `admission.held` carries for key, and whether it carries one.
 func heldRow(held []api.HeldIssue, key string) (api.HeldIssue, bool) {
 	for _, row := range held {
 		if row.Issue == key {
@@ -409,7 +360,6 @@ func heldRow(held []api.HeldIssue, key string) (api.HeldIssue, bool) {
 	return api.HeldIssue{}, false
 }
 
-// heldKeys is every issue `admission.held` names.
 func heldKeys(held []api.HeldIssue) []string {
 	keys := make([]string, len(held))
 	for i, row := range held {

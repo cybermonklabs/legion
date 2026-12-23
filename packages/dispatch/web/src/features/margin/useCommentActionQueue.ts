@@ -18,15 +18,12 @@ export interface CommentActionInput {
   kind: CommentAction;
 }
 
-/** The comment action that last failed, as the card that offered it shows it. */
 export interface CommentActionFailure {
   id: string;
   message: string;
-  /** False for a refusal of what the action would write, which the same request never gets past. */
   retryable: boolean;
 }
 
-/** Refusals of the document an accept would write: the suggestion itself has to change. */
 const permanentRefusals = new Set([
   "CAP_EXCEEDED",
   "INVALID_ASK_BLOCK",
@@ -34,8 +31,6 @@ const permanentRefusals = new Set([
   "INVALID_OP",
 ]);
 
-/** What the card says of `action`'s failed press, of the comment `id`. One the reader stopped may
- *  have been saved, and the card's Retry makes it again under its key (`retryItem`). */
 function actionFailure(
   id: string,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
@@ -50,18 +45,13 @@ function actionFailure(
 }
 
 interface CommentActionQueueOptions<TContext> {
-  /** The issue whose comments these are, which the actions' requests do not name. */
   issue?: string;
-  /** The queries `onMutate`'s optimistic value stands in, whose reads wait until Dispatch has
-   *  taken the action (`KeyedWriteOptions.holds`). */
   holds?(input: CommentActionInput): ReadHold;
   onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
   onMutate?(input: CommentActionInput): TContext | Promise<TContext>;
-  /** The server took `input`; the next queued action starts after this. */
   onSuccess?(input: CommentActionInput): void;
 }
 
-/** What the card that offered `kind` calls it, for the shell's indicator. */
 const ACTION_LABELS: Record<CommentAction, string> = {
   accept: "Suggestion accepted",
   reject: "Suggestion rejected",
@@ -76,11 +66,6 @@ function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBoun
   return api.resolveComment(id, bounds);
 }
 
-/**
- * Serializes comment state changes everywhere comments render. A second click on the same action
- * is ignored; a click on another thread is retained until the current request settles. A failure
- * clears that pending work so the reader can correct or retry the failed action explicitly.
- */
 export function useCommentActionQueue<TContext = undefined>({
   holds,
   issue,
@@ -94,12 +79,10 @@ export function useCommentActionQueue<TContext = undefined>({
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
-    // The card that offered the action shows its refusal (`CommentActionFailure`).
     inline: true,
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
-    // Every action is a `POST` of its own route (`submitCommentAction`).
     method: "POST",
     write: submitCommentAction,
     onError,
@@ -121,9 +104,6 @@ export function useCommentActionQueue<TContext = undefined>({
       start({ id, kind });
     },
   });
-  /** Makes `press` under the guard, with `input` the action in flight: a new press of `input`, or
-   *  the card's Retry of the newest press (`retry`), which goes under that press's key where the
-   *  reader stopped it. */
   function start(input: CommentActionInput, press = () => action.mutate(input)): boolean {
     return actionGuard.guard(() => {
       inFlight.current = input;
@@ -136,7 +116,6 @@ export function useCommentActionQueue<TContext = undefined>({
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   const failedId = action.isError ? action.variables?.id : undefined;
   const { error, method } = action;
-  // The tab compares turn props to keep unchanged cards from drawing on unrelated reads.
   const failure = useMemo(
     () =>
       failedId === undefined || error === null

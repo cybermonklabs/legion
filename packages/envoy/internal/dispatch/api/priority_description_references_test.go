@@ -279,12 +279,8 @@ func TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost(t *testing.T) {
 		priorityTreesRequest(t, handler, http.MethodGet, "/api/v2/priorities?limit=50", nil, http.StatusOK)).Items)
 }
 
-// failedCommentRead marks the request whose reads of comments failingCommentReads fails.
 type failedCommentRead struct{}
 
-// failingCommentReads is a query tracer that fails every statement reading comments' nodes (the
-// resolver's comment loader, `from comments c`) on a request context that carries
-// failedCommentRead, by handing pgx a cancelled context for it, and counts them.
 type failingCommentReads struct{ failed atomic.Int32 }
 
 func (f *failingCommentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -348,8 +344,6 @@ func TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve(t *testing.T) {
 	}
 }
 
-// createPriorityCitedIssue files an issue in CORE, which createInteractionIssue made, and returns
-// its key.
 func createPriorityCitedIssue(t *testing.T, handler http.Handler, title string) string {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -363,7 +357,6 @@ func createPriorityCitedIssue(t *testing.T, handler http.Handler, title string) 
 	}](t, response).Key
 }
 
-// priorityRowOf is the row of rows whose priority is id, failing where none is.
 func priorityRowOf(t *testing.T, rows []displaymodel.PriorityRow, id string) displaymodel.PriorityRow {
 	t.Helper()
 	for _, row := range rows {

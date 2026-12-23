@@ -199,7 +199,8 @@ type outbox struct {
 	// due at the point's runner time (nowFor), and a delivery told to the core is stamped with it
 	// (owedDelivered). A test that builds the outbox by hand sets it, as it sets owedDelivered and
 	// corePoint.
-	coreNow func() time.Time
+	coreNow   func() time.Time
+	coreClock supervise.Clock
 	// backstop is how long after a release its one open phase's worker is woken whatever else
 	// happens (config.IdleReleaseConfig.Backstop, `backstop_minutes`); zero where the deployment
 	// releases no pod, and then a release arms none.
@@ -2266,7 +2267,7 @@ type statusRowRule interface {
 // being judged in silence by whichever rule a default would lend it. An ordinary default reads
 // backwards for every other kind, each queued at or writing a status out of the workflow, and
 // would drop the very row that exists to bring the issue back into one.
-// TestEveryStatusRowKindHasARule holds the list and this switch to each other, and
+// TestEveryStatusRowKindHasAStillWantedRule holds the list and this switch to each other, and
 // TestAStatusRowKindWithNoRuleFailsBothPathsWithoutWriting holds a row of a kind this switch has
 // no value for to failing on both paths with nothing written.
 func ruleFor(kind record.StatusRowKind) (statusRowRule, error) {
