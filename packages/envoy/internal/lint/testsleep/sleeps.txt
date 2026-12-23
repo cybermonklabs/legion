@@ -24,10 +24,9 @@ packages/daemon/internal/admit/owed_pass_test.go 1 pending
 packages/daemon/internal/answer/peer_test.go 3 pending
 packages/daemon/internal/answer/restart_test.go 1 pending
 packages/daemon/internal/api/compact_test.go 2 convertible INFRA-7828: 2 waits: waitForCompacting (until): The loop has its own 5 s deadline and polls m.View().Claim and fake.Conn.CompactsHeld(), both in-process facts the test reads (runtime/fake/conn.go:210).; waitForCompactionAsked (until): The loop has its own 5 s deadline and polls fake.Conn.Compactions() (conn.go:217); waiting for >0 and then requiring exactly one keeps the once-only check that Until(==1) would weaken.
-packages/daemon/internal/appauth/appauth_test.go 2 pending
 packages/daemon/internal/appauth/tokencommand_test.go 1 pending
 packages/daemon/internal/capabilities/image_test.go 3 pending
-packages/daemon/internal/cipher/client_test.go 2 pending
+packages/daemon/internal/cipher/client_test.go 1 pending
 packages/daemon/internal/cipher/contract_test.go 1 pending
 packages/daemon/internal/claudebridge/background_result_test.go 1 pending
 packages/daemon/internal/claudebridge/bridge_test.go 2 pending
@@ -103,8 +102,7 @@ packages/daemon/internal/daemon/merge_wait_readable_live_test.go 1 pending
 packages/daemon/internal/daemon/message_refused_live_test.go 1 pending
 packages/daemon/internal/daemon/notice_exceptions_test.go 1 convertible INFRA-7828: TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute (until): The loop polls a store fact it can read (the notice's next_at <= now, written by releaseReadied) under its own 5 s wall bound.
 packages/daemon/internal/daemon/obligation_sweep_test.go 1 timing-as-subject TestADueWorkPointTellsTheOwnerWithinTheRunnersAllowance: The real-clock work point must produce no notice one second before its due time and a notice within runnerAllowance afterward; time.Sleep(ahead) reaches the first observation while the periodic sweeps cannot deliver it.
-packages/daemon/internal/daemon/omphome_linux_test.go 1 convertible INFRA-7828: the writer's recreated daemons directory: the control polls os.ReadDir of the profile's run/daemons every 10 ms, for up to 30 s, before it measures the home's removal; poll the same read with testwait.Until within that bound.
-packages/daemon/internal/daemon/omphome_linux_test.go 3 pending
+packages/daemon/internal/daemon/omphome_linux_test.go 2 pending
 packages/daemon/internal/daemon/outbox_lifecycle_test.go 1 convertible INFRA-7828: TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase (receive): takeTask quietly gives up after 1 s when no task arrives (some run() calls send none), so Until would hang there; the send runs on startSend's goroutine (counted in m.goroutines), and that goroutine handles PromptAcked (markRead) before supervise.Machine.Wait can return.
 packages/daemon/internal/daemon/outbox_provisions_test.go 5 convertible INFRA-7828: 5 waits: storeStep (receive): In-process mutex contention check; an explicit entered/release channel proves non-overlapping store steps deterministically with zero sleep.; TestCheckoutsAreBoundedByTheirConcurrency (synctest): The loop waits for 16 stand-ins to hold places; the test has no I/O, and every goroutine then blocks durably on channels (release, and provisionLocks.slot's slots), so synctest.Wait returns at that moment (on its own this loop would be testwait.Until on running.Load() == provisionConcurrency).; TestCheckoutsAreBoundedByTheirConcurrency (synctest): A negative window for the 17th checkout: once synctest.Wait returns, the 17th is durably blocked sending to the full slots channel in provisionLocks.slot, so running cannot change; this stand-in holds no mutex across a wait (it takes no StoreLock), and provisionLocks reads no clock.; TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreLock (until): It polls a counter the stand-in increments that the test can read; the provisions then block on StoreLock.Lock (sync.Mutex), which rules out synctest.; TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce (receive): In-process per-issue serialization check; channel handoff proves both launches contend on the same issue workspace without a 50 ms sleep.
 packages/daemon/internal/daemon/outbox_stop_cut_backoff_test.go 1 convertible INFRA-7828: launch backoff entry: Wait for the launch to enter its backoff instead of assuming two seconds after OnSpawn failed; the stop must cut that backoff before another spawn.
@@ -153,9 +151,6 @@ packages/daemon/internal/ghtool/standin_test.go 1 pending
 packages/daemon/internal/intake/ackprogress_test.go 1 pending
 packages/daemon/internal/intake/cutcontext_test.go 1 pending
 packages/daemon/internal/intake/durable_names_reader_close_test.go 1 convertible INFRA-7828: the held create passing SettleAge: The names' clock is the Spec's Now (consumernames.Config.Now), so give the rig a clock the test moves past the 2 s SettleAge while the create is held, instead of sleeping 2.5 s of wall clock before the first reader's info.
-packages/daemon/internal/intake/durable_names_test.go 1 convertible INFRA-7828: the dial slower than its context: TestADialEndsWithItsContext's stand-in Connect sleeps 2 s to outlast a 200 ms context, so block it on a channel the test closes after OpenConsumers returns, instead of the sleep.
-packages/daemon/internal/intake/giveup_consume_test.go 1 pending
-packages/daemon/internal/intake/intake_test.go 2 pending
 packages/daemon/internal/intake/kept_hold_delivery_test.go 1 pending
 packages/daemon/internal/launcher/claude_test.go 2 convertible INFRA-7828: 2 waits: TestAClaudeSaveEndsAtANewline (receive): This sleep waits for a later save, after which the half line must still be missing from the table; the keeper uses time.NewTicker(saveInterval) (claude.go:350) and takes no clock.Clock, and the rig uses Postgres (testdb.DSNFile) and a child process, so synctest cannot run it.; TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit (until): This sleep waits for the first ticker save to be blocked on the test's ACCESS EXCLUSIVE lock (saveTimeout is 10 s); Postgres shows that block directly, and the keeper takes no clock.Clock.
 packages/daemon/internal/launcher/memoryguard_linux_test.go 1 pending
@@ -207,7 +202,7 @@ packages/daemon/internal/runtime/tmux/tmux_real_test.go 1 pending
 packages/daemon/internal/sessionproxy/close_race_test.go 1 pending
 packages/daemon/internal/sessionproxy/connector_test.go 2 pending
 packages/daemon/internal/sessionproxy/sessionproxy_test.go 2 pending
-packages/daemon/internal/shim/shim_test.go 2 pending
+packages/daemon/internal/shim/shim_test.go 1 pending
 packages/daemon/internal/shim/stop_test.go 1 pending
 packages/daemon/internal/shimwire/writer_test.go 1 pending
 packages/daemon/internal/store/bound_outage_test.go 2 pending
@@ -302,20 +297,14 @@ packages/envoy/internal/bus/connect_background_test.go 2 pending
 packages/envoy/internal/bus/connected_cut_during_hooks_test.go 1 pending
 packages/envoy/internal/bus/connected_flag_test.go 1 pending
 packages/envoy/internal/bus/connected_test.go 1 pending
-packages/envoy/internal/bus/connection_changed_test.go 1 pending
 packages/envoy/internal/bus/drain_kv_watcher_test.go 2 pending
 packages/envoy/internal/bus/drain_late_bind_test.go 1 pending
-packages/envoy/internal/bus/fixture_conns_test.go 1 pending
 packages/envoy/internal/bus/forced_order_families_test.go 1 pending
 packages/envoy/internal/bus/forced_order_test.go 1 pending
 packages/envoy/internal/bus/kv_create_missing_test.go 2 pending
 packages/envoy/internal/bus/lost_stream_wait_test.go 1 pending
-packages/envoy/internal/bus/marker_gate_test.go 2 pending
-packages/envoy/internal/bus/reconnect_writes_test.go 1 pending
-packages/envoy/internal/bus/retention_durable_test.go 1 timing-as-subject TestTheRetentionDurableKeepsANonCIMessageUntilMaxAge: the stream's MaxAge is the subject: the test reads the message at three quarters of its 2 s MaxAge to prove that nothing but the age limit removes it, on the NATS server's own clock, which no fake clock reaches.
 packages/envoy/internal/bus/rooms_test.go 1 pending
 packages/envoy/internal/bus/send_core_reconnect_test.go 1 pending
-packages/envoy/internal/bus/socks5_dialer_test.go 1 pending
 packages/envoy/internal/bus/stream_cap_reconnect_test.go 2 pending
 packages/envoy/internal/bus/stream_flap_second_reconnect_test.go 1 pending
 packages/envoy/internal/bus/update_stream_loss_test.go 1 pending
@@ -392,8 +381,6 @@ packages/envoy/internal/session/reaper_forms_test.go 1 pending
 packages/envoy/internal/session/reaper_test.go 4 pending
 packages/envoy/internal/session/registry_test.go 1 pending
 packages/envoy/internal/session/stopwatch_test.go 1 pending
-packages/envoy/internal/testnats/hooktest/hooks_test.go 1 pending
-packages/envoy/internal/testnats/nats_test.go 1 pending
 packages/envoy/loadtest/cmd/ci-webhook-replay/replay_test.go 1 timing-as-subject TestAStalledReplaySendsWhatItHeldUpAndRecordsHowLate: the stall is the subject: the replayer schedules its sends on the wall clock, and the test stalls the pick of send 3 for a span shorter and one longer than maxLateness, to see the late send recorded or the replay fail.
 tools/models/internal/checker/capture_test.go 1 convertible INFRA-6469: the slow Deadline's second: slowDeadline.Deadline runs only inside its test's synctest.Test bubble, so this sleep already advances the bubble's fake clock, but the rule reads the method outside one; take the second from a function the bubble's literal passes in, where the rule reads the sleep as bubbled.
 tools/models/internal/runner/apalache_test.go 2 pending

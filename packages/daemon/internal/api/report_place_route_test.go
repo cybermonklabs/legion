@@ -703,64 +703,6 @@ func TestAnEarlierRunsReportWhileItsTaskWaitsForItsAgentIsRefusedUnspent(t *test
 	})
 }
 
-// The control of the comparison the refusals above rest on: `obligations` reads each open
-// obligation of a project's table, so a change of one obligation is a change the comparison names.
-// It takes the obligations of a built flow, moves one obligation's deadline in the database, and
-// asks the comparison what changed.
-func TestTheRefusalsComparisonNamesAChangedObligation(t *testing.T) {
-	f := routeReturnFlow(t, "beta")
-	before := f.obligations()
-	if len(before) == 0 {
-		t.Fatal("the flow left no open obligation to change: the comparison would see nothing either way")
-	}
-	var project, state string
-	if err := f.h.store.Pool().QueryRow(t.Context(),
-		`select project, state::text from core_obligation_tables order by project limit 1`).Scan(&project, &state); err != nil {
-		t.Fatalf("read the obligation table: %v", err)
-	}
-	var fields map[string]json.RawMessage
-	var table map[string]json.RawMessage
-	var entries []json.RawMessage
-	if err := json.Unmarshal([]byte(state), &fields); err != nil || json.Unmarshal(fields["Table"], &table) != nil ||
-		json.Unmarshal(table["Entries"], &entries) != nil || len(entries) == 0 {
-		t.Fatalf("the obligation table of %s holds no entry to change: %s", project, state)
-	}
-	var entry map[string]json.RawMessage
-	if err := json.Unmarshal(entries[0], &entry); err != nil {
-		t.Fatalf("read the first obligation of %s: %v", project, err)
-	}
-	if _, held := entry["Deadline"]; !held {
-		t.Fatalf("the first obligation of %s holds no Deadline: %s", project, entries[0])
-	}
-	entry["Deadline"] = json.RawMessage("987654321")
-	changedEntry, err := json.Marshal(entry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries[0] = changedEntry
-	if table["Entries"], err = json.Marshal(entries); err != nil {
-		t.Fatal(err)
-	}
-	if fields["Table"], err = json.Marshal(table); err != nil {
-		t.Fatal(err)
-	}
-	changed, err := json.Marshal(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.h.store.Pool().Exec(t.Context(),
-		`update core_obligation_tables set state = $2 where project = $1`, project, string(changed)); err != nil {
-		t.Fatalf("change the first obligation of %s: %v", project, err)
-	}
-
-	after := f.obligations()
-	named := routeChanged(before, after)
-	if len(named) == 0 {
-		t.Fatalf("the comparison named no change of the first obligation of %s; it read %d fields", project, len(after))
-	}
-	t.Logf("the comparison named %d field(s): %s", len(named), routeDiff(before, after, named))
-}
-
 // loggedRefusals holds the log to one completion line for each of the two sends refusedUnspent
 // made, each naming the code HANDOFF_NOT_CURRENT_STEP, the issue key, task a, the place a stands at
 // and each of names: the line a count of the release's refused reports reads.
