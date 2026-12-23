@@ -268,11 +268,5 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-samples 10000 --max-steps 40 --seed 0x51a7 --invariant Agrees
 ```
 
-Run the full deep checks on a build worker with `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.
-To run its TLC searches alone, without simulation, submit a [build Job](../README.md#build-jobs):
-
-```sh
-go -C tools run ./models/cmd/models job agentsession --depth deep --stage exhaustive \
-  --image 'docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e' \
-  | kubectl -n '<the build namespace>' create -f -
-```
+For a full `deep` run on a build worker, supply the [declared model tools](../README.md#tools), then run `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep`.
+Add `--stage exhaustive` to run the TLC searches and their inductive baseline without simulation.

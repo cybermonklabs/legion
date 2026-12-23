@@ -17,19 +17,10 @@ import (
 )
 
 const (
-	tlcStackSize  = "-Xss515m"
-	tlcCollector  = "-XX:+UseParallelGC"
-	tlaProperties = "INIT q_init\nNEXT q_step\n"
-	// serverHost is the address a transpile dials the run's Apalache server at: an IP literal,
-	// which quint's gRPC client connects to without a DNS lookup, where `localhost` sent TXT
-	// queries for it through each search domain of the resolver.
-	serverHost = "127.0.0.1"
-	// statisticsOptInDomain is the name TLC's execution-statistics collector (in TLC and in the
-	// Apalache server, which holds it) resolves to learn whether the site opted in
-	// (util/ExecutionStatisticsCollector's getOptInDNSRecord, by default
-	// tlaplus-execution-stats-collection01 through each search domain of the resolver). `[` is a
-	// malformed IPv6 literal, which java.net.InetAddress refuses without a lookup, so the answer is
-	// "not opted in", as with no record, and the check reads no network.
+	tlcStackSize          = "-Xss515m"
+	tlcCollector          = "-XX:+UseParallelGC"
+	tlaProperties         = "INIT q_init\nNEXT q_step\n"
+	serverHost            = "127.0.0.1"
 	statisticsOptInDomain = "-Dutil.ExecutionStatisticsCollector.domain=["
 )
 

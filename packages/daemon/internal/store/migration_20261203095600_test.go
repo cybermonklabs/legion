@@ -7,50 +7,19 @@ import (
 	"testing"
 )
 
-// joinReportsVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const joinReportsVersion = 20261203095600
 
-// joinReportsRelease names the release whose way back the migration's header carries, as a failure
-// to read that block names it.
 const joinReportsRelease = "the release that keeps the reports of the steps that run together"
 
-// planTaskBelow is the write of task $1 of the test's plan at generation 1 in the columns of
-// plan_tasks the release before names and no other: a task running at its step $2.
 const planTaskBelow = `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position, pass)
 	values ('LEGION-208', 1, $1, 1, 'Test and review the widget.', 'running', 'step', $2, 0)`
 
-// planTasksStand is each task of the plan, as text in task order, by the columns below this
-// migration: its state and its place.
 const planTasksStand = `select task || ' ' || state || ' ' || running_kind || ' ' || position::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
-// planTasksJoin is what each task of the plan keeps of the reports of the join at its place, as
-// text in task order: the places whose report the join took, and the step a failed report named.
 const planTasksJoin = `select task || ' reported ' || join_reported::text || ' returns to ' || join_return_to::text
 	from plan_tasks where issue = 'LEGION-208' order by task`
 
-// 20261203095600 adds plan_tasks.join_reported and plan_tasks.join_return_to, what a task keeps of
-// the reports of the steps that run together at its place (record.PlanTask.JoinReported and
-// JoinReturnTo): the place of each step whose report the join has taken, and the earliest step a
-// failed report named as the one the task returns to. The database is migrated through every
-// version below this one, with task a written by plain SQL in the columns those versions hold,
-// running at its tester's step 3: the two columns are unknown before the migration, which is what
-// shows the fixture is the shape below it. No release before this one ran steps together, so the
-// task the migration finds keeps its state and its place and reads as holding no report and no
-// step to return to. A task written in the columns below the migration (the release before's
-// writes, which name neither column) is still written after it, and reads the same. The check
-// refuses a step below 0 to return to. The way back the migration's header gives, run after task a
-// kept the tester's report and a step to return to, drops the two columns with the check and
-// deletes the version row, leaves each task where it stood, and the same write of a task lands
-// after it. Migrate then adds the columns again, with no report kept. The way back runs again with
-// no error, as each project's session of a rollback runs it: where the columns are gone, and where
-// plan_tasks is gone, which the way back of 20261117034837 drops.
-//
-// The fault it catches is a column added with no default, which a task the release before writes
-// on a database the two releases share leaves null, so no read of the plan's tasks takes that row
-// (its control: join_reported integer[] with no default, under which the read of the tasks after
-// that write fails), and a way back that leaves a column standing.
 func TestMigrationJoinReports(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,8 +99,6 @@ func TestMigrationJoinReports(t *testing.T) {
 		t.Fatalf("the tasks after the roll forward read %v, want %v: the way back drops what the release before neither writes nor reads", got, want)
 	}
 
-	// The way back of 20261117034837 drops plan_tasks, and a project's session after the first
-	// runs this way back again once the table is gone.
 	if err := exec(wayBack); err != nil {
 		t.Fatalf("run the way back to drop the columns again: %v", err)
 	}

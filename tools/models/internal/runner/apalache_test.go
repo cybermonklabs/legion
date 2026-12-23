@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -42,9 +41,6 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// Every transpile of the run, the baseline's and two faults' at once, talks to one Apalache
-// server, which the run starts once with the launcher quint would run and --port=0, on the port
-// the server's own process owns; TLC runs on the transpiled file without one.
 func TestConcurrentTranspilesShareTheRunsOneApalacheServer(t *testing.T) {
 	s, m := searchFixture(t)
 	servers := withFakeServers(t, s)
@@ -140,8 +136,6 @@ func twoTranspiles(t *testing.T) (*session, *manifest.Model, *fakeServers, *lock
 	return s, m, servers, log
 }
 
-// A transpile that fails while its server goes away is NORESULT naming the server, not a verdict
-// on the model: neither the baseline's FAIL nor a caught fault.
 func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 	for _, tc := range []struct{ name, how string }{
 		{"exits", "exited (signal: killed)"},
@@ -180,7 +174,6 @@ func TestTranspileWhoseServerGoesAwayIsNoResultNamingTheServer(t *testing.T) {
 	}
 }
 
-// A transpile that fails while its server serves is the model's own failure, as before.
 func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 	s, m, servers, _ := twoTranspiles(t)
 	m.Faults = nil
@@ -194,12 +187,6 @@ func TestTranspileThatFailsOnALiveServerKeepsQuintsError(t *testing.T) {
 	}
 }
 
-// One deadline covers a transpile once it holds its slot: the start of the run's server and the
-// command, which ends at that deadline, so the run's first transpile takes one `transpile` bound, as
-// the fit rule and the Job deadline count it, and the next, on the running server, gets the whole
-// bound. A start and a command that pass the bound inside the slot report the transpile's bound,
-// and a start that takes the whole bound leaves the command no time. The fake clock runs the
-// server's start, and a command that times out runs to its deadline.
 func TestTranspileBoundCoversTheServersStart(t *testing.T) {
 	const detail = "quint compile --target=tlaplus main: timed out after 1s; raise depths.ci.exhaustive.timeouts.transpile"
 	for _, tc := range []struct {
@@ -281,10 +268,6 @@ func transpileFixture(t *testing.T, jobs int, start time.Duration) (*session, *s
 	return s, q, servers
 }
 
-// A transpile's bound starts once it holds its slot of the --jobs pool: the wait for the slot is
-// time another check spends inside its own bound, so a transpile that waits long for it still has
-// its whole bound for the server's start and the command. On the fake clock another check holds
-// the one slot for 5s.
 func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, q, _ := transpileFixture(t, 1, 600*time.Millisecond)
@@ -316,8 +299,6 @@ func TestTranspileBoundStartsOnceItHoldsItsSlot(t *testing.T) {
 	})
 }
 
-// A transpile that waits for the server's lock, while another transpile's start holds it past this
-// one's bound, stops waiting at its deadline and gives the bound and the field that raises it.
 func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, q, _ := transpileFixture(t, 2, 3*time.Second)
@@ -344,10 +325,6 @@ func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
 	})
 }
 
-// A transpile whose command fails while another transpile restarts the run's server waits to learn
-// whether its own server still serves only within its bound: at its deadline it ends with the
-// bound and the field that raises it, though the restart still holds the server's lock. On the
-// fake clock the restart takes 3s and the bound is 1s.
 func TestFailedTranspileStopsWaitingForARestartAtItsDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, q, servers := transpileFixture(t, 2, 0)
@@ -385,9 +362,6 @@ func TestFailedTranspileStopsWaitingForARestartAtItsDeadline(t *testing.T) {
 	})
 }
 
-// A transpile whose command fails on a server whose probe answers nothing stops probing at its
-// deadline: it ends with the bound and the field that raises it, and keeps the server, which it
-// could not show had stopped serving. On the fake clock the command takes 600ms of the 1s bound.
 func TestFailedTranspileStopsProbingItsServerAtItsDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, q, servers := transpileFixture(t, 1, 0)
@@ -408,11 +382,6 @@ func TestFailedTranspileStopsProbingItsServerAtItsDeadline(t *testing.T) {
 	})
 }
 
-// A failed transpile's look that cannot read its server's sockets decides nothing: the transpile
-// looks again startupCadence later, and keeps Quint's error and the server once a look sees the
-// server serve, or reaches its bound and keeps the server, which it could not show had stopped
-// serving. A look that sees the server exit names the exit at once. On the fake clock the command
-// takes 600ms of the 1s bound.
 func TestFailedTranspileLooksAgainAtAServerItCouldNotRead(t *testing.T) {
 	const quint = "error: [QNT404] Name 'missing' not found"
 	for _, tc := range []struct {
@@ -458,10 +427,6 @@ func TestFailedTranspileLooksAgainAtAServerItCouldNotRead(t *testing.T) {
 	}
 }
 
-// A transpile whose command fails at its deadline takes no lock to learn how its server fared, even
-// where the lock is free: the deadline has passed, so the row gives the bound and the field that
-// raises it, not the exit of a server that crashed under the command. On the fake clock the
-// command runs its whole 1s bound and fails.
 func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, q, servers := transpileFixture(t, 1, 0)
@@ -479,9 +444,6 @@ func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
 	})
 }
 
-// A start whose context has ended starts no launcher: the launcher, whose first act marks that it
-// ran, never runs, and the error says the start started nothing, where a launcher it started would
-// name its pid.
 func TestStartApalacheStartsNothingAfterItsDeadline(t *testing.T) {
 	dir := t.TempDir()
 	file(t, dir, "apalache-mc", "#!/bin/sh\ntouch \"$0.ran\"\nexec sleep 600\n")
@@ -496,9 +458,6 @@ func TestStartApalacheStartsNothingAfterItsDeadline(t *testing.T) {
 	}
 }
 
-// The dial of a real server runs within its context: one whose context has ended connects to
-// nothing, though the port accepts, so the start's looks and a failed transpile's end with the
-// transpile's bound.
 func TestApalacheProbeDialsWithinItsContext(t *testing.T) {
 	l, err := net.Listen("tcp", "localhost:0")
 	if err != nil {
@@ -515,14 +474,6 @@ func TestApalacheProbeDialsWithinItsContext(t *testing.T) {
 	}
 }
 
-// A transpile that arrives at the server's lock while another waits for it writes nothing that the
-// waiter reads once the lock's release wakes it. A woken waiter reads the lock of the server's
-// condition before it holds the server's mutex (sync.Cond.Wait), so the condition has its lock from
-// when the server is made. The race detector cannot see that read: go builds sync without race
-// instrumentation of its memory (noRaceFuncPkgs in cmd/internal/objabi/pkgspecial.go, read by
-// cmd/compile/internal/ssagen/ssa.go:339-341, at go1.27.3). So a goroutine of the test makes the
-// same read as the waiter does, outside the mutex and ordered after nothing the arrival did; under
-// -race an arrival that writes the condition's lock is a data race with it.
 func TestApalacheServerLockWakesAWaiterAnotherArrivedBeside(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		a := (&session{}).apalacheServer()
@@ -581,8 +532,6 @@ func onlyNoResult(t *testing.T, s *session, want string) {
 	}
 }
 
-// A server that exits before it listens on an owned port is NORESULT naming the server, its pid,
-// its requested port 0, and its exit output.
 func TestApalacheServerThatExitsBeforeServingIsNoResult(t *testing.T) {
 	s, m, log := launcherFixture(t, "echo 'Exception in thread \"main\" java.net.BindException: Address already in use' >&2\nexit 1\n")
 	s.runSearchForTest(t, *m, []string{"exhaustive"})
@@ -597,9 +546,6 @@ func TestApalacheServerThatExitsBeforeServingIsNoResult(t *testing.T) {
 	}
 }
 
-// A server that never serves reaches the transpile's own bound, which names the server, its pid,
-// its requested port 0, what its start observed, and the field that raises the bound: on the fake
-// clock, the start's context ends at the bound.
 func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Depths["ci"].Exhaustive.Timeouts["transpile"] = "1s"
@@ -629,9 +575,6 @@ func TestApalacheServerThatNeverAcceptsReachesTheTranspileBound(t *testing.T) {
 	}
 }
 
-// A start that returns a server with no port of its own, as a start given to the run may, gives
-// the transpile NORESULT naming the server's pid and its --port=0, and the run stops that server
-// and never sends Quint to localhost:0.
 func TestApalacheServerWithoutAnAssignedPortIsStoppedAndNoResult(t *testing.T) {
 	s, m := searchFixture(t)
 	var started []*fakeServer
@@ -654,7 +597,6 @@ func TestApalacheServerWithoutAnAssignedPortIsStoppedAndNoResult(t *testing.T) {
 	}
 }
 
-// The run owns its server: it stops it when the run ends, also on an interrupt and on a limit.
 func TestRunStopsItsApalacheServer(t *testing.T) {
 	for _, end := range []string{"done", "interrupt", "limit"} {
 		t.Run(end, func(t *testing.T) {
@@ -663,7 +605,7 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 				s, m := searchFixture(t)
 				servers := withFakeServers(t, s)
 				s.env["APALACHE_VERSION"] = "0.62.4"
-				s.Tools = func(context.Context, string, bool, io.Writer) (map[string]string, error) { return s.env, nil }
+				s.Tools = func(bool) (map[string]string, error) { return s.env, nil }
 				options := Options{Depth: "ci", Jobs: 1}
 				if end == "limit" {
 					ci := m.Depths["ci"]
@@ -698,20 +640,16 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 	}
 }
 
-// The run's one server writes, byte for byte, the TLA+ that a transpile with a server of its own
-// writes, for each exhaustive entry of the repository's Quint models at ci: one transpile after
-// another, and all at once. It runs the pinned Quint and Apalache, so it needs MODELS_JAVA=1 and
-// the tools in MODELS_TOOLS_DIR, which `models tools` installs.
 func TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile(t *testing.T) {
 	if os.Getenv("MODELS_JAVA") != "1" {
-		t.Skip("needs MODELS_JAVA=1 and the pinned tools in MODELS_TOOLS_DIR")
+		t.Skip("needs MODELS_JAVA=1 and the declared Bazel model tools")
 	}
 	ctx := t.Context()
 	root, err := manifest.Root(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := modeltools.Tools(ctx, root, true, io.Discard)
+	settings, err := modeltools.Tools(true)
 	if err != nil {
 		t.Fatal(err)
 	}

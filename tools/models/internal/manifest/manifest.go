@@ -1,4 +1,3 @@
-// Package manifest loads and validates the model catalog without running any model checker.
 package manifest
 
 import (
@@ -19,13 +18,10 @@ import (
 
 const Path = "tests/models/manifest.json"
 
-// Error is a manifest refusal, distinct from a missing prerequisite or an output failure.
 type Error struct{ message string }
 
 func (e *Error) Error() string { return e.message }
 
-// Manifest retains the original fields and their order; it adds no optional field that was absent.
-// Do not write the effective defaults back into this document.
 type Manifest struct {
 	document object
 	models   []any
@@ -121,7 +117,6 @@ func read(root string) (Manifest, error) {
 
 var rootMarkers = [...]string{"tools/go.mod", "go.work"}
 
-// Root walks up from the working directory. A checkout made with git archive need not hold .git.
 func Root(start string) (string, error) {
 	start, err := filepath.Abs(start)
 	if err != nil {
@@ -181,8 +176,6 @@ func modelValidator(i int, model object) validator {
 	return validator{prefix: fmt.Sprintf("manifest: models[%d] (%s).", i, name)}
 }
 
-// List writes the raw manifest as JSON or prints the settings with effective TLC timeouts and
-// inductive bounds.
 func (m Manifest) List(w io.Writer, asJSON bool) error {
 	var out bytes.Buffer
 	if asJSON {
@@ -328,10 +321,8 @@ func (p pattern) matches(value any) bool {
 	return ok && p.regexp.MatchString(s)
 }
 
-// OneLine collapses whitespace in a diagnostic.
 func OneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
-// RegularFile reports whether path resolves to a regular file.
 func RegularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()

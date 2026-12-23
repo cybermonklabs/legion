@@ -336,6 +336,14 @@ func (p *orderPlan) bounds(jobs int, isolated bool) span {
 	return result
 }
 
+// longest searches the full-cap model, not arbitrary command durations. It
+// branches on same-instant events that may change future grants, and only
+// advances time when those events are exhausted. The next instant is then
+// fixed by the active commands' remaining times. Memoization does not discard
+// an outcome: the same queue, prerequisites and timers have the same future,
+// and a later visit to that state can only give a later end. Serial time left
+// is an upper bound on that future, since every positive advance consumes time
+// from at least one active command.
 func (p *orderPlan) longest(jobs, limit int, isolated bool) (span, int, bool) {
 	search := orderSearch{p: p, jobs: jobs, isolated: isolated, seen: map[string]time.Duration{}, limit: limit}
 	search.cap = p.bounds(jobs, isolated)

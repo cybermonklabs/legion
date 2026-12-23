@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A claim read for two roles in one RoleRuns call, the claim of an agent whose key names a tester's
-// step and a reviewer's step running at one time, holds the queued rows of both roles, and its
-// claim reads its own role and the entries it records of the other.
 func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)

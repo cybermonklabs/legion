@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/buildjob"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
 	"github.com/sjawhar/legion/tools/models/internal/report"
@@ -78,7 +77,7 @@ func (ind *inductive) row(property, fault string, v verdict.Verdict) report.Row 
 }
 
 func (ind *inductive) javaRequired(s *session) verdict.Verdict {
-	return verdict.Verdict{Status: verdict.NotRun, Detail: buildjob.Instructions(ind.model.ID, s.options.Depth, "inductive")}
+	return verdict.Verdict{Status: verdict.NotRun, Detail: "Apalache needs MODELS_JAVA=1 and the declared Bazel Java tools; see tests/models/README.md"}
 }
 
 // inductiveStage runs the stage's checks one at a time: the baseline, which decides each hold as

@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// CheckFilterSubject refuses a subject a stored-message read cannot filter on: one NATS does not
-// accept in a subject (checkSubject), or one with a `>` anywhere but as its last token.
 func CheckFilterSubject(subject string) error {
 	if err := checkSubject(subject); err != nil {
 		return err
@@ -23,28 +21,11 @@ func CheckFilterSubject(subject string) error {
 	return nil
 }
 
-// CanFilterOn reports whether a session's consumer filters on topic, a topic its interest row
-// holds: a notification topic (NotificationTopicPrefix) a stored-message read can filter on
-// (CheckFilterSubject) that is no role lane or exception lane of one. It asks nothing of the
-// stream's subjects. nats-server (v2.15.1) takes a consumer filter subject no stream subject
-// captures, on create and on update alike, since its consumer check (checkConsumerCfg) asks only
-// that each filter be a valid subject that overlaps no other, and such a filter matches what the
-// stream stores on it once a subject captures it. A topic out of the filter when that happens
-// would lose every message stored on it before the filter took it in, because the consumer moves
-// past a message its filter does not match as soon as it looks for its next one, at a pull request
-// or a message on a subject it does filter on, and a filter update keeps that position. A role
-// lane reaches its holder as a forward on the holder's agent subject, which the filter carries, and
-// the stream never stores a role lane itself. Each topic it takes is filtered on in every form a
-// reader takes it in (SessionConsumerFilters).
 func CanFilterOn(topic string) bool {
 	return strings.HasPrefix(topic, NotificationTopicPrefix) && CheckFilterSubject(topic) == nil &&
 		!subjectsCapture(roleLaneSubjects, topic)
 }
 
-// SubjectContains reports whether every subject that subject matches is also matched by pattern,
-// under NATS wildcard rules: `*` matches one token and `>`, as the last token, one or more. Either
-// may hold wildcards; a wildcard in subject is contained only by a wildcard in pattern at least as
-// wide (`a.>` contains `a.*.b` and `a.>`, `a.*` contains `a.*` but not `a.>`).
 func SubjectContains(pattern, subject string) bool {
 	return tokensContain(strings.Split(pattern, "."), strings.Split(subject, "."))
 }
@@ -68,24 +49,6 @@ func tokensContain(patternTokens, subjectTokens []string) bool {
 	return len(patternTokens) == len(subjectTokens)
 }
 
-// ReduceFilterSubjects returns subjects as a set of consumer filters no two of which overlap, which
-// JetStream requires of one consumer's filters, matching every subject any of them matched: a
-// subject another contains (SubjectContains) is dropped, and two that overlap without either
-// containing the other are replaced by their longest common prefix of whole tokens followed by `>`
-// (`>` alone when the first tokens differ), until no two overlap. Two that both name a kind of
-// GitHub's lane a subscriber gets only by naming it (contracts.NamesGithubNamedOnlyKind, the CI
-// copies' or the Event Streams events') are replaced by the least filter that contains both, which
-// names it too. Where the common prefix would take a subject of such a kind and neither of the two
-// does, they are replaced by the filters of every other kind of the lane that contain both
-// instead (mergeTokens). `X` and `X.>` do not overlap (one matches X alone, the other only what
-// lies under X), so both stay. The result is sorted and holds each subject once, so the same set
-// always reduces to the same list.
-//
-// A registration reduces its topics twice (sessionConsumerTarget), inside the request's own time
-// budget, and a session can register hundreds of them. So each subject is split into its tokens
-// once, and every pair is weighed on those tokens; a drop does not restart the scan of the pairs
-// (reduceFilterPairs). SessionConsumerReduction makes the same reduction, through the same body
-// (reduceFilters), and says which subjects fed each filter.
 func ReduceFilterSubjects(subjects []string) []string {
 	if len(subjects) == 0 {
 		return slices.Clone(subjects)

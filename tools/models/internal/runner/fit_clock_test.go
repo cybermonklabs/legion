@@ -158,7 +158,6 @@ func fitTree(t *testing.T, root string, m manifest.Model) []fitFamily {
 		file(t, root, filepath.Join(test.Module, "go.mod"), "module example.com/catalogfit\n\ngo 1.27.3\n")
 		file(t, root, filepath.Join(test.Module, test.Package, "fit_test.go"), "package catalogfit\n")
 	}
-	file(t, root, manifest.ToolRows, "")
 	var families []fitFamily
 	for _, in := range m.Inputs {
 		switch {
@@ -223,6 +222,38 @@ func fitModels(t *testing.T) []manifest.Model {
 	return models
 }
 
+// Keep the ordinary and isolated TLC checks independent of retired catalog entries.
+func fitFixture(t *testing.T) manifest.Model {
+	t.Helper()
+	fixture, err := manifest.ModelOf([]byte(`{
+		"id":"fit-fixture", "kind":"quint", "dir":"fit-fixture",
+		"quint":{"main":"fixture.qnt","module":"fixture","tests":["fixture.qnt"]},
+		"properties":[
+			{"name":"mutex","kind":"hold"},
+			{"name":"mutexProved","kind":"hold","stage":"inductive"},
+			{"name":"bothEntered","kind":"witness"},
+			{"name":"lockAgrees","kind":"hold","go_test":"replay"}
+		],
+		"go_tests":[{"name":"replay","module":"example","package":"./lock","run":"^TestLock$"}],
+		"faults":[
+			{"name":"without-guard","patch":"fit-fixture/without-guard.patch","violates":"mutex"},
+			{"name":"without-guard-proved","patch":"fit-fixture/without-guard.patch","violates":"mutexProved"}
+		],
+		"depths":{"deep":{
+			"simulate":{"samples":200000,"steps":30,"timeout":"5m"},
+			"exhaustive":{"workers":2,"heap":"4G","view":"SymView"},
+			"inductive":{"invariant":"mutexInductive","timeout":"5m"}
+		}}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := manifest.Fit(fixture, "deep", "", manifest.HostedRunner), (manifest.FitResult{Jobs: 4, WorstMinutes: 152.25, HeapGiB: 10.5, Fits: true}); got != want {
+		t.Fatalf("fit fixture schedule = %+v, want %+v", got, want)
+	}
+	return fixture
+}
+
 func fitSelect(t *testing.T, root string, m manifest.Model, leg string, jobs int) selection.Model {
 	t.Helper()
 	models, err := selection.Select(t.Context(), root, []manifest.Model{m}, selection.Options{
@@ -238,7 +269,7 @@ func fitRun(t *testing.T, root string, model selection.Model, families []fitFami
 	t.Helper()
 	s := &session{Runner: Runner{Root: root, Stdout: io.Discard, Stderr: io.Discard}, work: t.TempDir(),
 		options: Options{Depth: "deep", Jobs: jobs, RunNumber: fitRunNumber}, env: checker.Environment(), java: true, apalache: "0.62.4"}
-	s.InstallLean = func(context.Context, checker.Env, string) error { return nil }
+	s.PrepareLean = func(context.Context, checker.Env, string) error { return nil }
 	s.env["QUINT"], s.env["QUINT_HOME"] = "quint", "/quint-home"
 	s.env["LEGION_TEST_PG_DSN"] = "fake"
 	servers := withFakeServers(t, s)
@@ -586,17 +617,21 @@ func timedFitRun(t *testing.T, s *session, model selection.Model) time.Duration 
 	return end
 }
 
+func TestOrdinaryTLCFitMatchesRunner(t *testing.T) {
+	m := fitFixture(t)
+	const jobs = 4
+	root := t.TempDir()
+	families := fitTree(t, root, m)
+	end, meter := fitRun(t, root, fitSelect(t, root, m, "", jobs), families, jobs)
+	fit := manifest.FitAt(m, "deep", "", manifest.HostedRunner, jobs)
+	if end.Minutes() > fit.WorstMinutes || meter.peakHeap != fit.HeapGiB || meter.peakSlots != jobs {
+		t.Fatalf("ordinary TLC: runner %s, %.2f GiB and %d slots; fit %g minutes and %.2f GiB",
+			end, meter.peakHeap, meter.peakSlots, fit.WorstMinutes, fit.HeapGiB)
+	}
+}
+
 func TestHeavyTLCStopsTranspilerBeforeChecking(t *testing.T) {
-	var m manifest.Model
-	for _, candidate := range fitModels(t) {
-		if candidate.ID == "fixture" {
-			m = candidate
-			break
-		}
-	}
-	if m.ID == "" {
-		t.Fatal("the manifest has no fixture model")
-	}
+	m := fitFixture(t)
 	heavy := *m.Depths["deep"].Exhaustive
 	heavy.Heap = "12G"
 	d := m.Depths["deep"]

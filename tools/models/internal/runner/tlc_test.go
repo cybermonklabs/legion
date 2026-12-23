@@ -39,8 +39,6 @@ func readTLCRun(t *testing.T, c checker.Command) tlcRun {
 	}
 }
 
-// Every check of an entry runs TLC on the one transpile of that entry, each with the operator and
-// the config quint's own TLC backend would have given it.
 func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *testing.T) {
 	s, m := searchFixture(t)
 	s.env["JAVA_HOME"], s.env["QUINT_HOME"], s.env["QUINT"] = "/jdk", "/quint-home", "/quint"
@@ -164,7 +162,6 @@ func TestTLCConfigHasView(t *testing.T) {
 	}
 }
 
-// A fault patches its own tree, so TLC checks the transpile of the patched text, not the baseline's.
 func TestFaultTreeGetsItsOwnTranspile(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate"}}
@@ -200,8 +197,6 @@ func TestFaultTreeGetsItsOwnTranspile(t *testing.T) {
 	}
 }
 
-// A run's wrapper module has a name no Quint module can have, so it cannot replace the transpile of
-// a main module that is named like a wrapper.
 func TestWrapperKeepsAMainModuleNamedLikeIt(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Quint.Module = "q_run_1"
@@ -231,8 +226,6 @@ func TestWrapperKeepsAMainModuleNamedLikeIt(t *testing.T) {
 	}
 }
 
-// A failed transpile decides no check of its entry: each one is NORESULT, naming the module, and
-// the entry is not transpiled again for each check.
 func TestTranspileFailureNamesTheModule(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -273,8 +266,6 @@ func TestTranspileFailureNamesTheModule(t *testing.T) {
 	}
 }
 
-// A model limit that stops the transpile records each of its checks as reaching the limit; an
-// interrupt records none of them and stops the stage.
 func TestTranspileStoppedByModelLimitOrInterrupt(t *testing.T) {
 	for _, limited := range []bool{false, true} {
 		t.Run(fmt.Sprintf("model-limit=%t", limited), func(t *testing.T) {
@@ -325,8 +316,6 @@ func TestTranspileStoppedByModelLimitOrInterrupt(t *testing.T) {
 	}
 }
 
-// A transpile is a checker command of the check that ran it, so its time counts once: in that
-// check's row and in the model's total, as quint verify's own transpile counted in each check.
 func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate"}, {Name: "live", Kind: "hold", Temporal: true}}
@@ -367,10 +356,6 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 	}
 }
 
-// The transpile an entry's checks share has the `transpile` bound of the stage and each check's
-// TLC run has the whole of its own, so the order the checks reach the transpile in decides no
-// verdict: a check with a bound shorter than the transpile passes either way, and the transpile
-// is charged to the check that ran it.
 func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 	for _, tc := range []struct{ name, hold, violate string }{
 		{"short check first", "1s", "10s"},
@@ -415,9 +400,6 @@ func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 	}
 }
 
-// Without a `transpile` bound, the transpile has the stage's timeout, not the bound of the check
-// that runs it; a TLC run that reaches its check's bound reports that bound, and the transpile
-// before it is in the check's time without shortening its run.
 func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
@@ -450,8 +432,6 @@ func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	}
 }
 
-// A transpile that reaches its own bound is the result of every check of the entry, which names
-// the bound and the field that raises it, and the entry is not transpiled again.
 func TestTranspileThatReachesItsBoundFailsEveryCheckOfTheEntry(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}

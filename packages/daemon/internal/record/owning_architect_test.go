@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A reader in a transaction judges whether an architect holds its role by the claim the store
-// records (ArchitectRuns), since it has no machine to ask: a claim that failed or retired, and an
-// issue with no claim at all, hold no role; an idle release's suspension keeps the role, since the
-// next wake resumes the same session with its phase and its task, and so does the project
-// release's, since the daemon's next boot starts the claim as the release left it, while an
-// operator's or the workflow's suspension does not; a claim that is coming up or at work holds it.
-// The read covers the issues of the tree it is given and no other, so the architect of an issue
-// outside it holds no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -70,10 +62,6 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 	})
 }
 
-// An issue whose key makes no claim token has no architect and owns nothing (TreeByKey), so the
-// owner walk that starts at it ends at the tree root, from the issue or from its parent: not at
-// its own key, which names no claim, and not at the architect above it, though that one holds its
-// role.
 func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T) {
 	root, parent, keyless := "LEGION-1", "LEGION-2", "legion-3"
 	start := Issue{Key: keyless, Tree: root, Parent: &parent}
@@ -89,7 +77,6 @@ func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T
 	}
 }
 
-// architectToken is the claim token of issue's architect in project legion.
 func architectToken(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)

@@ -1,6 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")
+
+workspace_sources(name = "tree")
 
 go_library(
     name = "proxyrules",
@@ -40,6 +43,8 @@ go_srcs(
     deps = [":proxyrules_test"],
 )
 
+# The runner builds and checks the Lean model and compares it with Go on the host-shape
+# rows and seed corpus, using a writable copy of its declared inputs.
 # keep
 with_tools_test(
     name = "formal_model_airlock",
@@ -53,40 +58,19 @@ with_tools_test(
         "airlock",
     ],
     data = [
-        ":all_files",
         ":formal_model_go_srcs",
-        "//:.github/ci-tools.yaml",
-        "//.github/actions/install-model-tools:all_files",
-        "//.github/scripts:ci-tools.sh",
-        "//:go_work",
-        # models select validates all catalog code paths before filtering by model.
-        "//packages/daemon/internal/agentsession/driver:all_files",
-        "//packages/daemon/internal/agentsession/executor:all_files",
-        "//packages/daemon/internal/agentsession/gateway:all_files",
-        "//packages/daemon/internal/agentsession/sessionlog:all_files",
-        "//packages/daemon/internal/agentsession/toolwrap:all_files",
-        "//packages/daemon/internal/core/agentsession:all_files",
-        "//packages/envoy/cmd/dispatch:all_files",
-        "//packages/envoy/cmd/listener:all_files",
-        "//packages/envoy/internal/dispatch/githubapp:all_files",
-        "//packages/envoy/internal/mergestate:all_files",
-        "//packages/envoy/internal/store:all_files",
-        "//packages/envoy/internal/webhook:all_files",
-        "//packages/envoy/listenerwire/native:all_files",
-        "//packages/envoy/modelreplay/deliverypromise:all_files",
-        "//packages/envoy/modelreplay/fixturelock:tree",
-        "//packages/envoy/modelreplay/roleepoch:tree",
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",
-        "//tests/models:tree",
-        "//tools:tree",
+        "//:MODULE.bazel",
+        "//tests/models:model_reads",
         "//tools/models/cmd/models",
     ],
     tags = [
+        "block-network",
         "cpu:16",
-        "exclusive-if-local",
+        "resources:memory:8000",
     ],
     test = "//bazel/sh:checkout.sh",
     tools = [
+        "git",
         "go",
         "jq",
         "lean",

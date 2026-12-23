@@ -36,4 +36,5 @@ go_test(
     data = ["//tests/models:manifest.json"],  # keep
     deadline = 30,  # keep
     embed = [":manifest"],
+    tools = ["go"],  # keep
 )

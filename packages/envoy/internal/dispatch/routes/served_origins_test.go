@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// newServedRig is a router at tableCanonical that also serves tableServed and served tableFormer
-// before, signing the people of rigDomain in with Google through a fake issuer whose client lists
-// both served callbacks, the canonical address's and tableServed's, as the Google client of such a
-// server must.
 func newServedRig(t *testing.T) *signInRig {
 	t.Helper()
 	rig := newSignInRigFor(t, tableCanonical, identity.DomainRule{Domain: rigDomain}, rigDomain)
@@ -28,16 +24,6 @@ func newServedRig(t *testing.T) *signInRig {
 	return rig
 }
 
-// TestServedAddressTakesBrowserWritesAndSignIn (c-l-served 1, 2 and 3): a served address is an
-// origin the server answers as itself, by the request's Host alone: its name in any case or with a
-// trailing dot, and its port as a number, the scheme's default (443) equal to none. A cookie write
-// there passes the origin check with that address's Origin, and a write at the canonical Host with
-// the canonical Origin still does; a write at the served Host with the canonical Origin is refused,
-// and so is one at the canonical Host whose X-Forwarded-Host names the served host, since a
-// forwarded header chooses nothing, and one at another port of the served host (8443), which is a
-// host of its own. A Google sign-in started at the served Host sends the issuer that address's
-// callback and ends there with the canonical address's session cookie, host-only; one started at
-// the canonical Host, whatever X-Forwarded-Host says, comes back to the canonical callback.
 func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -77,18 +63,6 @@ func TestServedAddressTakesBrowserWritesAndSignIn(t *testing.T) {
 	}
 }
 
-// TestAFormerHostIsNotServed (c-l-served 7): at a former address's host, at its own port, at
-// another and spelt otherwise, neither Google sign-in route is served (the 404 a path no route
-// serves answers, with no cookie), and every browser write that carries a session cookie or an
-// Identity-Aware Proxy assertion is refused 403 invalid request origin, whatever its Origin: the
-// former address's own, the canonical address's, or none with Sec-Fetch-Site: same-origin. So is a
-// document socket opened with the session cookie, whatever Authorization header it carries beside
-// it, since the socket reads none. A read there, and a write an agent's Authorization header makes,
-// with or without a cookie beside it, are answered as at the canonical Host: the API reads such a
-// write's Authorization header and not the cookie.
-//
-// Control: remove the former fence (hostOrigins.atFormer answering false) and the sign-in starts
-// there, back to the canonical callback, and the writes with the canonical Origin or none pass.
 func TestAFormerHostIsNotServed(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -133,9 +107,6 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 		if status, body := read(host); status != http.StatusOK || status != canonicalStatus || body != canonicalBody {
 			t.Errorf("GET /auth/whoami with a session cookie at Host %s: %d %s, want the canonical Host's 200 %s", host, status, strings.TrimSpace(body), strings.TrimSpace(canonicalBody))
 		}
-		// A document socket can write on the cookie, so at a former host it is refused as every
-		// cookie write is, whatever Authorization header rides beside the cookie; at the served host
-		// it passes the fence to the socket's own upgrade.
 		socket := func(at, origin, authorization string) (int, string) {
 			request := httptest.NewRequest(http.MethodGet, "https://"+at+"/ws/doc/an-artifact", nil)
 			request.Header.Set("Origin", origin)
@@ -174,11 +145,6 @@ func TestAFormerHostIsNotServed(t *testing.T) {
 	}
 }
 
-// TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne: a served address is its host at its own
-// port, the scheme's default here, however that port is written. At another port of its host the
-// server answers as the canonical address, as at any Host it names no origin at: a sign-in started
-// there comes back to the canonical callback, and a cookie write there passes with the canonical
-// Origin and is refused with the served address's, at either port.
 func TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne(t *testing.T) {
 	t.Parallel()
 	rig := newServedRig(t)
@@ -206,9 +172,6 @@ func TestServedHostAtAnotherPortIsAnsweredAsTheCanonicalOne(t *testing.T) {
 	}
 }
 
-// whoamiRouter is newTestRouterWith over a database of its own, whose GET /auth/whoami and GET
-// /api/v1/whoami answer the person the X-Dispatch-User header names, with configure applied to its
-// options, which set the ServerURL and the lists that name the server's origins.
 func whoamiRouter(t *testing.T, configure func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
@@ -218,7 +181,6 @@ func whoamiRouter(t *testing.T, configure func(*AppContextOptions)) http.Handler
 	return handler
 }
 
-// rawWhoamiAt answers GET /auth/whoami's raw body for login, sent to host.
 func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, string) {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, "http://"+host+"/auth/whoami", nil)
@@ -228,11 +190,6 @@ func rawWhoamiAt(t *testing.T, handler http.Handler, host, login string) (int, s
 	return response.Code, strings.TrimSuffix(response.Body.String(), "\n")
 }
 
-// TestWhoamiNamesTheServedAndFormerAddresses (R2): with either list set, GET /auth/whoami names the
-// canonical origin, each served and each former address, in that order, at every Host: the
-// canonical one, a served one, a former one and one the server names no origin at. With neither
-// list, its answer is byte for byte the one it was before either existed, with no origins key.
-//
 //nolint:paralleltest // as the full suite's first storetest.Open caller, this test migrates the template (storetest.OpenFrom) before parallel tests resume.
 func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	const answer = `{"event_head":"0","kind":"user","login":"alice@example.com"`
@@ -259,12 +216,6 @@ func TestWhoamiNamesTheServedAndFormerAddresses(t *testing.T) {
 	}
 }
 
-// TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter (R10, D14): BuildAppContext hands the router's
-// one origin table's list (hostOrigins.origins) to api.DepsInput.WhoamiOrigins, so GET
-// /api/v1/whoami names the exact origins GET /auth/whoami names at every Host on both its user and
-// its agent forms:
-//   - with both lists set, canonical, served, former at the canonical, a served and a former Host;
-//   - with neither list, no "origins" key on either form.
 func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 	t.Parallel()
 	const agentKey = "dispatch-router-whoami-origins-fixture"
@@ -334,9 +285,6 @@ func TestTheAPIWhoamiMatchesAuthWhoamiThroughTheRouter(t *testing.T) {
 	}
 }
 
-// TestBuildAppContextRefusesAListItCannotAnswer: the router refuses to be built with a served or a
-// former address beside no ServerURL, which leaves no canonical origin for the table to answer
-// every other Host with, and with an entry that is no origin weborigin.Parse takes.
 func TestBuildAppContextRefusesAListItCannotAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

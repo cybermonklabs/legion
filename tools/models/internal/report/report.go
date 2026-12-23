@@ -1,4 +1,3 @@
-// Package report renders a model run as verdict lines, Go test events, and a Markdown summary.
 package report
 
 import (
@@ -31,7 +30,6 @@ type Row struct {
 	Shard, Shards          int
 }
 
-// GoTime splits a go test command's time: compiling and linking the test binary, then running it.
 type GoTime struct{ Build, Run time.Duration }
 
 func (r Row) Line() string {
@@ -74,33 +72,25 @@ func (r Row) measurements() string {
 	return text
 }
 
-// Span is when a stage or a check ran on the wall clock. A zero span was not measured.
 type Span struct{ Start, End time.Time }
 
-// Usage is what one check used beside its checker time: when it ran; the CPU time of the checker
-// processes it started (user and system, each process with the children it waited for); the part
-// of its time an exhaustive check spent transpiling its entry to TLA+; and for a go test its build
-// and test run. A nil field was not measured.
 type Usage struct {
 	At             Span
 	CPU, Transpile *time.Duration
 	Go             *GoTime
 }
 
-// Timing is one check's checker time and what it used.
 type Timing struct {
 	Label   string
 	Elapsed time.Duration
 	Usage
 }
 
-// Stage is when one of a model's stages ran, from its start to its end.
 type Stage struct {
 	Name string
 	At   Span
 }
 
-// WallTime measures the checks against their model's limit, without tool installation.
 type WallTime struct {
 	Elapsed      time.Duration
 	Depth, Limit string
@@ -134,7 +124,6 @@ func (r *Run) Record(stdout io.Writer, row Row) {
 	r.Rows = append(r.Rows, row)
 }
 
-// Time records a check that ran a checker; a check with no elapsed time ran none.
 func (r *Run) Time(model, stage, bounds string, elapsed *time.Duration, used Usage) {
 	if elapsed == nil {
 		return

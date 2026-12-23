@@ -87,6 +87,7 @@ _RELEASE_BINARIES = [
 
 def release_targets():
     """Declares the targets."""
+
     # Job test-arm64: the release scripts, with the declared changie the fold-notes cases render
     # with and the declared PyYAML that release-push.test.sh's read of a workflow job's `if:`
     # imports, in the sandbox: no case reaches the network, so the result is reused until an input
@@ -113,6 +114,7 @@ def release_targets():
         tools = [
             "changie",
             "pyyaml",
+            "tar",
         ],
     )
 

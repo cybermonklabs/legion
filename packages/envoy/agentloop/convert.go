@@ -57,8 +57,6 @@ func providerMessage(m Message, kind Kind) (provider.Message, error) {
 	}
 }
 
-// userParts is a user turn's blocks: its text and its images. Every protocol takes them the same
-// way.
 func userParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -74,8 +72,6 @@ func userParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// toolParts is a turn of tool results, one part per result. Every protocol takes them the same
-// way, and a block of any other kind is refused.
 func toolParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -91,10 +87,6 @@ func toolParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// toolOutput is one tool result's output: its text parts joined by newlines, or, where it holds
-// an image, its text and images as content values. A result the tool refused goes back as error
-// text. A result that holds no Content carries its output in Text instead, so a caller may fill
-// either.
 func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 	content := b.Content
 	if len(content) == 0 && b.Text != "" {
@@ -131,8 +123,6 @@ func toolOutput(b Block) (*provider.ToolResultOutput, error) {
 	return output, nil
 }
 
-// assistantParts is a model turn's blocks for the protocol the turn goes back to, which is the
-// only part of the conversion the protocol decides.
 func assistantParts(blocks []Block, kind Kind) ([]provider.ContentPart, error) {
 	switch {
 	case anthropicKind(kind):
@@ -146,10 +136,6 @@ func assistantParts(blocks []Block, kind Kind) ([]provider.ContentPart, error) {
 	}
 }
 
-// anthropicParts is an Anthropic turn's blocks: signed thinking with its signature, unsigned
-// thinking as the caller kept it, redacted thinking's payload, text and tool calls. An OpenAI
-// reasoning item cannot go to Anthropic and is left out. The SDK's Anthropic converter reads a
-// signature and redacted data only from a raw "anthropic" provider option.
 func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -179,17 +165,11 @@ func anthropicParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// anthropicRaw is one raw "anthropic" provider option, as the single key and value of its JSON
-// object.
 func anthropicRaw(key, value string) provider.ProviderOptions {
 	raw, _ := json.Marshal(map[string]string{key: value})
 	return provider.BuildProviderOptions(provider.RawProviderOption{Key: "anthropic", Raw: raw})
 }
 
-// openaiResponsesParts is an OpenAI Responses turn's blocks: a reasoning item with its id and
-// encrypted content as they came, text with the phase it was produced in, and tool calls.
-// Reasoning that holds neither an item id nor encrypted content cannot go back to a stateless
-// call and is left out, as is Anthropic thinking.
 func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 	sdk := responsesSDK()
 	parts := make([]provider.ContentPart, 0, len(blocks))
@@ -218,9 +198,6 @@ func openaiResponsesParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// openaiChatParts is a Chat Completions turn's blocks: text, which the shape carries no phase
-// for, and tool calls. Neither Anthropic thinking nor an OpenAI reasoning item can go back to
-// Chat Completions, and both are left out.
 func openaiChatParts(blocks []Block) ([]provider.ContentPart, error) {
 	parts := make([]provider.ContentPart, 0, len(blocks))
 	for _, b := range blocks {
@@ -237,8 +214,6 @@ func openaiChatParts(blocks []Block) ([]provider.ContentPart, error) {
 	return parts, nil
 }
 
-// withOption is options with option added under the provider key the option itself names, which
-// is how the SDK's own provider.BuildProviderOptions keys a value.
 func withOption(options provider.ProviderOptions, option provider.ProviderOption) provider.ProviderOptions {
 	marked := make(provider.ProviderOptions, len(options)+1)
 	maps.Copy(marked, options)
@@ -246,38 +221,8 @@ func withOption(options provider.ProviderOptions, option provider.ProviderOption
 	return marked
 }
 
-// cacheableChars is how much message text a cache breakpoint needs in front of it to be worth
-// one of the four Anthropic allows. The provider writes no cache entry for a prefix below its
-// model's minimum cacheable length, the lowest of which is 512 tokens, and reports nothing for
-// the breakpoint it ignored; at four characters to the token that is these 2048 characters,
-// and the tools and the system prompt the prefix covers as well only add to what the count
-// sees.
 const cacheableChars = 2048
 
-// markAnthropicHistory puts Anthropic's ephemeral cache marks in the run's first history
-// messages, so the next model call of the run, and the next run within the cache's life, read
-// the conversation from the cache. It marks the history's end, and, where the conversation is
-// long enough to cache, the two boundaries the run before it marked: the history's last
-// question, which was that run's newest message, and the message before the question, which
-// was the end of the history as that run was given it. Anthropic writes a cache entry at a
-// breakpoint and nowhere else, and reads one only where an earlier request already wrote: a
-// run that marks its own history end alone leaves both of the previous run's entries
-// unmarked, and then reads one only if the lookback, which walks back twenty block positions
-// and finds an entry only once it is there to be found, happens to reach it. A caller that
-// appends each exchange to the conversation, which is what the daemon's answer loop does
-// between two questions to the same agent, grows the history between runs, so marking what
-// the run before marked is what puts a breakpoint on the entry itself.
-//
-// The provider gives a message's mark to that message's last block alone and drops it on a
-// thinking block, so each mark goes on a message whose last part is not reasoning: a turn the
-// model cut off at its limit, which ends in thinking, would otherwise take a mark and lose
-// it. A history every message of which ends in reasoning goes unmarked, and where Input is not
-// empty the newest message's mark, which the run places itself, is then the call's only one.
-// Where Input is empty the newest message is that same history message, whose mark the
-// provider drops as well, and the call carries no mark at all. most is how many marks the
-// history may take, which with the newest message's are the four Anthropic allows: three, or
-// two where the run marks the system prompt as well (Request.CacheSystem). The run places them
-// unless the caller turns them off with Request.NoCache.
 func markAnthropicHistory(messages []provider.Message, history, most int) {
 	end := markable(messages, history)
 	if end < 0 || most < 1 {
@@ -296,14 +241,10 @@ func markAnthropicHistory(messages []provider.Message, history, most int) {
 	markCache(messages, before)
 }
 
-// markCache puts Anthropic's ephemeral cache mark on the message at index.
 func markCache(messages []provider.Message, index int) {
 	messages[index].ProviderOptions = withOption(messages[index].ProviderOptions, anthropicSDK().CacheMark())
 }
 
-// markable is the last message before limit that can carry a cache mark, and -1 where no
-// message before limit can: the provider drops a mark on a thinking block, so a message whose
-// last part is reasoning takes none.
 func markable(messages []provider.Message, limit int) int {
 	for i := limit - 1; i >= 0; i-- {
 		if m := messages[i]; m.Content[len(m.Content)-1].Type != provider.ContentPartTypeReasoning {
@@ -313,10 +254,6 @@ func markable(messages []provider.Message, limit int) int {
 	return -1
 }
 
-// lastQuestion is the last user turn before limit, which is the message the run before this
-// one was given as its input and marked as its newest, and -1 where the messages hold none. A
-// tool result, which Anthropic carries in a user message of its own, is a message of the tool
-// role here and never a question.
 func lastQuestion(messages []provider.Message, limit int) int {
 	for i := limit - 1; i >= 0; i-- {
 		if messages[i].Role == provider.RoleUser {
@@ -326,10 +263,6 @@ func lastQuestion(messages []provider.Message, limit int) int {
 	return -1
 }
 
-// cacheable is whether the messages carry the text a cache breakpoint after them needs
-// (cacheableChars), which is what a prefix's length is measured by: a part's own text, a tool
-// call's arguments and a tool result's output, and the bytes of a file or an image, which run
-// well above the tokens the provider counts them as. The count stops once it gets there.
 func cacheable(messages []provider.Message) bool {
 	chars := 0
 	for _, m := range messages {
@@ -342,7 +275,6 @@ func cacheable(messages []provider.Message) bool {
 	return false
 }
 
-// partChars is how much text one part carries.
 func partChars(p provider.ContentPart) int {
 	chars := len(p.Text) + len(p.Input) + len(p.ToolName) + dataChars(p.Data)
 	if p.Output == nil {
@@ -355,7 +287,6 @@ func partChars(p provider.ContentPart) int {
 	return chars
 }
 
-// dataChars is how much a file's data carries, whichever arm of it the caller filled.
 func dataChars(d *provider.DataContent) int {
 	if d == nil {
 		return 0
@@ -363,16 +294,7 @@ func dataChars(d *provider.DataContent) int {
 	return len(d.Bytes) + len(d.Base64) + len(d.URL) + len(d.Reference) + len(d.Text)
 }
 
-// markOpenAIHistory puts an explicit prompt cache breakpoint at the end of the run's first
-// history messages, on the last part of the last of them that can carry one (a user message's
-// text or file, a tool result): the implicit breakpoint sits after the newest message only, so
-// without it a later run would not read the conversation from the cache. A tool result whose
-// output is content, which is how a result holding an image goes over, takes the breakpoint on
-// the last of those content values: the provider reads a content output's breakpoint from each
-// value's own options and never from the part's. The messages are the ones toProvider built
-// for this run, which leaves out a message that converts to no part and gives every tool
-// result an output of its own, so the mark goes on the part as it stands. The run places it
-// unless the caller turns the marks off with Request.NoCache.
+// markOpenAIHistory places a cache breakpoint on the last eligible part in history.
 func markOpenAIHistory(messages []provider.Message, history int, shared bool) {
 	breakpoint := responsesSDK().Breakpoint()
 	for i := history - 1; i >= 0; i-- {

@@ -801,9 +801,14 @@ type faults struct {
 // its TLC search, holding its worker throughout; a Go fault's test once the Go stage ends. With one
 // slot, the faults start once both search stages have ended, the Go faults last.
 func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults) {
+	type shape struct {
+		simulate, exhaustive bool
+		tlc                  time.Duration
+	}
 	type task struct {
 		ready []*latch
 		run   func(done func())
+		shape shape
 	}
 	var tasks, later []task
 	for _, f := range m.Faults {
@@ -817,7 +822,7 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 				continue
 			}
 			test := m.GoTests[slices.IndexFunc(m.GoTests, func(t GoTest) bool { return t.Name == p.GoTest })]
-			later = append(later, task{[]*latch{s.latch("stage:go-tests")}, func(done func()) {
+			later = append(later, task{ready: []*latch{s.latch("stage:go-tests")}, run: func(done func()) {
 				s.series(goFaultChecks(test, nil), done)
 			}})
 			continue
@@ -850,14 +855,18 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 				ready = append(ready, s.latch("exhaustive:"+p.Name))
 			}
 		}
-		tasks = append(tasks, task{ready, func(done func()) {
+		var timeLimit time.Duration
+		if searches {
+			timeLimit = o.tlcBound("fault", f.Timeout)
+		}
+		tasks = append(tasks, task{ready: ready, shape: shape{simulates, searches, timeLimit}, run: func(done func()) {
 			tlc := func() {
 				if !searches {
 					done()
 					return
 				}
 				s.transpile("fault:"+f.Name, o.tlcBound("transpile", ""), func() {
-					s.check(o.workers, o.tlcBound("fault", f.Timeout), o.tlcHeap, done)
+					s.check(o.workers, timeLimit, o.tlcHeap, done)
 				})
 			}
 			s.check(1, FaultPatchBound, 0, func() {
@@ -882,7 +891,30 @@ func (s *schedule) faultLane(m Model, d Depth, runs func(string) bool, o faults)
 		})
 		return
 	}
-	for _, t := range all {
+	// Search faults wait on distinct goroutines, even when they read the same
+	// rows. Distinct command chains can therefore enter their worker pool in
+	// either order. Identical chains with the same prerequisites publish
+	// nothing that another task reads, so they are interchangeable.
+	type notification struct {
+		ready []*latch
+		shape shape
+		node  int
+	}
+	var notifications []notification
+	for _, t := range tasks {
+		i := slices.IndexFunc(notifications, func(n notification) bool {
+			return n.shape == t.shape && slices.Equal(n.ready, t.ready)
+		})
+		if i < 0 {
+			s.await(t.ready, func() {
+				notifications = append(notifications, notification{t.ready, t.shape, s.plan.add(orderNode{})})
+			})
+			i = len(notifications) - 1
+		}
+		s.plan.then([]int{notifications[i].node}, func() { p.add(t.run) })
+	}
+	// The Go faults share the one goTested notification and are queued in manifest order.
+	for _, t := range later {
 		s.await(t.ready, func() { p.add(t.run) })
 	}
 }
