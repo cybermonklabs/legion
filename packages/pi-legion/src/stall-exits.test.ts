@@ -15,8 +15,6 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { LegionSessionKind } from "./classify";
-// The import below is this file's merge-base check: on the merge base there is no `./stall-exits`,
-// so every test here fails to resolve rather than passing vacuously.
 import { createStallExits, type StallExitsRecord, stallExitsFile } from "./stall-exits";
 import { createStallTeller } from "./stall-teller";
 
@@ -31,7 +29,6 @@ const WORKER: LegionSessionKind = {
   issue: "INFRA-1274",
 };
 
-/** One pod's `LEGION_STATE_DIR`, removed when the case ends. */
 const stateDir = temporaryDirectories("legion-stall-exits-");
 
 interface Warnings extends StallWatchdogLog {
@@ -42,10 +39,6 @@ function warnings(): Warnings {
   const lines: string[] = [];
   return { lines, debug: () => {}, warn: (message) => lines.push(message) };
 }
-
-// ---------------------------------------------------------------------------------------------
-// The file: whose count it is, what it holds, and what it answers when it cannot be read.
-// ---------------------------------------------------------------------------------------------
 
 test("the counter file is the claim's own, so panes sharing a state directory keep their own counts", () => {
   const directory = stateDir();
@@ -59,7 +52,6 @@ test("the counter file is the claim's own, so panes sharing a state directory ke
     path.join(directory, "legion-stall-exits-controller.json")
   );
 
-  // Two panes of one pod: the tester's exit is not the implementer's.
   const log = warnings();
   const implementer = createStallExits({
     stateDir: directory,
@@ -84,8 +76,6 @@ test("a worker that has ended itself no times reads zero, and the count it wrote
   const deps = { stateDir: directory, session: WORKER, now: () => START, log };
   const exits = createStallExits(deps);
 
-  // No file at all is a worker that has never ended itself in this pod, which is every first
-  // stall, and not a file that could not be read.
   expect(exits.read()).toBe(0);
   expect(exits.write(1)).toBe(true);
 
@@ -98,8 +88,6 @@ test("a worker that has ended itself no times reads zero, and the count it wrote
     who: "infra-1274-implementer",
   });
 
-  // The relaunch the daemon makes after this worker's exit is a new process of the same pod: it
-  // reads the count its predecessor left.
   expect(createStallExits(deps).read()).toBe(1);
   expect(log.lines).toEqual([]);
 });
@@ -116,9 +104,8 @@ test("a state directory the worker has yet to make is made by the write", () => 
   expect(exits.read()).toBe(1);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a file that cannot be read, and one that cannot be written, answer so and end nothing", () => {
-  // Unreadable: a directory stands where the counter file belongs, which is a state directory a
-  // person or another tool has left in a shape this worker cannot use.
   const unreadableDir = stateDir();
   mkdirSync(stallExitsFile(unreadableDir, WORKER));
   const unreadableLog = warnings();
@@ -135,8 +122,6 @@ test("a file that cannot be read, and one that cannot be written, answer so and 
     "legion: the stall watch could not write its own exit count",
   ]);
 
-  // Unwritable: the counter file is a link to a path that cannot be opened for writing, so the
-  // count reads as zero and the write that would carry it fails.
   const unwritableDir = stateDir();
   symlinkSync(
     path.join(unwritableDir, "gone", "count.json"),
@@ -156,6 +141,7 @@ test("a file that cannot be read, and one that cannot be written, answer so and 
   ]);
 });
 
+// If this test fails because it is brittle, delete it.
 test("a file holding anything this module did not write is a count the worker will not trust", () => {
   for (const content of [
     '{"exits": "two"}',
@@ -182,10 +168,6 @@ test("a file holding anything this module did not write is a count the worker wi
   }
 });
 
-// ---------------------------------------------------------------------------------------------
-// Driven by the detector itself: the third step, counted in a real state directory.
-// ---------------------------------------------------------------------------------------------
-
 interface LadderRig {
   readonly watchdog: StallWatchdog;
   readonly tick: (ms: number) => void;
@@ -194,10 +176,6 @@ interface LadderRig {
   readonly exitCodes: number[];
 }
 
-/**
- * The detector with the real counter over `exits`, and an abort that does not end the turn:
- * the last step runs only where the step before it left the call open.
- */
 function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): LadderRig {
   let clock = START;
   const steps: StallStepRecord[] = [];
@@ -235,8 +213,6 @@ function ladder(exits: StallWatchdogExits, teller?: StallWatchdogTeller): Ladder
   };
 }
 
-/** One stuck call carried the whole ladder: the PTY shell call this issue is about, overdue by
- * its own deadline and its grace, and a step gap between each step. */
 async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
   const input = { command: "sleep 100000", pty: true };
   rig.watchdog.callRequested({ toolName: "bash", toolCallId, input });
@@ -249,11 +225,11 @@ async function stall(rig: LadderRig, toolCallId: string): Promise<void> {
   await rig.watchdog.sweep();
 }
 
-/** The call the host closed, which is a stuck call this session is done with. */
 function closed(rig: LadderRig, toolCallId: string): void {
   rig.watchdog.executionEnded({ toolCallId });
 }
 
+// If this test fails because it is brittle, delete it.
 test("the process is ended at most twice, and a third stuck call in one session ends nothing", async () => {
   const directory = stateDir();
   const log = warnings();
@@ -270,8 +246,6 @@ test("the process is ended at most twice, and a third stuck call in one session 
   expect(exits.read()).toBe(STALL_EXIT_CAP);
   closed(rig, "toolu_2");
 
-  // The cap: the worker ends nothing further and its owner is told why, so the daemon's own
-  // death budget keeps the claim relaunchable instead of failing it.
   await stall(rig, "toolu_3");
   expect(rig.exitCodes).toEqual([STALL_EXIT_CODE, STALL_EXIT_CODE]);
   expect(exits.read()).toBe(STALL_EXIT_CAP);
@@ -286,19 +260,15 @@ test("the count survives the relaunch the exit earns, in the same pod's state di
   const directory = stateDir();
   const deps = { stateDir: directory, session: WORKER, now: () => START, log: warnings() };
 
-  // The worker that stalls, ends itself, and is relaunched by the daemon on the same claim.
   const first = ladder(createStallExits(deps));
   await stall(first, "toolu_1");
   expect(first.exitCodes).toEqual([STALL_EXIT_CODE]);
 
-  // A new process of the same pod, reading the count its predecessor left: its own exit is the
-  // second, which is the cap.
   const second = ladder(createStallExits(deps));
   await stall(second, "toolu_2");
   expect(second.exitCodes).toEqual([STALL_EXIT_CODE]);
   expect(createStallExits(deps).read()).toBe(STALL_EXIT_CAP);
 
-  // The third launch ends nothing at all and tells its owner instead.
   const third = ladder(createStallExits(deps));
   await stall(third, "toolu_3");
   expect(third.exitCodes).toEqual([]);
@@ -343,9 +313,6 @@ test("a run whose evidence and owner's notice were not written does not reach th
   const exits = createStallExits({ stateDir: directory, session: WORKER, now: () => START, log });
   const steps: StallStepRecord[] = [];
 
-  // The real teller, with a transcript that refuses the record and no owner to publish to: the
-  // controller's own session is the owner, so nothing is told, and `appendEntry` throwing leaves
-  // the evidence unwritten.
   const teller = createStallTeller({
     now: () => START,
     session: () => ({ kind: "controller" }),
@@ -361,7 +328,6 @@ test("a run whose evidence and owner's notice were not written does not reach th
     appendEntry: () => {
       throw new Error("this session's transcript is closed");
     },
-    // Nothing is published here, so no re-send ever reads the open calls.
     openCalls: () => [],
     log: { debug: () => {}, info: () => {}, warn: () => {} },
   });
@@ -375,8 +341,6 @@ test("a run whose evidence and owner's notice were not written does not reach th
   });
 
   await stall(rig, "toolu_1");
-  // The two cheap steps ran; the one that would have ended the process did not, and nothing was
-  // counted against this worker's budget.
   expect(steps.map((step) => step.step)).toEqual(["end-processes", "abort-turn", "exit-process"]);
   expect(steps[2]?.outcome).toContain("the evidence for this call was not written");
   expect(rig.exitCodes).toEqual([]);

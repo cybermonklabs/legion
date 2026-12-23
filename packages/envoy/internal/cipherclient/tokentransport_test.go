@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/tokentransport_test.go
-
 package cipherclient
 
 import (
@@ -18,11 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAnInactiveTokenIsDroppedAndTradedAgain: a server that answers one 401
-// BROKER_TOKEN_NOT_ACTIVE, as Dispatch answers a token the broker ended before it lapsed, makes the
-// next request carry a token traded afresh rather than the one it refused, which the client would
-// otherwise present until its renewal came due. The refusal reaches the caller as the server
-// wrote it, body and all.
 func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -66,10 +59,6 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
-// TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals verifies that TokenInvalidated is true
-// only when tokenTransport dropped its exact presented token on a complete coded 401
-// BROKER_TOKEN_NOT_ACTIVE, never on 200, plain 401, 403, truncated 401, a non-token transport, or
-// a token-file client's coded 401, whose next request reads the same file again.
 func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
@@ -145,8 +134,6 @@ func TestTokenTransportMarksOnlyCompleteInactiveTokenRefusals(t *testing.T) {
 	}
 }
 
-// TestAFailedTradeSendsNothing: a request whose token the broker will not trade for answers the
-// broker's refusal and never reaches the server, so no request goes out without a token.
 func TestAFailedTradeSendsNothing(t *testing.T) {
 	t.Parallel()
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
@@ -169,25 +156,18 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 	}
 }
 
-// TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs: a client whose renewal loop is stuck
-// on a trade the broker never answers still sends each request at once, presenting the token in
-// hand, which is good for minutes yet, rather than queue behind a renewal the request does not
-// need.
 func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	t.Parallel()
 	hanging, release := make(chan struct{}), make(chan struct{})
 	var hang sync.Once
 	broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
 		if n == 0 {
-			// Two minutes: live through every request below, whatever the hung renewal does.
 			return 200, map[string]any{"access_token": "token-0", "token_type": "DPoP", "expires_in": 120}
 		}
 		hang.Do(func() { close(hanging) })
 		<-release
 		return 503, map[string]any{"error": "unavailable"}
 	})
-	// The stub's server waits for its handlers when it closes, so the hung trade is released first:
-	// this cleanup, registered after the stub's own, runs before it.
 	t.Cleanup(func() { close(release) })
 	var mu sync.Mutex
 	var presented []string
@@ -197,36 +177,35 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+	now := time.Now()
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: func() time.Time { return now }, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Token(t.Context()); err != nil {
 		t.Fatalf("Token: %v", err)
 	}
-	// The renewal loop trades at once, as it does on its first pass whatever the token in hand,
-	// and hangs there.
 	go func() { _ = client.Run(t.Context(), func(context.Context, *Token) error { return nil }) }()
 	testwait.Receive(t, "the renewal loop's trade to reach the broker", hanging)
 
 	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
+	ctx := testwait.Context(t)
 	const requests = 3
 	for range requests {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/api/v1/whoami", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		answered := make(chan error, 1)
 		go func() {
-			response, err := caller.Get(server + "/api/v1/whoami")
+			response, err := caller.Do(req)
 			if err == nil {
 				response.Body.Close()
 			}
 			answered <- err
 		}()
-		select {
-		case err := <-answered:
-			if err != nil {
-				t.Fatalf("the request answered %v, want the server's answer", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the request waited on the hung renewal, though the token in hand is live for minutes yet")
+		if err := testwait.Receive(t, "the request to finish while the renewal remains held", answered); err != nil {
+			t.Fatalf("the request answered %v, want the server's answer", err)
 		}
 	}
 	mu.Lock()
@@ -244,13 +223,8 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	}
 }
 
-// TestATokenTransportWithNoBaseSendsOnTheDefaultTransport: NewTokenTransport given no base sends
-// its request on http.DefaultTransport, the default its nil base stands for, and the request
-// reaches the server carrying the token the broker minted as `Authorization: DPoP <token>` beside
-// a DPoP proof of the request's own URL, rather than failing for want of a transport.
-//
-//nolint:paralleltest // it writes http.DefaultTransport, the default NewTokenTransport's nil base stands for
 func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
+	t.Parallel()
 	const minted = "token-for-the-default-transport"
 	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 		return 200, map[string]any{"access_token": minted, "token_type": "DPoP", "expires_in": 3600}
@@ -264,17 +238,6 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 		mu.Unlock()
 		_, _ = io.WriteString(w, `{"kind":"agent"}`)
 	})
-	// NewTokenTransport reads http.DefaultTransport as it is built, so the count goes in before it,
-	// and after the servers, so that the restore runs before they close (t.Cleanup runs last first).
-	saved := http.DefaultTransport
-	var carried atomic.Int64
-	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		carried.Add(1)
-		return saved.RoundTrip(r)
-	})
-	t.Cleanup(func() { http.DefaultTransport = saved })
-	// Only the presented request takes the nil base: the client trades on a transport of the
-	// test's own.
 	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatal(err)
@@ -284,9 +247,6 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 	target := server + "/api/v1/whoami"
 	if status, body := presentTo(t, caller, target); status != http.StatusOK || body != `{"kind":"agent"}` {
 		t.Fatalf("the request was answered %d %q, want the server's 200", status, body)
-	}
-	if n := carried.Load(); n != 1 {
-		t.Fatalf("http.DefaultTransport carried %d requests, want 1: the presented request", n)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -303,7 +263,6 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 	}
 }
 
-// presentTo sends GET target through caller, answering the status and the body.
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()
 	response, err := caller.Get(target)

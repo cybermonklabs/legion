@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/tokentransport.go
-
 package cipherclient
 
 import (
@@ -15,14 +13,6 @@ import (
 
 type tokenInvalidatedKey struct{}
 
-// TokenInvalidated reports whether resp is a complete coded 401 BROKER_TOKEN_NOT_ACTIVE refusal
-// whose exact presented broker token tokenTransport then had the client drop (Drop): dropped, or
-// already superseded, since Drop keeps a newer token the client holds. Either way the refused
-// token is not presented again by a request that reads the client's token after this refusal.
-// A token-file client keeps no traded token to drop, and its next request reads the file again,
-// which can still hold the refused token, so its refusal is never marked.
-// Only tokenTransport marks resp.Request's context on that refusal path; successful and ordinary
-// responses allocate no metadata, and a server response header or body cannot forge it.
 func TokenInvalidated(resp *http.Response) bool {
 	if resp == nil || resp.Request == nil {
 		return false
@@ -31,19 +21,13 @@ func TokenInvalidated(resp *http.Response) bool {
 	return invalidated
 }
 
-// refusalReadLimit bounds what tokenTransport reads of a 401's body to find its code: a refusal is
-// one small JSON object, and whatever a longer body holds past this is handed on unread.
 const refusalReadLimit = 64 << 10
 
 // TokenTransportOptions adds service-specific behavior without changing the
 // default refusal contract used by Dispatch and the Envoy listener.
 type TokenTransportOptions struct {
-	// AdditionalInactiveRefusal checks the buffered body of a 401 that did not
-	// have the native inactive-token code. The transport still returns the body unchanged.
 	AdditionalInactiveRefusal func([]byte) bool
 
-	// MarkAcquisitionErrors distinguishes errors obtaining a token from errors
-	// sending the signed request to a service.
 	MarkAcquisitionErrors bool
 }
 
@@ -53,12 +37,8 @@ type TokenAcquisitionError struct{ err error }
 func (e *TokenAcquisitionError) Error() string { return e.err.Error() }
 func (e *TokenAcquisitionError) Unwrap() error { return e.err }
 
-// tokenTransport presents a Client's token, beside a proof of the key it is bound to, on every
-// request it carries.
 type tokenTransport struct {
-	client *Client
-	// signed is NewDPoPTransport over the client's key, one for the transport's life, so the
-	// nonce a server sends is carried in every later proof.
+	client  *Client
 	signed  http.RoundTripper
 	options TokenTransportOptions
 }
@@ -78,12 +58,9 @@ type tokenTransport struct {
 // a renewal.
 //
 // A trade that fails sends nothing: the request answers Token's error, so no request goes out
-// without a token. A 401 whose JSON code is BROKER_TOKEN_NOT_ACTIVE, which the server answers a
-// token the broker ended before it lapsed, has client drop the token it was presented (Drop): the
-// presentation is invalidated or already superseded; the next request uses the current token and
-// trades only when it must, rather than present a token the server no longer takes until its
-// renewal comes due. The transport does not replay the refused request, and every answer is
-// handed on as it came, its body whole.
+// without a token. On a 401 with BROKER_TOKEN_NOT_ACTIVE, client drops the rejected token
+// so the next request trades again. The transport does not replay the request or change
+// the refusal body.
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
 	return NewTokenTransportWithOptions(client, base, TokenTransportOptions{})
 }
@@ -101,7 +78,6 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if token == nil {
 		var err error
 		if token, err = t.client.Token(r.Context()); err != nil {
-			// A RoundTripper closes the body it is given, whether it sends the request or not.
 			if r.Body != nil {
 				r.Body.Close()
 			}
@@ -130,11 +106,6 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// refusedAsNotActive reports whether resp's body is a refusal whose code is
-// oauthwire.TokenNotActiveCode, the code Dispatch and the Envoy listener answer a token the broker
-// does not know, revoked, or let expire, or one that additionalRefusal, when set, accepts. It
-// reads at most refusalReadLimit+1 bytes, requiring the entire body to fit, and puts what it read
-// back in front of the rest, so whoever reads the answer reads all of it.
 func refusedAsNotActive(resp *http.Response, additionalRefusal func([]byte) bool) bool {
 	body := resp.Body
 	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit+1))

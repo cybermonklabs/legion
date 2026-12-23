@@ -1,11 +1,3 @@
-// The grant guard: POST /v1/roles/set does not hand a role held under the claimant's own session id
-// to a second process while this listener cannot vouch that the holder stopped renewing it - its
-// own renewal of that claim failed inside the live window, its role claim copy's last whole read
-// is past the repair bound or none has completed, or the copy cannot be served
-// (roleOwnSessionVerdict). Every case drives the real routes over a registry whose clock the test
-// moves and whose role claim watcher keeps its scheduled read for the test to fire, so no whole
-// read of the role claims completes that a case did not ask for.
-
 package main
 
 import (
@@ -31,13 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// grantGuardRig is one listener's registration and role routes over one account: a registry on a
-// clock the test moves, for its stamps and its epochs alike (store.WithClock, store.WithEpochClock),
-// whose role claim watcher measures on that clock too
-// (kvwatch.WithNow) and keeps its scheduled read for the test (kvwatchtest.Waits), the session
-// registry the route reads its live window from, on the same clock (session.WithSessionClock), as
-// the listener runs both on the wall clock, since a registration's renewal and a claim are stamped
-// with the registration time the session registry stamps, and the routes' shared log.
 type grantGuardRig struct {
 	client    *bus.Client
 	clock     *listenerClock
@@ -48,11 +33,6 @@ type grantGuardRig struct {
 	subscribe http.Handler
 }
 
-// newGrantGuardRig opens the rig and returns once the start's read of the role claims has
-// completed and armed the scheduled read, which the rig then holds: from here on a whole read
-// completes only when a case fires it. Each registry's cache is waited for as ready, the gate the
-// listener's own start runs, with the test binary's deadline as the wait's only bound
-// (testwait.Context).
 func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	t.Helper()
 	client := setupPublishTestClient(t)
@@ -93,9 +73,6 @@ func newGrantGuardRig(t *testing.T) *grantGuardRig {
 	return rig
 }
 
-// scheduled is the scheduled read the role claim watcher armed last and has not stopped. It is
-// waited for (testwait.Until): a read records its completion a moment before the watcher arms the
-// next.
 func (r *grantGuardRig) scheduled(t *testing.T) *kvwatchtest.Wait {
 	t.Helper()
 	return testwait.Until(t, "the role claim watcher to arm its scheduled read", func() (*kvwatchtest.Wait, bool) {
@@ -104,9 +81,6 @@ func (r *grantGuardRig) scheduled(t *testing.T) *kvwatchtest.Wait {
 	})
 }
 
-// repair fires the scheduled read the watcher holds and returns once the whole read it starts has
-// completed and armed the next (testwait.Until, whose failure prints the repair report it read
-// last), with the report of that read.
 func (r *grantGuardRig) repair(t *testing.T) store.RoleClaimRepairReport {
 	t.Helper()
 	fired := r.scheduled(t)
@@ -120,14 +94,6 @@ func (r *grantGuardRig) repair(t *testing.T) store.RoleClaimRepairReport {
 	return r.deps.registry.RoleClaimRepair()
 }
 
-// settle moves the registry's clock to the moment the armed scheduled read comes due, fires it, and
-// returns once that read has completed, with its report. The copy then holds what the bucket holds,
-// and no record the bucket stored before the read can still reach it: the read's watcher delivered
-// each key's latest record in its scan, and the watcher it replaced applies nothing once the read
-// is installed (kvwatch's watch and applyCurrent). A route's write reaches the copy twice, through
-// the registry's own write at once and through the watcher's delivery of the record a moment
-// later, so an edit a test makes to the copy right after a route's write can be undone by that
-// delivery. It is internal/store's settle (role_renewal_record_test.go) over this rig.
 func (r *grantGuardRig) settle(t *testing.T) store.RoleClaimRepairReport {
 	t.Helper()
 	due := r.deps.registry.RoleClaimRepair().CompletedAt.Add(r.scheduled(t).Delay())
@@ -137,11 +103,6 @@ func (r *grantGuardRig) settle(t *testing.T) store.RoleClaimRepairReport {
 	return r.repair(t)
 }
 
-// registerThrough is the heartbeat POST /v1/interests/subscribe a running client repeats, made
-// through the registration route subscribe, stating the process making it and asking for the
-// session's own consumer, as every registration this build stores does. It fails the test unless
-// the registration was answered 200: no renewal of any outcome may cost a session its
-// registration.
 func registerThrough(t *testing.T, subscribe http.Handler, sessionID, instance string) {
 	t.Helper()
 	body := fmt.Sprintf(`{"session_id":%q,"topics":["notifications.team.heartbeat"],"delivery":{"consumer":true,"epoch":"e"},"client_instance_id":%q}`, sessionID, instance)
@@ -152,14 +113,11 @@ func registerThrough(t *testing.T, subscribe http.Handler, sessionID, instance s
 	}
 }
 
-// register is registerThrough the rig's own registration route.
 func (r *grantGuardRig) register(t *testing.T, sessionID, instance string) {
 	t.Helper()
 	registerThrough(t, r.subscribe, sessionID, instance)
 }
 
-// claimThrough is a soft claim of role under sessionID by the process instance names, made through
-// the role route set and logged with what it answered.
 func claimThrough(t *testing.T, set http.Handler, sessionID, role, instance string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true,"client_instance_id":%q}`, sessionID, role, instance)
@@ -170,8 +128,6 @@ func claimThrough(t *testing.T, set http.Handler, sessionID, role, instance stri
 	return recorder
 }
 
-// storedRoleClaim is role's claim as registry's role bucket holds it now, read with the test
-// binary's deadline as the read's only bound (testwait.Context).
 func storedRoleClaim(t *testing.T, registry *store.Registry, role string) store.RoleClaim {
 	t.Helper()
 	claim, err := registry.RoleClaim(testwait.Context(t), role)
@@ -181,16 +137,11 @@ func storedRoleClaim(t *testing.T, registry *store.Registry, role string) store.
 	return claim
 }
 
-// claim is claimThrough the rig's own role route.
 func (r *grantGuardRig) claim(t *testing.T, sessionID, role, instance string) *httptest.ResponseRecorder {
 	t.Helper()
 	return claimThrough(t, r.set, sessionID, role, instance)
 }
 
-// seed registers holder as holdingProcess and has that process claim role, which writes the role's
-// lane topic onto holder's interest record beside the claim, and waits for the role claim copy to
-// name holder (testwait.Until, whose failure prints what the copy answered last). It returns the
-// claim as the bucket holds it.
 func (r *grantGuardRig) seed(t *testing.T, holder, role string) store.RoleClaim {
 	t.Helper()
 	r.register(t, holder, holdingProcess)
@@ -204,20 +155,13 @@ func (r *grantGuardRig) seed(t *testing.T, holder, role string) store.RoleClaim 
 	return r.storedClaim(t, role)
 }
 
-// storedClaim is storedRoleClaim of the rig's own registry.
 func (r *grantGuardRig) storedClaim(t *testing.T, role string) store.RoleClaim {
 	t.Helper()
 	return storedRoleClaim(t, r.deps.registry, role)
 }
 
-// liveWindow is the live window the role route weighs a claim's renewal against
-// (roleClaimLiveWindow).
 func (r *grantGuardRig) liveWindow() time.Duration { return roleClaimLiveWindow(r.deps) }
 
-// ageClaim stamps role's claim as claimed and renewed age before the rig's own clock (r.clock),
-// the clock the registry judges the claim's age on, as ageRoleClaim does on the wall clock. A stamp
-// read off the wall clock would look younger to the rig's clock the longer the row ran before it,
-// so a verdict on the claim's age would turn on how long a loaded machine took to get there.
 func (r *grantGuardRig) ageClaim(t *testing.T, role string, age time.Duration) {
 	t.Helper()
 	roles, err := r.deps.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -243,19 +187,12 @@ func (r *grantGuardRig) ageClaim(t *testing.T, role string, age time.Duration) {
 	}
 }
 
-// passEpoch moves the rig's clock one microsecond past epoch, a standing claim's holder epoch,
-// where the clock does not read past it already: a change of the role's holder, a claim by another
-// process of the holder's session among them, waits for the registry's epoch clock, the rig's
-// clock, to pass the epoch of the claim it replaces, and the rig's clock does not move on its own.
 func (r *grantGuardRig) passEpoch(epoch uint64) {
 	if wait := time.UnixMicro(int64(epoch) + 1).Sub(r.clock.Now()); wait > 0 {
 		r.clock.Advance(wait)
 	}
 }
 
-// failRenewal has holder's process register while every read of the role bucket's records fails,
-// so the registration's renewal of role's claim fails and is recorded, then lets the reads answer
-// again, so the route's own read of the claim answers. It returns the failure recorded.
 func (r *grantGuardRig) failRenewal(t *testing.T, holder, role string) store.RenewalFailure {
 	t.Helper()
 	answering := registryRoleKV(t, r.deps.registry)
@@ -274,9 +211,6 @@ func (r *grantGuardRig) failRenewal(t *testing.T, holder, role string) store.Ren
 	return failure
 }
 
-// requireGuardState fails the test unless registry is in the state a case is about: the role claim
-// view answering or not (viewServes), the repair inside its bound or not (repairInBound), and a
-// renewal failure of role's claim for holder recorded inside the live window or not (failed).
 func requireGuardState(t *testing.T, registry *store.Registry, role, holder string, window time.Duration, viewServes, repairInBound, failed bool) {
 	t.Helper()
 	viewErr, repairErr := registry.RoleViewErr(), registry.RoleClaimRepair().Err()
@@ -289,22 +223,12 @@ func requireGuardState(t *testing.T, registry *store.Registry, role, holder stri
 	}
 }
 
-// roleHeldAnswer is the body of the 409 POST /v1/roles/set gives a soft claim it refused a held
-// role, decoded as packages/envoy-client's setRole reads it (RoleHeldWireSchema): the error, the
-// role and the session holding it. setRole answers it as a claim not granted naming that holder,
-// which both harnesses wait out while the holder is their own session.
 type roleHeldAnswer struct {
 	Error  string `json:"error"`
 	Role   string `json:"role"`
 	Holder string `json:"holder"`
 }
 
-// requireGuardRefusal fails the test unless recorder is the grant guard's refusal of a claim of
-// role under sessionID: the 409 a second process of a session gets while the holder still answers
-// for its claim, with no Retry-After, whose body names role and, as its holder, sessionID itself -
-// the claimant's own session - and whose error opens with grantGuardPrefix and goes straight on to
-// name arm. It is not the bus-unavailable answer, since every read the guard rests on answered. It
-// returns the body as the client decodes it.
 func requireGuardRefusal(t *testing.T, recorder *httptest.ResponseRecorder, role, sessionID, arm string) roleHeldAnswer {
 	t.Helper()
 	var answer roleHeldAnswer
@@ -323,7 +247,6 @@ func requireGuardRefusal(t *testing.T, recorder *httptest.ResponseRecorder, role
 	return answer
 }
 
-// requireHeldBy fails the test unless role's claim names the process instance.
 func (r *grantGuardRig) requireHeldBy(t *testing.T, role, instance, why string) {
 	t.Helper()
 	if got := r.storedClaim(t, role).ClientInstanceID; got != instance {
@@ -331,13 +254,6 @@ func (r *grantGuardRig) requireHeldBy(t *testing.T, role, instance, why string) 
 	}
 }
 
-// unreadRegistry opens another listener's registry over client's account and stops its role claim
-// watcher before that watcher's first read of the bucket completes, as a listener restart leaves
-// it for as long as that read takes: the view refuses (refuseRoleClaimView's refilling watcher
-// stands in its place) and no whole read of the role claims has completed. Open returns as soon as
-// the watcher has started, and its first read needs several round trips to the server before it
-// can complete, so the stop lands first; an open whose read completed first all the same is
-// stopped and opened again.
 func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *store.Registry {
 	t.Helper()
 	const opens = 10
@@ -356,23 +272,6 @@ func unreadRegistry(t *testing.T, client *bus.Client, clock *listenerClock) *sto
 	return nil
 }
 
-// c-grant-guard. A role held under the claimant's own session id, whose holder's renewal is older
-// than the live window, is not given to a second process of that session while this listener
-// cannot vouch that the holder stopped renewing it. Each case asks once, from secondProcess, and
-// the claim record reads cleanly in every case, so the route's own read of it never refuses:
-//
-//  1. the holder's renewal's claim read failed and was recorded: refused with the 409 naming the
-//     claimant's own session, under the guard's own error, naming the failure;
-//  2. the copy's last whole read is older than the repair bound: refused with the same 409, under
-//     the guard's own error, naming the repair;
-//  3. a listener that has completed no whole read at all: refused, with the view's refusal, which
-//     a just-started listener's copy gives before anything else;
-//  4. case one's failure, then a registration whose renewal lands before the grant is asked: the
-//     record clears, and with the holder stopped again the role is given away;
-//  5. the view cannot be served while every read works: refused, with the view's refusal;
-//  6. no failure, a whole read inside the bound and a servable view: the role is given away.
-//
-// The test logs every answer and the state each case asked in.
 func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *testing.T) {
 	t.Parallel()
 	const holder = "ses_grant_guard"
@@ -455,11 +354,7 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		if !rig.clock.Now().Before(failure.At.Add(rig.liveWindow())) {
 			t.Fatalf("the failure recorded at %s is past the live window at %s: the case would not show the record cleared", failure.At, rig.clock.Now())
 		}
-		// The holder stops again after the renewal that landed, which is all that stands between
-		// the second process and the role once the record no longer refuses it.
 		rig.ageClaim(t, role, 2*rig.liveWindow())
-		// The second process's claim is a change of holder, which waits for the clock to pass the
-		// standing claim's epoch.
 		rig.passEpoch(rig.storedClaim(t, role).HolderEpoch())
 		requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, false)
 
@@ -495,8 +390,6 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 		rig := newGrantGuardRig(t)
 		rig.seed(t, holder, role)
 		rig.ageClaim(t, role, 2*rig.liveWindow())
-		// The clock stands where case two's does, past the bound from the start's read, and a
-		// scheduled read completes there: the read's age is all that told the two apart.
 		completed := rig.deps.registry.RoleClaimRepair().CompletedAt
 		rig.clock.Advance(completed.Add(store.RoleClaimRepairBound + time.Second).Sub(rig.clock.Now()))
 		report := rig.repair(t)
@@ -512,8 +405,6 @@ func TestTheGrantGuardRefusesWhileThisListenersRenewalsFailOrItsCopyIsStale(t *t
 	})
 }
 
-// guardRefusalLogged is the line the role route logged when the grant guard refused a claim,
-// decoded, or the test fails when it logged none.
 func (r *grantGuardRig) guardRefusalLogged(t *testing.T) map[string]any {
 	t.Helper()
 	for line := range strings.Lines(r.logs.String()) {
@@ -530,7 +421,6 @@ func (r *grantGuardRig) guardRefusalLogged(t *testing.T) map[string]any {
 	return nil
 }
 
-// answerFields is the names of the fields recorder's JSON body carries, sorted.
 func answerFields(t *testing.T, recorder *httptest.ResponseRecorder) []string {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -540,15 +430,6 @@ func answerFields(t *testing.T, recorder *httptest.ResponseRecorder) []string {
 	return slices.Sorted(maps.Keys(fields))
 }
 
-// A relaunched Legion pane is a process that resumes the session id of the one it replaced, with a
-// client instance of its own, while that process's claim still stands. The grant guard's refusal
-// of its claim is the answer it gets while the process before it still answers for that claim: a
-// 409 whose body, decoded as the client decodes it, names the role and the claimant's own session
-// as the holder, in the same three fields. So envoy-client's setRole reads it as a claim not
-// granted to a holder that is this very session, which both harnesses wait out, and not as a
-// failure that stops the pane. Only the error tells the two apart: the guard's opens with
-// grantGuardPrefix and names the arm. The route logs the guard's refusal once, with the role, the
-// session, both processes and the arm.
 func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *testing.T) {
 	t.Parallel()
 	const (
@@ -558,8 +439,6 @@ func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *
 	rig := newGrantGuardRig(t)
 	rig.seed(t, holder, role)
 	rig.failRenewal(t, holder, role)
-	// The pane is relaunched: the new process registers under the session id, stating its own
-	// instance, and claims the role the process before it holds.
 	rig.register(t, holder, secondProcess)
 
 	renewed := rig.claim(t, holder, role, secondProcess)
@@ -571,8 +450,6 @@ func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *
 		t.Fatalf("the relaunched process's claim while the claim is renewed: status %d %+v, want the 409 naming %s held by %s", renewed.Code, held, role, holder)
 	}
 
-	// The process before it stopped: nobody renews the claim, and this listener's own renewal of
-	// it failed inside the live window, so the guard cannot vouch that it stopped.
 	rig.ageClaim(t, role, 2*rig.liveWindow())
 	requireGuardState(t, rig.deps.registry, role, holder, rig.liveWindow(), true, true, true)
 
@@ -607,14 +484,6 @@ func TestTheGrantGuardAnswersARelaunchedProcessAsItsOwnSessionsStandingClaim(t *
 	}
 }
 
-// A relaunched process's own registrations neither record a renewal failure of the claim the
-// process before it holds nor clear the one that process recorded: no renewal of a claim naming
-// another process is this process's to make. So the renewal-failure arm refuses the relaunched
-// process's claim, with the 409 naming its own session, until one live window after the stopped
-// process's last failure, and grants it from then on. The relaunched process registers a heartbeat
-// apart while the registry's clock moves, every read answering, and after each registration the
-// record is still the stopped process's failure at the moment it was recorded; the scheduled read
-// is fired at each step, so the repair's bound is never the arm that refuses.
 func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges(t *testing.T) {
 	t.Parallel()
 	const (
@@ -624,15 +493,11 @@ func TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailu
 	rig := newGrantGuardRig(t)
 	rig.seed(t, holder, role)
 	failed := rig.failRenewal(t, holder, role).At
-	// The process that holds the claim stops: nothing renews the claim from here on.
 	rig.ageClaim(t, role, 2*rig.liveWindow())
 	window := rig.liveWindow()
 	ends := failed.Add(window)
 	arm := fmt.Sprintf("role %s's renewal for %s failed on this listener at %s", role, holder, failed.UTC().Format(time.RFC3339))
 
-	// registerAt moves the registry's clock to at, has the relaunched process register there and
-	// fires the scheduled read, then fails the test unless the record of the failure is still the
-	// stopped process's, recorded at failed, exactly when at is inside the window it opened.
 	registerAt := func(at time.Time) {
 		t.Helper()
 		rig.clock.Advance(at.Sub(rig.clock.Now()))
