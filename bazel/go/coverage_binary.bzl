@@ -39,6 +39,12 @@ cd "$tmp/src/$dir"
 export HOME="$tmp/home" GOROOT="$goroot" GOCACHE="$tmp/cache" GOMODCACHE="$tmp/modcache" \\
   GOPATH="$tmp/path" GOENV=off GOFLAGS=-modcacherw GOWORK='' GOTOOLCHAIN=local \\
   GOPROXY="file://$proxy" GOSUMDB=off GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
+if [[ -z "$coverpkg" ]]; then
+  coverpkg=$("$go" list -deps -f '{{if not .Standard}}{{.ImportPath}}{{end}}' . | tr -s '\\n' ',' | tr -d '\\r')
+  coverpkg=${coverpkg#,}
+  coverpkg=${coverpkg%,}
+  [[ -n "$coverpkg" ]] || { echo "no non-standard packages to instrument in $dir" >&2; exit 1; }
+fi
 "$go" test -c -o "$out" -p 4 -trimpath -vet=off -covermode=atomic -coverpkg="$coverpkg" .
 """
 
@@ -102,7 +108,7 @@ def _go_coverage_test_binary_impl(ctx):
 go_coverage_test_binary = rule(
     implementation = _go_coverage_test_binary_impl,
     attrs = {
-        "coverpkg": attr.string_list(mandatory = True, doc = "The packages whose statements the binary counts, go test's -coverpkg."),
+        "coverpkg": attr.string_list(mandatory = True, doc = "The packages whose statements the binary counts, go test's -coverpkg. An empty list counts the package and its non-standard imports, as reported by go list -deps."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The source files the build reads, at their workspace paths: a go_srcs over the package's test (bazel/go/srcs.bzl) and //:go_work."),
         "_proxy": attr.label(default = Label("@go_module_proxy//:proxy"), allow_single_file = True, doc = "The declared module tree, go's one module source."),
     },
