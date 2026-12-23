@@ -1,4 +1,5 @@
 import Engine.Proofs.R12b2.WorkCommit
+import Engine.Proofs.R12b2.WorkReplay
 
 namespace Engine.V7.Proofs.R12b2.WorkerLaunch
 
@@ -183,6 +184,19 @@ def runningPrefix (merge : OpaqueMerge.State) : Prefix Original 16 :=
 
 #print axioms runningPrefix
 
+def replayRunningPrefix (fault : WorkFault) (merge : OpaqueMerge.State) : Prefix fault.rules 16 :=
+  replaySharedWorkPrefix fault (runningPrefix merge)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | rfl | omega)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | exact .fleet _ | exact .eligibility _ | exact .ingress _ | exact .ready _ | exact .choice _ _ | omega)
+
+#print axioms replayRunningPrefix
+
 theorem firstWorkerDispatchFromBoot (merge : OpaqueMerge.State) :
     ∃ before, RuleRunner.Path Original (RuleRunner.grantLaunchState merge 0) before ∧
       RuleRunner.Step Original before .daemon (.acceptReady 7) (runningState merge) ∧
@@ -262,6 +276,13 @@ def duplicateDiscardPrefix (merge : OpaqueMerge.State) : Prefix Original 18 :=
     (Or.inr (Or.inr ⟨.ready 7, rfl, Or.inr (Or.inl rfl)⟩))
 
 #print axioms duplicateDiscardPrefix
+
+def duplicateAppliedPrefix (merge : OpaqueMerge.State) : Prefix redelivers 18 :=
+  let replayCut := appendNative (replayRunningPrefix .duplicate merge) .daemon (.ingress (.ready 7))
+    (replayBuffered merge) (.ingress _ _ rfl) (Or.inr (Or.inl trivial))
+  appendNative replayCut .daemon (.redeliverReady 7) (replayApplied merge) (repeatsDuplicate merge) rfl
+
+#print axioms duplicateAppliedPrefix
 
 #print axioms runningWorkerFromBoot
 

@@ -193,16 +193,35 @@ theorem bootedLateReportFork (merge : OpaqueMerge.State) :
 
 #print axioms bootedLateReportFork
 
-def reportRefusalPrefix (merge : OpaqueMerge.State) : Prefix Original 20 :=
+private def reportEndedPrefix (merge : OpaqueMerge.State) : Prefix Original 19 :=
   let authoredCut := appendNative (WorkerLaunch.runningPrefix merge) .agent (.fleet authorLabel)
     (authored merge) (authorStep merge) (Or.inr (Or.inl trivial))
   let queuedCut := appendNative authoredCut .daemon (.fleet enqueueLabel)
     (enqueued merge) (enqueueStep merge) (Or.inr (Or.inl trivial))
   let endedCut := appendNative queuedCut .daemon (.fleet endLabel)
     (ended merge) (endStep merge) (Or.inr (Or.inl trivial))
+  endedCut
+
+def reportRefusalPrefix (merge : OpaqueMerge.State) : Prefix Original 20 :=
+  let endedCut := reportEndedPrefix merge
   appendNative endedCut .dispatch (.fleet answerLabel) (capture (ended merge) answerLabel (denied (ended merge).fleet))
     (originalRefuses merge) (Or.inr (Or.inl trivial))
 
 #print axioms reportRefusalPrefix
+
+def reportAcceptedPrefix (merge : OpaqueMerge.State) : Prefix mutant 20 :=
+  let same := replaySharedWorkPrefix .late (reportEndedPrefix merge)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | rfl | omega)
+    (by
+      intro n early
+      rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n <;>
+        first | exact .fleet _ | exact .eligibility _ | exact .ingress _ | exact .ready _ | exact .choice _ _ | omega)
+  appendNative same .dispatch (.fleet answerLabel) (capture (ended merge) answerLabel (committed (ended merge).fleet))
+    (lateAccepted merge) (Or.inr (Or.inl trivial))
+
+#print axioms reportAcceptedPrefix
 
 end Engine.V7.Proofs.R12b2.LateReport
