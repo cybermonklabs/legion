@@ -290,9 +290,6 @@ const StreamDeleted = z.object({
 
 const STREAM_NOT_FOUND = 10059;
 
-/** nats.js gives every request a timer of its own, and takes 0 as its default of 1000 ms: one that
- * no row outlives leaves the end of the wait to `settled`, at the row's deadline, whose failure
- * names the request. */
 async function serverAnswer(
   connection: RelayConnection,
   subject: string,
