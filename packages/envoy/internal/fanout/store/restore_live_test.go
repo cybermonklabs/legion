@@ -666,22 +666,23 @@ func TestARebuiltCopyOfAnIdlessSourceKeepsItsDigestAndCopyIdAcrossARestore(t *te
 		native.MarkerRebuildComplete)
 }
 
-// A lane message delivered twice, as after a restore, carries one Envoy-Publication-Digest at both
-// deliveries, the one the copy writer makes from its Nats-Msg-Id, so the host's handled-publication
-// record drops the repeat; a second message of the same writer to the same session, with the same
-// body and an id of its own, carries another (fanout-v-eligibility). Context c1 of the rig's
-// session takes project-less mail; ENVOY_MAILBOXES is snapshotted; the broker's wake w1 is stored
-// on the session's wake subject as the broker writes it, and owner A copies it and checkpoints it;
-// ENVOY_NOTIFICATIONS is snapshotted, holding w1. One restore restores ENVOY_NOTIFICATIONS from its
-// snapshot and ENVOY_MAILBOXES from the earlier one, which lacks w1's copy, each under a new
-// identity, so owner B's rebuild stores w1's copy a second time. Then the wake w2, with w1's body
-// and its own id, is stored and B copies it. Both copies of w1 carry one digest and w2's copy
-// another, each the digest of its wake's Nats-Msg-Id.
+// A lane message that its writer repeats after a restore carries one Envoy-Publication-Digest at
+// both deliveries, the one the copy writer makes from its Nats-Msg-Id, so the host's
+// handled-publication record drops the repeat; a second message of the same writer to the same
+// session, with the same body and an id of its own, carries another (fanout-v-eligibility).
+// Context c1 of the rig's session takes project-less mail; ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES
+// are each backed up; the broker's wake w1 is stored on the session's wake subject as the broker
+// writes it, and owner A copies it and checkpoints it. Both streams are restored from the backups,
+// each under a new identity, so neither holds w1 or its copy; one other message is stored on
+// ENVOY_NOTIFICATIONS; the writer repeats w1 under its Nats-Msg-Id, and the repeat is stored at
+// another sequence than w1. Owner B recovers and copies the repeat, and its copy carries the digest
+// of w1's first copy. Then the wake w2, with w1's body and its own id, is stored and B copies it,
+// with a digest of its own. Each digest is the one of its wake's Nats-Msg-Id.
 //
-// The restore of ENVOY_NOTIFICATIONS gives w1 another stream position at its second delivery. With
-// the restore of ENVOY_MAILBOXES alone, w1's position would be the same at both deliveries, and a
-// digest that takes the position in place of the id (controls/lane-digest-from-position.patch)
-// would pass.
+// The backups are taken before w1 is stored: a restore from a backup that held w1 would keep w1 at
+// its own sequence. The other message takes that sequence, so the repeat lands at another, and a
+// digest made from the stream position in place of the id (controls/lane-digest-from-position.patch)
+// would differ between the two deliveries.
 func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	const wakeBody = `{"source":"envoy","payload":""}`
 	r := startRestoreRig(t)
@@ -699,27 +700,34 @@ func TestALaneMessageDeliveredTwiceCarriesOneDigest(t *testing.T) {
 	c1 := ctxN(1)
 	mailbox := mailboxOf(t, sid(0), c1)
 	r.register(t, aArm, c1)
-	mailboxSnap := r.snapshot(t, native.MailboxStream)
+	notificationsBackup := r.snapshot(t, bus.Stream)
+	mailboxesBackup := r.snapshot(t, native.MailboxStream)
 	firstID := "brokerwake." + id.New()
 	w1 := storeWake(firstID)
 	r.process(t, aArm, w1)
 	r.commit(t, a, aw, w1)
 	old := r.streamID(t, bus.Stream)
 	first := natsgo.Header(r.copyIn(t, mailbox, old, w1).Header).Get(native.HeaderPublicationDigest)
-	notificationsSnap := r.snapshot(t, bus.Stream)
 	const restored, recovery = "notifications-restored", "restore-both-1"
-	r.restore(t, bus.Stream, notificationsSnap, restored, recovery)
-	r.restore(t, native.MailboxStream, mailboxSnap, "mailboxes-restored", recovery)
+	r.restore(t, bus.Stream, notificationsBackup, restored, recovery)
+	r.restore(t, native.MailboxStream, mailboxesBackup, "mailboxes-restored", recovery)
+	other := r.publish(t, restoreTopic, bus.Stream)
+	repeat := storeWake(firstID)
+	if repeat == w1 {
+		t.Fatalf("the writer's repeat of the wake under %s is stored at %d, the original's sequence; want another", firstID, repeat)
+	}
 
 	_, bw := r.owner(t, 1, holderB)
 	_, bArm := r.recoverAndRebuild(t, bw, aArm.State())
+	r.process(t, bArm, other)
+	r.process(t, bArm, repeat)
 	r.requireLog(t, mailbox,
 		native.MarkerRegistration,
 		"gap "+native.GapKindStreamReplaced, "gap "+native.GapKindStreamReplaced,
-		copyAt(restored, w1),
-		native.MarkerRebuildComplete)
-	if again := natsgo.Header(r.copyIn(t, mailbox, restored, w1).Header).Get(native.HeaderPublicationDigest); again != first {
-		t.Fatalf("the wake at %d carries the digest %s at its second delivery and %s at its first, want one digest", w1, again, first)
+		native.MarkerRebuildComplete,
+		copyAt(restored, repeat))
+	if again := natsgo.Header(r.copyIn(t, mailbox, restored, repeat).Header).Get(native.HeaderPublicationDigest); again != first {
+		t.Fatalf("the copy of the writer's repeat at %d carries the digest %s, and the wake's first copy, of %d, carries %s; want one digest", repeat, again, w1, first)
 	}
 
 	secondID := "brokerwake." + id.New()
