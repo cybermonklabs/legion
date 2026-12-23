@@ -12,6 +12,18 @@ theorem noOfferingWithoutArchitect {rules : Rules} (s : RuleRunner.State)
   cases delivered
   exact empty _ _ (by assumption)
 
+private theorem opaqueFinishesOnlyDraining {v s t p epoch target}
+    (step : OpaqueModeDrain.Step v s p (.finishSwitch epoch target) t) :
+    ∃ old, s.phase = .draining old target := by
+  cases step
+  exact ⟨_, by assumption⟩
+
+private theorem opaqueAbortsOnlyDraining {v s t p epoch}
+    (step : OpaqueModeDrain.Step v s p (.abortSwitch epoch) t) :
+    ∃ old target, s.phase = .draining old target := by
+  cases step
+  exact ⟨_, _, by assumption⟩
+
 theorem noScopedHandlerOutsideDrain {rules : Rules} (s : RuleRunner.State)
     (native : ∀ i old target, (s.native.drain.ledger s.fleet i).phase ≠ .draining old target)
     (attached : ∀ old target, s.mode.phase ≠ .draining old target)
@@ -37,38 +49,26 @@ theorem noScopedHandlerOutsideDrain {rules : Rules} (s : RuleRunner.State)
       cases ‹NativeDrain.Step _ _ _ _ _ _›
       exact native i _ _ (by assumption)
     · cases step
-      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-      exact attached _ target (by assumption)
+      obtain ⟨old, phase⟩ := opaqueFinishesOnlyDraining (by assumption)
+      exact attached old target phase
     · cases step
-      cases ‹OpaqueModeDrain.Step _ _ _ _ _›
-      exact attached _ _ (by assumption)
+      obtain ⟨old, target, phase⟩ := opaqueAbortsOnlyDraining (by assumption)
+      exact attached old target phase
 
 #print axioms noOfferingWithoutArchitect
 #print axioms noScopedHandlerOutsideDrain
 
 
-theorem noSenderWithoutReplies {rules : Rules} (s : RuleRunner.State)
-    (unanswered : ∀ req, RuleRunner.DurableReply s req = none)
-    {part action} (need : SenderNeed part action) : ¬ SenderOffer rules ⟨s, {}⟩ part action := by
+theorem noSenderWithoutRequests {rules : Rules} (s : RuleRunner.State)
+    (unrecorded : ∀ req, ¬ RuleRunner.RequestRecorded s req)
+    {part action} : ¬ SenderOffer rules ⟨s, {}⟩ part action := by
   rintro ⟨_, move, _⟩
-  cases need with
-  | offer req =>
-    cases move
-    exact (by assumption : RuleRunner.DurableReply s req ≠ none) (unanswered req)
-  | arrive req =>
-    cases move
-    have missing : (none : Option Unit) = some () := by assumption
-    cases missing
-  | receive req =>
-    cases move
-    have missing : (none : Option Unit) = some () := by assumption
-    cases missing
-  | retry req =>
-    cases move
-    have missing : (none : Option Unit) = some () := by assumption
-    cases missing
+  cases move <;> first
+    | exact unrecorded _ (by assumption)
+    | (have missing : (none : Option Unit) = some () := by assumption; cases missing)
 
-#print axioms noSenderWithoutReplies
+#print axioms noSenderWithoutRequests
+
 /-- A helper for concrete settled tails. These are exclusions over the full
 runner, not over the chosen tick policy; an enabled duty cannot be hidden by
 leaving it out of the policy's labels. -/
@@ -108,7 +108,7 @@ def settledTickPolicy {rules : Rules} {view : Nat → Cut} (cuts : SettledCuts r
     fun _ _ _ served => (Nat.noConfusion served.1)⟩
   duty duty attempt := ⟨1, fun n offered => (cuts.noDuty n duty attempt offered).elim,
     fun _ _ _ served => (Nat.noConfusion served.1)⟩
-  clock := ⟨0, fun _ _ _ n => ⟨n, Nat.le_refl n, clockEnabled n⟩, fun n _ t served => by
+  clock := ⟨0, fun states _ _ n => ⟨n, Nat.le_refl n, clockEnabled (states n)⟩, fun n _ t served => by
     change 0 = 0 ∧ t = n + 1 at served
     rw [served.2]
     exact cuts.increases n⟩
@@ -157,9 +157,9 @@ theorem joinSettledPair {left right : Rules} {cut : Nat} {lview rview : Nat → 
     obtain ⟨ro, re, rs⟩ := beforeR.2 n early
     exact ⟨le, re, lo, ro, ls, rs⟩
   · intro n
-    simpa only [Prefix.joinEventAtTail, Prefix.joinOwnerAtTail, Prefix.joinSenderEventAtTail] using
-      And.intro (fl.2 n).2.2.2.1 (And.intro (fr.2 n).2.2.2.1 (And.intro (fl.2 n).2.2.1
-        (And.intro (fr.2 n).2.2.1 (And.intro (fl.2 n).2.2.2.2.1 (fr.2 n).2.2.2.2.1))))
+    simp only [Prefix.joinEventAtTail, Prefix.joinOwnerAtTail, Prefix.joinSenderEventAtTail]
+    exact ⟨(fl.2 n).2.2.2.1, (fr.2 n).2.2.2.1, (fl.2 n).2.2.1, (fr.2 n).2.2.1,
+      (fl.2 n).2.2.2.2.1, (fr.2 n).2.2.2.2.1⟩
 
 #print axioms settledTickPolicy
 #print axioms joinSettledPair

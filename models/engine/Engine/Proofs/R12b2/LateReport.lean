@@ -186,8 +186,8 @@ theorem bootedLateReportFork (merge : OpaqueMerge.State) :
       RuleRunner.Step mutant before .dispatch (.fleet answerLabel) bad ∧
       (world good).dispatch.recordedReports 5 = none ∧
       (world bad).dispatch.recordedReports 5 = some report ∧ (world bad).dispatch.acceptedLate 5 = none := by
-  obtain ⟨prefix, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
-  exact ⟨ended merge, _, _, .next (.next (.next prefix (authorStep merge)) (enqueueStep merge)) (endStep merge),
+  obtain ⟨fromBoot, _, _, _, _⟩ := WorkerLaunch.runningWorkerFromBoot merge
+  exact ⟨ended merge, _, _, .next (.next (.next fromBoot (authorStep merge)) (enqueueStep merge)) (endStep merge),
     rfl, rfl, rfl, rfl, originalRefuses merge, lateAccepted merge, rfl, rfl, rfl⟩
 
 #print axioms bootedLateReportFork

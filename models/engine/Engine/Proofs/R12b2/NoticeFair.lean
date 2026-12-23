@@ -87,10 +87,10 @@ theorem noticePairFromPolicy {Node Label : Type} (merge : OpaqueMerge.State)
 /-- Sample IDs follow actual arrival positions; optional responses may differ
 only after the selected notice. -/
 theorem matchedNoticeScripts {entries : Nat → Option Input} {good bad : Nat → Bool} {limits : Limits}
-    (prefix : ∀ n ≤ 7, good n = bad n)
+    (earlier : ∀ n ≤ 7, good n = bad n)
     (required : ∀ n entry, entries n = some entry → ¬ ResponseInput entry → good n = bad n) :
     MatchedArrivals (sampleScript entries good limits) (sampleScript entries bad limits) 7 true :=
-  sampleScriptMatches prefix required
+  sampleScriptMatches earlier required
 
 #print axioms noticeGoodPrefix
 #print axioms noticeBadPrefix

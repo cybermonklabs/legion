@@ -298,10 +298,15 @@ private theorem nativeCleanFinish (merge : OpaqueMerge.State) :
     by_cases one : id = 6
     · subst id
       exact ⟨.cancelled, rfl⟩
-    · change (NativeDrain.captureQueue (created merge).native.drain (created merge).fleet
-          (nativeQueued merge).fleet submitNative 0 (.terminalRequest, id)).orElse
-          (fun _ => none) = some e at found
-      simp [NativeDrain.captureQueue, submitNative, Ne.symm one] at found
+    · let f := (created merge).fleet
+      let t := (nativeQueued merge).fleet
+      change ((if decide (6 = id ∧ f.fleet.finalRequests id = none) &&
+        (t.fleet.finalRequests id).any (fun req => decide (req.key.issue = (0 : IssueId))) then _ else none).orElse
+        (fun _ => none)) = some e at found
+      have no : decide (6 = id ∧ f.fleet.finalRequests id = none) = false :=
+        decide_eq_false (fun h => one h.1.symm)
+      rw [no] at found
+      cases found
   exact .mode _ (.finishSwitch _ .a2 .a1 1 (available (by decide : Process.recovered ≠ .crashed)) rfl rfl
     (Or.inl (by intro _ _ absent; cases absent))) rfl ⟨_, rfl, rfl, rfl⟩
     ⟨Or.inl cover, fun _ => ⟨rfl, rfl, rfl⟩⟩
@@ -333,7 +338,7 @@ theorem bootedNativeRecoveryDrain (merge : OpaqueMerge.State) :
     cancelNativeStep merge, nativeCleanFinish merge, skipsNativeFinish merge, rfl, ?_⟩
   change (((nativeRecovered merge).native.drain.handoverGrants (nativeRecovered merge).fleet 0 .a1 1).rows 0).dispositions
     nativeAddress = none
-  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ (noneHeld rfl)]
+  rw [NativeDrain.State.handoverGrantsNoneHeld _ _ _ _ _ (noneHeld rfl)]
   rfl
 
 private def followingTick (s : RuleRunner.State) : RuleRunner.State :=

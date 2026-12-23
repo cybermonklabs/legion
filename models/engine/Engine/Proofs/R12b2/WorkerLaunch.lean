@@ -3,7 +3,7 @@ import Engine.Proofs.R12b2.WorkCommit
 namespace Engine.V7.Proofs.R12b2.WorkerLaunch
 
 open Engine.V6 Contracts TimedFleet
-open WorkCommit (committedState workKey workRequest)
+open WorkCommit (committedState committedWorkFromBoot workKey workRequest)
 
 private def key : EscalationKey := ⟨0, 0⟩
 private def row : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
