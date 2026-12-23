@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -286,7 +287,7 @@ func validateBroadcastInput(body, delivery string, sessionIDs []string) ([]strin
 	if err := blockBoundError(itemblocks.Check("body", body)); err != nil {
 		return nil, err
 	}
-	if !validDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		return nil, errorf(apicode.BroadcastInput, "delivery must be one of btw, aside, steer")
 	}
 	seen := make(map[string]struct{}, len(sessionIDs))

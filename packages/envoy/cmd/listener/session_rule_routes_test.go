@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -86,14 +86,46 @@ func TestARunningLegionAgentOfAPrivateProjectIsRefusedToATokenThatDoesNotNameIt(
 	}
 }
 
+// requireProbeFailureAskedAgain walks every route that probes target, a session with no entry
+// within the gone horizon whose known-session record stands and whose probe fails, and requires
+// the answer of a listener that cannot tell whether the session runs, as a store read that did not
+// answer gives: the send is the retryable 503 with Retry-After: 1, its body naming cause, with
+// nothing stored and no wake, and so are GET /v1/registry/<id> asked with include=unresponsive,
+// include=stopped or both and GET /v1/sessions?include=unresponsive. The control is the registry
+// read asked with neither, which probes nothing and answers the 404 it always did.
+func requireProbeFailureAskedAgain(t *testing.T, rig *knownSessionRig, wakes *natsgo.Subscription, target, cause string) {
+	t.Helper()
+	retried := func(what string, recorder *httptest.ResponseRecorder) {
+		t.Helper()
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
+			!strings.HasPrefix(recorder.Body.String(), `{"error":"`+busUnansweredPrefix+`: `) || !strings.Contains(recorder.Body.String(), cause) {
+			t.Errorf("%s: status %d, Retry-After %q, body %s; want the retryable 503 of a bus that did not answer, naming %q",
+				what, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), cause)
+		}
+	}
+	sent := httptest.NewRecorder()
+	rig.mux.ServeHTTP(sent, sendRequest(t, target, nil))
+	retried("a send to a session with no entry whose probe failed", sent)
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 0 {
+		t.Errorf("the send whose probe failed stored %d messages for %s, want none", held, target)
+	}
+	for _, query := range []string{"?include=unresponsive", "?include=stopped", "?include=unresponsive,stopped"} {
+		retried("GET /v1/registry/"+target+query, rig.registryRoute(t, target, query))
+	}
+	listed := httptest.NewRecorder()
+	rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
+	retried("GET /v1/sessions?include=unresponsive", listed)
+	if plain := rig.registryRoute(t, target, ""); plain.Code != http.StatusNotFound {
+		t.Errorf("GET /v1/registry/%s, which probes nothing: status %d, body %s; want 404", target, plain.Code, plain.Body.String())
+	}
+	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, target)
+}
+
 // A listener whose NATS user may not publish the probe cannot tell whether a session with no entry
-// within the gone horizon runs, so no route that probes reads it stopped, or absent: the send is
-// the retryable 503 with Retry-After: 1, with nothing stored, handed off or woken, and so are GET
-// /v1/registry/<id> asked with include=unresponsive or include=stopped and GET
-// /v1/sessions?include=unresponsive, as a store read that did not answer is. The denial is the
-// server's own, as in TestASendAnswersConnectedWhenTheListenerMayNotProbe, and the plugin, which
-// would answer, is never asked. The control is the registry read asked with neither, which probes
-// nothing and answers the 404 it always did.
+// within the gone horizon runs, so every route that probes asks again
+// (requireProbeFailureAskedAgain). The denial is the server's own, as in
+// TestASendAnswersConnectedWhenTheListenerMayNotProbe, and the plugin, which would answer, is never
+// asked.
 func TestASessionWithNoEntryWhoseProbeIsDeniedIsAskedAgainInEveryRoute(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartConfig(t, listenerGrant(bus.DeliverSubjectPrefix+">"), []string{"-js"}, false)
@@ -115,33 +147,10 @@ func TestASessionWithNoEntryWhoseProbeIsDeniedIsAskedAgainInEveryRoute(t *testin
 	rig.stop(t, denied)
 	plugin := startSessionStandIn(t, uri, denied, answerDone)
 
-	retried := func(t *testing.T, what string, recorder *httptest.ResponseRecorder) {
-		t.Helper()
-		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
-			!strings.HasPrefix(recorder.Body.String(), `{"error":"`+busUnansweredPrefix+`: `) {
-			t.Errorf("%s: status %d, Retry-After %q, body %s; want the retryable 503 of a bus that did not answer",
-				what, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
-		}
-	}
-	sent := httptest.NewRecorder()
-	rig.mux.ServeHTTP(sent, sendRequest(t, denied, nil))
-	retried(t, "a send to a session with no entry whose probe the server denies", sent)
-	if held := rig.storedOn(t, contracts.LegacyAgentSubject(denied)); held != 0 {
-		t.Errorf("the send whose probe was denied stored %d messages for %s, want none", held, denied)
-	}
-	for _, query := range []string{"?include=unresponsive", "?include=stopped", "?include=unresponsive,stopped"} {
-		retried(t, "GET /v1/registry/"+denied+query, rig.registryRoute(t, denied, query))
-	}
-	listed := httptest.NewRecorder()
-	rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
-	retried(t, "GET /v1/sessions?include=unresponsive", listed)
-	if plain := rig.registryRoute(t, denied, ""); plain.Code != http.StatusNotFound {
-		t.Errorf("GET /v1/registry/%s, which probes nothing: status %d, body %s; want 404", denied, plain.Code, plain.Body.String())
-	}
+	requireProbeFailureAskedAgain(t, rig, wakes, denied, "")
 	if probed := plugin.probed.Load(); probed != 0 {
 		t.Errorf("the plugin was probed %d times, so the publish was not denied", probed)
 	}
-	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, denied)
 }
 
 // A copy on the agent subject of a session with no entry, whose plugin answers the probe of its
@@ -304,7 +313,8 @@ func TestTheListListsASessionWhoseEntryIsPastTheGoneHorizonWhilePluginAnswers(t 
 // daemon and raises no wake. The registry read asked with include=stopped or include=unresponsive
 // answers it 200 with state unresponsive and the record's fields, and the list asked with
 // include=unresponsive lists it so while the registry remembers its last heartbeat
-// (session.LastSeenMemory), under the list's filters and its ids selector. Only a probe that meets
+// (session.LastSeenMemory), under the list's filters and its ids selector; each of those answers
+// says it was built from the record (from_record). Only a probe that meets
 // silence or no responders reads it stopped, as before: a silent subscriber on the relay subject,
 // as an operator's natstail on notifications.> is, and nothing on it are each the 200 stopped with
 // its wake, or the hand-off where the session's daemon answers, the registry's stopped answer, the
@@ -385,6 +395,7 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 					Title:        "no entry: " + each.sessionID,
 					Capabilities: []string{"aside", "btw"},
 					Topics:       record.Topics,
+					FromRecord:   true,
 				}
 				if !reflect.DeepEqual(info, want) {
 					t.Fatalf("GET /v1/registry/%s?include=stopped answers %+v, want %+v: %s", each.sessionID, info, want, answer.Body.String())
@@ -426,8 +437,8 @@ func TestASessionWithNoEntryRunsWhileItsPluginAnswersTheProbe(t *testing.T) {
 					}
 					record := records[sessionID]
 					if row.State != session.Unresponsive || row.Title != record.Title || row.LastSeen != record.LastSeen ||
-						!reflect.DeepEqual(row.Capabilities, []string{"aside", "btw"}) || !reflect.DeepEqual(row.Topics, record.Topics) {
-						t.Fatalf("GET /v1/sessions%s lists %+v, want %s unresponsive with its record's title, capabilities, topics and last_seen %d",
+						!reflect.DeepEqual(row.Capabilities, []string{"aside", "btw"}) || !reflect.DeepEqual(row.Topics, record.Topics) || !row.FromRecord {
+						t.Fatalf("GET /v1/sessions%s lists %+v, want %s unresponsive with its record's title, capabilities, topics and last_seen %d, marked as built from its record",
 							each.query, row, sessionID, record.LastSeen)
 					}
 				}
@@ -723,188 +734,550 @@ func TestASendToARunningSessionWithNoEntryIsJudgedByItsRecordsCapabilities(t *te
 
 // connected_only asks for a session that takes the message now, so a model or effort switch is
 // never stored to apply at an unknown later time. A running session with no entry whose record
-// declares no delivery mode takes every mode by that record (recordDeliveryModeVerdict), so
-// connected_only refuses it 409 with nothing stored, as it refuses a stopped one. The control is
-// the same send to a running session whose record declares the mode: it is stored and answered
+// declares no delivery mode - no capabilities at all, or only capabilities that are no mode, such
+// as ["send", "subscribe"] (listenerwire.DeclaresDeliveryMode) - takes no mode now, so
+// connected_only refuses it 409 with nothing stored, as it refuses a stopped one. The controls are
+// the same sends to running sessions whose records declare a mode: each is stored and answered
 // connected and unresponsive.
 func TestAConnectedOnlySendToARunningSessionWithNoEntryWhoseRecordDeclaresNoModeIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	budgetsUntilTheDeadline(t, rig.deps)
 	rig.deps.clock = heldToTheGiveUp(t)
-	const (
-		modeless   = "ses_connected_only_no_capabilities"
-		declared   = "ses_connected_only_steer"
-		steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
-	)
-	rig.register(t, modeless, nil)
-	rig.register(t, declared, deliveryModes(nil))
-	for _, sessionID := range []string{modeless, declared} {
-		rig.stop(t, sessionID)
-		startSessionStandIn(t, rig.url, sessionID, answerDone)
-	}
+	const steerFrame = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
+	for _, row := range []struct {
+		session      string
+		registration map[string]any
+		send         map[string]any
+		refused      bool
+	}{
+		{"ses_connected_only_no_capabilities", nil, map[string]any{"payload": steerFrame, "connected_only": true}, true},
+		{"ses_connected_only_send_subscribe", map[string]any{"capabilities": []string{"send", "subscribe"}}, map[string]any{"connected_only": true}, true},
+		{"ses_connected_only_steer", deliveryModes(nil), map[string]any{"payload": steerFrame, "connected_only": true}, false},
+		{"ses_connected_only_aside_btw", map[string]any{"capabilities": []string{"aside", "btw"}}, map[string]any{"connected_only": true}, false},
+	} {
+		rig.register(t, row.session, row.registration)
+		rig.stop(t, row.session)
+		startSessionStandIn(t, rig.url, row.session, answerDone)
 
-	refused := rig.send(t, modeless, map[string]any{"payload": steerFrame, "connected_only": true})
-	if refused.status != http.StatusConflict || refused.Error != "the session is stopped" {
-		t.Fatalf("a connected_only steer to the running session whose record declares no mode: status %d, body %s; want 409 %q", refused.status, refused.raw, "the session is stopped")
-	}
-	if held := rig.storedOn(t, contracts.LegacyAgentSubject(modeless)); held != 0 {
-		t.Fatalf("the refused send stored %d messages for %s, want none", held, modeless)
-	}
-	rig.send(t, declared, map[string]any{"payload": steerFrame, "connected_only": true}).requireAnswer(t, "a connected_only steer to the running session whose record declares steer", sessionStateConnected, session.Unresponsive)
-	if held := rig.storedOn(t, contracts.LegacyAgentSubject(declared)); held != 1 {
-		t.Fatalf("the stream holds %d messages for %s, want the steer", held, declared)
+		answer := rig.send(t, row.session, row.send)
+		held := rig.storedOn(t, contracts.LegacyAgentSubject(row.session))
+		if row.refused {
+			if answer.status != http.StatusConflict || answer.Error != "the session is stopped" || held != 0 {
+				t.Errorf("a connected_only send to the running session %s whose record declares no mode: status %d, body %s, %d messages stored; want 409 %q with nothing stored", row.session, answer.status, answer.raw, held, "the session is stopped")
+			}
+			continue
+		}
+		answer.requireAnswer(t, "a connected_only send to the running session "+row.session+" whose record declares a mode", sessionStateConnected, session.Unresponsive)
+		if held != 1 {
+			t.Errorf("the stream holds %d messages for %s, want the send", held, row.session)
+		}
 	}
 }
 
-// A probe made while this listener's connection reconnects sends nothing: nats.go's wait for the
-// connection ends at the probe's own bound, or at the end of the list's probe second, under an
-// error that names the reconnect and that bound together (bus.ErrReconnecting beside
-// context.DeadlineExceeded). That is a probe that failed, never silence and never a probe the
-// list's second cut, in probeRelaySubject and in every caller of it: the send is the retryable 503
-// with Retry-After: 1, with nothing stored or woken, and so are GET /v1/registry/<id> asked with
-// include=unresponsive or include=stopped and GET /v1/sessions?include=unresponsive. The durable's
-// redelivery logs the failed probe and, within the deferral cap, sends the copy back for another
-// wait, with no hand-off and no wake; a copy that cannot wait, past the cap or with no wait to
-// take, loses nothing, and is decided as one for a stopped session, whose wake it reports here. A
-// live connection cannot be made to reconnect on cue between a route's other reads and its probe,
-// so the probe's own request answers that error (probeRequest).
-func TestAProbeMadeWhileTheConnectionReconnectsIsAskedAgainInEveryRoute(t *testing.T) {
+// A probe that was never published heard nothing, so it is a probe that failed, never silence, in
+// probeRelaySubject and in every caller of it, whatever its error says of its bound: one made while
+// this listener's connection reconnects, whose wait for the connection ends at the probe's own
+// bound under an error that names the reconnect and that bound together (bus.ErrReconnecting beside
+// context.DeadlineExceeded), and one whose window ended before its publish
+// (bus.ErrWindowEndedBeforePublish beside context.DeadlineExceeded). Only a probe the server
+// accepted and nothing answered is silence (bus.ErrNoReply). Every route that probes asks again
+// (requireProbeFailureAskedAgain). A reconnect the list's own probe second ends is a failed probe
+// too, never a probe that second cut. The durable's redelivery logs the failed probe and, within
+// the deferral cap, sends the copy back for another wait, with no hand-off and no wake; a copy that
+// cannot wait, past the cap or with no wait to take, loses nothing, and is decided as one for a
+// stopped session, whose wake it reports here. A live connection cannot be made to fail a probe on
+// cue between a route's other reads and its probe, so the probe's own request answers the error
+// (probeRequest).
+func TestAProbeThatWasNeverPublishedIsAskedAgainInEveryRoute(t *testing.T) {
 	t.Parallel()
-	reconnecting := func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+	for _, cause := range []struct {
+		name, slug string
+		// err is the probe's error once its bound, ended with ctxErr, has ended.
+		err func(ctxErr error) error
+		// names is the text of err that the 503 and the durable's WARN carry.
+		names string
+	}{
+		{"made while the connection reconnects", "reconnecting", func(ctxErr error) error {
+			return fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctxErr)
+		}, bus.ErrReconnecting.Error()},
+		{"whose window ended before its publish", "unsent", func(ctxErr error) error {
+			return fmt.Errorf("bus: the window ended before the probe was published: %w: %w", ctxErr, bus.ErrWindowEndedBeforePublish)
+		}, "the window ended before the probe was published"},
+	} {
+		t.Run(cause.name, func(t *testing.T) {
+			t.Parallel()
+			failed := func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+				return nil, cause.err(context.DeadlineExceeded)
+			}
+
+			t.Run("probeRelaySubject and the routes", func(t *testing.T) {
+				t.Parallel()
+				rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+				budgetsUntilTheDeadline(t, rig.deps)
+				rig.deps.clock = heldToTheGiveUp(t)
+				rig.deps.wakes = newRigWakeReporter(t, rig.url)
+				wakes := subscribeWakes(t, testnats.Connect(t, rig.url))
+				target := "ses_probe_" + cause.slug
+				rig.register(t, target, deliveryModes(nil))
+				rig.stop(t, target)
+				rig.deps.probeRequest = failed
+
+				if heard, err := probeRelaySubject(t.Context(), rig.deps.clk(), rig.deps.client, failed, target); heard != relayFailed || err == nil || !strings.Contains(err.Error(), cause.names) {
+					t.Errorf("probeRelaySubject of a probe %s heard %d with %v, want the failed probe naming %q", cause.name, heard, err, cause.names)
+				}
+				requireProbeFailureAskedAgain(t, rig, wakes, target, cause.names)
+			})
+
+			if cause.slug == "reconnecting" {
+				t.Run("the list, whose probe waits out the reconnect until its probe second ends", func(t *testing.T) {
+					t.Parallel()
+					rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+					rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
+					budgetsUntilTheDeadline(t, rig.deps)
+					const target = "ses_list_probe_while_reconnecting"
+					rig.register(t, target, deliveryModes(nil))
+					rig.stop(t, target)
+					rig.deps.probeRequest = func(ctx context.Context, _, _ string, _ natsgo.Header) (*natsgo.Msg, error) {
+						<-ctx.Done()
+						return nil, cause.err(ctx.Err())
+					}
+					listed := httptest.NewRecorder()
+					rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
+					if listed.Code != http.StatusServiceUnavailable || listed.Header().Get("Retry-After") != "1" || !strings.Contains(listed.Body.String(), cause.names) {
+						t.Errorf("GET /v1/sessions?include=unresponsive whose probe waited out the reconnect: status %d, Retry-After %q, body %s; want the retryable 503 naming the reconnect",
+							listed.Code, listed.Header().Get("Retry-After"), listed.Body.String())
+					}
+				})
+			}
+
+			t.Run("the durable", func(t *testing.T) {
+				t.Parallel()
+				target := "ses_durable_probe_" + cause.slug
+				harness := unplaceableHarness(t)
+				acks := watchHarnessAcks(t)
+				cfg := harness.config
+				cfg.unplaceableRetryWindow = capWait
+				cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+				cfg.probeRequest = failed
+				run := startUnplaceableDelivery(t, harness, cfg, target)
+
+				first := acks.answer(t, run.consumer, run.seq, 1)
+				if !first.waited(capWait) {
+					t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
+				}
+				acks.redeliverNow(t, first)
+				if second := acks.answer(t, run.consumer, run.seq, 2); !second.waited(capWait) {
+					t.Fatalf("the handler sent %s to the redelivery whose probe was never published, want another wait of %s", second, capWait)
+				}
+				logs := harness.logs.String()
+				unprobed := linesIn(logs, "listener could not probe the session's relay subject",
+					map[string]any{"session_id": target, "delivery_status": "probe_unread", "level": "WARN"})
+				if len(unprobed) != 1 || !strings.Contains(fmt.Sprint(unprobed[0]["error"]), cause.names) {
+					t.Fatalf("want one WARN naming %q, got %v:\n%s", cause.names, unprobed, logs)
+				}
+				if lines := deliveryRecords(t, logs, "listener agent wake reported"); len(lines) != 0 {
+					t.Fatalf("%d wake lines for a session the durable could not probe, want none:\n%s", len(lines), logs)
+				}
+				if count, data := handoffs(t, harness.client, target); count != 0 {
+					t.Fatalf("the stream holds %d hand-offs for %s, which the durable could not probe, want none; the last: %s", count, target, data)
+				}
+			})
+
+			wokenAtOnce := func(t *testing.T, target string, configure func(*listenerDeliveryHandlerConfig)) {
+				t.Helper()
+				harness := unplaceableHarness(t)
+				wakes := agentWakeProbe(t, harness)
+				acks := watchHarnessAcks(t)
+				cfg := harness.config
+				cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
+				cfg.probeRequest = failed
+				configure(&cfg)
+				run := startUnplaceableDelivery(t, harness, cfg, target)
+
+				if first := acks.answer(t, run.consumer, run.seq, 1); !first.acknowledged() {
+					t.Fatalf("the handler sent %s to a delivery that cannot wait whose probe was never published, want the acknowledgement of a reported wake", first)
+				}
+				body := metricsBody(t, harness)
+				if got := counterValue(t, body, deliveredSeries("skipped")); got != -1 {
+					t.Fatalf("%s = %d, want no series at all - a copy the durable could not probe is never skipped:\n%s", deliveredSeries("skipped"), got, body)
+				}
+				if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 1 {
+					t.Fatalf("%s = %d, want 1:\n%s", deliveredSeries("wake_reported"), got, body)
+				}
+				awaitWake(t, wakes, wakeKindAgent, target)
+				logs := harness.logs.String()
+				unprobed := linesIn(logs, "listener could not probe the session's relay subject",
+					map[string]any{"session_id": target, "delivery_status": "probe_unread", "level": "WARN"})
+				if len(unprobed) != 1 || !strings.Contains(fmt.Sprint(unprobed[0]["error"]), cause.names) {
+					t.Fatalf("want one WARN naming %q, got %v:\n%s", cause.names, unprobed, logs)
+				}
+			}
+
+			t.Run("the durable past the deferral cap", func(t *testing.T) {
+				t.Parallel()
+				wokenAtOnce(t, "ses_durable_probe_"+cause.slug+"_cap", func(cfg *listenerDeliveryHandlerConfig) {
+					cfg.unplaceableRetryWindow = capWait
+					preloadDeferrals(t, cfg.deferredUnplaceable, unplaceableDeferralCap)
+				})
+			})
+
+			t.Run("the durable with no wait to take", func(t *testing.T) {
+				t.Parallel()
+				wokenAtOnce(t, "ses_durable_probe_"+cause.slug+"_no_wait", func(cfg *listenerDeliveryHandlerConfig) {
+					cfg.unplaceableRetryWindow = 0
+				})
+			})
+		})
+	}
+}
+
+// sendKeyedMarkedByDispatch is sendMarkedByDispatch of a send that names key as its
+// idempotency_key.
+func sendKeyedMarkedByDispatch(t *testing.T, mux *http.ServeMux, principal, target, role, key string) markedSendAnswer {
+	t.Helper()
+	encoded, err := json.Marshal(map[string]any{
+		"target_session": target, "role": role, "source": "dispatch", "message": "what did the review find?", "idempotency_key": key,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := postJSON("/v1/messages/send", string(encoded))
+	request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, request)
+	answer := markedSendAnswer{status: recorder.Code, raw: recorder.Body.String()}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the marked send's answer %s: %v", answer.raw, err)
+	}
+	return answer
+}
+
+// keyedRig is a known-session rig whose routes and bus timers are held to the test's give-up, so
+// no probe waits out a bound and no read the row needs ends early.
+func keyedRig(t *testing.T) *knownSessionRig {
+	t.Helper()
+	rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.deps.clock = heldToTheGiveUp(t)
+	rig.deps.wakes = newRigWakeReporter(t, rig.url)
+	return rig
+}
+
+// A keyed retry first finds what its key stored, before its role's claim can move it. Dispatch's
+// send marked with a role, aimed at the role's stopped Legion agent while the role's claim names
+// it, is handed to the agent's daemon by the session route. Once the reaper removes the claim and
+// the agent's plugin answers again, the same send would reach the role route, which would hand the
+// message off on the role token: the lookup answers it the first hand-off as a duplicate first, the
+// stream still holds that one hand-off, nothing is kept on the role's kept lane, and nothing is
+// stored on the agent's subject.
+func TestAKeyedMarkedSendKeepsItsHandOffOnceItsRolesClaimIsReaped(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(rig.deps, principal)
+	const agent = "ses_keyed_marked_claim_reaped"
+	entry := legionAgentEntry(agent, "INFRA-207", "reviewer")
+	withLegionAgent(t, rig.deps, entry)
+	rig.register(t, agent, nil)
+	rig.stop(t, agent)
+	claimRoles(t, rig.deps.registry, agent, entry.RoleToken)
+	const key = "keyed-marked-claim-reaped"
+	handedOff := func(what string, answer markedSendAnswer) {
+		t.Helper()
+		if answer.status != http.StatusOK || answer.Recipient != agent || answer.State != "" || answer.RecipientState != string(session.Gone) || answer.Kept {
+			t.Fatalf("%s: status %d, body %s; want 200 handed off to %s with no state and nothing kept", what, answer.status, answer.raw, agent)
+		}
+	}
+
+	handedOff("the first send, while the claim names the stopped agent", sendKeyedMarkedByDispatch(t, rig.mux, principal, agent, entry.RoleToken, key))
+	if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+		t.Fatalf("the stream holds %d hand-offs for %s, want 1; the last: %s", count, agent, data)
+	}
+	if sweep, err := rig.deps.registry.ReapRoleClaims(context.Background(), func(string) bool { return false }, rig.deps.sessions.TTL(), 0); err != nil || sweep.Reaped != 1 {
+		t.Fatalf("reap the stopped agent's claim = %+v, %v; want one claim reaped", sweep, err)
+	}
+	startSessionStandIn(t, rig.url, agent, answerDone)
+
+	retry := sendKeyedMarkedByDispatch(t, rig.mux, principal, agent, entry.RoleToken, key)
+	handedOff("the retry once the claim is reaped and the plugin answers", retry)
+	if !strings.Contains(retry.raw, `"duplicate":true`) {
+		t.Errorf("the retry answers %s, want the first hand-off as a duplicate", retry.raw)
+	}
+	if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+		t.Errorf("the stream holds %d hand-offs for %s, want the first send's alone; the last: %s", count, agent, data)
+	}
+	assertNothingKept(t, rig.harness.client, entry.RoleToken)
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(agent)); held != 0 {
+		t.Errorf("the stream holds %d messages for %s, whose message was handed off, want none", held, agent)
+	}
+}
+
+// One keyed message takes one message id whichever route hands it off (keyedSendMsgID), so the
+// lookup finds a hand-off the role route made too. Dispatch's send marked with a role, aimed at the
+// role's stopped Legion agent while no claim of the role stands, is handed off by the role route on
+// the role token. Once the claim names the agent again, the same send would reach the session
+// route, which hands it off for the agent: it is answered the first hand-off as a duplicate
+// instead, and the stream still holds that one hand-off. A role route that handed off under an id
+// of its own path would leave the lookup nothing to find, and the session route a second hand-off.
+func TestAKeyedMarkedSendHandedOffByTheRoleRouteKeepsItsHandOffOnceTheClaimNamesTheAgent(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(rig.deps, principal)
+	const agent = "ses_keyed_marked_role_route_first"
+	entry := legionAgentEntry(agent, "INFRA-208", "reviewer")
+	withLegionAgent(t, rig.deps, entry)
+	rig.register(t, agent, nil)
+	rig.stop(t, agent)
+	const key = "keyed-marked-role-route-first"
+	handedOff := func(what string, answer markedSendAnswer) {
+		t.Helper()
+		if answer.status != http.StatusOK || answer.Recipient != agent || answer.State != "" || answer.RecipientState != string(session.Gone) || answer.Kept {
+			t.Fatalf("%s: status %d, body %s; want 200 handed off to %s with no state and nothing kept", what, answer.status, answer.raw, agent)
+		}
+	}
+
+	handedOff("the first send, while no claim of the role stands", sendKeyedMarkedByDispatch(t, rig.mux, principal, agent, entry.RoleToken, key))
+	if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+		t.Fatalf("the stream holds %d hand-offs for %s, want 1; the last: %s", count, agent, data)
+	}
+	claimRoles(t, rig.deps.registry, agent, entry.RoleToken)
+
+	retry := sendKeyedMarkedByDispatch(t, rig.mux, principal, agent, entry.RoleToken, key)
+	handedOff("the retry once the claim names the agent", retry)
+	if !strings.Contains(retry.raw, `"duplicate":true`) {
+		t.Errorf("the retry answers %s, want the first hand-off as a duplicate", retry.raw)
+	}
+	if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+		t.Errorf("the stream holds %d hand-offs for %s, want the first send's alone; the last: %s", count, agent, data)
+	}
+}
+
+// A keyed retry whose copy the session's agent subject holds reads no role claim, since the lookup
+// has fixed its destination. Dispatch's send marked with a role, aimed at the running no-entry
+// session the role's claim names, is stored for that session. Once the claim record turns
+// unreadable, the same send is still answered the stored copy as a duplicate with the session's
+// state, and the stream holds that one copy; a route that read the claim first would answer the
+// retry the 500 of an unreadable claim.
+func TestAKeyedMarkedRepeatOfAStoredCopyReadsNoRoleClaim(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(rig.deps, principal)
+	const target, role, key = "ses_keyed_marked_repeat_claim_unread", "reviewer", "keyed-marked-repeat-claim-unread"
+	rig.register(t, target, deliveryModes(nil))
+	rig.stop(t, target)
+	startSessionStandIn(t, rig.url, target, answerDone)
+	claimRoles(t, rig.deps.registry, target, role)
+	stored := func(what string, answer markedSendAnswer) {
+		t.Helper()
+		if answer.status != http.StatusOK || answer.Recipient != target || answer.State != sessionStateConnected || answer.RecipientState != string(session.Unresponsive) || answer.Kept {
+			t.Fatalf("%s: status %d, body %s; want 200 stored for %s, connected and unresponsive", what, answer.status, answer.raw, target)
+		}
+		if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 1 {
+			t.Fatalf("%s: the stream holds %d messages for %s, want the one copy", what, held, target)
+		}
+	}
+
+	stored("the first send, while the claim names the session", sendKeyedMarkedByDispatch(t, rig.mux, principal, target, role, key))
+	if _, err := registryRoleKV(t, rig.deps.registry).Put(role, []byte(`{"holder_session_id":7}`)); err != nil {
+		t.Fatalf("store an unreadable claim record of %s: %v", role, err)
+	}
+
+	retry := sendKeyedMarkedByDispatch(t, rig.mux, principal, target, role, key)
+	stored("the retry once the claim record is unreadable", retry)
+	if !strings.Contains(retry.raw, `"duplicate":true`) {
+		t.Errorf("the retry answers %s, want the stored copy as a duplicate", retry.raw)
+	}
+}
+
+// A keyed retry finds its hand-off before the mode check. A stopped Legion agent whose record
+// declares btw alone is handed a keyed steer through its daemon, since a stopped session's record
+// refuses no mode before its hand-off. Once its plugin answers, the identical retry is answered
+// that hand-off as a duplicate, not the 403 a running session's record gives a mode it lacks, and
+// nothing is stored for the session.
+func TestAKeyedRetryOfAHandOffIsAnsweredItBeforeTheModeCheck(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const agent = "ses_keyed_handed_btw_only"
+	withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-304", "implementer"))
+	rig.register(t, agent, map[string]any{"capabilities": []string{"btw"}})
+	rig.stop(t, agent)
+	steer := map[string]any{"idempotency_key": "keyed-handed-steer", "payload": `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`}
+	handedOff := func(what string, answer sendAnswer) {
+		t.Helper()
+		if answer.status != http.StatusOK || answer.Recipient != agent || answer.State != "" || answer.RecipientState != string(session.Gone) {
+			t.Fatalf("%s: status %d, body %s; want 200 handed off to the agent's daemon", what, answer.status, answer.raw)
+		}
+	}
+	handedOff("the first steer, whose probe meets no responders", rig.send(t, agent, steer))
+
+	startSessionStandIn(t, rig.url, agent, answerDone)
+	retry := rig.send(t, agent, steer)
+	handedOff("the retry once the plugin answers", retry)
+	if !strings.Contains(retry.raw, `"duplicate":true`) {
+		t.Errorf("the retry answers %s, want the hand-off as a duplicate", retry.raw)
+	}
+	if count, data := handoffs(t, rig.harness.client, agent); count != 1 {
+		t.Errorf("the stream holds %d hand-offs for %s, want the first steer's alone; the last: %s", count, agent, data)
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(agent)); held != 0 {
+		t.Errorf("the stream holds %d messages for %s, want none", held, agent)
+	}
+}
+
+// The key's lookup leaves nothing behind, so a first keyed send a check refuses stores nothing and
+// its retry is refused the same way, never answered as stored: a keyed steer to a running session
+// with no entry whose record declares btw alone is the 403 naming the mode both times.
+func TestAKeyedSendACheckRefusesStoresNothingAndItsRetryIsRefusedAlike(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const declared = "ses_keyed_refused_btw_only"
+	rig.register(t, declared, map[string]any{"capabilities": []string{"btw"}})
+	rig.stop(t, declared)
+	startSessionStandIn(t, rig.url, declared, answerDone)
+	steer := map[string]any{"idempotency_key": "keyed-refused-steer", "payload": `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`}
+	want := "session " + declared + " (a checked session) does not advertise steer"
+	for _, attempt := range []string{"the first send", "its retry"} {
+		refused := rig.send(t, declared, steer)
+		if refused.status != http.StatusForbidden || refused.Error != want {
+			t.Fatalf("%s: status %d, body %s; want 403 %q", attempt, refused.status, refused.raw, want)
+		}
+		if held := rig.storedOn(t, contracts.LegacyAgentSubject(declared)); held != 0 {
+			t.Fatalf("%s left %d messages for %s, want none", attempt, held, declared)
+		}
+	}
+}
+
+// A repeat of a key whose copy the session's agent subject holds keeps that copy, and the probe
+// that follows the lookup only words the answer's state. While the probe fails, the repeat is the
+// retryable 503 and the stream still holds the one copy; once the plugin answers again, the repeat
+// is 200 with the session's true state, connected and unresponsive, the copy as a duplicate, and
+// still one copy.
+func TestAKeyedRepeatOfAStoredCopyIsWordedByItsProbeAndStoresNoSecond(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const running = "ses_keyed_repeat_stored"
+	rig.register(t, running, deliveryModes(nil))
+	rig.stop(t, running)
+	startSessionStandIn(t, rig.url, running, answerDone)
+	key := map[string]any{"idempotency_key": "keyed-repeat-stored"}
+	one := func(what string) {
+		t.Helper()
+		if held := rig.storedOn(t, contracts.LegacyAgentSubject(running)); held != 1 {
+			t.Fatalf("%s: the stream holds %d messages for %s, want the one copy", what, held, running)
+		}
+	}
+	rig.send(t, running, key).requireAnswer(t, "the first send", sessionStateConnected, session.Unresponsive)
+	one("after the first send")
+
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
 		return nil, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, context.DeadlineExceeded)
 	}
-	retried := func(t *testing.T, what string, recorder *httptest.ResponseRecorder) {
-		t.Helper()
-		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
-			!strings.HasPrefix(recorder.Body.String(), `{"error":"`+busUnansweredPrefix+`: `) || !strings.Contains(recorder.Body.String(), bus.ErrReconnecting.Error()) {
-			t.Errorf("%s: status %d, Retry-After %q, body %s; want the retryable 503 naming the reconnect",
-				what, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
+	failed := rig.send(t, running, key)
+	if failed.status != http.StatusServiceUnavailable || !strings.Contains(failed.raw, bus.ErrReconnecting.Error()) {
+		t.Fatalf("the repeat whose probe fails: status %d, body %s; want the retryable 503 naming the probe's failure", failed.status, failed.raw)
+	}
+	one("after the repeat whose probe failed")
+
+	rig.deps.probeRequest = nil
+	answered := rig.send(t, running, key)
+	answered.requireAnswer(t, "the repeat whose probe the plugin answers", sessionStateConnected, session.Unresponsive)
+	if !strings.Contains(answered.raw, `"duplicate":true`) {
+		t.Errorf("the repeat answers %s, want the stored copy as a duplicate", answered.raw)
+	}
+	one("after the repeat whose probe the plugin answers")
+}
+
+// A refused stream publish still reaches core subscribers, so neither lookup may use the agent
+// subject. The marker follows each send on the listener's connection and shares the observer's
+// channel, proving that every earlier publish has been read without a quiet-time assumption.
+func TestAKeyedFirstSendAndRepeatKeepTheirEmptyLookupsOffTheAgentSubject(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const target = "ses_keyed_core_lookup"
+	rig.register(t, target, deliveryModes(nil))
+	rig.stop(t, target)
+	startSessionStandIn(t, rig.url, target, answerDone)
+	agent := contracts.LegacyAgentSubject(target)
+	lane := bus.ExceptionTopicPrefix + agent
+	barrier := bus.DeliverSubject("ses_keyed_core_lookup_marker")
+	observer := testnats.Connect(t, rig.url)
+	messages := make(chan *natsgo.Msg, 16)
+	for _, subject := range []string{agent, lane, barrier} {
+		if _, err := observer.ChanSubscribe(subject, messages); err != nil {
+			t.Fatalf("subscribe on %s: %v", subject, err)
 		}
 	}
-
-	t.Run("probeRelaySubject and the routes", func(t *testing.T) {
-		t.Parallel()
-		rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		budgetsUntilTheDeadline(t, rig.deps)
-		rig.deps.clock = heldToTheGiveUp(t)
-		rig.deps.wakes = newRigWakeReporter(t, rig.url)
-		wakes := subscribeWakes(t, testnats.Connect(t, rig.url))
-		const target = "ses_probe_while_reconnecting"
-		rig.register(t, target, deliveryModes(nil))
-		rig.stop(t, target)
-		rig.deps.probeRequest = reconnecting
-
-		if heard, err := probeRelaySubject(t.Context(), rig.deps.clk(), rig.deps.client, reconnecting, target); heard != relayFailed || !errors.Is(err, bus.ErrReconnecting) {
-			t.Errorf("probeRelaySubject while the connection reconnects heard %d with %v, want the failed probe naming %v", heard, err, bus.ErrReconnecting)
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the observer's subscriptions: %v", err)
+	}
+	key := map[string]any{"idempotency_key": "keyed-core-lookup"}
+	for i, attempt := range []string{"the first send", "its repeat"} {
+		answer := rig.send(t, target, key)
+		answer.requireAnswer(t, attempt, sessionStateConnected, session.Unresponsive)
+		if err := rig.harness.client.Connection().Publish(barrier, []byte(attempt)); err != nil {
+			t.Fatalf("publish the marker after %s: %v", attempt, err)
 		}
-		sent := httptest.NewRecorder()
-		rig.mux.ServeHTTP(sent, sendRequest(t, target, nil))
-		retried(t, "a send to a session with no entry probed while the connection reconnects", sent)
-		if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 0 {
-			t.Errorf("the send stored %d messages for %s, want none", held, target)
+		copies, lookups := 0, 0
+		for {
+			msg := testwait.Receive(t, "the marker after "+attempt, messages)
+			if msg.Subject == barrier {
+				if string(msg.Data) != attempt {
+					t.Fatalf("marker %q, want %q", msg.Data, attempt)
+				}
+				break
+			}
+			if msg.Subject == lane {
+				lookups++
+				if len(msg.Data) != 0 || msg.Header.Get(natsgo.MsgRollup) != "envoy-lookup" {
+					t.Errorf("%s: lookup has body %q and headers %v; want an empty invalid-rollup publish", attempt, msg.Data, msg.Header)
+				}
+				continue
+			}
+			copies++
+			var item contracts.Envelope
+			if err := json.Unmarshal(msg.Data, &item); err != nil || item.EventID != answer.EventID {
+				t.Errorf("%s: agent subscriber received %q, %v; want only the stored envelope %s", attempt, msg.Data, err, answer.EventID)
+			}
 		}
-		for _, query := range []string{"?include=unresponsive", "?include=stopped"} {
-			retried(t, "GET /v1/registry/"+target+query, rig.registryRoute(t, target, query))
-		}
-		listed := httptest.NewRecorder()
-		rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
-		retried(t, "GET /v1/sessions?include=unresponsive", listed)
-		requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, target)
-	})
-
-	t.Run("the list, whose probe waits out the reconnect until its probe second ends", func(t *testing.T) {
-		t.Parallel()
-		rig := newKnownSessionRig(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
-		rig.deps.clock, rig.deps.consumers.clock = clock.Real(), clock.Real()
-		budgetsUntilTheDeadline(t, rig.deps)
-		const target = "ses_list_probe_while_reconnecting"
-		rig.register(t, target, deliveryModes(nil))
-		rig.stop(t, target)
-		rig.deps.probeRequest = func(ctx context.Context, _, _ string, _ natsgo.Header) (*natsgo.Msg, error) {
-			<-ctx.Done()
-			return nil, fmt.Errorf("bus: %w: %w", bus.ErrReconnecting, ctx.Err())
-		}
-		listed := httptest.NewRecorder()
-		rig.mux.ServeHTTP(listed, httptest.NewRequest(http.MethodGet, "/v1/sessions?include=unresponsive", nil))
-		retried(t, "GET /v1/sessions?include=unresponsive whose probe waited out the reconnect", listed)
-	})
-
-	t.Run("the durable", func(t *testing.T) {
-		t.Parallel()
-		const target = "ses_durable_probe_while_reconnecting"
-		harness := unplaceableHarness(t)
-		acks := watchHarnessAcks(t)
-		cfg := harness.config
-		cfg.unplaceableRetryWindow = capWait
-		cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
-		cfg.probeRequest = reconnecting
-		run := startUnplaceableDelivery(t, harness, cfg, target)
-
-		first := acks.answer(t, run.consumer, run.seq, 1)
-		if !first.waited(capWait) {
-			t.Fatalf("the handler sent %s to the first delivery, want a NAK asking the server to wait the agent wait, %s", first, capWait)
-		}
-		acks.redeliverNow(t, first)
-		if second := acks.answer(t, run.consumer, run.seq, 2); !second.waited(capWait) {
-			t.Fatalf("the handler sent %s to the redelivery whose probe met a reconnect, want another wait of %s", second, capWait)
-		}
-		logs := harness.logs.String()
-		unprobed := linesIn(logs, "listener could not probe the session's relay subject",
-			map[string]any{"session_id": target, "delivery_status": "probe_unread", "level": "WARN"})
-		if len(unprobed) != 1 || !strings.Contains(fmt.Sprint(unprobed[0]["error"]), bus.ErrReconnecting.Error()) {
-			t.Fatalf("want one WARN naming the failed probe's reconnect, got %v:\n%s", unprobed, logs)
-		}
-		if lines := deliveryRecords(t, logs, "listener agent wake reported"); len(lines) != 0 {
-			t.Fatalf("%d wake lines for a session the durable could not probe, want none:\n%s", len(lines), logs)
-		}
-		if count, data := handoffs(t, harness.client, target); count != 0 {
-			t.Fatalf("the stream holds %d hand-offs for %s, which the durable could not probe, want none; the last: %s", count, target, data)
-		}
-	})
-
-	wokenAtOnce := func(t *testing.T, target string, configure func(*listenerDeliveryHandlerConfig)) {
-		t.Helper()
-		harness := unplaceableHarness(t)
-		wakes := agentWakeProbe(t, harness)
-		acks := watchHarnessAcks(t)
-		cfg := harness.config
-		cfg.deferredUnplaceable = newUnplaceableDeferrals(capWait)
-		cfg.probeRequest = reconnecting
-		configure(&cfg)
-		run := startUnplaceableDelivery(t, harness, cfg, target)
-
-		if first := acks.answer(t, run.consumer, run.seq, 1); !first.acknowledged() {
-			t.Fatalf("the handler sent %s to a delivery that cannot wait whose probe met a reconnect, want the acknowledgement of a reported wake", first)
-		}
-		body := metricsBody(t, harness)
-		if got := counterValue(t, body, deliveredSeries("skipped")); got != -1 {
-			t.Fatalf("%s = %d, want no series at all - a copy the durable could not probe is never skipped:\n%s", deliveredSeries("skipped"), got, body)
-		}
-		if got := counterValue(t, body, deliveredSeries("wake_reported")); got != 1 {
-			t.Fatalf("%s = %d, want 1:\n%s", deliveredSeries("wake_reported"), got, body)
-		}
-		awaitWake(t, wakes, wakeKindAgent, target)
-		logs := harness.logs.String()
-		unprobed := linesIn(logs, "listener could not probe the session's relay subject",
-			map[string]any{"session_id": target, "delivery_status": "probe_unread", "level": "WARN"})
-		if len(unprobed) != 1 || !strings.Contains(fmt.Sprint(unprobed[0]["error"]), bus.ErrReconnecting.Error()) {
-			t.Fatalf("want one WARN naming the failed probe's reconnect, got %v:\n%s", unprobed, logs)
+		wantCopies := []int{1, 0}[i]
+		if copies != wantCopies || lookups != 1 {
+			t.Errorf("%s: core subscriber received %d agent messages and %d exception-lane lookups; want %d and 1", attempt, copies, lookups, wantCopies)
 		}
 	}
+}
 
-	t.Run("the durable past the deferral cap", func(t *testing.T) {
-		t.Parallel()
-		wokenAtOnce(t, "ses_durable_probe_while_reconnecting_cap", func(cfg *listenerDeliveryHandlerConfig) {
-			cfg.unplaceableRetryWindow = capWait
-			preloadDeferrals(t, cfg.deferredUnplaceable, unplaceableDeferralCap)
-		})
-	})
+func TestAKeyedRepeatAfterItsRunningSessionStopsKeepsOneCopyAndRaisesOneWake(t *testing.T) {
+	t.Parallel()
+	rig := keyedRig(t)
+	const target = "ses_keyed_running_then_stopped"
+	rig.register(t, target, deliveryModes(nil))
+	rig.stop(t, target)
+	plugin := startSessionStandIn(t, rig.url, target, answerDone)
+	wakes := subscribeWakes(t, testnats.Connect(t, rig.url))
+	key := map[string]any{"idempotency_key": "keyed-running-then-stopped"}
+	rig.send(t, target, key).requireAnswer(t, "the first send to the running session", sessionStateConnected, session.Unresponsive)
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	if got := storedWakeCount(t, rig.harness.client); got != 0 {
+		t.Fatalf("the first send stored %d wake reports, want none", got)
+	}
 
-	t.Run("the durable with no wait to take", func(t *testing.T) {
-		t.Parallel()
-		wokenAtOnce(t, "ses_durable_probe_while_reconnecting_no_wait", func(cfg *listenerDeliveryHandlerConfig) {
-			cfg.unplaceableRetryWindow = 0
-		})
-	})
+	plugin.close()
+	awaitNoRelaySubscriber(t, rig.url, target)
+	repeat := rig.send(t, target, key)
+	repeat.requireAnswer(t, "the repeat after the session stopped", sessionStateStopped, session.Gone)
+	if !strings.Contains(repeat.raw, `"duplicate":true`) {
+		t.Errorf("the repeat answers %s, want the stored copy as a duplicate", repeat.raw)
+	}
+	if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 1 {
+		t.Errorf("the stream holds %d message copies, want the first send's alone", held)
+	}
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	if got := storedWakeCount(t, rig.harness.client); got != 1 {
+		t.Fatalf("the repeat left %d wake reports, want exactly one", got)
+	}
+	awaitWake(t, wakes, wakeKindAgent, target)
+	requireNoWake(t, rig.deps.wakes, wakes, wakeKindAgent, target)
 }

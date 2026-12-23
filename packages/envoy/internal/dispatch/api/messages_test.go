@@ -576,10 +576,13 @@ func TestTargetedMessageRecordsCapabilityAndListenerFailures(t *testing.T) {
 
 // Dispatch judges a delivery mode by the rule the listener applies to the same send. A session
 // with no entry whose plugin answers the listener's probe reads unresponsive from a row the
-// listener built from its known-session record, which names no machine (Session.FromRecord), and
-// a record that holds no capabilities takes any mode, as a stopped session's does: the steer is
-// sent. A session read from a standing entry that advertises no mode, live or unresponsive, names
-// its listener's machine, and is refused the steer with nothing sent.
+// listener built from its known-session record, which says so in a field of its own (from_record,
+// Session.FromRecord), and a record that holds no capabilities takes any mode, as a stopped
+// session's does: the steer is sent. A session read from a standing entry that advertises no mode,
+// live or unresponsive, is refused the steer with nothing sent, and so is one whose entry names no
+// machine - a legacy entry that names no session_id, which the listener answers unresponsive with
+// an empty machine_id - and a row of a listener older than the field, which carries none: an empty
+// machine does not make a row a record's.
 func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *testing.T) {
 	t.Parallel()
 	var registry map[string]any
@@ -602,7 +605,7 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 	handler, _ := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Record-built rows", "before")
 
-	registry = map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1, "title": "planner", "capabilities": []string{}, "topics": []string{}}
+	registry = map[string]any{"session_id": "s1", "state": "unresponsive", "last_seen": 1, "title": "planner", "capabilities": []string{}, "topics": []string{}, "from_record": true}
 	recordBuilt := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "A steer for a session read from its record", "target": "session:s1", "delivery": "steer",
 	}, "alice")
@@ -610,15 +613,24 @@ func TestATargetedSteerToASessionReadFromItsRecordWithNoCapabilitiesIsSent(t *te
 		t.Fatalf("a steer to an unresponsive session read from its record with no capabilities: deliveries %#v, %d sends; want it sent once", got, sends)
 	}
 
-	for _, state := range []string{"live", "unresponsive"} {
-		registry = map[string]any{"session_id": "s1", "state": state, "machine_id": "m1", "host": "m1", "dir": "/work",
-			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}
+	for _, row := range []struct {
+		name     string
+		registry map[string]any
+	}{
+		{"a live session read from its entry", map[string]any{"session_id": "s1", "state": "live", "machine_id": "m1", "host": "m1", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+		{"an unresponsive session read from its entry", map[string]any{"session_id": "s1", "state": "unresponsive", "machine_id": "m1", "host": "m1", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+		{"an unresponsive session read from a legacy entry that names no machine", map[string]any{"session_id": "s1", "state": "unresponsive", "machine_id": "", "host": "", "dir": "/work",
+			"title": "planner", "capabilities": []string{}, "topics": []string{}, "roles": []string{}}},
+	} {
+		registry = row.registry
 		refused := createIssueMessage(t, handler, issue.Key, map[string]any{
-			"body": "A steer for a " + state + " session read from its entry", "target": "session:s1", "delivery": "steer",
+			"body": "A steer for " + row.name, "target": "session:s1", "delivery": "steer",
 		}, "alice")
 		if got := refused.Deliveries; len(got) != 1 || got[0].State != "failed" ||
 			got[0].Error == nil || *got[0].Error != "session s1 (planner) does not advertise steer" || sends != 1 {
-			t.Fatalf("a steer to a %s session read from an entry with no capabilities: deliveries %#v, %d sends; want it refused with nothing sent", state, got, sends)
+			t.Errorf("a steer to %s with no capabilities: deliveries %#v, %d sends; want it refused with nothing sent", row.name, got, sends)
 		}
 	}
 }

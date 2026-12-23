@@ -296,12 +296,15 @@ const agentWaitUnheldLine = "listener could not hold a message for the agent wai
 // none decides it.
 //
 // After that check, and before the offer, the session is judged as the send route judges it
-// (judgeSession): a message is offered or woken for only where the session is stopped, or where
-// its probe failed and the message can wait no longer. A session whose plugin answers the probe of
-// its relay subject runs, and registers again within one heartbeat, so its copy is the consumer's
-// (heldForRunningSession); a probe that failed reads it neither running nor stopped, and is asked
-// again after another wait where the message can take one (unprobedAgentDelivery). An edge
-// listener makes no probe: it decides nothing a probe could change (reportNoRecordWake).
+// (judgeSession), and the switch below holds each decision. A session whose plugin answers the
+// probe of its relay subject runs, and registers again within one heartbeat, so its copy is the
+// consumer's (heldForRunningSession). A probe that failed reads it neither running nor stopped: the
+// WARN names the probe's error, and the message is asked again after another wait where it can take
+// one (waitsAgain); one that cannot - past the deferral cap, at the stream's last delivery, or with
+// nothing that redelivers it - is decided as a message for a stopped session, so a failed probe
+// loses no hand-off and no wake. A stopped session's message is offered to its Legion daemon and
+// else woken for (decideStoppedAgentMessage). An edge listener makes no probe: it decides nothing a
+// probe could change (reportNoRecordWake).
 func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	if envoyReceipt(item) {
 		// A receipt wakes nobody and is handed off to nobody (envoyReceipt).
@@ -319,18 +322,29 @@ func decideNoRecordAgentMessage(cfg listenerDeliveryHandlerConfig, message deliv
 			return
 		}
 	}
-	if cfg.edge == nil {
-		heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, cfg.probeRequest, sessionID)
-		switch judgeSession(sessionReading{heard: heard}) {
-		case sessionRuns:
-			heldForRunningSession(cfg, message, item, sessionID)
-			return
-		case sessionUnread:
-			if unprobedAgentDelivery(cfg, message, item, sessionID, err) {
-				return
-			}
-		}
+	if cfg.edge != nil {
+		decideStoppedAgentMessage(cfg, message, item, sessionID)
+		return
 	}
+	heard, err := probeRelaySubject(context.Background(), cfg.clk(), cfg.client, cfg.probeRequest, sessionID)
+	switch verdict := judgeSession(sessionReading{heard: heard}); {
+	case verdict.runs():
+		heldForRunningSession(cfg, message, item, sessionID)
+	case verdict == sessionUnread:
+		cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not probe the session's relay subject",
+			sessionID, item.Topic, item.EventID, "probe_unread", slog.String("error", err.Error()))
+		if !waitsAgain(cfg, message, item, sessionID) {
+			decideStoppedAgentMessage(cfg, message, item, sessionID)
+		}
+	default:
+		decideStoppedAgentMessage(cfg, message, item, sessionID)
+	}
+}
+
+// decideStoppedAgentMessage decides a message for a stopped session with no record: it offers the
+// message to the session's Legion daemon (offerAgentDeliveryToLegion), and reports the session's
+// wake where no daemon took it (reportNoRecordWake).
+func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) {
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID)
 	if offered {
 		return
@@ -350,20 +364,6 @@ func heldForRunningSession(cfg listenerDeliveryHandlerConfig, message deliveryMe
 	}
 	applyDeliveryOutcome(cfg, item, deliveryOutcome{sessionID: sessionID, metricStatus: "skipped", clearAttempt: true})
 	message.finalize(false)
-}
-
-// unprobedAgentDelivery is the decision on a message for a session with no record whose probe
-// failed (sessionUnread): this listener cannot tell a running session from a stopped one. It logs
-// a WARN naming the probe's error and, where the message can wait (waitsAgain), sends it back to
-// be asked again at its next delivery, handing nothing off and reporting no wake. It reports
-// whether the message waits. One that cannot - past the deferral cap, at the stream's last
-// delivery, or with nothing that redelivers it - its caller decides as a message for a stopped
-// session, offered to its Legion daemon and else woken for, so a failed probe loses no hand-off
-// and no wake.
-func unprobedAgentDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string, probeErr error) bool {
-	cfg.logger.DeliveryLog(slog.LevelWarn, "listener could not probe the session's relay subject",
-		sessionID, item.Topic, item.EventID, "probe_unread", slog.String("error", probeErr.Error()))
-	return waitsAgain(cfg, message, item, sessionID)
 }
 
 // waitsAgain sends a message for a session with no record back for another agent wait where it

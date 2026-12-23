@@ -1161,6 +1161,7 @@ func TestTheRegistryRouteAnswersAStoppedSessionOnlyWhenAsked(t *testing.T) {
 				Title:        "the stopped one",
 				Capabilities: []string{"aside", "btw"},
 				Topics:       stored.Topics,
+				FromRecord:   true,
 			}
 			if !reflect.DeepEqual(info, want) {
 				t.Fatalf("the stopped answer is %+v, want %+v: %s", info, want, answer.Body.String())

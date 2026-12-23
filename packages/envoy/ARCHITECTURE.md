@@ -119,9 +119,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A session's state comes from its last registration alone, and the reapers and role resolution read nothing else.
   An `unresponsive` session keeps its claims, and messages wait for it.
-  The send route, the registry read, the session list and the durable's decision on a copy stored for a session with no entry within the gone horizon also probe its relay subject, and one rule reads the probe beside the entry (`judgeSession`, `cmd/listener/session_reading.go`): such a session is `unresponsive` while a plugin of it answers the probe, though the reapers still read it gone; `stopped` only while the probe meets no responders or silence; and neither while the probe fails, which the routes answer `503`.
+  The send route, the registry read, the session list and the durable's decision on a copy stored for a session with no entry within the gone horizon also probe its relay subject, and one rule reads the probe beside the entry (`judgeSession`, `cmd/listener/session_reading.go`): such a session is `unresponsive` while a plugin of it answers the probe, though the reapers still read it gone; `stopped` only while the probe meets no responders or silence, a probe the server accepted that nothing answered (`bus.ErrNoReply`); and neither while the probe fails, a probe never published among them, which the routes answer `503`.
   The durable asks a failed probe again after another wait while the deferral cap has a slot for it, and otherwise decides the copy as one for a stopped session, so a failed probe loses no hand-off and no wake.
   A session whose entry stands is never `stopped`, and Dispatch's issue claim, which reads the registry read, reads that probe too.
+
+- A send that names its `idempotency_key` takes one message id for its copy and every hand-off of it, and its retry asks the stream what that id stored before any probe or decision (`bus.Client.StoredUnderID`, `lookUpKeyedRepeat`), so the stream never holds both a copy and a hand-off of one key.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

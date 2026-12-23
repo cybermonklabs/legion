@@ -601,6 +601,14 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 	return nil
 }
 
+// ErrNoReply is wrapped, with ctx's error, by RequestCore's answer to a request the server
+// accepted whose ctx ended before any reply came: published, and unanswered. No other answer
+// carries it: not a request that was never published (a window that ended before the publish,
+// ErrWindowEndedBeforePublish, or a connection that was reconnecting, ErrReconnecting), not one
+// whose publish is not known to have been accepted (ErrPublishUnconfirmed), and not one whose
+// connection was lost before its reply came (ErrRequestLostWithConnection).
+var ErrNoReply = errors.New("the request was published and no reply came")
+
 // RequestCore sends a core NATS request on subject carrying header and no body, and returns its
 // one reply, which it takes on the reply subject reply names. It is the request the listener's
 // connection probe makes (cmd/listener): one on a session's relay subject (DeliverSubject)
@@ -613,8 +621,9 @@ func readyReply(replies *nats.Subscription) *nats.Msg {
 // requestConfirmed's is (publishConfirmed), so a request the server refuses under the
 // connection's publish permissions returns ErrPublishDenied at once; one whose result wraps
 // ErrPublishUnconfirmed still waits for its reply, and returns that reason if ctx ends first. A
-// no-responders status reply is nats.ErrNoResponders, as requestConfirmed maps it, and a
-// ctx with no deadline waits storedMessageWait.
+// no-responders status reply is nats.ErrNoResponders, as requestConfirmed maps it, a request the
+// server accepted whose ctx ends before a reply is ErrNoReply, and a ctx with no deadline waits
+// storedMessageWait.
 //
 // The reply is taken over a channel subscription of this request's own, not conn.SubscribeSync
 // as requestConfirmed takes it: that call sizes its channel at nats.Options.SubChanLen, 65,536
@@ -701,7 +710,10 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	case answer = <-replies:
 	case <-requestCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, cmp.Or(err, ctxErr)
+			if err == nil {
+				return nil, fmt.Errorf("bus: request to %q: %w: %w", subject, ErrNoReply, ctxErr)
+			}
+			return nil, err
 		}
 		if !lostWithConnection(requestCtx) {
 			return nil, requestCtx.Err()

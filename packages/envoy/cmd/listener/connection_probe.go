@@ -49,12 +49,12 @@ const (
 	relayUnprobed relayProbe = iota
 	// relayAnswered: a subscriber replied, as a plugin of the session does.
 	relayAnswered
-	// relaySilent: the probe's own bound ended with no reply.
+	// relaySilent: the server accepted the probe, and its own bound ended with no reply.
 	relaySilent
 	// relayNoResponders: no subscription on this server's cluster holds the subject.
 	relayNoResponders
-	// relayFailed: the request failed any other way, or its caller's context ended before the
-	// probe's own bound did.
+	// relayFailed: the probe was never published, or failed any other way, or its caller's
+	// context ended before the probe's own bound did.
 	relayFailed
 )
 
@@ -72,15 +72,14 @@ const (
 // A reply is relayAnswered: a plugin answers done, and so does each stand-in for a session in the
 // tests, the load test and the end-to-end scripts. NATS's no-responders status
 // (nats.ErrNoResponders) is relayNoResponders: no subscription on this server's cluster holds the
-// subject, which is what a plugin whose connection closed leaves. The end of the probe's own bound
-// with no reply is relaySilent, which a subscriber that holds the subject and is no session
-// leaves: an operator's natstail on notifications.>, say, passes the probe over unanswered and
-// uncounted. Every other error is relayFailed: a publish this listener's own grant denies
-// (bus.ErrPublishDenied) and a connection that is reconnecting say something about this listener,
-// not about the session, and so does a ctx that ended before the probe's second did, which heard
-// too little to call anything silent. A probe made while the connection reconnects ends at its
-// own bound with nothing sent, under an error that names that bound too (bus.ErrReconnecting
-// beside context.DeadlineExceeded), so the reconnect is read before silence is.
+// subject, which is what a plugin whose connection closed leaves. A probe the server accepted that
+// nothing answered before the probe's own bound ended (bus.ErrNoReply, with ctx still running) is
+// relaySilent, which a subscriber that holds the subject and is no session leaves: an operator's
+// natstail on notifications.>, say, passes the probe over unanswered and uncounted. Every other
+// answer is relayFailed, whatever its error says of a bound: a probe that was never published
+// (bus.ErrReconnecting, bus.ErrWindowEndedBeforePublish), one this listener's own grant denies
+// (bus.ErrPublishDenied), one not known to have been accepted, and one whose ctx ended before the
+// probe's second did, which heard too little to call anything silent.
 //
 // A route passes the listener's clock (listenerDeps.clk), so a test that hands the listener a
 // clocktest.Fake moves the probe's bound past its second rather than waiting it out. A fake's
@@ -102,9 +101,7 @@ func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, r
 		return relayAnswered, nil
 	case errors.Is(err, nats.ErrNoResponders):
 		return relayNoResponders, nil
-	case errors.Is(err, bus.ErrReconnecting):
-		return relayFailed, err
-	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+	case errors.Is(err, bus.ErrNoReply) && ctx.Err() == nil:
 		return relaySilent, nil
 	default:
 		return relayFailed, err
@@ -113,8 +110,8 @@ func probeRelaySubject(ctx context.Context, c clock.Clock, client *bus.Client, r
 
 // coreRequest is the request a connection probe sends, in bus.Client.RequestCore's shape. A test
 // hands one to listenerDeps.probeRequest or listenerDeliveryHandlerConfig.probeRequest to fail a
-// probe a way a live connection cannot be made to on cue: a reconnect that begins after a route's
-// other reads and before its probe.
+// probe a way a live connection cannot be made to on cue: a reconnect, or a window that ends,
+// after a route's other reads and before its probe is published.
 type coreRequest func(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error)
 
 // stampWhileProbing probes recipient's relay subject (probeRelaySubject) on a goroutine of its own

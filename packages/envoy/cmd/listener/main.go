@@ -166,6 +166,9 @@ type listenerDeps struct {
 	// probeRequest sends the connection probes d's routes make (probeRelaySubject); nil, the
 	// client's own RequestCore, unless a test sets it (coreRequest).
 	probeRequest coreRequest
+	// lookupLaneWarnings records each lookup lane lookUpKeyedRepeat has warned is missing from the
+	// deployed stream; nil, which warns on every such send, unless main or a test sets it.
+	lookupLaneWarnings *lookupLaneWarnings
 }
 
 // registrationBudgetOr is the registration's budget: the listener's route budget unless
@@ -2598,6 +2601,7 @@ func main() {
 		repositories:        repositories,
 		privateProjects:     private,
 		repositoryWarnings:  &repositoryWarningCache{},
+		lookupLaneWarnings:  &lookupLaneWarnings{},
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),

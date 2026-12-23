@@ -275,15 +275,17 @@ func unheldRoleTarget(roleToken string, err error) deliveryTarget {
 // applies to the same send (cmd/listener/api.go, recordDeliveryModeVerdict): its advertised
 // capabilities, except that a session the listener answered from its known-session record whose
 // record carries none at all is accepted - a stopped one, and one with no entry that reads
-// unresponsive because its plugin answers the listener's probe (dispatchenvoy.Session.FromRecord).
-// Such a record is one whose plugin declared no capabilities - the listener's record has stored
-// them since its first write, so none predates the field - and the listener refuses no mode on
-// it: it stores the message, a stopped session judges it once its next registration declares what
-// it takes, and a running one registers again within a heartbeat, after which its entry judges
-// every send. A session read from a standing entry, live or unresponsive, is judged by its
-// capabilities alone, so one that advertises none takes no mode, as the listener refuses it too.
+// unresponsive because its plugin answers the listener's probe, which the listener marks as built
+// from the record (dispatchenvoy.Session.FromRecord). Such a record is one whose plugin declared
+// no capabilities - the listener's record has stored them since its first write, so none predates
+// the field - and the listener refuses no mode on it: it stores the message, a stopped session
+// judges it once its next registration declares what it takes, and a running one registers again
+// within a heartbeat, after which its entry judges every send. A session read from a standing
+// entry, live or unresponsive, is judged by its capabilities alone, so one that advertises none
+// takes no mode, as the listener refuses it too; so is an unresponsive row the listener did not
+// mark, whatever its machine, since a legacy entry can name none.
 func advertisesDelivery(target dispatchenvoy.Session, delivery string) bool {
-	recorded := target.State == dispatchenvoy.StateStopped || (target.State == dispatchenvoy.StateUnresponsive && target.FromRecord())
+	recorded := target.State == dispatchenvoy.StateStopped || target.FromRecord
 	if recorded && len(target.Capabilities) == 0 {
 		return true
 	}

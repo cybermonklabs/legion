@@ -1702,7 +1702,7 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // acts: the work of POST /api/v1/comments/{id}/deliveries and POST /api/v2/comments/{id}/deliveries.
 // It answers the attempt as it settled, or the refusal.
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
-	if !validDelivery(input.Delivery) {
+	if !listenerwire.IsDeliveryMode(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		return
 	}

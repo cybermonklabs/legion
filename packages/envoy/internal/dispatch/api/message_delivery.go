@@ -61,7 +61,7 @@ func (s *server) createDelivery(w http.ResponseWriter, r *http.Request) {
 // work of POST /api/v1/messages/{id}/deliveries and POST /api/v2/messages/{id}/deliveries. It
 // answers 201 the attempt as it settled, or the refusal.
 func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, actor model.Actor, delivery string) {
-	if !validDelivery(delivery) {
+	if !listenerwire.IsDeliveryMode(delivery) {
 		writeError(w, r, apicode.MessageInput, "delivery must be one of btw, aside, steer")
 		return
 	}

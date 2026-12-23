@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -263,3 +265,115 @@ type notAtSequence struct {
 func (e *notAtSequence) Error() string { return e.err.Error() }
 
 func (e *notAtSequence) Unwrap() error { return e.err }
+
+// keyedSendMsgID is the one message id of a send that names its idempotency_key, whichever
+// destination takes it: its copy on the target's agent subject (bus.PublishAckByKeyWithinKeptFor)
+// and a hand-off to a Legion daemon, from the session route (sendHandler) or the role route
+// (handOffOrKeepRoleSend), whatever the role's claim names by then. It is made of the send's
+// dedupe key, which names the target session and the key (contracts.AgentSendDedupeKey), and of
+// the target's agent subject, both as the sender addressed them, never the session a role resolves
+// to, so every retry under the key takes the same id. A send that names no idempotencyKey has
+// none: empty.
+func keyedSendMsgID(item contracts.Envelope, idempotencyKey string) string {
+	if idempotencyKey == "" {
+		return ""
+	}
+	return bus.ForwardMsgID(item.DedupeKey, item.Topic)
+}
+
+// keyedRepeat is the message an earlier send under the same idempotency_key stored
+// (lookUpKeyedRepeat): its copy on the target's agent subject, as read back.
+type keyedRepeat struct {
+	held contracts.Envelope
+}
+
+// lookUpKeyedRepeat asks the stream, before anything is probed or decided, whether keyed, the
+// message id of a send that names its idempotency_key (keyedSendMsgID), already stored a message
+// (bus.Client.StoredUnderID), and reads that message back at its sequence on whatever subject holds
+// it, so a retry keeps the destination its first send took, its copy for the session or its
+// hand-off, and the stream never holds both. A copy a role's kept lane holds is stored under its
+// own id (bus.KeptMsgID) and is no destination this looks up. The route calls it once
+// the sender and the private rule are checked, never before. It answers, and reports answered,
+// three ways: a hand-off to a Legion daemon on its hand-off subject
+// (notifications.legion.<project>.agents.<session>), from either route, is the 200 of that
+// hand-off (handedOffSendResponse); a lookup that did not answer, or a message the id names that
+// cannot be read as a copy of this send on the target's agent subject or as its hand-off, is the
+// retryable 503 (refuseBusUnavailable, under storedCopyUnreadablePrefix for the second). A copy on
+// the agent subject is returned for the route to answer once it has read the session's state,
+// deciding nothing again but a stopped session's wake, which it raises again under the key the
+// stream stores once. Either answer is the copy as sender may read it
+// (requestRecord.answerStored, after the dedupe-key check storedCopy makes), and costs nothing
+// (senderCharge.forgive).
+//
+// A refused stream publish still reaches core subscribers of its subject, so the lookup carries an
+// empty body on the exception lane of the target's agent subject (bus.ExceptionTopicPrefix) rather
+// than on the agent subject itself: a host reading the session's messages over core NATS never sees
+// it. The stream keeps one record of ids for all its subjects, every listener's grant may publish
+// that lane (natsgrant.Listener, Edge and Dispatch), and Envoy reads it only from the stream, which
+// stores nothing of a lookup. An empty keyed, a send with no key, looks nothing up. A send whose
+// lane a narrowing took from the deployed stream, as a fresh read of its subjects confirms
+// (bus.Client.UndeployedRefusal), skips the lookup and logs a WARN once per lane: no stream answers
+// a lookup there, and a hand-off's own publish under keyed then tells a repeat by its duplicate
+// verdict.
+func lookUpKeyedRepeat(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string) (repeat *keyedRepeat, answered bool) {
+	if keyed == "" {
+		return nil, false
+	}
+	lane := bus.ExceptionTopicPrefix + item.Topic
+	if d.client.UndeployedRefusal(ctx, lane) != nil {
+		if d.lookupLaneWarnings.first(lane) {
+			record.logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+				slog.String("lane", lane))
+		}
+		return nil, false
+	}
+	seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
+	if err != nil {
+		record.refuseBusUnavailable(w, err)
+		return nil, true
+	}
+	if !found {
+		return nil, false
+	}
+	stored, err := readStoredAt(ctx, d.client, ">", seq)
+	if err == nil && stored.Subject != item.Topic && !isLegionHandoffSubject(stored.Subject) {
+		err = fmt.Errorf("sequence %d holds a message on %s, which is neither %s nor a hand-off subject", seq, stored.Subject, item.Topic)
+	}
+	var handoff listenerwire.LegionHandoff
+	held := &handoff.Envelope
+	if err == nil && stored.Subject == item.Topic {
+		held = &contracts.Envelope{}
+		err = json.Unmarshal(stored.Data, held)
+	} else if err == nil {
+		err = json.Unmarshal(stored.Data, &handoff)
+	}
+	if err == nil && held.DedupeKey != item.DedupeKey {
+		err = fmt.Errorf("sequence %d of %s holds dedupe key %q, not %q", seq, stored.Subject, held.DedupeKey, item.DedupeKey)
+	}
+	if err != nil {
+		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errStoredCopyUnread, err))
+		return nil, true
+	}
+	record.charge.forgive()
+	if stored.Subject == item.Topic {
+		return &keyedRepeat{held: *held}, false
+	}
+	duplicate := record.answerStored(item, *held, sender)
+	record.accept(w, handedOffSendResponse(*item, expectsReply, &legionHandedOff{LegionHandoff: handoff}, duplicate))
+	return nil, true
+}
+
+// lookupLaneWarnings is the set of lookup lanes a narrowing took from the deployed stream that
+// lookUpKeyedRepeat has warned of, so it warns once per lane rather than on every keyed send. The
+// deps hold it by pointer: tests copy listenerDeps by value, and a sync.Map must not be copied.
+type lookupLaneWarnings struct{ lanes sync.Map }
+
+// first records lane and reports whether it was not yet recorded. A nil set records nothing and
+// finds every lane new.
+func (w *lookupLaneWarnings) first(lane string) bool {
+	if w == nil {
+		return true
+	}
+	_, recorded := w.lanes.LoadOrStore(lane, struct{}{})
+	return !recorded
+}

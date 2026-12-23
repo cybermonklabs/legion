@@ -36,9 +36,27 @@ package listenerwire
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
+
+// IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
+// steer - which a frame's delivery.mode names and a session's capabilities declare. It is the one
+// definition the listener and Dispatch both read: the listener for a frame's mode and for a record
+// that declares none (DeclaresDeliveryMode), Dispatch for a message's delivery.
+// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
+// for the TypeScript clients.
+func IsDeliveryMode(value string) bool {
+	return value == "aside" || value == "btw" || value == "steer"
+}
+
+// DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
+// Capabilities are an open list - ["send", "subscribe"] is one - so a list that holds none of the
+// modes declares none, as an empty one does.
+func DeclaresDeliveryMode(capabilities []string) bool {
+	return slices.ContainsFunc(capabilities, IsDeliveryMode)
+}
 
 // MaxSessionQueryIDs bounds the distinct ids in a GET /v1/sessions query.
 const MaxSessionQueryIDs = 200
@@ -559,9 +577,9 @@ type PublishResponse struct {
 // owner's to deliver: the listener its stored subscription names, else the one MachineID names.
 // Any other listener leaves inbox messages to the owner silently. A list row of a session with no
 // entry within the gone horizon whose plugin answers the listener's probe is built from its
-// known-session record instead, as StoppedSessionInfo is, with its claims' roles: state
-// unresponsive and the record's title, capabilities and topics, and an empty MachineID, Host,
-// Dir and Delivery, which the record holds none of.
+// known-session record instead, as StoppedSessionInfo is, with its claims' roles: FromRecord set,
+// state unresponsive and the record's title, capabilities and topics, and an empty MachineID,
+// Host, Dir and Delivery, which the record holds none of.
 type SessionInfo struct {
 	SessionID string `json:"session_id"`
 	// State is what the session's last registration says about it (session.StateOf): live, or
@@ -616,6 +634,12 @@ type SessionInfo struct {
 	// reads an absent field as "this registration names no process" rather than as the empty
 	// string.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
+	// FromRecord says the listener built the row from the session's known-session record rather
+	// than from a registry entry: a session with no entry within the gone horizon whose plugin
+	// answers the probe. A row built from an entry leaves it out, and so does every row of a
+	// listener older than the field, which builds no such row, so a reader takes an absent field
+	// as a row built from an entry. A reader older than the field ignores it.
+	FromRecord bool `json:"from_record,omitempty"`
 }
 
 // StoppedSessionInfo is what GET /v1/registry/<session_id>?include=unresponsive,stopped answers
@@ -640,6 +664,10 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+	// FromRecord is always set: this answer is built from the known-session record alone
+	// (SessionInfo.FromRecord). A listener older than the field leaves it out, and answers this
+	// shape only for a session it reads stopped.
+	FromRecord bool `json:"from_record"`
 }
 
 // SessionRegistration is what GET /v1/registry/<session_id>?view=registration answers: what the

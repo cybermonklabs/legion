@@ -259,7 +259,7 @@ func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listen
 	if result.State != roles.Live {
 		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			optedOut: optedOutOfHandoff(request.MessageBody), msgID: keyedSendMsgID(*item, request.IdempotencyKey),
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)

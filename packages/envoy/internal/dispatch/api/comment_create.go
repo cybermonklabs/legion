@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type commentInput struct {
@@ -235,7 +236,7 @@ func validateCommentMentions(input commentInput, body []text.Located) (string, c
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
-		if !validDelivery(delivery) {
+		if !listenerwire.IsDeliveryMode(delivery) {
 			return "", commentParties{}, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}

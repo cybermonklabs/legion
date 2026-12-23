@@ -386,8 +386,8 @@ func TestSendHandlerRefusesUnreadableOrAmbiguousDeliveryFrames(t *testing.T) {
 // open string list the session itself writes at registration, so "no session advertises a bogus
 // capability" is an assumption about every present and future client, not a property of this
 // boundary. A session that advertises "agentstream" and a frame claiming that mode would pass
-// both checks and reach the receiver, so the mode itself is refused, as the Dispatch server's
-// own `validDelivery` refuses it.
+// both checks and reach the receiver, so the mode itself is refused, by the one definition the
+// Dispatch server refuses it by too (listenerwire.IsDeliveryMode).
 func TestSendHandlerRefusesAModeThatIsNotADeliveryMode(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)

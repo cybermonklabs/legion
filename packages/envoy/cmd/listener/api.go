@@ -156,8 +156,8 @@ func hasCapability(capabilities []string, value string) bool {
 //     err!=nil, refused like any other unreadable claim. Waving it through on the grounds that
 //     the capability check behind it would refuse a mode no session advertises does not hold:
 //     `capabilities` is an open list from the registry, so a session that advertises a
-//     bogus string is exactly what makes that argument fail. The Dispatch server's
-//     `validDelivery` already refuses the same set at its own boundary; this is the listener's.
+//     bogus string is exactly what makes that argument fail. The Dispatch server refuses the
+//     same set at its own boundary by the same definition (listenerwire.IsDeliveryMode).
 func frameDeliveryMode(payload *string) (mode string, err error) {
 	if payload == nil {
 		return "", nil
@@ -190,7 +190,7 @@ func frameDeliveryMode(payload *string) (mode string, err error) {
 	if mode == "" {
 		return "", fmt.Errorf("delivery.mode is present but empty")
 	}
-	if !isDeliveryMode(mode) {
+	if !listenerwire.IsDeliveryMode(mode) {
 		return "", fmt.Errorf("delivery.mode %q is not a delivery mode", mode)
 	}
 	return mode, nil
@@ -203,14 +203,6 @@ func payloadDeliveryMode(payload string) (mode string, err error) {
 		framed = &payload
 	}
 	return frameDeliveryMode(framed)
-}
-
-// isDeliveryMode reports whether value is one of the targeted delivery modes.
-// packages/contracts/src/dispatch-api-constants.ts defines DELIVERY_CAPABILITIES.
-// The Dispatch server checks the same modes in validDelivery. The two packages use HTTP,
-// not a shared Go import.
-func isDeliveryMode(value string) bool {
-	return value == "aside" || value == "btw" || value == "steer"
 }
 
 // hasCaseVariantSibling reports whether keys contains some key that case-insensitively, but
@@ -1244,17 +1236,29 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			sender.tokenSession = sourceSession
 		}
 		keep := bus.KeepFor(keepFor, item.DedupeKey)
+		keyed := keyedSendMsgID(item, body.IdempotencyKey)
+		// A marked send is Dispatch's alone (refuseRoleMark), checked in full by now, so its key is
+		// looked up before its role's claim is read; any other send's once the private rule has
+		// judged its target, below (lookUpKeyedRepeat). A key whose copy the target's agent subject
+		// holds keeps that destination, so the route reads no claim and decides nothing again.
+		var repeat *keyedRepeat
 		if item.Role != "" {
-			holder, holderEpoch, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
-			if err != nil {
-				refuseRoleClaimRead(w, record, item.Role, err)
+			var answered bool
+			if repeat, answered = lookUpKeyedRepeat(ctx, w, d, record, &item, sender, body.ExpectsReply, keyed); answered {
 				return
 			}
-			if holder != targetSession {
-				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
-				return
+			if repeat == nil {
+				holder, holderEpoch, err := readRoleClaimHolder(ctx, *d.delivery, item.Role)
+				if err != nil {
+					refuseRoleClaimRead(w, record, item.Role, err)
+					return
+				}
+				if holder != targetSession {
+					answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
+					return
+				}
+				item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 			}
-			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
 		// still being refilled after a reconnect, so a miss is read through to the bucket itself.
@@ -1321,7 +1325,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			refuseHiddenSend(w, record, targetSession, hideErr)
 			return
 		}
-		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
+		if keep.For > 0 && repeat == nil && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
 				return
@@ -1357,11 +1361,21 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if aliasSource {
 			stampSession = senderSession
 		}
-		// keyed is the message id a keyed send's copy is stored under on the target's agent subject,
-		// which its hand-off takes too (legionHandoffTarget.msgID).
-		keyed := ""
-		if body.IdempotencyKey != "" {
-			keyed = bus.ForwardMsgID(item.DedupeKey, item.Topic)
+		// A broker token's send is held to the project the agent works for whether or not it is
+		// handed off, before its key is looked up: an agent of a private project the token does
+		// not name is answered as a session no listener has heard of, with nothing stored, handed
+		// off or woken (privateHold.agentRefusal).
+		hold := d.privateProjects.holdOf(r)
+		if !hasEntry {
+			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold}); answered {
+				return
+			}
+		}
+		if item.Role == "" {
+			var answered bool
+			if repeat, answered = lookUpKeyedRepeat(ctx, w, d, record, &item, sender, body.ExpectsReply, keyed); answered {
+				return
+			}
 		}
 		// A target with no entry whose known-session record stands is probed, while its sender
 		// stamp is read, before its hand-off is decided, since the rule decides that too.
@@ -1371,45 +1385,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if recorded {
 				heard, probeErr = stampWhileProbing(ctx, d, recipientSession, stampSession, &item)
 			}
-			verdict = judgeSession(sessionReading{heard: heard, modeless: len(known.Capabilities) == 0})
+			verdict = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(known.Capabilities)})
 			// A stopped Legion agent whose daemon answers for it takes the message through that
 			// daemon (handOffToLegion), ahead of the known-session record below, which stores the
 			// message for a session that runs again: the daemon answers it now from the agent's
 			// own conversation, and decides whether the message wakes a released agent. Only a
-			// stopped target is handed off, and never a connected-only send. A broker token's send
-			// is held to the project the agent works for whether or not it is handed off: an agent
-			// of a private project the token does not name is answered as a session no listener
-			// has heard of, with nothing stored, handed off or woken (privateHold.agentRefusal).
-			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
-				session: targetSession, stampSender: !recorded,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
-				hold: d.privateProjects.holdOf(r), msgID: keyed,
-			}, record, sender, &item)
-			if errors.Is(handoffErr, errHiddenAgent) || errors.Is(handoffErr, errPrivateProjectsUnknown) {
-				refuseHiddenSend(w, record, targetSession, handoffErr)
-				return
-			}
-			if errors.Is(handoffErr, errLegionEntryUnread) {
-				// The registry read's own failure - a refused read among them, which the bus answer
-				// would map to 403 - is the log's: the send is the retryable 503 whatever it was,
-				// since the entry that says whose agent the target is could not be read.
-				logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
-					slog.String("target_session", targetSession), slog.String("error", handoffErr.Error()))
-				w.Header().Set("Retry-After", "1")
-				record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable,
-					listenerwire.APIError{Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
-				return
-			}
-			if handoffErr != nil {
-				record.refuseBusUnavailable(w, handoffErr)
-				return
-			}
-			if handed != nil {
-				// A repeat whose first send was handed off is answered the hand-off the stream
-				// holds, as a repeat this route publishes is answered its stored copy
-				// (answerHandedOff, publishHeld).
-				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
-				return
+			// stopped target is handed off, never a connected-only send, and never a key whose copy
+			// the agent subject already holds.
+			if repeat == nil {
+				handed, duplicate, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
+					session: targetSession, stampSender: !recorded,
+					optedOut: optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
+					hold: hold, msgID: keyed,
+				})
+				if answered {
+					return
+				}
+				if handed != nil {
+					record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
+					return
+				}
 			}
 			if verdict == sessionUnread {
 				record.write(probeUnread(w, targetSession, probeErr), outcomeBusUnavailable)
@@ -1424,7 +1419,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				// bus refuses it only once a read of the stream's subjects made for this request
 				// agrees (bus.Client.UndeployedRefusal). A target neither store knows is answered
 				// 404 below whatever the stream captures, its wake charged.
-				if recorded {
+				if recorded && repeat == nil {
 					if refusal := d.client.UndeployedRefusal(ctx, item.Topic); refusal != nil {
 						record.refuseBusUnavailable(w, refusal)
 						return
@@ -1436,9 +1431,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				// record lets the message be stored for it below or the 404 here leaves the sender's
 				// next attempt to reach it. The 404 stores nothing, and its wake names the message by
 				// the request envelope's dedupe key, which the copy Dispatch then queues for the
-				// session carries too, so the durable's wake of that copy is this wake.
+				// session carries too, so the durable's wake of that copy is this wake; a repeat whose
+				// copy the stream holds raises it again under that key, which the stream stores once.
 				wakeOwed = true
-				if !recorded {
+				if !recorded && repeat == nil {
 					wake()
 					record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
 					return
@@ -1454,7 +1450,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		} else {
 			mode = recordDeliveryModeVerdict(targetSession, known, item.Payload)
 		}
-		if mode.refusal != "" {
+		if repeat == nil && mode.refusal != "" {
 			wake()
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, mode.refusal)
 			return
@@ -1478,7 +1474,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
 		}
-		if (request.ConnectedOnly || aliasTarget) && !verdict.connected() {
+		if repeat == nil && (request.ConnectedOnly || aliasTarget) && !verdict.connected() {
 			wake()
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
@@ -1492,21 +1488,27 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
-		if handed, handedDuplicate, found := heldHandOff(ctx, d.client, record, sender, &item, recipientSession, keyed != "", err); found {
-			// A retry whose first send was handed off: the stream holds that hand-off under the
-			// message id this publish took, and the retry is answered it.
-			record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, handedDuplicate))
-			return
-		}
-		if err != nil {
-			// A publish that failed leaves no copy this send read, whether it stored nothing or
-			// its duplicate verdict named a copy that could not be read. The wake names the message
-			// by the request envelope's dedupe key all the same, which a copy an earlier send
-			// stored carries, so a repeat whose stored copy could not be read stores no second wake.
-			wake()
-			record.refuseBusUnavailable(w, err)
-			return
+		duplicate := false
+		if repeat != nil {
+			duplicate = record.answerStored(&item, repeat.held, sender)
+		} else {
+			duplicate, err = publishHeld(ctx, d.client, publish, record, sender, &item)
+			if handed, handedDuplicate, found := heldHandOff(ctx, d.client, record, sender, &item, recipientSession, keyed != "", err); found {
+				// A first send handed off between this send's lookup and its publish: the stream
+				// holds that hand-off under the message id this publish took.
+				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, handedDuplicate))
+				return
+			}
+			if err != nil {
+				// A publish that failed leaves no copy this send read, whether it stored nothing or
+				// its duplicate verdict named a copy that could not be read. The wake names the
+				// message by the request envelope's dedupe key all the same, which a copy an earlier
+				// send stored carries, so a repeat whose stored copy could not be read stores no
+				// second wake.
+				wake()
+				record.refuseBusUnavailable(w, err)
+				return
+			}
 		}
 		// The wake names the message by the request envelope's dedupe key, which the copy the
 		// stream holds carries whichever send stored it: a repeat reads no stored copy for its key

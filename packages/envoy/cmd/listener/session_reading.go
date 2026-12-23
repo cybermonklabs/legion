@@ -25,14 +25,16 @@ import (
 // sessionReading is what a route knows of a session when it decides where a message for it goes,
 // or how to answer for it: whether an entry stands for it within the gone horizon (session.StateOf
 // of the entry the session store holds; a known-session record is no entry), what the probe of
-// its relay subject heard, relayUnprobed where none was sent, whether the session advertises no
-// delivery mode (its entry where one stands; with no entry, its record, which the send route alone
-// reads), and whether the address is a task subagent's on its parent's entry.
+// its relay subject heard, relayUnprobed where none was sent, whether an entry that stands
+// advertises no capabilities at all (modeless), whether the record of a session with no entry
+// declares no delivery mode (undeclared: listenerwire.DeclaresDeliveryMode, which the send route
+// alone reads), and whether the address is a task subagent's on its parent's entry.
 type sessionReading struct {
-	standing bool
-	heard    relayProbe
-	modeless bool
-	alias    bool
+	standing   bool
+	heard      relayProbe
+	modeless   bool
+	undeclared bool
+	alias      bool
 }
 
 // sessionVerdict is what judgeSession makes of a sessionReading.
@@ -57,9 +59,10 @@ const (
 	// registers again within one heartbeat.
 	sessionRuns
 	// sessionRunsUndeclared: as sessionRuns for a session whose record declares no delivery mode,
-	// which only the send route reads. That record takes every mode (recordDeliveryModeVerdict),
-	// so connected_only refuses the session as it refuses a stopped one: a model or effort switch
-	// stored for it would apply at an unknown later time, which connected_only exists to prevent.
+	// which only the send route reads. Such a session takes no mode now, so connected_only refuses
+	// it as it refuses a stopped one: a model or effort switch stored for it would apply at an
+	// unknown later time, which connected_only exists to prevent. Every other reader asks runs,
+	// which takes both.
 	sessionRunsUndeclared
 	// sessionStopped: no entry stands, and the probe met silence or no responders, or none was
 	// sent. Silence is no session's answer: a subscriber that holds the subject and is no session,
@@ -69,7 +72,7 @@ const (
 	// session runs, so it is read neither running nor stopped: the routes answer the retryable 503,
 	// as each does for a store read that did not answer. The durable asks again after another wait
 	// where the message can take one, and decides it as one for a stopped session where it cannot
-	// (unprobedAgentDelivery), so a failed probe loses no hand-off and no wake.
+	// (decideNoRecordAgentMessage), so a failed probe loses no hand-off and no wake.
 	sessionUnread
 )
 
@@ -78,18 +81,17 @@ const (
 // the probe of its relay subject meets silence or no responders; a session with no such entry is
 // probed only where its known-session record stands, so one neither store holds is stopped with
 // nobody asked, which the send route answers 404. Every caller asks the verdict itself whether a
-// message may be handed to the session's Legion daemon and woken for (sessionStopped alone),
-// whether the session runs with no entry (sessionRuns, or sessionRunsUndeclared where the send
-// route read its record) and whether it must be asked again (sessionUnread); its methods say the
-// rest: the send's state and recipient_state (state, recipient), whether connected_only refuses it
-// (connected), and the state a view answers a session with no entry in (viewState). The views
-// answer an entry that stands by its age with no probe.
+// message may be handed to the session's Legion daemon and woken for (sessionStopped alone) and
+// whether it must be asked again (sessionUnread); its methods say the rest: whether the session
+// runs with no entry (runs), the send's state and recipient_state (state, recipient), whether
+// connected_only refuses it (connected), and the state a view answers a session with no entry in
+// (viewState). The views answer an entry that stands by its age with no probe.
 func judgeSession(reading sessionReading) sessionVerdict {
 	switch {
 	case !reading.standing:
 		switch reading.heard {
 		case relayAnswered:
-			if reading.modeless {
+			if reading.undeclared {
 				return sessionRunsUndeclared
 			}
 			return sessionRuns
@@ -105,6 +107,12 @@ func judgeSession(reading sessionReading) sessionVerdict {
 	default:
 		return sessionConnected
 	}
+}
+
+// runs reports whether the verdict is a session with no entry whose plugin answered its probe,
+// whatever its record declares.
+func (v sessionVerdict) runs() bool {
+	return v == sessionRuns || v == sessionRunsUndeclared
 }
 
 // state is the send's state for the verdict (listenerwire.SendResponse.State): connected for a
@@ -194,6 +202,7 @@ func recordedSession(d *listenerDeps, hold *privateHold, sessionID string, entry
 		Title:        known.Title,
 		Capabilities: append([]string{}, known.Capabilities...),
 		Topics:       append([]string{}, topics...),
+		FromRecord:   true,
 	}, nil
 }
 
@@ -224,7 +233,7 @@ func writeRecordedSession(ctx context.Context, w http.ResponseWriter, d *listene
 	switch verdict := judgeSession(sessionReading{heard: heard}); {
 	case verdict == sessionUnread:
 		probeUnread(w, sessionID, probeErr)
-	case verdict == sessionRuns || stopped:
+	case verdict.runs() || stopped:
 		info, err := recordedSession(d, hold, sessionID, entry, known, verdict.viewState())
 		if err != nil {
 			writePrivateHoldError(w, err)
@@ -336,7 +345,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if verdict == sessionUnread {
 			return nil, &sessionUnreadError{sessionID: id, err: errs[i]}
 		}
-		if verdict != sessionRuns {
+		if !verdict.runs() {
 			continue
 		}
 		each := candidates[id]
@@ -360,6 +369,7 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 			Topics:       info.Topics,
 			Roles:        roles,
 			LastSeen:     info.LastSeen,
+			FromRecord:   true,
 		})
 	}
 	if len(rows) > len(listed) {

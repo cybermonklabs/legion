@@ -89,8 +89,10 @@ func requestCoreClient(t *testing.T) (*Client, *nats.Conn) {
 // The connection probe's request (RequestCore) carries its header and no body to the subject's
 // subscriber, on the reply subject its caller names, and returns that subscriber's reply; a
 // subject nobody subscribes is nats.ErrNoResponders, and one whose subscriber keeps silent waits
-// out the caller's deadline and returns ctx's error. These are the three answers the send route
-// reads a session's connection from: connected, stopped and connected.
+// out the caller's deadline and returns ctx's error with ErrNoReply, the request published and
+// unanswered. These are the three answers the send route reads a session's connection from:
+// connected, stopped and silent. A request whose window ended before its publish sent nothing,
+// and its error carries ctx's but never ErrNoReply.
 func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	t.Parallel()
 	client, responder := requestCoreClient(t)
@@ -131,8 +133,26 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	// request waits for it before its context ends it.
 	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer silentCancel()
-	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
+	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrNoReply) {
+		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded with ErrNoReply", err)
+	}
+
+	// The hook holds the request until its window has ended, between its wait for the connection
+	// and its publish.
+	windowEnded := make(chan struct{})
+	unsent, err := Connect([]string{testnats.URL(t)}, withBeforeRequestSend(func() { <-windowEnded }))
+	if err != nil {
+		t.Fatalf("connect the client whose request waits out its window before the send: %v", err)
+	}
+	t.Cleanup(unsent.Close)
+	unsentCtx, unsentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer unsentCancel()
+	go func() {
+		<-unsentCtx.Done()
+		close(windowEnded)
+	}()
+	if _, err := unsent.RequestCore(unsentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, ErrWindowEndedBeforePublish) || errors.Is(err, ErrNoReply) {
+		t.Fatalf("request whose window ended before its publish = %v, want ctx's error and ErrWindowEndedBeforePublish, not ErrNoReply", err)
 	}
 }
 

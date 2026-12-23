@@ -255,6 +255,13 @@ type Session struct {
 	// such a listener answers with is one it holds live, so reading it as anything else would
 	// retire working sessions during a rollout.
 	State string `json:"state"`
+	// FromRecord is the listener's word that it built this answer from the session's
+	// known-session record rather than from a registry entry (listenerwire.SessionInfo.FromRecord):
+	// a session with no entry within the gone horizon, stopped, or unresponsive while its plugin
+	// answers the listener's probe. An answer built from an entry carries none, and so does every
+	// answer of a listener older than the field and a role lookup's, so each reads as built from an
+	// entry. It is no field of Dispatch's own JSON.
+	FromRecord bool `json:"-"`
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
@@ -293,18 +300,11 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		Capabilities: info.Capabilities,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
+		FromRecord:   info.FromRecord,
 	}
 	session.normalize(sessionID)
 	return session
 }
-
-// FromRecord reports whether the listener answered s from the session's known-session record
-// rather than from a registry entry (sessionOf): a session with no entry within the gone horizon,
-// stopped, or unresponsive while its plugin answers the listener's probe. The listener names the
-// machine of the listener that serves the session on every answer it builds from an entry, a role
-// holder's included, and a record holds no machine, so only an answer built from one names none
-// (listenerwire.SessionInfo, listenerwire.StoppedSessionInfo).
-func (s Session) FromRecord() bool { return s.MachineID == "" }
 
 // SendInput is a targeted Dispatch delivery through the listener.
 type SendInput struct {
