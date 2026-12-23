@@ -59,6 +59,7 @@ import {
   transcriptOf,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
@@ -513,7 +514,7 @@ async function paneProcess(input: {
             warn: () => undefined,
           }),
           inbox: { notification, rows: input.inboxRows },
-          dispatch: async () => input.fake.client(),
+          dispatch: async () => withHandoffRoutes(input.fake.client()),
           effortPicked: () => undefined,
           refreshSettings: () => undefined,
           warn: (line) => {

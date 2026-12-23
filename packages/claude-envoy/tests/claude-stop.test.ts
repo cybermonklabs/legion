@@ -54,6 +54,7 @@ import {
   settled,
   waitFor,
 } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
 // Each bridge's inbox socket stands in for `legion claude-bridge`'s, which Go binds
@@ -234,7 +235,7 @@ async function bridge(
         delivery: "steer",
         ...(options.receipts === true ? { write_receipt: "pending" } : {}),
       })
-      return {
+      return withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => {
           accepted.push(id)
           const body = await beforeAccept?.(id)
@@ -261,7 +262,7 @@ async function bridge(
                 }
               },
             }),
-      } as unknown as DispatchClient
+      } as unknown as DispatchClient)
     },
     reply,
     inbox: notifier,
@@ -3810,7 +3811,7 @@ for (const [scenario, title, attempts, expectedAttempts] of [
       session,
       sessionId: () => SESSION,
       dispatch: async () =>
-        ({
+        withHandoffRoutes({
           acceptMessageDelivery: async (_id: string, attempt: number) => {
             if (card && attempt === 2) {
               throw new DispatchServiceError(
@@ -3827,7 +3828,7 @@ for (const [scenario, title, attempts, expectedAttempts] of [
             }
           },
           confirmMessageDeliveryWritten: async () => undefined,
-        }) as unknown as DispatchClient,
+        } as unknown as DispatchClient),
       reply,
       warn: (line) => logs.push(line),
       effortPicked: () => undefined,
@@ -3961,7 +3962,7 @@ async function terminalSession(
     session,
     sessionId: () => SESSION,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => stored(id),
         recoverMessageDelivery: async (id: string) => {
           await input.recovering?.()
@@ -3992,7 +3993,7 @@ async function terminalSession(
           await input.replying?.()
           replies.push({ id, ...(result.error === undefined ? {} : { error: result.error }) })
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply,
     warn: (line) => logs.push(line),
     effortPicked: () => undefined,
@@ -4741,12 +4742,12 @@ test("tmux counts the mod's unread rows after server reconnect, refuses 101 befo
     sessionId: () => SESSION,
     session,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => {
           accepted.push(id)
           return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply,
     warn: () => undefined,
     effortPicked: () => undefined,

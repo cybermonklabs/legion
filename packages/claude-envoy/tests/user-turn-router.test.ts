@@ -58,6 +58,7 @@ import {
   RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import type { CannotTellCause } from "../src/attempt-record"
+import type { StopQueueMark } from "../src/claude-stop"
 import {
   claudeTranscriptRowSync,
   type NativeRowSync,
@@ -93,6 +94,7 @@ import {
 import {
   AWAITED_ROWS_MAX,
   acceptLanded,
+  bridgeWithdrewReply,
   commandPrintedNothing,
   commandStillRunning,
   createUserTurnRouter,
@@ -119,6 +121,7 @@ import {
   userTurnStateFile,
 } from "../src/user-turn-state"
 import { openDelivery, settled, waitFor } from "./channel-session-harness"
+import { withHandoffRoutes } from "./dispatch-handoffs"
 import { type PendingAnswer, pendingAnswer } from "./fake-mod"
 import { modSocketScratch } from "./mod-socket-scratch"
 import { recordedTakes } from "./recorded-takes"
@@ -258,6 +261,8 @@ interface Harness {
    *  order they happened. */
   readonly order: string[]
   readonly accepts: { readonly id: string; readonly attempt: number }[]
+  /** Each handoff record and clear the session asked Dispatch for, in order (`withHandoffRoutes`). */
+  readonly handoffs: string[]
   readonly observe: (event: ModEvent) => void
   /** What the router wrote as a failure that must not stop the session, in order. */
   readonly warnings: string[]
@@ -331,6 +336,7 @@ async function harness(input: {
   const replySessions: Harness["replySessions"] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
+  const handoffs: string[] = []
   const warnings: string[] = []
   const logs: string[] = []
   const session = modSession({
@@ -347,27 +353,39 @@ async function harness(input: {
         if (!input.recordTakes) return
         await recordTakenMessage(directory, take).catch((error) => warnings.push(String(error)))
       }),
-    dispatch:
-      input.dispatch ??
-      (async () =>
-        ({
-          acceptMessageDelivery: async (id: string, attempt: number) => {
-            accepts.push({ id, attempt })
-            if (input.accept === undefined) return { message_id: id, body: "", delivery: "steer" }
-            return input.accept(id, attempt)
-          },
-          ...(input.servesPicture === true
-            ? {
-                getAgentArtifact: async () => ({
-                  id: "pic-1",
-                  name: "blue.png",
-                  kind: "image",
-                  versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-                }),
-                fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+    // The routes go on the stand-in as its promise settles, before the router's own wait for it
+    // resumes, so each call reaches Dispatch in as many steps as the stand-in alone takes.
+    dispatch: () => {
+      const client = (
+        input.dispatch ??
+        (async () =>
+          ({
+            acceptMessageDelivery: async (id: string, attempt: number) => {
+              accepts.push({ id, attempt })
+              if (input.accept === undefined) {
+                return { message_id: id, body: "", delivery: "steer" }
               }
-            : {}),
-        }) as unknown as DispatchClient),
+              return input.accept(id, attempt)
+            },
+            ...(input.servesPicture === true
+              ? {
+                  getAgentArtifact: async () => ({
+                    id: "pic-1",
+                    name: "blue.png",
+                    kind: "image",
+                    versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+                  }),
+                  fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
+                }
+              : {}),
+          }) as unknown as DispatchClient)
+      )()
+      void client.then(
+        (resolved) => withHandoffRoutes(resolved, handoffs),
+        () => undefined,
+      )
+      return client
+    },
     effortPicked: (effort) => order.push(`picked:${effort}`),
     refreshSettings: () => order.push("refresh"),
     reply: async (delivery, result, acceptingSessionId) => {
@@ -405,6 +423,7 @@ async function harness(input: {
     recover: () => router.recover(),
     nativeRouter: router,
     accepts,
+    handoffs,
     close: () => router.idle(),
     directory,
     // As the live view taps the link (`startAgentStream`, `../src/agent-stream-runner`): the
@@ -2481,8 +2500,8 @@ test("in a Legion pane beside a released bridge, a Send its bridge refused, rest
 // In a Legion pane whose bridge writes each line under the attempt's own id, a Send's line goes out
 // and the process ends before the bridge answers it, so the restart reads that write as cut short:
 // it may have written unseen. The restarted process offers the Send again, and the bridge refuses
-// that offer having written nothing, so the record goes back to reserved, keeping the person's
-// wait start and the earlier write that may have written. A third process's read of the
+// that offer having written nothing, so the record stays handed, saved as one a write may have
+// written, keeping the person's wait start. A third process's read of the
 // transcript fails, and a Stop comes while the person's retry has its line at the bridge, whose
 // answer names a line of the message, which may be either attempt's. The record shows that a write
 // of attempt 1 may have run, so the Stop withdraws and names only the retry and leaves attempt 1
@@ -2524,8 +2543,8 @@ test("in a Legion pane, a Send whose write a restart cut and whose next offer th
   resetUserTurnAcceptsForTests()
   const saved = await readUserTurnState(userTurnStateFile(directory, SESSION))
   expect(saved.attempts?.find((attempt) => attempt.key === key)).toMatchObject({
-    state: "reserved",
-    wrote: "unknown",
+    state: "handed",
+    wrote: "failed",
     since: 1_000_000,
   })
   clock += 1_000
@@ -2866,7 +2885,7 @@ test("in a terminal session, an offer that never reached the mod after a write a
     ])
     expect(restarted.session.state.record(key)).toMatchObject({
       state: "handed",
-      wrote: "unknown",
+      wrote: "failed",
     })
     await restarted.session.router.idle()
     expect(restarted.session.replies).toEqual([])
@@ -4772,14 +4791,14 @@ async function receiptsSession(options: {
   const router = createUserTurnRouter({
     taken: options.taken,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
         recoverMessageDelivery: async (id: string) => ({ ...stored(id), write_receipt: "pending" }),
         confirmMessageDeliveryWritten: async (id: string) => {
           receipts.push(id)
           return { ...stored(id), write_receipt: "written" }
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
     reply: async () => undefined,
@@ -4902,14 +4921,14 @@ test("in a pane beside a bridge that takes receipts, a second frame of a Send th
   const router = createUserTurnRouter({
     taken: async () => undefined,
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         acceptMessageDelivery: () => accept("accept"),
         recoverMessageDelivery: () => accept("recover"),
         confirmMessageDeliveryWritten: async () => ({ ...stored, write_receipt: "written" }),
         getMessageThread: async () => {
           throw new Error("Dispatch's thread cannot be read")
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     effortPicked: () => undefined,
     refreshSettings: () => undefined,
     reply: async () => undefined,
@@ -6344,12 +6363,13 @@ test.each([["before the Stop's outcome"], ["after its cover, before its save lan
       await coverSaved.promise
       return save
     }
+    let stop: StopQueueMark | undefined
+    let finishing: Promise<readonly unknown[]> | undefined
     try {
       const sending = live.send(MESSAGE).catch(() => "rejected")
       await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
-      const stop = channel.markWaitingPersonMessages()
+      stop = channel.markWaitingPersonMessages()
       expect(await stop.ids?.()).toEqual([])
-      let finishing: Promise<readonly unknown[]> | undefined
       if (when === "before the Stop's outcome") {
         write.settle(DROPPED)
         await settled()
@@ -6375,6 +6395,7 @@ test.each([["before the Stop's outcome"], ["after its cover, before its save lan
       expect(handedOver(live)).toEqual([MESSAGE])
     } finally {
       coverSaved.resolve()
+      await (finishing ?? stop?.finish([]))?.catch(() => undefined)
       await live.session.close()
     }
   },
@@ -6387,15 +6408,18 @@ test("in a terminal session, a refusal that wrote nothing landing before the ans
   const key = `${MESSAGE}#1`
   const write = pendingAnswer()
   const { live, channel } = await stoppingSession(write)
+  let stop: StopQueueMark | undefined
+  let finishing: Promise<unknown> | undefined
   try {
     const sending = live.send(MESSAGE).catch(() => "rejected")
     await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
-    const stop = channel.markWaitingPersonMessages()
+    stop = channel.markWaitingPersonMessages()
     expect(await stop.ids?.()).toEqual([])
     write.settle(DROPPED)
     await settled()
     expect(live.session.replies).toEqual([])
-    await stop.finish(undefined)
+    finishing = stop.finish(undefined)
+    await finishing
     await sending
     await live.session.router.idle()
     expect(live.session.replies.map(({ error, body }) => error ?? body)).toEqual([
@@ -6403,6 +6427,7 @@ test("in a terminal session, a refusal that wrote nothing landing before the ans
     ])
     expect(live.session.state.record(key)).toMatchObject({ state: "refused", posted: true })
   } finally {
+    await (finishing ?? stop?.finish(undefined))?.catch(() => undefined)
     await live.session.close()
   }
 })
@@ -6656,6 +6681,412 @@ test("in a Legion pane, a Send a Stop left unknown is withdrawn and named by a l
     expect(live.state.withdrawal(key)).toBe("")
   } finally {
     await live.close()
+  }
+})
+
+// The same where the mark's cannot-tell reply posted at the Send's bound before the later Stop, in a
+// pane whose bridge writes each line under a row id of its own, so the mark rests on no row the
+// sync could find: that Stop's answer names nothing, the Send gets the reply that says the Legion
+// bridge withdrew it, in the bridge's own words with the Stop's turn, and its record settles
+// refused with the reply posted, so no pass posts again. Control: a posted mark the later Stop
+// leaves as it is (`posted-mark-not-withdrawn-late`).
+test("in a Legion pane, a Send whose Stop mark's cannot-tell reply posted gets the withdrawn-late reply once a later Stop's bridge removes its line untaken", async () => {
+  const key = `${MESSAGE}#1`
+  let clock = 1_000_000
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const line = Promise.withResolvers<never>()
+  void line.promise.catch(() => undefined)
+  const live = await harness({
+    link: fakeMod({}).link,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (sent) => {
+      lines.push(sent)
+      return line.promise
+    },
+    inboxRows: "message",
+    now: () => clock,
+  })
+  try {
+    const sending = live.router.route(frame(personSends("ship it"))).catch(() => "rejected")
+    await waitFor(async () => lines.length === 1, "the line to the bridge")
+    const first = stopChannel(live, true).markWaitingPersonMessages("turn-1")
+    expect(await first.ids?.()).toEqual([])
+    expect(await first.finish([])).toEqual([])
+    line.reject(new InboxUnansweredError(MESSAGE, new Error("the bridge's connection ended")))
+    await sending
+    await live.router.idle()
+    clock += UNKNOWN_SEND_BOUND_MS + 1
+    await live.recover()
+    await live.router.idle()
+    expect(live.replies.map(({ error }) => error)).toEqual([NATIVE_WRITE_UNKNOWN_REPLY])
+    expect(live.state.record(key)).toMatchObject({ state: "cannot-tell", posted: true })
+    const second = stopChannel(live, true).markWaitingPersonMessages("turn-2")
+    expect(await second.ids?.()).toEqual([])
+    expect(await second.finish([MESSAGE])).toEqual([])
+    await live.router.idle()
+    expect(live.replies.map(({ error }) => error)).toEqual([
+      NATIVE_WRITE_UNKNOWN_REPLY,
+      bridgeWithdrewReply("withdrawn by a stop of turn turn-2"),
+    ])
+    expect(live.state.record(key)).toMatchObject({ state: "refused", posted: true })
+    await live.recover()
+    await live.router.idle()
+    expect(live.replies).toHaveLength(2)
+  } finally {
+    await live.close()
+  }
+})
+
+/** A terminal session whose mod answers each Send's write as a prompt it took, logging the write in
+ *  `order` with how many handoff records Dispatch then held, and whose Dispatch accepts each Send
+ *  with its write receipt pending and answers its handoff record as `record` does. */
+async function recordingSession(
+  order: string[],
+  record?: () => Promise<unknown>,
+  card = false,
+): Promise<Harness> {
+  const handoffs: string[] = []
+  const mod = fakeMod({
+    "session.message": () => {
+      order.push(`write after ${handoffs.length} records`)
+      return { as: "prompt" }
+    },
+  })
+  const session = await harness({
+    link: mod.link,
+    dispatch: async () =>
+      withHandoffRoutes(
+        {
+          acceptMessageDelivery: async (id: string) => ({
+            ...accepted("ship it"),
+            message_id: id,
+            ...(card ? {} : { write_receipt: "pending" }),
+          }),
+          recordMessageDeliveryHandoff: async (id: string, attempt: number) => {
+            await record?.()
+            handoffs.push(`record ${id}#${attempt}`)
+            return accepted("ship it")
+          },
+        } as unknown as DispatchClient,
+        handoffs,
+      ),
+  })
+  const handOver = session.state.handOver
+  session.state.handOver = (...args) => {
+    order.push(`handed after ${handoffs.length} records`)
+    return handOver(...args)
+  }
+  return { ...session, handoffs }
+}
+
+// In a terminal session the plugin records the Send's handoff in Dispatch first, then saves its
+// record handed, then hands it to the mod, so a gone session's Send reads as handed over. A card
+// frame makes no record; a record Dispatch refuses writes nothing and leaves the record reserved;
+// a Dispatch whose router has no handoff route hands the Send over with none. Controls: today's
+// order, with no record (`no-handoff-record`); the record after the handed save
+// (`record-after-handed-save`).
+test.each<[string, (() => Promise<unknown>) | undefined, boolean, string[]]>([
+  [
+    "Dispatch takes the record",
+    undefined,
+    false,
+    ["handed after 1 records", "write after 1 records"],
+  ],
+  [
+    "Dispatch refuses the record",
+    async () => {
+      throw new DispatchServiceError("INTERNAL", 500, "the record could not be saved")
+    },
+    false,
+    [],
+  ],
+  [
+    "Dispatch has no handoff route",
+    async () => {
+      throw new DispatchServiceError("NO_ROUTE", 404, "no route for POST")
+    },
+    false,
+    ["handed after 0 records", "write after 0 records"],
+  ],
+  ["the frame is a card", undefined, true, ["handed after 0 records", "write after 0 records"]],
+])(
+  "in a terminal session, where %s, the Send's handoff record comes before its handed save and its write",
+  async (_name, record, card, expected) => {
+    const key = `${MESSAGE}#1`
+    const order: string[] = []
+    const session = await recordingSession(order, record, card)
+    try {
+      await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+      await session.router.idle()
+      expect(order).toEqual(expected)
+      if (expected.length === 0)
+        expect(session.state.record(key)).toMatchObject({ state: "reserved" })
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+// A terminal Send the mod refuses having written nothing at an offer, after no offer that may have
+// written: the plugin clears the handoff record at Dispatch as the first call when the refusal
+// arrives, before the refusal's save, so a gone session's Send reads "Not delivered" again.
+// Control: the clear after the refusal's save (`clear-after-save`).
+test("in a terminal session, a refusal that wrote nothing clears the handoff record before its save", async () => {
+  const key = `${MESSAGE}#1`
+  const events: string[] = []
+  const mod = fakeMod({
+    "session.message": () => ({ as: "row", deny: "the session is busy", wrote: "nothing" }),
+  })
+  const session = await harness({
+    link: mod.link,
+    accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+  })
+  const writeRefused = session.state.writeRefused
+  session.state.writeRefused = (...args) => {
+    events.push(`refusal saved after ${session.handoffs.join(", ")}`)
+    return writeRefused(...args)
+  }
+  try {
+    await session.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await session.router.idle()
+    expect(events).toEqual([`refusal saved after record ${key}, clear ${key}`])
+    expect(session.state.record(key)).toMatchObject({ state: "reserved" })
+    expect(session.handoffs).toEqual([`record ${key}`, `clear ${key}`])
+  } finally {
+    await session.close()
+  }
+})
+
+// The same where the clear does not land: it is saved owed with the refusal, and asked again by
+// the next recovery pass and after a restart, until Dispatch has it; the next offer's record waits
+// for it. Controls: a failed clear that only warns (`clear-not-owed`); a record made while its
+// clear is owed (`record-before-owed-clear`).
+test("in a terminal session, a refusal's clear that fails is owed, asked again after a restart, and the next offer's record waits for it", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const calls: string[] = []
+  let clears = 0
+  const dispatch = (clearFails: () => boolean) => async () =>
+    ({
+      acceptMessageDelivery: async () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+      recoverMessageDelivery: async () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+      recordMessageDeliveryHandoff: async () => {
+        calls.push("record")
+        return accepted("ship it")
+      },
+      clearMessageDeliveryHandoff: async () => {
+        clears += 1
+        calls.push(clearFails() ? "clear refused" : "clear")
+        if (clearFails()) throw new Error("Dispatch is unreachable")
+        return accepted("ship it")
+      },
+    }) as unknown as DispatchClient
+  const first = await harness({
+    directory,
+    link: fakeMod({
+      "session.message": () => ({ as: "row", deny: "the session is busy", wrote: "nothing" }),
+    }).link,
+    dispatch: dispatch(() => true),
+  })
+  try {
+    await first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await first.router.idle()
+    expect(calls).toEqual(["record", "clear refused"])
+    expect((await readUserTurnState(first.stateFile)).handoff_clears).toEqual([key])
+    await first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await first.router.idle()
+    expect(calls).toEqual(["record", "clear refused", "clear refused"])
+  } finally {
+    await first.close()
+  }
+  resetUserTurnAcceptsForTests()
+  const restarted = await harness({
+    directory,
+    link: fakeMod({ "session.message": () => ({ as: "prompt" }) }).link,
+    dispatch: dispatch(() => false),
+  })
+  try {
+    await restarted.recover()
+    await restarted.router.idle()
+    expect(calls.slice(3)).toEqual(["clear"])
+    expect((await readUserTurnState(restarted.stateFile)).handoff_clears).toBeUndefined()
+    await restarted.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await restarted.router.idle()
+    expect(calls.slice(3)).toEqual(["clear", "record"])
+    expect(clears).toBe(3)
+  } finally {
+    await restarted.close()
+  }
+})
+
+// A refusal that wrote nothing after an earlier offer that may have written, as an offer a restart
+// cut short, posts no clear: the handoff record stays, since the Send may have run. Control: a
+// clear on every refusal that wrote nothing (`clear-after-may-have-written`).
+test("in a terminal session, a refusal after an offer a restart cut short posts no clear of the handoff record", async () => {
+  const directory = turnDirectory()
+  const first = await sameWordsSession([pendingAnswer().answer], { directory })
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  const restarted = await sameWordsSession([() => Promise.reject(notSent())], { directory })
+  try {
+    await restarted.send(MESSAGE).catch(() => undefined)
+    await restarted.session.router.idle()
+    expect(restarted.mod.madeOf("session.message")).toHaveLength(1)
+    expect(restarted.session.handoffs).toEqual([`record ${MESSAGE}#1`])
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// The mod's answer to a Send's write says whether its write-once record of the Send saved, and the
+// plugin saves that beside the record's write history; an older mod's answer, which names none,
+// reads as unsaved. Control: an answer whose record field is not saved (`mod-record-dropped`).
+test.each([
+  ["saved", { as: "prompt", record: "saved" }, "saved"],
+  ["unsaved", { as: "prompt", record: "unsaved" }, "unsaved"],
+  ["named by no field", { as: "prompt" }, "unsaved"],
+] as const)(
+  "in a terminal session, a write the mod answered with its record %s saves that with the Send's record",
+  async (_name, answer, saved) => {
+    const key = `${MESSAGE}#1`
+    const session = await harness({
+      link: fakeMod({ "session.message": () => answer }).link,
+      accept: () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+    })
+    try {
+      expect(
+        await session.router.route(frame(personSends("ship it", { eventId: "evt-record" }))),
+      ).toBe(true)
+      await session.router.idle()
+      expect(
+        (await readUserTurnState(session.stateFile)).attempts?.find((each) => each.key === key),
+      ).toMatchObject({ state: "prompt-taken", mod_record: saved })
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+// In a terminal session the mod answers a Send's write late, so the write ended unanswered and may
+// have run, which the record keeps (`wrote` unknown). The next frame offers the mod again, and that
+// offer never reaches it: it wrote nothing, but the first may have, so the record stays handed, and
+// a Stop then names nothing of the Send and withdraws nothing. Control: today's open write, after
+// which the refusal puts the record back to reserved and the Stop withdraws and names it
+// (`unanswered-write-open`).
+test("in a terminal session, a Send whose write the mod answered late and whose next offer never reached the mod is withdrawn by no Stop", async () => {
+  const key = `${MESSAGE}#1`
+  const write = lateAnswer()
+  const live = await sameWordsSession([write.answer, () => Promise.reject(notSent())])
+  const channel = stopChannel(live.session)
+  try {
+    const sending = live.send(MESSAGE).catch(() => "rejected")
+    await waitFor(async () => live.mod.madeOf("session.message").length === 1, "the write")
+    write.late()
+    await sending
+    await live.session.router.idle()
+    expect(live.session.state.record(key)).toMatchObject({ state: "handed", wrote: "unknown" })
+    await live.send(MESSAGE).catch(() => undefined)
+    await live.session.router.idle()
+    expect(live.mod.madeOf("session.message")).toHaveLength(2)
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([])
+    expect(await stop.finish([])).toEqual([])
+    expect(live.session.state.withdrawal(key)).toBeUndefined()
+    expect(live.session.state.record(key)).toMatchObject({ state: "handed" })
+  } finally {
+    await live.session.close()
+  }
+})
+
+// A terminal Send restored handed after a write a restart cut short, whose next offer the mod's
+// hook refuses having written nothing: the earlier write may have run, so the record is saved as
+// one a write may have written, its cannot-tell reply posts, and no frame offers it again. Control:
+// today's kept record, which saves nothing, so no reply ever posts and each frame offers again
+// (`refusal-after-cut-saves-nothing`).
+test("in a terminal session, a Send restored handed after a cut write whose next offer the hook refused gets its cannot-tell reply and no third offer", async () => {
+  let clock = 1_000_000
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const first = await sameWordsSession([pendingAnswer().answer], { directory, now: () => clock })
+  void first.send(MESSAGE).catch(() => undefined)
+  await waitFor(async () => first.mod.madeOf("session.message").length === 1, "the write")
+  await first.session.close()
+  resetUserTurnAcceptsForTests()
+  clock += 1_000
+  const restarted = await sameWordsSession(
+    [() => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it", wrote: "nothing" })],
+    { directory, now: () => clock },
+  )
+  try {
+    await restarted.send(MESSAGE).catch(() => undefined)
+    await restarted.session.router.idle()
+    expect(restarted.session.state.record(key)).toMatchObject({ state: "handed", wrote: "failed" })
+    clock += UNKNOWN_SEND_BOUND_MS + 1
+    await restarted.session.recover()
+    await restarted.session.router.idle()
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+    await restarted.send(MESSAGE).catch(() => undefined)
+    await restarted.session.router.idle()
+    expect(restarted.mod.madeOf("session.message")).toHaveLength(1)
+    expect(cannotTellOn(restarted, MESSAGE)).toBe(1)
+  } finally {
+    await restarted.session.close()
+  }
+})
+
+// In a Legion pane beside a released bridge the bridge refuses a Send's line having written
+// nothing, the plugin clears its handoff record at Dispatch, and the process ends before the
+// refusal's save. A restart reads the record handed, whose second write nothing guards, so it gives
+// the Send at most the cannot-tell and never a second line. Control: the refusal saved before the
+// clear (`clear-after-save`), whose restart finds the refusal and writes the line again.
+test("in a Legion pane beside a released bridge, a death between a refusal's handoff clear and its save leaves a restart that hands the Send over no second time", async () => {
+  const key = `${MESSAGE}#1`
+  const directory = turnDirectory()
+  const stateFile = userTurnStateFile(directory, SESSION)
+  let file: string | undefined
+  const first = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => ({ ...accepted("ship it"), write_receipt: "pending" }),
+        recordMessageDeliveryHandoff: async () => accepted("ship it"),
+        clearMessageDeliveryHandoff: async () => {
+          file ??= readFileSync(stateFile, "utf8")
+          return accepted("ship it")
+        },
+      }) as unknown as DispatchClient,
+    inbox: async () => {
+      throw bridgeRefusal("the bridge refused the line")
+    },
+    inboxRows: "message",
+  })
+  await first.router.route(frame(personSends("ship it"))).catch(() => undefined)
+  await first.router.idle()
+  await first.close()
+  if (file === undefined) throw new Error("the plugin cleared no handoff record")
+  await writeFile(stateFile, file)
+  resetUserTurnAcceptsForTests()
+  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+  const restarted = await harness({
+    link: fakeMod({}).link,
+    directory,
+    dispatch: pendingReceiptDispatch(),
+    inbox: async (line) => {
+      lines.push(line)
+      return new Promise(() => undefined)
+    },
+    inboxRows: "message",
+  })
+  try {
+    expect(restarted.state.record(key)).toMatchObject({ state: "handed" })
+    await restarted.router.route(frame(personSends("ship it"))).catch(() => undefined)
+    await restarted.router.idle()
+    expect(lines).toEqual([])
+  } finally {
+    await restarted.close()
   }
 })
 
@@ -10826,7 +11257,7 @@ test("queue-full admission recovers a saved write whose handled marker was prune
     taken: async () => undefined,
     session: modSession({ link: fakeMod().link, warn: () => undefined }),
     dispatch: async () =>
-      ({
+      withHandoffRoutes({
         recoverMessageDelivery: async () => {
           modes.push("recover")
           return { ...accepted("saved write"), write_receipt: "pending" }
@@ -10834,7 +11265,7 @@ test("queue-full admission recovers a saved write whose handled marker was prune
         confirmMessageDeliveryWritten: async () => {
           modes.push("written")
         },
-      }) as unknown as DispatchClient,
+      } as unknown as DispatchClient),
     reply: async (_delivery, result) => {
       errors.push(result)
       return undefined
