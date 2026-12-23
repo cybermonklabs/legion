@@ -230,17 +230,6 @@ type movedOn struct {
 	reportDefect, toRoot bool
 }
 
-// A merge of the task's own pull request into another Legion issue's branch before the move into
-// merging is taken at that move exactly as the same merge into main is, whichever move it is
-// (startMove): the release of a parent held for its child before its merge and
-// its retro, once the child leaves (StartHeldRetro), and the pass of the last step of a parent with
-// nothing beneath it (transition). Each path runs once with #42 merged into main, the control, and
-// once with #42 merged into LEGION-300's branch, and the two end where the control does: out of
-// merging, with the same status, the same starts of the retro beside the merge and the same place
-// for its findings.
-//
-// The fault it catches is a move into merging that judges a merge by its base, under which the
-// merge into another issue's branch left the issue in merging with its findings sent elsewhere.
 func TestAMergeIntoAnotherIssuesBranchIsTakenAtTheMoveIntoMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
