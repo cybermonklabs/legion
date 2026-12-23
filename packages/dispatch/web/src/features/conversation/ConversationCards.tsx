@@ -90,8 +90,6 @@ import { capabilitiesForTarget, TargetedMessageCard } from "./TargetedMessageCar
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
-/** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`, with the comment's stored mention title as its fallback; a role stays text. */
 function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, string>): AgentPart {
   if (target === null) return "agent";
   const sessionId = sessionOfAddress(target);
@@ -100,8 +98,6 @@ function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, st
     : { sessionId, storedTitle: storedTitles?.get(sessionId) };
 }
 
-/** The session a thread's newest attempt reached, or the target it was aimed at: what the card
- *  and its delivery lines call the recipient. */
 function recipientOf(deliveries: readonly MessageDelivery[], target: string | null): AgentPart {
   const last = deliveries.at(-1);
   return last === undefined || last.session_id === ""
@@ -109,26 +105,8 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
     : { sessionId: last.session_id, storedTitle: undefined };
 }
 
-/**
- * Where the mark goes on a card that draws no metadata line to carry it: over the card's
- * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
- * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
- * with a block of its own would drop every card under it by that block's height as it went,
- * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
- * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
- * the list scrolls behind on a phone.
- */
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
 
-/** The mark an unread conversation carries: its newest activity, `at`, is at or after the
- *  reader's watermark (`user_issue_state.last_read_seq`, as the tab's unread boundary: `useUnread`,
- *  `tab-values.ts`). It is exactly as tall as the `text-sm` line it sits in (`h-5`, that line's
- *  20 px box) and centred in it rather than aligned on its own baseline, which in an
- *  `items-baseline` byline would push the pill down and grow the row by a pixel. So a byline
- *  holding the mark is already the height it will be once the read mark clears it a second later,
- *  and no card moves under a reader's finger. `corner` hangs it over the card's corner
- *  (`CORNER_MARK`). */
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
   if (!unread) return null;
@@ -142,8 +120,6 @@ export function UnreadMark({ at, corner = false }: { at: string; corner?: boolea
   return corner ? <div className={CORNER_MARK}>{mark}</div> : mark;
 }
 
-/** The delivery a reply into this thread inherits: the root's target, in the mode of the
- *  thread's most recent attempt (root or any reply). */
 function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | undefined {
   if (root.kind !== "targeted-message" || root.root.target === null) {
     return undefined;
@@ -161,7 +137,6 @@ function threadDelivery(root: MessageConversation): ReplyTarget["thread"] | unde
   return { delivery: mode ?? "steer", target: root.root.target };
 }
 
-/** What the composer quotes when the reader replies to `message`. */
 function replyTargetFor(
   message: MessageWithTrees,
   root: MessageConversation,
@@ -179,13 +154,8 @@ function replyTargetFor(
   };
 }
 
-/** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
- *  `target`, and the words' Markdown blocks go at the end of what it holds. */
 export type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
 
-/** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
- *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
- *  retry row while unanswered, and every reply can be replied to, on a closed issue too. */
 function ConversationReply({
   currentReplyId,
   issueKey,
@@ -198,10 +168,8 @@ function ConversationReply({
 }: {
   currentReplyId: string | undefined;
   issueKey: string;
-  /** The shared thread read mark (`useMarkThreadRead`), on the thread's newest reply. */
   markRef?: DwellRef;
   onReply: (target: ReplyTarget) => void;
-  /** Quote reply on the reply's words, in a reply to it; absent while no reply can start. */
   onQuoteReply: QuoteReply | undefined;
   reply: MessageWithTrees;
   replyDisabled: boolean;
@@ -295,8 +263,6 @@ function Thread({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  // The shared thread read mark: the thread is read once its newest reply has been on screen.
-  // It watches that reply's own element, so a thread taller than the screen still clears.
   const newest = root.replies.at(-1);
   const markRef = useMarkThreadRead({
     enabled: true,
@@ -304,8 +270,6 @@ function Thread({
     owner: { issue: issueKey },
     threadId: root.root.id,
   }).ref;
-  // A thread in the Conversation folds nothing: the reader's order alone places its replies
-  // (`features/threads/thread-layout.ts`).
   const [threadOrder] = useThreadOrder();
   const { shown } = threadLayout({ collapse: false, order: threadOrder, replies: root.replies });
   if (root.replies.length === 0) return null;
@@ -332,9 +296,6 @@ export function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean 
   return <PinButton label={pinned ? "Unpin" : "Pin"} onClick={onPin} pinned={pinned} quiet />;
 }
 
-/** A card drawn beside its author's avatar, a message's or a handoff's: the avatar, the card's
- *  text (`children`) and its controls (`actions`) in one row, and what the card draws under that
- *  row (`under`, a message's thread). */
 export function AvatarTurn({
   actions,
   author,
@@ -348,7 +309,6 @@ export function AvatarTurn({
   author: Actor;
   children: ReactNode;
   current: boolean;
-  /** The card's `data-turn`. */
   id: string;
   register?: DwellRef;
   under?: ReactNode;
@@ -370,9 +330,6 @@ export function AvatarTurn({
   );
 }
 
-/** A message's byline, as both message cards draw it: its author, when it was sent and whether it
- *  was edited since, what the card puts beside them (`actions`), and its `New` mark. `layout` is
- *  the line's own flex layout, which each card sets. */
 function MessageByline({
   actions,
   item,
@@ -387,7 +344,7 @@ function MessageByline({
   return (
     <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
       <AgentName actor={message.author} className="font-semibold" inline />
-      {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+      {}
       <span {...firstScreen}>
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
@@ -398,9 +355,6 @@ function MessageByline({
   );
 }
 
-/** A message's text and quote target, shared by ordinary and targeted message turns. Each kind
- *  is a row of the reading list, which a mount names in its own `surface` as written, so each
- *  kind has its mount. */
 function MessageTurnText({
   issueKey,
   item,
@@ -464,7 +418,6 @@ export function MessageTurn({
   issueKey: string;
   item: Extract<Conversation, { kind: "message" }>;
   onPin: () => void;
-  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
   onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   pinned: boolean;
@@ -506,8 +459,6 @@ export function MessageTurn({
   );
 }
 
-/** What the composer quotes when the reader replies to `comment`: its author, and the
- *  mentions the reply starts with, each named as the mention picker names it (`sessionText`). */
 function commentReplyTarget(
   comment: CommentWithTrees,
   text: Pick<AgentText, "sessionText">,
@@ -539,10 +490,6 @@ function commentReplyTarget(
   };
 }
 
-/** The titles the stored text put in session mentions. Read the same grouped link words and
- *  formatting as the renderer, not Markdown syntax or a cached registry title. A link's text
- *  nodes occupy `words.length` document positions, so the next part of that link is not read
- *  again as a new mention where its author formatted only part of its words. */
 function storedMentionTitles(
   parsed: MarkdownRendering["parsed"]
 ): ReadonlyMap<string, string> | undefined {
@@ -565,11 +512,6 @@ function storedMentionTitles(
   return titles.size === 0 ? undefined : titles;
 }
 
-/** A comment's mention deliveries, at least one, each with its Retry while `isSafeRetry` holds
- *  for it. While a retry's write is out (`retrying`), every Retry of the list is held
- *  (`heldPress`), as the targeted-message card's retry row is held (`DeliveryRetry`), not
- *  disabled. The pressed one keeps the focus and its Tab stop, and a press of any of them sends
- *  nothing. */
 function CommentDeliveryList({
   comment,
   deleted,
@@ -578,8 +520,6 @@ function CommentDeliveryList({
   retrying,
 }: {
   comment: Pick<CommentWithTrees, "body" | "body_tree">;
-  /** The comment's deletion, where its author deleted it (`postDeletion`): a deleted comment's
-   *  mention is sent again in no mode (`resendable`). */
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
   onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;
@@ -594,8 +534,6 @@ function CommentDeliveryList({
       }),
     [comment.body, comment.body_tree]
   );
-  // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
-  // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
   const offered = resendable(deleted);
   return (
     <ul
@@ -611,17 +549,10 @@ function CommentDeliveryList({
           answeredWithError: delivery.answeredWithError,
           error: delivery.error,
         };
-        // The same rule the targeted-message card applies: a mention's Retry re-sends its own
-        // mode under its own key, so it is offered only while `isSafeRetry` holds, and the
-        // guidance beside it names that Retry or a new comment, both of which a closed issue
-        // takes too.
         const safeRetry = offered && isSafeRetry(outcome);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
         const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
         const recipient = targetPart(delivery.target, mentionTitles);
-        // A send the post's delete ended did not fail: the delete ended it. Its line says so where
-        // the state stands, in the words the targeted message card says it in, as the Pinned and
-        // Activity tabs say it, and says nothing after them.
         const ended = delivery.state === "failed" && delivery.error === DELETED_POST_DELIVERY_ERROR;
         return (
           <li
@@ -672,9 +603,6 @@ function CommentDeliveryList({
   );
 }
 
-/** What a comment's card reads of a document of its issue: the document's id, which the comment's
- *  anchor names, and where the document stands, which the card's link to it is built from
- *  (`documentItemPath`). A new version of the document moves none of it. */
 export type IssueDocumentAddress = Pick<
   Artifact,
   "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
@@ -713,22 +641,11 @@ export function CommentTurn({
   issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   composerClassName?: string;
   current: boolean;
-  /** The reply a deep link named, marked inside the thread. */
   currentReplyId: string | undefined;
-  /** The comment whose editor is open in the thread. The tab owns it, so the phone thread view's
-   *  card, drawn afresh each time the view opens, finds the editor the reader left open. */
   editingCommentId: string | undefined;
-  /** Whether the reader has the thread open inline. The tab owns it, so a comment whose thread is
-   *  open stays in the list whoever resolves it (`shown`), with its reply and the reply's send. */
   expanded: boolean;
   forceExpanded?: boolean;
   hideReplyComposer?: boolean;
-  /** Drops the card's `New` mark. The phone thread dialog sets it: the reader has the
-   *  conversation open and is reading it, so the badge says nothing above the card they are in,
-   *  and a card that never draws one cannot move the thread's rows when it goes. The mark is
-   *  written from that same card a second after it is on screen, and the `lastReadSeq` it moves
-   *  is in the `unreadBoundary` read's key, so the read re-enters `isPending`, `unreadFrom` goes
-   *  undefined and every `New` unmounts - under whatever the reader is pressing in the thread. */
   hideUnreadMark?: boolean;
   isClosed: boolean;
   isPhone?: boolean;
@@ -738,16 +655,12 @@ export function CommentTurn({
   onEditingChange: (id: string | undefined) => void;
   onPhoneThreadToggle?: () => void;
   onPin: () => void;
-  /** Starts a reply, and says whether it did: a send that is out refuses it. On a phone a comment's
-   *  reply is its thread's, so the host opens the thread with it. */
   onReply: (target: ReplyTarget) => boolean;
   onRetryAction: () => void;
   pendingAction: boolean;
   pinned: boolean;
   register?: DwellRef;
   replyDisabled: boolean;
-  /** The tab's send name, beneath which the thread card's own reply composer names its send
-   *  (`threadReplySendKey`). */
   sendKey: MutationKey;
   setExpanded: (expanded: boolean) => void;
   viewerLogin: string;
@@ -755,9 +668,6 @@ export function CommentTurn({
   const queryClient = useQueryClient();
   const agentText = useAgentText(item);
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
-  /** One attempt of a comment edit's save, which marks the comment saving while it is out and
-   *  reads the issue's comments again once it lands (`readAfterOwnEdit`): `save` is the request
-   *  the composer's press made (`SaveCommentEdit`). */
   const editComment = useCallback<SaveCommentEdit>(
     async (id, save) => {
       setSavingCommentEditId(id);
@@ -775,8 +685,6 @@ export function CommentTurn({
     () => threadReplySendKey(sendKey, item.root.id),
     [item.root.id, sendKey]
   );
-  // Collapse thread waits for the reply until its deadline, so its answer lands where it was sent;
-  // past it the reader may leave, and the held-send store keeps the reply for the thread's return.
   const { sending: replySending, sendingNow: replySendingNow } = useSending(replySendKey, {
     untilDeadline: true,
   });
@@ -810,8 +718,6 @@ export function CommentTurn({
   const artifactSlug = anchorArtifact?.slug;
   const currentExpanded = forceExpanded || expanded;
   const toggleThread = () => {
-    // A thread whose own reply is out stays open, from Send's own task on, until the send's
-    // deadline (`replySendingNow`'s `untilDeadline`).
     if (currentExpanded && replySendingNow()) return;
     if (forceExpanded || (isPhone && !expanded)) {
       onPhoneThreadToggle?.();
@@ -819,10 +725,6 @@ export function CommentTurn({
     }
     setExpanded(!expanded);
   };
-  // Quote reply on the thread's words goes where a reply to it goes: the composer already
-  // answering it (the docked one), on a phone the thread's own composer, which its Reply opens,
-  // and otherwise the card's reply box, opened. None while a send of the tab's is out, the
-  // card's own reply among them (`replyDisabled`).
   const quoteReply = (blocks: readonly string[]) => {
     if (isPhone) {
       if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
@@ -865,13 +767,9 @@ export function CommentTurn({
         owner={{ key: issueKey, kind: "issue" }}
         pendingAction={pendingAction}
         pulseOrphanBlock={false}
-        // A reply the card keeps while its thread is closed comes back with Expand thread: the
-        // turn's Reply answers through another composer.
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
         showReference={false}
-        // A comment with no deliveries draws no list, so its card does not follow the agent rows
-        // the list judges each delivery's capabilities by (`useTabAgents`).
         renderDeliveries={(comment) => {
           const deliveries = deliveriesFor(comment.id);
           return deliveries.length === 0 ? null : (
@@ -940,7 +838,6 @@ export function TargetedMessageTurn({
   currentReplyId: string | undefined;
   issueKey: string;
   item: Extract<Conversation, { kind: "targeted-message" }>;
-  /** Quote reply on the message's words, in a reply to it; absent while no reply can start. */
   onQuoteReply: QuoteReply | undefined;
   onReply: (target: ReplyTarget) => void;
   register?: DwellRef;

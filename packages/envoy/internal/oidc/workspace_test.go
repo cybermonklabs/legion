@@ -5,15 +5,10 @@ import (
 	"testing"
 )
 
-// workspaceAccount is a verified Google ID token's claims, as a domain-mode code flow reads them,
-// for an account of the Workspace domain flowDomain.
 func workspaceAccount() Claims {
 	return Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: flowDomain}
 }
 
-// The login is the lowercased email of an account whose hd is the domain and whose email Google
-// has verified. The domain is read from hd alone: an account of the domain whose address is at
-// another of the Workspace's domains is the domain's.
 func TestWorkspaceLoginIsTheLowercasedVerifiedEmailOfTheDomain(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -34,8 +29,6 @@ func TestWorkspaceLoginIsTheLowercasedVerifiedEmailOfTheDomain(t *testing.T) {
 	}
 }
 
-// Each refusal wraps its own reason, and still names the login when the email has an address's
-// shape, so the refusal can name the person.
 func TestWorkspaceLoginRefusesEachWayWithItsReason(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

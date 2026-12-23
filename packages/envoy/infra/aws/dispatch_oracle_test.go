@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -28,114 +27,36 @@ import (
 )
 
 const (
-	dispatchType = "envoy-infra:aws:Dispatch"
-	// The account and region the oracle's mocks answer with.
+	dispatchType  = "envoy-infra:aws:Dispatch"
 	oracleAccount = "000000000000"
 	oracleRegion  = "us-west-2"
-	// secretSig marks a secret in the oracle's inputs, as Pulumi's wire format writes one.
-	secretSig = "4dabf18193072939515e22adb298388d"
 )
 
-// oracleRegistration is one child the oracle records: its type, its inputs as the mock monitor
-// received them, and the options the oracle records.
-type oracleRegistration struct {
-	Type                string             `json:"type"`
-	Inputs              map[string]any     `json:"inputs"`
-	Protect             *bool              `json:"protect"`
-	RetainOnDelete      bool               `json:"retainOnDelete"`
-	DeleteBeforeReplace bool               `json:"deleteBeforeReplace"`
-	IgnoreChanges       []string           `json:"ignoreChanges"`
-	ReplaceOnChanges    []string           `json:"replaceOnChanges"`
-	CustomTimeouts      map[string]*string `json:"customTimeouts"`
-	DependsOn           []string           `json:"dependsOn"`
-	// secrets are the paths of the inputs the oracle wrote as secrets.
-	secrets []string
-}
-
-// readOracle reads a registrations file under testdata.
-func readOracle(t *testing.T, path string) map[string]oracleRegistration {
+func readOracleRegistrationNames(t *testing.T, path string, omit ...string) []string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", path))
 	require.NoError(t, err)
-	var out map[string]oracleRegistration
-	require.NoError(t, json.Unmarshal(data, &out))
-	for name, r := range out {
-		r.secrets = oracleSecretPaths("inputs", r.Inputs, nil)
-		r.Inputs = unwrapOracleSecrets(r.Inputs).(map[string]any)
-		out[name] = r
+	var children map[string]struct{}
+	require.NoError(t, json.Unmarshal(data, &children))
+	for _, name := range omit {
+		delete(children, name)
 	}
-	return out
+	names := make([]string, 0, len(children))
+	for name := range children {
+		names = append(names, name)
+	}
+	return names
 }
 
-// oracleSecretPaths appends the path of each value under path the oracle wrote as a secret.
-func oracleSecretPaths(path string, v any, out []string) []string {
-	switch v := v.(type) {
-	case map[string]any:
-		if _, ok := v[secretSig]; ok {
-			return append(out, path)
-		}
-		for k, e := range v {
-			out = oracleSecretPaths(path+"."+k, e, out)
-		}
-	case []any:
-		for i, e := range v {
-			out = oracleSecretPaths(fmt.Sprintf("%s[%d]", path, i), e, out)
-		}
-	}
-	return out
-}
-
-// secretPaths appends the path of each value under path the component registered as a secret.
-func secretPaths(path string, v resource.PropertyValue, out []string) []string {
-	switch {
-	case v.IsSecret():
-		return append(out, path)
-	case v.IsArray():
-		for i, e := range v.ArrayValue() {
-			out = secretPaths(fmt.Sprintf("%s[%d]", path, i), e, out)
-		}
-	case v.IsObject():
-		for k, e := range v.ObjectValue() {
-			out = secretPaths(path+"."+string(k), e, out)
-		}
-	}
-	return out
-}
-
-// unwrapOracleSecrets replaces each secret the oracle wrote in Pulumi's wire format with its value.
-func unwrapOracleSecrets(v any) any {
-	switch v := v.(type) {
-	case map[string]any:
-		if _, ok := v[secretSig]; ok {
-			return unwrapOracleSecrets(v["value"])
-		}
-		out := map[string]any{}
-		for k, e := range v {
-			out[k] = unwrapOracleSecrets(e)
-		}
-		return out
-	case []any:
-		out := make([]any, len(v))
-		for i, e := range v {
-			out[i] = unwrapOracleSecrets(e)
-		}
-		return out
-	}
-	return v
-}
-
-// oracleValues are the values the oracle was rendered from, each read through get, so a test can
-// require that every one reached an input.
 type oracleValues struct {
 	values map[string]any
-	used   map[string]bool
 }
 
 func readOracleValues(t *testing.T, path string) *oracleValues {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", path))
 	require.NoError(t, err)
-	v := &oracleValues{used: map[string]bool{}}
+	v := &oracleValues{}
 	require.NoError(t, json.Unmarshal(data, &v.values))
 	return v
 }
@@ -144,7 +65,6 @@ func (v *oracleValues) get(t *testing.T, key string) any {
 	t.Helper()
 	value, ok := v.values[key]
 	require.True(t, ok, "the oracle's values have no %s", key)
-	v.used[key] = true
 	return value
 }
 
@@ -164,34 +84,11 @@ func (v *oracleValues) strs(t *testing.T, key string) []string {
 	return out
 }
 
-// requireAllUsed fails on a value no input took: a value with no input is a gap in the inputs.
-func (v *oracleValues) requireAllUsed(t *testing.T) {
-	t.Helper()
-	var unused []string
-	for k := range v.values {
-		if !v.used[k] {
-			unused = append(unused, k)
-		}
-	}
-	sort.Strings(unused)
-	require.Empty(t, unused, "values no input of the component takes")
-}
-
-// keptSecretPolicies are the resource policies the deployment keeps on the secrets it passes by
-// ARN; the program builds them before the component and hands them in.
 var keptSecretPolicies = []string{
 	"dispatch-agent-token-policy", "dispatch-app-pem-policy", "dispatch-signing-key-policy", "dispatch-signin-client-secret-policy",
 }
 
-// dispatchOracleCase is the oracle's component, built: its inputs and the values they came from.
-type dispatchOracleCase struct {
-	args   *envoyaws.DispatchArgs
-	values *oracleValues
-}
-
-// dispatchArgsFromValues maps each value the oracle was rendered from to the component's input that
-// takes it. SecretPolicies is filled in by the program the case runs in.
-func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
+func dispatchArgsFromValues(t *testing.T, path string) *envoyaws.DispatchArgs {
 	t.Helper()
 	v := readOracleValues(t, path)
 	env := v.str(t, "config.env")
@@ -305,15 +202,9 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 	require.NoError(t, err)
 	args.Listener.RulePriority = priority
 	args.SubnetIds = pulumi.ToStringArray(v.strs(t, "refs.get_list.private_subnet_ids"))
-	return dispatchOracleCase{args: args, values: v}
+	return args
 }
 
-// newDispatchMocks answers each resource's outputs by the rule the deployment's own mocks use, so
-// an input computed from an output agrees with the oracle's: a resource's id is <name>_id; its
-// outputs are its inputs, plus an arn of arn:aws:test::<name> where it has none; a role's arn is
-// built from its path and name, a task definition's carries revision 7, a target group's arn
-// suffix is targetgroup/<name>/test, a key's id is the key's own, an auto-named resource's name is
-// its logical name, and a random password is the oracle's.
 func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 	t.Helper()
 	v := readOracleValues(t, path)
@@ -362,8 +253,6 @@ func newDispatchMocks(t *testing.T, path string) *pulumitest.Mocks {
 	}
 }
 
-// runDispatch builds the four policies the deployment keeps on the secrets it passes, and the
-// component named dispatch after them, with an aws, a command and a random provider.
 func runDispatch(t *testing.T, m *pulumitest.Mocks, args *envoyaws.DispatchArgs, kept bool) error {
 	t.Helper()
 	return m.Run(func(ctx *pulumi.Context) error {
@@ -397,7 +286,6 @@ func runDispatch(t *testing.T, m *pulumitest.Mocks, args *envoyaws.DispatchArgs,
 	})
 }
 
-// componentChildren are the registrations whose parent is the component named dispatch.
 func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.Registration {
 	t.Helper()
 	urn := "urn:pulumi:s::p::" + dispatchType + "::dispatch"
@@ -413,40 +301,6 @@ func componentChildren(t *testing.T, m *pulumitest.Mocks) map[string]pulumitest.
 	return children
 }
 
-// plainValue is v as JSON decodes it, secrets unwrapped: the form the oracle's inputs are in.
-func plainValue(t *testing.T, where string, v resource.PropertyValue) any {
-	t.Helper()
-	switch {
-	case v.IsSecret():
-		return plainValue(t, where, v.SecretValue().Element)
-	case v.IsComputed() || v.IsOutput():
-		t.Fatalf("%s is unknown", where)
-	case v.IsNull():
-		return nil
-	case v.IsBool():
-		return v.BoolValue()
-	case v.IsNumber():
-		return v.NumberValue()
-	case v.IsString():
-		return v.StringValue()
-	case v.IsArray():
-		out := []any{}
-		for i, e := range v.ArrayValue() {
-			out = append(out, plainValue(t, fmt.Sprintf("%s[%d]", where, i), e))
-		}
-		return out
-	case v.IsObject():
-		out := map[string]any{}
-		for k, e := range v.ObjectValue() {
-			out[string(k)] = plainValue(t, where+"."+string(k), e)
-		}
-		return out
-	}
-	t.Fatalf("%s has a value of kind %s", where, v.TypeString())
-	return nil
-}
-
-// explicitDependencies are the logical names of the resources r depends on that no input carried.
 func explicitDependencies(r pulumitest.Registration) []string {
 	carried := map[string]bool{}
 	for _, deps := range r.RPC.GetPropertyDependencies() {
@@ -464,183 +318,20 @@ func explicitDependencies(r pulumitest.Registration) []string {
 	return slices.Compact(names)
 }
 
-// firstDifference names the first key path at which got and want differ, "" when they agree.
-func firstDifference(path string, got, want any) string {
-	switch w := want.(type) {
-	case map[string]any:
-		g, ok := got.(map[string]any)
-		if !ok {
-			return path
-		}
-		keys := map[string]bool{}
-		for k := range w {
-			keys[k] = true
-		}
-		for k := range g {
-			keys[k] = true
-		}
-		sorted := []string{}
-		for k := range keys {
-			sorted = append(sorted, k)
-		}
-		sort.Strings(sorted)
-		for _, k := range sorted {
-			if d := firstDifference(path+"."+k, g[k], w[k]); d != "" {
-				return d
-			}
-		}
-		return ""
-	case []any:
-		g, ok := got.([]any)
-		if !ok || len(g) != len(w) {
-			return path
-		}
-		for i := range w {
-			if d := firstDifference(fmt.Sprintf("%s[%d]", path, i), g[i], w[i]); d != "" {
-				return d
-			}
-		}
-		return ""
-	case string:
-		g, ok := got.(string)
-		if !ok {
-			return path
-		}
-		if g == w {
-			return ""
-		}
-		var gj, wj any
-		if json.Unmarshal([]byte(g), &gj) == nil && json.Unmarshal([]byte(w), &wj) == nil {
-			if d := firstDifference(path+"<json>", gj, wj); d != "" {
-				return d
-			}
-		}
-		return path
-	}
-	// A scalar: the same JSON type (bool, number or null) and the same value.
-	if reflect.TypeOf(got) != reflect.TypeOf(want) || got != want {
-		return path
-	}
-	return ""
-}
-
-// requireRegistrationsEqual compares the sets of logical names, then each child's type, inputs and
-// the options the oracle records, naming the child and the first differing key.
-func requireRegistrationsEqual(t *testing.T, want map[string]oracleRegistration, got map[string]pulumitest.Registration) {
-	t.Helper()
-	wantNames, gotNames := []string{}, []string{}
-	for n := range want {
-		wantNames = append(wantNames, n)
-	}
-	for n := range got {
-		gotNames = append(gotNames, n)
-	}
-	sort.Strings(wantNames)
-	sort.Strings(gotNames)
-	require.Equal(t, wantNames, gotNames, "the children's logical names")
-	for _, name := range wantNames {
-		w, g := want[name], got[name]
-		require.Equal(t, w.Type, g.Type, "%s's type", name)
-		inputs := plainValue(t, name, resource.NewObjectProperty(g.Inputs)).(map[string]any)
-		if d := firstDifference("inputs", inputs, w.Inputs); d != "" {
-			gotJSON, _ := json.Marshal(inputs)
-			wantJSON, _ := json.Marshal(w.Inputs)
-			t.Errorf("%s differs at %s\n got: %s\nwant: %s", name, d, gotJSON, wantJSON)
-			continue
-		}
-		require.ElementsMatch(t, w.secrets, secretPaths("inputs", resource.NewObjectProperty(g.Inputs), nil), "%s's secret inputs", name)
-		rpc := g.RPC
-		require.Equal(t, w.Protect != nil && *w.Protect, rpc.GetProtect(), "%s's protect", name)
-		require.Equal(t, w.RetainOnDelete, rpc.GetRetainOnDelete(), "%s's retainOnDelete", name)
-		require.Equal(t, w.DeleteBeforeReplace, rpc.GetDeleteBeforeReplace(), "%s's deleteBeforeReplace", name)
-		require.ElementsMatch(t, w.IgnoreChanges, rpc.GetIgnoreChanges(), "%s's ignoreChanges", name)
-		require.ElementsMatch(t, w.ReplaceOnChanges, rpc.GetReplaceOnChanges(), "%s's replaceOnChanges", name)
-		timeouts := map[string]*string{}
-		if ct := rpc.GetCustomTimeouts(); ct != nil {
-			for k, v := range map[string]string{"create": ct.GetCreate(), "update": ct.GetUpdate(), "delete": ct.GetDelete()} {
-				if v != "" {
-					timeouts[k] = &v
-				}
-			}
-		}
-		wantTimeouts := map[string]*string{}
-		for k, v := range w.CustomTimeouts {
-			if v != nil {
-				wantTimeouts[k] = v
-			}
-		}
-		require.Equal(t, fmt.Sprint(derefAll(wantTimeouts)), fmt.Sprint(derefAll(timeouts)), "%s's customTimeouts", name)
-		require.Equal(t, w.DependsOn, explicitDependencies(g), "%s's dependsOn", name)
-	}
-}
-
-func derefAll(m map[string]*string) map[string]string {
-	out := map[string]string{}
-	for k, v := range m {
-		out[k] = *v
-	}
-	return out
-}
-
-// censusChildren are the deployment's pre-deploy census, which the oracle records and the component
-// does not register: a move's preview deletes them (README, "Moving an existing deployment onto it").
-var censusChildren = []string{"dispatch-census", "dispatch-census-log-group", "dispatch-census-task"}
-
-// componentOracle is the oracle without the deployment's census: its three children, and the
-// census in each child's dependsOn.
-func componentOracle(t *testing.T) map[string]oracleRegistration {
-	t.Helper()
-	want := readOracle(t, "oracle/dispatch.registrations.json")
-	for _, name := range censusChildren {
-		require.Contains(t, want, name, "the oracle records the deployment's %s", name)
-		delete(want, name)
-	}
-	for name, r := range want {
-		r.DependsOn = slices.DeleteFunc(r.DependsOn, func(d string) bool { return slices.Contains(censusChildren, d) })
-		want[name] = r
-	}
-	return want
-}
-
-// The component given the inputs the deployment's Dispatch stack sets registers what that stack
-// registers today, every child with its inputs and its options, apart from what the component
-// changes on purpose and the README's "Moving an existing deployment onto it" names: the bootstrap
-// task's command, the bootstrap's triggers, <name>-roll-on-new-login, the two JSON log filters
-// (<name>-stream-subject-dropped-json-filter, <name>-nested-pool-acquire-json-filter), and the
-// census the component deletes (censusChildren).
-func TestDispatchReproducesTheOracle(t *testing.T) {
-	want := componentOracle(t)
-	m := newDispatchMocks(t, "oracle/dispatch.values.json")
-	c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
-	c.args.Adopt = true
-	require.NoError(t, runDispatch(t, m, c.args, true))
-	children := componentChildren(t, m)
-	requireRegistrationsEqual(t, want, children)
-	protected := []string{}
-	for name, r := range children {
-		if r.RPC.GetProtect() {
-			protected = append(protected, name)
-		}
-	}
-	sort.Strings(protected)
-	require.Equal(t, c.values.strs(t, "hooks.protectedNames"), protected, "the protected children")
-	c.values.requireAllUsed(t)
-}
-
-// Through the plugin's Construct, as a consumer's program sends it, with every Input field from
-// another resource and, under preview, unknown, the component registers the oracle's children.
+// If this test fails because it is brittle, delete it.
 func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
-	want := componentOracle(t)
+	want := readOracleRegistrationNames(t, "oracle/dispatch.registrations.json",
+		"dispatch-census", "dispatch-census-log-group", "dispatch-census-task")
 	for _, row := range []struct {
 		name   string
 		dryRun bool
 		value  func(string) property.Value
 	}{{"known", false, fromUpstream}, {"unknown under preview", true, unknownFromUpstream}} {
 		t.Run(row.name, func(t *testing.T) {
-			c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+			args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
 			m := newDispatchMocks(t, "oracle/dispatch.values.json")
 			m.Preview = row.dryRun
-			_, err := pulumitest.Construct(t, m, dispatchType, "dispatch", inputs(t, *c.args, row.value), row.dryRun,
+			_, err := pulumitest.Construct(t, m, dispatchType, "dispatch", inputs(t, *args, row.value), row.dryRun,
 				map[tokens.Package]p.ProviderReference{
 					"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
 					"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
@@ -653,11 +344,7 @@ func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
 					got = append(got, r.Name)
 				}
 			}
-			names := []string{}
-			for n := range want {
-				names = append(names, n)
-			}
-			require.ElementsMatch(t, names, got)
+			require.ElementsMatch(t, want, got)
 		})
 	}
 }

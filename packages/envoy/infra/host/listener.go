@@ -17,47 +17,32 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// listenerType is the component's token. pulumi-go-provider derives the same one from the
-// Listener type's package and name, and serves it under that token; NewListener registers with
-// the constant so it also runs outside the plugin, where no call carries a token.
 const listenerType = "envoy-infra:host:Listener"
 
 const (
 	defaultContainerName = "envoy-listener"
-	// waitTimeout is how long, in seconds, the docker provider waits for a new container's
-	// health check to pass.
-	waitTimeout = 90
+	waitTimeout          = 90
 )
 
 // ListenerArgs are the inputs of an envoy-infra:host:Listener.
 type ListenerArgs struct {
-	MachineID     string                  `pulumi:"machineId"`
-	NatsUrls      pulumi.StringArrayInput `pulumi:"natsUrls"`               // may come from another stack's output
-	Image         string                  `pulumi:"image"`                  // e.g. ghcr.io/cybermonklabs/legion/envoy:<tag>
-	ContainerName *string                 `pulumi:"containerName,optional"` // default "envoy-listener"
-	Port          *int                    `pulumi:"port,optional"`          // default core.DefaultListenerPort, 9020
-	Seed          pulumi.StringInput      `pulumi:"seed,optional" provider:"secret"`
-	Watchdog      *WatchdogArgs           `pulumi:"watchdog,optional"`
-	Adopt         *AdoptArgs              `pulumi:"adopt,optional"`
-	// The limit on the messages each agent session sends through the listener: how many a minute,
-	// from 1 to 60000, and how many at once, at least 1 and only with a rate. Unset, there is no
-	// limit, and a rate with no burst takes the rate as its burst.
-	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
-	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
-	// default true; false for a listener whose NATS is not reachable from where the stack is
-	// applied (the container is created and Docker restarts it until it connects)
-	WaitForHealthy *bool `pulumi:"waitForHealthy,optional"`
-	// default false; true only for a listener whose NATS user is a host-kind entry, the user its
-	// host's sessions share (core.HostPermissions, natsgrant.Host): it renders
-	// ENVOY_LISTENER_ROLE=host, and that listener runs fixed consumer names for good and reads no
-	// cutover marker its user may not read. Unset, the listener renders no role and reads the
-	// marker, and a read its grant refuses is no marker.
-	HostUser *bool `pulumi:"hostUser,optional"`
+	MachineID               string                  `pulumi:"machineId"`
+	NatsUrls                pulumi.StringArrayInput `pulumi:"natsUrls"`
+	Image                   string                  `pulumi:"image"`
+	ContainerName           *string                 `pulumi:"containerName,optional"`
+	Port                    *int                    `pulumi:"port,optional"`
+	Seed                    pulumi.StringInput      `pulumi:"seed,optional" provider:"secret"`
+	Watchdog                *WatchdogArgs           `pulumi:"watchdog,optional"`
+	Adopt                   *AdoptArgs              `pulumi:"adopt,optional"`
+	SenderMessagesPerMinute *int                    `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int                    `pulumi:"senderMessageBurst,optional"`
+	WaitForHealthy          *bool                   `pulumi:"waitForHealthy,optional"`
+	HostUser                *bool                   `pulumi:"hostUser,optional"`
 }
 
 // WatchdogArgs deploy the systemd watchdog that recreates a removed envoy-listener container.
 type WatchdogArgs struct {
-	Host string `pulumi:"host"` // the SSH address only; pulumi-command logs in as root (v1.2.1 remote/connection.go:57); "@" and "://" are refused
+	Host string `pulumi:"host"`
 }
 
 // Annotate names the type host:Watchdog in the schema: generated SDKs append Args to an object
@@ -82,26 +67,13 @@ type Listener struct {
 	Port          pulumi.IntOutput    `pulumi:"port"`
 }
 
-// listenerPlan is what a listener's inputs resolve to before anything registers.
 type listenerPlan struct {
 	containerName string
-	// plain is the listener's environment but natsUrls, which may be another resource's output and
-	// is known only when the container's envs resolve.
-	plain    core.ListenerConfig
-	adopt    AdoptArgs
-	packages []string // the provider packages the listener creates resources with
+	plain         core.ListenerConfig
+	adopt         AdoptArgs
+	packages      []string
 }
 
-// resolveListener gives each optional input its default and refuses every input it can check from
-// the inputs alone: all of them but natsUrls and seed, which may be another resource's output. It
-// registers nothing and needs no engine, so NewListener calls it first, and a refusal leaves
-// nothing behind.
-//
-// It refuses first a name or one of its own string inputs that holds an nkey seed
-// (bus.HoldsSeed), naming it and never the value: the name reaches every refusal and every
-// child's name, and each string input a refusal, a resource's inputs or an alias. machineId is
-// core.ListenerConfig.Check's to refuse, natsUrls Env's, the sender limit core.CheckSenderLimit's,
-// and seed is the one input that is a seed.
 func resolveListener(name string, args *ListenerArgs) (listenerPlan, error) {
 	if bus.HoldsSeed(name) {
 		return listenerPlan{}, fmt.Errorf("%s: %w", listenerType, core.SeedRefusal("the listener's name"))
@@ -134,21 +106,16 @@ func resolveListener(name string, args *ListenerArgs) (listenerPlan, error) {
 		return listenerPlan{}, fmt.Errorf("%s %s: %w", listenerType, name, err)
 	}
 	if args.Watchdog == nil {
-		// NewListener reads adopt.watchdog only with a watchdog to adopt it into, so without one
-		// the old root-level command would be deleted, its delete text run as root on the host.
 		if plan.adopt.Watchdog != nil {
 			return listenerPlan{}, fmt.Errorf("%s %s: adopt.watchdog names %q, but watchdog is not set, so nothing takes it over",
 				listenerType, name, *plan.adopt.Watchdog)
 		}
 		return plan, nil
 	}
-	// The watchdog's files and units are fixed per host and name the container envoy-listener.
 	if plan.containerName != defaultContainerName {
 		return listenerPlan{}, fmt.Errorf("%s %s: watchdog supervises only a container named %q, not containerName %q",
 			listenerType, name, defaultContainerName, plan.containerName)
 	}
-	// It recreates a removed container from an env file that holds no secret, so the recreated
-	// listener would come back without its seed.
 	if args.Seed != nil {
 		return listenerPlan{}, fmt.Errorf("%s %s: watchdog and seed cannot both be set: the watchdog recreates "+
 			"a removed container from an env file that holds no secret", listenerType, name)
@@ -157,8 +124,6 @@ func resolveListener(name string, args *ListenerArgs) (listenerPlan, error) {
 		return listenerPlan{}, fmt.Errorf("%s %s: watchdog.host must be the bare SSH address, with no user or "+
 			"scheme (pulumi-command logs in as root): %q", listenerType, name, args.Watchdog.Host)
 	}
-	// The create script echoes the name inside double quotes, where the shell expands $, a
-	// backtick and \, and where a line break would end the command.
 	if strings.ContainsAny(name, "\"$`\\\n") {
 		return listenerPlan{}, fmt.Errorf("%s %q: with a watchdog the name may not contain \", $, a backtick, \\ "+
 			"or a newline, since the watchdog's script echoes it in double quotes", listenerType, name)
@@ -167,11 +132,8 @@ func resolveListener(name string, args *ListenerArgs) (listenerPlan, error) {
 	return plan, nil
 }
 
-// namedInput is one input's value and its name in the component's schema.
 type namedInput struct{ input, value string }
 
-// stringInputs are the listener's own string inputs that are given, by their names in the schema.
-// machineId is core's, natsUrls and seed are outputs.
 func stringInputs(args *ListenerArgs) []namedInput {
 	inputs := []namedInput{{"image", args.Image}}
 	add := func(input string, value *string) {
@@ -210,8 +172,6 @@ func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...p
 	if err := ctx.RegisterComponentResource(listenerType, name, comp, opts...); err != nil {
 		return nil, err
 	}
-	// Registering replaces every output field with one the engine's answer resolves, so the
-	// outputs are set after it.
 	comp.ContainerName = pulumi.String(plan.containerName).ToStringOutput()
 	comp.Port = pulumi.Int(port).ToIntOutput()
 
@@ -285,8 +245,6 @@ func NewListener(ctx *pulumi.Context, name string, args *ListenerArgs, opts ...p
 	return comp, nil
 }
 
-// childOptions parents a child to the listener and, when adopted names a root-level resource,
-// aliases the child to it, so the child takes over that resource's state.
 func childOptions(comp *Listener, adopted *string) []pulumi.ResourceOption {
 	opts := []pulumi.ResourceOption{pulumi.Parent(comp)}
 	if adopted != nil {

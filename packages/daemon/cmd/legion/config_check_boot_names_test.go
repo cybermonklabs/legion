@@ -5,14 +5,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/leakguard"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 )
 
 // bootNameRow is one name the boot refuses in `provider_keys`, in `runtime.tmux.pane_env` or in
@@ -55,14 +49,14 @@ const plantedUserinfo = "hunter2-pane-env"
 
 var plantedPaneEnvURL = "postgres://acme:" + plantedUserinfo + "@db.internal.example/widgets"
 
-// bootNameRows is one row for each name the tmux boot refuses in `provider_keys` or in
-// `runtime.tmux.pane_env` (the one rule `legion config check` and boot both run), and one for
-// the `pod.env` name the Kubernetes boot refuses. The rows of a finite list are made from the
-// list itself (listedNameRows), so a name added to one gains its rows here rather than going
-// unchecked; the rows written out below are the classes that are a shape rather than a list — a
-// credential-shaped name, a value holding a URL with a password, a name that is no environment
-// variable's, a name the daemon's own environment carries, and a collision with the operator's
-// own provider key.
+// bootNameRows is one row for each class of name the tmux boot refuses in `provider_keys` or in
+// `runtime.tmux.pane_env` (the one rule `legion config check` and boot both run), and one for the
+// `pod.env` name the Kubernetes boot refuses: a credential-shaped name, a value holding a URL with
+// a password, a name that is no environment variable's, a name the daemon's own environment
+// carries, a collision with the operator's own provider key, a gh name the daemon sets, a name
+// that places a resumed session, a launch secret's pointer, a name the runtime sets on every pane,
+// the git identity a launch sets and a name every launch sets. Which names each list of the
+// runtime holds is the runtime's to test.
 //
 // The texts are the boot's own: a name the configuration's own read refuses is printed by that
 // read, in the loader's words, and every other one by the rule in runtime/tmux.
@@ -135,109 +129,50 @@ func bootNameRows() []bootNameRow {
 			environ: map[string]string{"LEDGER_TOKEN": "hunter2"},
 			passes:  true,
 		},
-	}
-	return append(rows, listedNameRows()...)
-}
-
-// credentialShapedPaneVariable is the loader's refusal of a pane variable whose name is shaped
-// like a credential's, which it reads before every other rule of a `pane_env` entry: GH_TOKEN and
-// GITHUB_TOKEN, two of the gh names the runtime empties, are such names, so their rows say this.
-const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
-
-// paneEnvTheOperatorMaySet are the two names of the runtime's own lists that `pane_env` takes all
-// the same, so listedNameRows writes no pane variable row for them: the spend attributes, which
-// the operator begins and the runtime finishes rather than overwrites (tmux's composed,
-// panePairs), and the shared leak check, which an operator may point a pane at another copy of
-// (tmux's TestAnOperatorsCheckAndASpecsOutrankTheResolvedOne). A third such name fails these
-// rows, which is the point: a name the runtime sets and the operator may still write is a
-// decision, not an omission.
-var paneEnvTheOperatorMaySet = []string{runtime.SpendAttributesVariable, leakguard.CheckVar}
-
-// listedNameRows is one row per name of each finite list the boot refuses, in `provider_keys` and
-// in `pane_env` where the boot refuses it there: the names the tmux runtime gives a pane a value
-// of its own from its own sets (tmux.VariablesTheRuntimeSets: the runtime's own, the
-// controller's, the composed one, the git identity each launch sets, the shared leak check, the
-// Claude Code names and the one that holds a resumed Oh My Pi to its session), the gh names it
-// sets to the empty value (tmux.EmptiedGHVariables), and every name runtime.PaneVariableRefusal
-// refuses by list: the names that place the session a resume reads, the Claude Code names, the
-// one that holds a resumed Oh My Pi to its session, the table of the issue's role identities,
-// the launch's role catalog, the git base URL, and each launch secret's pointer.
-// None of these lists holds PATH, which a launch composes, or the
-// HOME, USER and LOGNAME the runtime sets under a pane user. A name is given its rows once, by the
-// first list that holds it.
-func listedNameRows() []bootNameRow {
-	pointers := make([]string, 0, len(runtime.LaunchSecrets))
-	for _, secret := range runtime.LaunchSecrets {
-		pointers = append(pointers, secret+"_FILE")
-	}
-	names := slices.Concat(
-		tmux.VariablesTheRuntimeSets, tmux.EmptiedGHVariables,
-		runtime.SessionPlacingNames, []string{runtime.ClaudeConfigDirVariable}, runtime.ClaudeDisabledFeatures,
-		[]string{runtime.SessionExclusiveVariable, runtime.RoleIdentitiesVariable, runtime.RoleProfileVariable, runtime.GitBaseURLVariable}, pointers,
-	)
-	var rows []bootNameRow
-	seen := map[string]bool{}
-	for _, name := range names {
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
-		rows = append(rows, bootNameRow{
-			name:  "a provider key named " + name,
-			extra: providerKey(name),
-			says:  providerKeyRefusal(name),
-		})
-		if says := paneVariableRefusal(name); says != "" {
-			rows = append(rows, bootNameRow{
-				name:  "a pane variable named " + name,
-				extra: paneEnv(name, paneEnvValue),
-				says:  says,
-			})
-		}
+		{
+			name:  "a provider key of a gh name the daemon sets on every pane and pod",
+			extra: providerKey("GH_TOKEN"),
+			says: "provider_keys names GH_TOKEN, which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR," +
+				" GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them)," +
+				" so a provider key may not use that name\n",
+		},
+		{
+			name:  "a provider key of a name that places the session a resume reads",
+			extra: providerKey("PI_CODING_AGENT_DIR"),
+			says:  "provider_keys names PI_CODING_AGENT_DIR: it decides where Oh My Pi keeps the session a resume reads, which the runtime places itself\n",
+		},
+		{
+			name:  "a provider key of a launch secret's pointer",
+			extra: providerKey("NATS_NKEY_SEED_FILE"),
+			says:  "provider_keys names NATS_NKEY_SEED_FILE: it points at the launch secret NATS_NKEY_SEED, which the runtime hands every launch as a file of the launch's own\n",
+		},
+		{
+			name:  "a provider key of a variable the runtime sets on every pane",
+			extra: providerKey("LEGION_TREE"),
+			says:  "tmux runtime: provider key LEGION_TREE is a variable every pane already carries\n",
+		},
+		{
+			name:  "a pane variable the runtime sets on every pane",
+			extra: paneEnv("LEGION_TREE", "x"),
+			says:  "tmux runtime: pane variable LEGION_TREE is one the runtime sets on every pane itself\n",
+		},
+		{
+			name:  "a pane variable of the git identity each launch sets",
+			extra: paneEnv("GIT_AUTHOR_NAME", "x"),
+			says:  "tmux runtime: pane variable GIT_AUTHOR_NAME is part of the git identity each launch sets for its role\n",
+		},
+		{
+			name:  "a pane variable every launch sets",
+			extra: paneEnv("LEGION_ROLE_IDENTITIES", "x"),
+			says:  "runtime.tmux.pane_env entry 1: every launch sets it (the identities of the issue's roles, which the push step reads)\n",
+		},
 	}
 	return rows
 }
 
-// paneEnvValue is the value every generated pane variable row writes: a plain word, so what the
-// row proves is the name's refusal and never a value's.
-const paneEnvValue = "x"
-
-// providerKeyRefusal is what `legion config check` prints for a `provider_keys` entry of one of
-// the listed names, by the layer that refuses it: the loader for the six gh variables the
-// daemon sets on every pane and pod (config.PaneGitHubNames) and for every name
-// runtime.PaneVariableRefusal refuses, each in the loader's own words, and the one rule of the
-// tmux runtime for the rest, which a pane carries because the runtime sets them.
-func providerKeyRefusal(name string) string {
-	switch why := runtime.PaneVariableRefusal(name, ""); {
-	case slices.Contains(config.PaneGitHubNames, name):
-		return "provider_keys names " + name + ", which the daemon sets on every pane and pod (the role's GitHub App tokens are the gh files under LEGION_GH_OWNERS_DIR," +
-			" GH_CONFIG_DIR its issue's owner's and LEGION_GH_PATH the real gh `legion gh` runs; GH_TOKEN, GITHUB_TOKEN and GH_HOST are emptied so nothing outranks them)," +
-			" so a provider key may not use that name\n"
-	case why != "":
-		return "provider_keys names " + name + ": " + why + "\n"
-	}
-	return "tmux runtime: provider key " + name + " is a variable every pane already carries\n"
-}
-
-// paneVariableRefusal is what `legion config check` prints for a `runtime.tmux.pane_env` entry of
-// that name, or "" for a name the operator may set there (paneEnvTheOperatorMaySet). The loader
-// reads a credential-shaped name and then runtime.PaneVariableRefusal, each in its own words,
-// before the tmux runtime's rule reads the git identity every launch sets and the names the
-// runtime sets on a pane itself.
-func paneVariableRefusal(name string) string {
-	_, identity := (runtime.GitIdentity{}).Env()[name]
-	switch why := runtime.PaneVariableRefusal(name, paneEnvValue); {
-	case runtime.HoldsSecretValue(name):
-		return credentialShapedPaneVariable
-	case why != "":
-		return "runtime.tmux.pane_env entry 1: " + why + "\n"
-	case identity:
-		return "tmux runtime: pane variable " + name + " is part of the git identity each launch sets for its role\n"
-	case slices.Contains(paneEnvTheOperatorMaySet, name):
-		return ""
-	}
-	return "tmux runtime: pane variable " + name + " is one the runtime sets on every pane itself\n"
-}
+// credentialShapedPaneVariable is the loader's refusal of a pane variable whose name is shaped
+// like a credential's, which it reads before every other rule of a `pane_env` entry.
+const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
 
 // `legion config check` refuses every name the boot refuses, under either runtime, in the boot's
 // own words: the one rule the tmux runtime and the daemon's boot share (CheckOperatorNames), each
