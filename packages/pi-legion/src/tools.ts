@@ -1181,7 +1181,7 @@ export function createLegionTool(deps: {
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
         "Read the child back (dispatch read --issue <KEY>) to check that it closed. " +
-        "A status change does not count until read_record shows it. " +
+        "Check read_record before you rely on Legion having applied that status. " +
         "When a child can neither finish nor take one of these moves, ask the person. Hold the acceptance until they answer. " +
         "Past that refusal the daemon refuses it while a root whose design-gate step rests on the issue's approval is still " +
         "in the workflow (SIGNOFF_RESTING_ROOT_IN_WORKFLOW, naming each one): that root's own architect, or a person, " +

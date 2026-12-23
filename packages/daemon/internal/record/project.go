@@ -103,7 +103,7 @@ const EndChildRule = "To end a child whose work is done, folded into another iss
 // It lives here, beside EndChildRule, because the legion tool's description carries both texts
 // (packages/pi-legion/src/tools.ts). The tests that hold EndChildRule to that description
 // hold this sentence to it too: TestTheEndChildRuleGolden writes both to end-child-rule.json.
-const StatusNotTakenYet = "A status change does not count until read_record shows it."
+const StatusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
 
 // InWorkflow says whether an issue is in the workflow: its Dispatch status is one the workflow
 // runs in (OutOfWorkflow) and its phase is short of done. One still admitted counts, since it

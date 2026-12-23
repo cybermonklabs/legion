@@ -8,7 +8,7 @@ import (
 // The words the architect's texts over children carry, which record.StatusNotTakenYet,
 // record.EndChildRule and intake.HeldParentRetroStarts hold for the daemon's other texts.
 const (
-	statusNotTakenYet = "A status change does not count until read_record shows it."
+	statusNotTakenYet = "Check read_record before you rely on Legion having applied that status."
 	endChildRule      = "To end a child whose work is done, folded into another issue or no longer needed, first follow the steps below to preserve its work and move its dependents. Then message its own architect with the reason instead of writing its status yourself. " +
 		"Its architect stops the child's remaining tasks with stop_task, which holds the child; to close it, ask a person to set it to done in Dispatch. " +
 		"For a fold, name the carrier in the reason: the issue that carries the work. " +
