@@ -34,28 +34,55 @@ func moduleRoot(pass *analysis.Pass) (string, error) {
 // is.
 func reportGone(pass *analysis.Pass, root string, readers map[string]map[string]Entry) error {
 	for _, file := range slices.Sorted(maps.Keys(readers)) {
-		_, err := os.Stat(filepath.Join(root, filepath.FromSlash(file)))
-		switch {
-		case errors.Is(err, fs.ErrNotExist):
+		gone, err := goneFrom(root, file)
+		if err != nil {
+			return fmt.Errorf("textreaders: %s, an entry of textreaders.TextReaders: %w", file, err)
+		}
+		if gone {
 			report.Absence(pass, token.NoPos, "%s is an entry of textreaders.TextReaders, and the module holds no such file, so it admits nothing: "+
 				"delete it, or name the file that holds the read now", file)
-		case err != nil:
-			return fmt.Errorf("textreaders: %s, an entry of textreaders.TextReaders: %w", file, err)
 		}
 	}
 	return nil
 }
 
+// reportGoneWriters reports, in the pass of the census's own package, each writer of messages that
+// is no file or directory under root, the module's directory, which no pass reads.
+func reportGoneWriters(pass *analysis.Pass, root string, messages []Message) error {
+	for _, message := range messages {
+		for _, writer := range message.Writers {
+			gone, err := goneFrom(root, writer)
+			if err != nil {
+				return fmt.Errorf("textreaders: %s, a writer messages.txt names: %w", writer, err)
+			}
+			if gone {
+				report.Absence(pass, token.NoPos, "messages.txt names %s as a writer of %q, and the module holds no such file or directory: "+
+					"name the files that write the message now, or delete its line", writer, message.Text)
+			}
+		}
+	}
+	return nil
+}
+
+// goneFrom reports whether within, a path within the module whose directory is root, is gone.
+func goneFrom(root, within string) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, filepath.FromSlash(within)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return true, nil
+	}
+	return false, err
+}
+
 // reportStale reports each of entries, file's census, that admits fewer raw reads of file than its
-// count, or none: counts are the raw reads of file that hold each text.
-func reportStale(pass *analysis.Pass, file heldFile, entries map[string]Entry, counts map[string]int) {
+// count, or none: counts are the places of each text over a raw read's key in file.
+func reportStale(reportf reporter, file heldFile, entries map[string]Entry, counts map[string]int) {
 	for _, text := range slices.Sorted(maps.Keys(entries)) {
 		switch count, entry := counts[text], entries[text]; {
 		case count == 0:
-			report.Absence(pass, file.syntax.Package, "%s's entry %q of textreaders.TextReaders admits no raw read of the server's text form, so it says nothing: "+
+			reportf(file.syntax.Package, "%s's entry %q of textreaders.TextReaders admits no raw read of the server's text form, so it says nothing: "+
 				"delete it, or name the text the read holds now", file.path, text)
 		case count < entry.Reads:
-			report.Absence(pass, file.syntax.Package, "%s's entry %q of textreaders.TextReaders counts %d raw reads of the server's text form, and the file holds %d: "+
+			reportf(file.syntax.Package, "%s's entry %q of textreaders.TextReaders counts %d raw reads of the server's text form, and the file holds %d: "+
 				"make its count %d", file.path, text, entry.Reads, count, count)
 		}
 	}

@@ -6,25 +6,29 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// eachValue calls judge with each string value of file the rule reads, at the node that holds it:
-// each constant string expression no larger one holds, but a named constant alone, which is judged
-// where it is declared; and each call of fmt.Sprintf or fmt.Errorf whose format is constant, with
-// each constant argument written into its verb (formatted), whose other arguments are read on.
-// info is the type checker's record of file, nil for a file the build leaves out.
-func eachValue(info *types.Info, file *ast.File, judge func(node ast.Node, value string, formatted bool)) {
-	var visit func(node ast.Node) bool
-	visit = func(node ast.Node) bool {
+// eachValue calls judge with each string value of file the rule reads, at the node that holds it,
+// with the innermost statement or value declaration that holds the node, if one does: each
+// constant string expression no larger one holds, but a named constant alone, which is judged where
+// it is declared; and each call of fmt.Sprintf or fmt.Errorf whose format is constant, with each
+// constant argument written into its verb (formatted), whose arguments its format does not write
+// in, constant or not, are read on. info is the type checker's record of file, nil for a file the
+// build leaves out.
+func eachValue(info *types.Info, file *ast.File, judge func(node, statement ast.Node, value string, formatted bool)) {
+	var visit func(node ast.Node, stack []ast.Node) bool
+	visit = func(node ast.Node, stack []ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok {
 			if format, args, ok := formatCall(info, call); ok {
 				if value, ok := constantString(info, format); ok {
-					judge(call, formatValue(info, value, args), true)
-					for _, arg := range args {
-						if constantOf(info, arg) == nil {
-							ast.Inspect(arg, visit)
+					formatted, written := formatValue(info, value, args)
+					judge(call, statementOf(stack), formatted, true)
+					for index, arg := range args {
+						if !written[index] {
+							ast.PreorderStack(arg, append(stack, call), visit)
 						}
 					}
 					return false
@@ -42,17 +46,31 @@ func eachValue(info *types.Info, file *ast.File, judge func(node ast.Node, value
 		switch ast.Unparen(expression).(type) {
 		case *ast.Ident, *ast.SelectorExpr:
 		default:
-			judge(expression, value, false)
+			judge(expression, statementOf(stack), value, false)
 		}
 		return false
 	}
-	ast.Inspect(file, visit)
+	ast.PreorderStack(file, nil, visit)
+}
+
+// statementOf is the innermost statement, but a block, or value declaration of stack, a node's
+// enclosing nodes, or nil.
+func statementOf(stack []ast.Node) ast.Node {
+	for _, node := range slices.Backward(stack) {
+		switch node.(type) {
+		case *ast.BlockStmt:
+		case ast.Stmt, *ast.ValueSpec:
+			return node
+		}
+	}
+	return nil
 }
 
 // constantOf is expression's constant value, or nil: the type checker's where it records one, and
 // otherwise (a file the build leaves out, an import path, a struct tag, or an expression the
-// language does not fold) that of a literal, a + of constant strings, or strconv.Quote of a constant
-// string, which a read writes as the quoted text of a constant.
+// language does not fold) that of a literal, a + of constant strings, strconv.Quote of a constant
+// string, which a read writes as the quoted text of a constant, or fmt.Sprintf of a constant format
+// and constant arguments, which a read writes as what fmt makes of them.
 func constantOf(info *types.Info, expression ast.Expr) constant.Value {
 	if info != nil {
 		if value := info.Types[expression].Value; value != nil {
@@ -78,6 +96,13 @@ func constantOf(info *types.Info, expression ast.Expr) constant.Value {
 		if len(expression.Args) == 1 && calls(info, expression, "strconv", "Quote") {
 			if text, ok := constantString(info, expression.Args[0]); ok {
 				return constant.MakeString(strconv.Quote(text))
+			}
+		}
+		if len(expression.Args) > 0 && calls(info, expression, "fmt", "Sprintf") {
+			if format, ok := constantString(info, expression.Args[0]); ok {
+				if values, ok := goValues(info, expression.Args[1:]); ok {
+					return constant.MakeString(fmt.Sprintf(format, values...))
+				}
 			}
 		}
 	}
@@ -117,17 +142,26 @@ func formatCall(info *types.Info, call *ast.CallExpr) (format ast.Expr, args []a
 	return call.Args[0], call.Args[1:], true
 }
 
-// formatValue is format with each verb whose argument is a constant written as fmt writes that
-// argument, %% as %, and each other verb as it stands. A verb's explicit argument index ([n], just
-// before the verb's letter) chooses its argument and the next verb's, as fmt's does. A * width or
-// precision, or an index anywhere else, leaves it and the rest of format as they stand, since what
-// each verb takes is then no longer read from the verb alone.
-func formatValue(info *types.Info, format string, args []ast.Expr) string {
-	var value strings.Builder
+// formatValue is format as fmt writes it with args where each is a constant. Otherwise it is format
+// with each verb whose argument is a constant written as fmt writes that argument, %% as %, and
+// each other verb as it stands. A verb's explicit argument index ([n], just before the verb's
+// letter) chooses its argument and the next verb's, as fmt's does. A * width or precision, or an
+// index anywhere else, leaves it and the rest of format as they stand, since what each verb takes
+// is then no longer read from the verb alone. written holds, for each of args, whether value holds
+// it.
+func formatValue(info *types.Info, format string, args []ast.Expr) (value string, written []bool) {
+	written = make([]bool, len(args))
+	if values, ok := goValues(info, args); ok {
+		for index := range written {
+			written[index] = true
+		}
+		return fmt.Sprintf(format, values...), written
+	}
+	var builder strings.Builder
 	next := 0
 	for at := 0; at < len(format); at++ {
 		if format[at] != '%' {
-			value.WriteByte(format[at])
+			builder.WriteByte(format[at])
 			continue
 		}
 		end := at + 1
@@ -142,19 +176,19 @@ func formatValue(info *types.Info, format string, args []ast.Expr) string {
 				index, _ = strconv.Atoi(format[end+1 : end+closing])
 			}
 			if index < 1 || end+closing+1 == len(format) {
-				value.WriteString(format[at:])
+				builder.WriteString(format[at:])
 				break
 			}
 			argument, end = index-1, end+closing+1
 		}
 		if end == len(format) || strings.IndexByte("[*+-# 0123456789.", format[end]) >= 0 {
-			value.WriteString(format[at:])
+			builder.WriteString(format[at:])
 			break
 		}
 		verb := format[at : end+1]
 		at = end
 		if format[end] == '%' {
-			value.WriteByte('%')
+			builder.WriteByte('%')
 			continue
 		}
 		next = argument + 1
@@ -163,12 +197,24 @@ func formatValue(info *types.Info, format string, args []ast.Expr) string {
 			filled = goValue(constantOf(info, args[argument]))
 		}
 		if filled == nil {
-			value.WriteString(verb)
+			builder.WriteString(verb)
 		} else {
-			fmt.Fprintf(&value, spec+format[end:end+1], filled)
+			fmt.Fprintf(&builder, spec+format[end:end+1], filled)
+			written[argument] = true
 		}
 	}
-	return value.String()
+	return builder.String(), written
+}
+
+// goValues are args as the Go values fmt formats, where each is a constant goValue takes.
+func goValues(info *types.Info, args []ast.Expr) ([]any, bool) {
+	values := make([]any, len(args))
+	for index, arg := range args {
+		if values[index] = goValue(constantOf(info, arg)); values[index] == nil {
+			return nil, false
+		}
+	}
+	return values, true
 }
 
 // goValue is value as the Go value fmt formats, or nil for no constant.

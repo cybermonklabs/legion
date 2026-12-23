@@ -16,8 +16,8 @@ const (
 )
 
 // Entry is why the raw reads of one text stay in one file: their class, the evidence of it, which
-// is prose nothing reads, and their count, the number of raw reads of the file that hold the text,
-// which the entry admits and no more.
+// is prose nothing reads, and their count, the number of places in the file where the text stands
+// over a raw read's key, which the entry admits and no more.
 type Entry struct {
 	Class    Class
 	Evidence string
@@ -32,10 +32,10 @@ func (e Entry) admitting(reads int) Entry {
 
 // TextReaders is the census of the raw reads the rule admits: each file, by its path within
 // packages/envoy, and the text of the reads it admits there, with their class, their evidence and
-// their count. A value is admitted where it holds the text, up to the entry's count of reads of the
-// file. An entry that admits fewer reads than its count, or whose file is gone, fails no check: the
-// analyzer's flag stale reports it (the package comment says how to run it), so whoever converts a
-// read takes its entry out, or whoever merges main next does.
+// their count. A raw read is admitted where the text stands over its key, up to the entry's count
+// of such places in the file. An entry that admits fewer reads than its count, or whose file is
+// gone, fails no check: the analyzer's flag stale reports it (the package comment says how to run
+// it), so whoever converts a read takes its entry out, or whoever merges main next does.
 var TextReaders = map[string]map[string]Entry{
 	"cmd/dispatch/boot_repairs_multiprocess_test.go": {
 		`msg="dispatch: parent status repair finished"`: mainAddedInMigrateStep,
@@ -105,6 +105,10 @@ var TextReaders = map[string]map[string]Entry{
 		`msg="dispatch: API handler failed"`:           ownDefaultLogger,
 		`msg="dispatch: request closed by its client"`: ownDefaultLogger,
 		`route=/api/v1/projects`:                       ownDefaultLogger,
+	},
+	"internal/dispatch/api/new_issue_settings_test.go": {
+		`method=`: ownDefaultLogger,
+		`route=`:  ownDefaultLogger,
 	},
 	"internal/dispatch/api/private_project_document_socket_test.go": {
 		`path=/ws/doc/`: apiTestLogger,
@@ -189,6 +193,7 @@ var TextReaders = map[string]map[string]Entry{
 	"internal/dispatch/routes/access_log_test.go": {
 		`msg="dispatch: request"`: ownDefaultLogger,
 		`path=/auth/whoami`:       ownDefaultLogger,
+		`route=`:                  ownDefaultLogger,
 	},
 	"internal/integration/webhook_redelivery_sweep_test.go": {
 		`msg="webhook delivery recovered"`: {OwnLogger, "the sweep logs through slog's text handler on the test's own buffer (slog.NewTextHandler)", 1},

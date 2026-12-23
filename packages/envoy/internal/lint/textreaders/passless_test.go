@@ -13,7 +13,7 @@ func TestPackagesWithoutAPassUseTheSameCensusInBothModes(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(analysistest.TestData(), "stale", "src", "github.com", "sjawhar", "envoy")
 	for _, stale := range []bool{false, true} {
-		r := rule{readers: staleCensus, rawRead: rawReadOf(rowMessages), stale: stale}
+		r := newRule(staleCensus, rowMessages, stale)
 		got, err := r.checkPassless(root, "amd64", []string{"go1.1"})
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +84,7 @@ func TestTheDeclaredSourceCheckerReadsArchitectureAndReleaseConstraints(t *testi
 	if err := os.WriteFile(filepath.Join(root, "future_amd64.go"), []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := rule{rawRead: rawReadOf(rowMessages)}
+	r := newRule(nil, rowMessages, false)
 	for _, row := range []struct {
 		arch     string
 		released bool
