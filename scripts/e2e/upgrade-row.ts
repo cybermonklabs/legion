@@ -1324,7 +1324,7 @@ async function readTable(args: string[]) {
       legacy = `claude-envoy/${String(field(readJson(join(dir, "case.json")), "legacyPackage"))}`;
     }
     // What a case of a Send no restart decides recorded: the driver's facts, its Dispatch proxy's
-    // exchanges, its claude-envoy servers' stderr, its bridge's log and its process samples.
+    // exchanges, its claude-envoy servers' stderr and its process samples.
     const sendCase = SEND_CASES[caseDir.slice("case-".length)] !== undefined;
     const linesOf = (path: string) =>
       existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : [];
@@ -1339,7 +1339,6 @@ async function readTable(args: string[]) {
           .filter((name) => /^plugin-stderr-.*\.log$/.test(name))
           .flatMap((name) => linesOf(join(dir, name)))
       : [];
-    const bridgeLog = sendCase ? linesOf(join(dir, "bridge.log")) : [];
     const procs = jsonLines(join(dir, "procs.jsonl")) as ProcSample[];
     for (const sent of sends) {
       const turns = requests.filter(
@@ -1544,7 +1543,6 @@ async function readTable(args: string[]) {
           reads,
           driven,
           stderr,
-          bridged: bridgeLog.filter((line) => line.includes(id)),
           requests: turns.map((request) => request.at),
           rows: transcriptRows,
           procs,
