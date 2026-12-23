@@ -43,6 +43,7 @@ go_test(
         "session_access_notify_test.go",
         "session_content_function_test.go",
         "session_projects_filled_test.go",
+        "session_tie_hold_test.go",
         "slack_channels_test.go",
         "store_test.go",
     ],

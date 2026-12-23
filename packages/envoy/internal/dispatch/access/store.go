@@ -329,8 +329,8 @@ func waitForSessionOwners(ctx context.Context, pool *store.Pool, people []string
 	return nil
 }
 
-// sessionOwnerLock is the SessionOwnerLock of the person $1 names, exclusive, as
-// accessrule.RecordReachedProjects takes it.
+// sessionOwnerLock is the SessionOwnerLock of the person $1 names, which
+// accessrule.RecordReachedProjects takes exclusive and a session's tie shared (TieSession).
 const sessionOwnerLock = `hashtext('` + accessrule.SessionOwnerLock + `'), hashtext($1::text)`
 
 // sessionOwnerKey is the SessionOwnerLock of the person login, exclusive. It names no person in an
@@ -341,6 +341,18 @@ func sessionOwnerKey(login string) store.AdvisoryKey {
 		Session: `select pg_advisory_lock(` + sessionOwnerLock + `)`,
 		Xact:    `select pg_advisory_xact_lock(` + sessionOwnerLock + `)`,
 		Unlock:  `select pg_advisory_unlock(` + sessionOwnerLock + `)`,
+		Args:    []any{login},
+	}
+}
+
+// sessionOwnerSharedKey is the SessionOwnerLock of the person login, shared, as a session's tie
+// holds it. It names no person in an error.
+func sessionOwnerSharedKey(login string) store.AdvisoryKey {
+	return store.AdvisoryKey{
+		What:    "the tie of a session to its person",
+		Session: `select pg_advisory_lock_shared(` + sessionOwnerLock + `)`,
+		Xact:    `select pg_advisory_xact_lock_shared(` + sessionOwnerLock + `)`,
+		Unlock:  `select pg_advisory_unlock_shared(` + sessionOwnerLock + `)`,
 		Args:    []any{login},
 	}
 }
@@ -788,27 +800,34 @@ end
 `
 }
 
-// TieSession records, in a statement of its own, that session acts for the person login, the
+// TieSession records, in a transaction of its own, that session acts for the person login, the
 // canonical login (model.CanonicalLogin) of a broker-issued token that proved the session
 // (session_owners): the tie the live agent view reads (SessionContentClause). A pair a row holds
-// already is not written again; a statement that writes one announces it on
-// events.SessionAccessChannel. It takes login's accessrule.SessionOwnerLock shared for the statement,
-// so it is ordered with a change that takes a project from that person
-// (accessrule.RecordReachedProjects).
-func TieSession(ctx context.Context, q store.Queryer, session, login string) error {
+// already is not written again; a transaction that writes one announces it on
+// events.SessionAccessChannel. It holds login's accessrule.SessionOwnerLock shared, so it is
+// ordered with a change that takes a project from that person (accessrule.RecordReachedProjects),
+// which holds it exclusive: the hold waits for that change in tries before the transaction begins
+// (store.Pool.BeginHolding, sessionOwnerSharedKey), and the transaction takes it at once.
+func TieSession(ctx context.Context, pool *store.Pool, session, login string) error {
+	tx, err := pool.BeginHolding(ctx, pgx.TxOptions{}, store.HoldKeys(sessionOwnerSharedKey(login)))
+	if err != nil {
+		return fmt.Errorf("tie a session to its person: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	var written int
-	if err := q.QueryRow(ctx, `
-		with locked as (
-			select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
-		), written as (
+	if err := tx.QueryRow(ctx, `
+		with written as (
 			insert into session_owners (session_id, login)
-			select $1, $2 from locked
+			select $1, $2
 			where not exists (
 				select 1 from session_owners recorded where recorded.session_id = $1 and recorded.login = $2)
 			returning 1
 		)
 		select count(*), (select `+events.AnnounceSessionAccess+` from written limit 1) from written
-	`, session, login, accessrule.SessionOwnerLock).Scan(&written, nil); err != nil {
+	`, session, login).Scan(&written, nil); err != nil {
+		return fmt.Errorf("tie a session to its person: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("tie a session to its person: %w", err)
 	}
 	return nil
