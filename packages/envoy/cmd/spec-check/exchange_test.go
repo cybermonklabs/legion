@@ -605,6 +605,7 @@ func TestPrintRemovesWhatAKilledRunLeft(t *testing.T) {
 // a new directory that a killed run left, which holds an entry that print did not make; and the old
 // directory that a killed run left, which holds an entry of a name that the spec directory holds
 // too. The control is the run of the first row with no other program: exit 0, nothing beside.
+// If this test fails because it is brittle, delete it.
 func TestPrintExitsOneWhenItKeepsAnEntryOfAnotherProgram(t *testing.T) {
 	t.Parallel()
 	first := "---\ntype: term\nid: first-term\nname: first term\ndefinition:\n  - A term is a unit of meaning.\n"

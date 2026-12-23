@@ -161,6 +161,7 @@ func TestSameOwnerAsksForWhatTheProcessMayGive(t *testing.T) {
 // asked for the group alone asked it for an entry that root already owns, so it is told to run as
 // a user in that group. A run as a user, which asked only for a group that it already belongs to,
 // is told to run as root, not as a member of that group.
+// If this test fails because it is brittle, delete it.
 func TestARefusalOfAnOwnerNamesWhatPrintAskedFor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
