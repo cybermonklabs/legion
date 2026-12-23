@@ -119,6 +119,51 @@ class WeeklyCommandTest(unittest.TestCase):
         self.assertEqual(provisional, {})
         self.assertEqual([row['kind'] for row in evidence['grouping']['assignments']], ['receipt'] * 3)
 
+    def test_wide_groups_do_not_rematch_novel_descriptions_to_frozen_kinds(self):
+        from kinds import Kind, _merge
+
+        frozen = {'check': Kind('check', 'Skipped a required check.', 'A required check was skipped.',
+                                 'Release receipts are not checks.', ())}
+        frozen.update((f'old_{i}', Kind(f'old_{i}', f'Old failure {i}.', 'Matches the description.', 'Other failures.', ()))
+                      for i in range(57))
+        raw = 'Skipped a required release receipt.'
+        records = [{'episode_id': f'e{i}', 'supported': [0], 'proposals': [{'description': raw}]}
+                   for i in range(3)]
+
+        def read(purpose, prompt, state):
+            if state['match_only']:
+                catalog = {k['id'] for k in state['existing']}
+                def match(item):
+                    return 'check' if item['description'] == 'Skipped a required check.' and 'check' in catalog else None
+                return {'new_kinds': [], 'assignments': [{'item': item['id'], 'kind': match(item)}
+                                                         for item in state['failures']]}
+            return {'new_kinds': [{'id': 'release_receipt', 'definition': 'Skipped a required check.',
+                                   'include': 'A required release receipt was skipped.',
+                                   'exclude': 'The release needed no receipt.'}],
+                    'assignments': [{'item': item['id'], 'kind': 'release_receipt'} for item in state['failures']]}
+
+        merged, receipt = _merge(frozen, records, read)
+        self.assertIn('release_receipt', merged)
+        self.assertEqual([row['kind'] for row in receipt['assignments']], ['release_receipt'] * 3)
+
+    def test_invalid_adjudicator_setting_returns_a_config_error(self):
+        from argparse import Namespace
+        from datetime import date
+        from tempfile import TemporaryDirectory
+
+        from weekly import run
+
+        env = {'ANALYSIS_ADJUDICATOR_MODEL': 'missing-provider',
+               'ANALYSIS_WEEKLY_ANTHROPIC_AUDIT_MODEL': 'claude-sonnet-5-5'}
+        with TemporaryDirectory() as temp, patch.dict('weekly.os.environ', env), \
+                patch('weekly.Gateway.from_environment'), patch('weekly_dispatch.Dispatch'), \
+                patch('weekly.read_pinned', side_effect=[{'kinds': [{'id': 'check', 'tier': 'A',
+                      'definition': 'Skipped a check.', 'include': 'Check required.', 'exclude': 'Optional check.'}]}, {}]):
+            self.assertEqual(run(Namespace(week_start=date(2026, 1, 5), dataset='fixture-week',
+                                           audit_reviewer='fixture@example.invalid', page_logs=None,
+                                           review_batches=None, fixture=None, dispatch_issue=None, output=temp,
+                                           codebook='book', codebook_sha256='x', trust='trust', trust_sha256='y', seed=4)), 2)
+
     def test_a_missing_reader_cannot_be_replaced_by_adjudication(self):
         from weekly_models import model_audit
 

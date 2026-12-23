@@ -311,7 +311,10 @@ def _run(args, root):
         gateway = Gateway.from_environment(root / 'audit-calls.jsonl')
         merge_gateway = Gateway.from_environment(root / 'merge-calls.jsonl')
         audit_model = os.environ['ANALYSIS_WEEKLY_ANTHROPIC_AUDIT_MODEL']
-        adjudicator = os.environ['ANALYSIS_ADJUDICATOR_MODEL'].split('/', 1)
+        provider, separator, adjudicator_model = os.environ['ANALYSIS_ADJUDICATOR_MODEL'].partition('/')
+        if not separator or provider not in {'openai', 'anthropic'} or not adjudicator_model.strip():
+            raise ValueError('ANALYSIS_ADJUDICATOR_MODEL must name a supported provider/model')
+        adjudicator = provider, adjudicator_model
         if len({audit_model, OPUS, SOL, adjudicator[1]}) != 4:
             raise ValueError('use distinct served models for Opus classification and the three audit readers')
         scope['models'] = [JEV, OPUS, audit_model, SOL, '/'.join(adjudicator)]

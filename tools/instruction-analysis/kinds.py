@@ -317,7 +317,7 @@ def _merge(kinds, records, adjudicate, cache=None):
         for local, additions, model in _merge_batches(batch, existing, adjudicate, cache):
             models.add(model)
             if additions:
-                prior = list(merged.values())[len(existing):]
+                prior = [kind for name, kind in merged.items() if name not in kinds]
                 canonical = _reconcile(additions, prior, merged, adjudicate, cache, models)
             else:
                 canonical = {}
