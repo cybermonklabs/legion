@@ -79,7 +79,8 @@ theorem waitAuthorQueues (r : Runner Original) (n issue : Nat) (row : Issue) (wa
       (fun w => decide (w.id = wait.id ∧ w.key.issue = issue ∧ w.deadline = wait.deadline)) then
     ((world (r.state n)).dispatch.issues issue).map (fun x =>
       (⟨wait.id, .wait wait.deadline, NativeDrain.issueMode x, x.modeEpoch⟩ : OpaqueModeDrain.Effect)) else none) = _
-  simp [issueAt, fresh, recorded, scope]
+  have distinct : (world (r.state n)).agents.waitRequests issue ≠ some wait := by rwa [← recorded]
+  simp [issueAt, distinct, recorded, scope]
 
 theorem reserveAuthorQueues (r : Runner Original) (n issue id : Nat) (row : Issue) (res : Admission.Reservation)
     (configured : (r.state n).native.limits.isSome = true)
