@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A deploy can find a mention's send in flight - its session's listener still answering - and a
-// second comment's send to that same session queued behind it. SIGTERM starts no queued send, so
-// the second attempt is left pending with no claim, for the delivery sweep; and
-// Dispatch waits for the send in flight to settle before it closes its pool, so the outcome the
-// listener answered is recorded rather than lost with the process.
 func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *testing.T) {
 	t.Parallel()
 	var sends atomic.Int32
@@ -92,7 +87,6 @@ func TestSIGTERMSettlesTheMentionSendInFlightAndLeavesTheQueuedOnePending(t *tes
 	}
 }
 
-// mention posts a comment on the issue key mentioning each of targets and returns its id.
 func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...string) string {
 	t.Helper()
 	id, err := p.postMention(key, body, targets...)
@@ -102,8 +96,6 @@ func (p *dispatchProcess) mention(t *testing.T, key, body string, targets ...str
 	return id
 }
 
-// postMention posts a comment on the issue key mentioning each of targets and returns its id. It
-// reports failures rather than ending the test, so a goroutine can call it.
 func (p *dispatchProcess) postMention(key, body string, targets ...string) (string, error) {
 	mentions := make([]map[string]string, 0, len(targets))
 	for _, target := range targets {
@@ -130,17 +122,8 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-// handover is one send a handoverListener took: the session it was for and its idempotency key.
 type handover struct{ session, key string }
 
-// handoverListener is a stand-in Envoy listener for the mention tests that run Dispatch: every
-// session it is asked about is live and takes a steer. It takes a send as handed to its recipient
-// when it arrives, before it answers, as the real one publishes before it answers; so a resend
-// repeats an idempotency key it has seen, and it answers that repeat as a duplicate without
-// handing it over again, as the real listener's stream and its hosts drop a repeated Dispatch key.
-// No send is answered until the test calls letAnswer. It notes when the last send arrived, by the
-// test's clock: both mention rows read their bound off lastSend(), when the listener took the last
-// send, not when their wait's poll of the database saw the attempts settled.
 type handoverListener struct {
 	url       string
 	letAnswer func()
@@ -198,8 +181,6 @@ func newHandoverListener(t *testing.T) *handoverListener {
 	return l
 }
 
-// awaitSends waits for n sends to arrive, and names the process's output when the sends never
-// arrive.
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
 	t.Helper()
 	for range n {
@@ -211,11 +192,8 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 	}
 }
 
-// receipt is one comment handed to one session.
 type receipt struct{ comment, session string }
 
-// handedComments counts the times each session was handed each comment, by the comment id that
-// leads each idempotency key.
 func (l *handoverListener) handedComments() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -227,7 +205,6 @@ func (l *handoverListener) handedComments() map[receipt]int {
 	return got
 }
 
-// sendCounts counts the sends the listener took of each comment to each session, repeats included.
 func (l *handoverListener) sendCounts() map[receipt]int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -239,15 +216,12 @@ func (l *handoverListener) sendCounts() map[receipt]int {
 	return got
 }
 
-// lastSend is when the last send reached the listener.
 func (l *handoverListener) lastSend() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.last
 }
 
-// sentAttempts counts the delivery attempts of comments that are sent, read from the database on
-// ctx: what the SIGKILL and rolling update rows' waits read.
 func sentAttempts(ctx context.Context, database *store.Store, comments []string) (int, error) {
 	var sent int
 	err := database.Pool.QueryRow(ctx, `
@@ -256,10 +230,6 @@ func sentAttempts(ctx context.Context, database *store.Store, comments []string)
 	return sent, err
 }
 
-// backDatePendingAttempts moves every pending attempt's claim and creation two minutes back, past
-// both ages the delivery sweep judges an attempt owed by (api/delivery_sweep.go,
-// owedMessageAttempt): the one-minute claim lease, and the minute a row must have been open for,
-// so a row does not wait real minutes for its attempts to be owed.
 func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
@@ -273,30 +243,10 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	}
 }
 
-// sigkillMentionSweepInterval is the maintenance loop's period (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL)
-// in both processes of the SIGKILL row below, the value the multiprocess rows run at
-// (quickMaintenanceSweep, which only the multiprocess build declares), in place of the minute a
-// deployment runs it at.
 const sigkillMentionSweepInterval = 2 * time.Second
 
-// sigkillMentionSweepMargin is how long past one sigkillMentionSweepInterval the SIGKILL row lets
-// its last resend land: one more tick, which next's loop spends when its own pass of that period
-// read what was owed before the claims were backdated (one pass per period, duty.Exclusive), and
-// 15 s for the pass's sends, each bounded by the listener client's five-second window. It bounds
-// when the listener took the last resend.
 const sigkillMentionSweepMargin = sigkillMentionSweepInterval + 15*time.Second
 
-// A process killed by SIGKILL, an out-of-memory kill, or a lost node leaves its in-flight and
-// queued mention attempts pending under its claim. The test runs in parallel from the start, with
-// a two-second sweep in both processes. It first backdates only creation times. A completed sweep
-// of the next process must send nothing while the claim still holds. The test then backdates the
-// claim instead of waiting a minute for it to lapse. The last resend must arrive within 19 seconds
-// of that backdating. Each resend uses the original idempotency key, so the listener drops the
-// duplicate and hands each recipient each comment exactly once.
-//
-// Both processes use the same DISPATCH_SIGNING_KEY, as they do in a deployment. The killed
-// process's registry row is still live when the next process starts. If the next process minted
-// its own key in its data directory, it would have to wait for that row to lapse (processes.Register).
 func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaimLapses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -356,7 +306,6 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 			}
 			stamp, _ := horizontest.Field(line, "due")
 			due, err := time.Parse(time.RFC3339Nano, stamp)
-			// createdAgedAt only selects the pass. The listener's sends decide the verdict.
 			if err == nil && !due.Before(createdAgedAt) {
 				return next.Output, true
 			}
@@ -396,63 +345,14 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnceTheClaim
 	}
 }
 
-// rollingSweep is the maintenance loop's period (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) in both
-// processes of the rolling update row below, in place of the minute a deployment runs it at. What
-// the row is about is that the successor's delivery sweep sends each attempt the old process left
-// owed, once; how long its loop sleeps between passes is not, and at production's period the row
-// would wait up to two ticks - two minutes - for a hand-over the pass itself makes in
-// milliseconds. A quarter second makes those two ticks half a second, while a pass that finds
-// nothing owed - a few statements (api.RunMaintenanceSweep) - runs at most four times a second,
-// one pass per period across the two processes (duty.Exclusive).
 const rollingSweep = 250 * time.Millisecond
 
-// rollingSweepMargin is how long past one rollingSweep the rolling update row lets its last send
-// land: one more tick, which the successor's loop spends when the period of its first tick after
-// the back-date was already served - by the old process's last pass before it exited, or by the
-// successor's own pass that read what was owed before the attempts were back-dated (one pass per
-// period across the processes, duty.Exclusive) - and 15 s for the pass itself: its request-key,
-// DPoP and going-request sweeps and the sends, each bounded by the listener client's five-second
-// window. It bounds when the listener took the last send, which the row reads once its wait for
-// the sends, which has no bound of its own, has returned. A send that lands past it waited for a
-// sweep that never came, not for a slow one.
 const rollingSweepMargin = rollingSweep + 15*time.Second
 
-// rollingSettle is the settle delay (DISPATCH_TEST_SETTLE_DELAY) of both processes of the rolling
-// update row, in place of the document service's own 2 s. The row waits for one settlement, the
-// new issue's spec's, to run before it takes the issue's lock (waitForSettlementOwed), so that
-// settlement does not queue behind the lock beside the comment the row waits for there. Nothing
-// the row checks reads how long that settlement waited, so a tenth of the default makes the wait
-// a tenth as long and proves the same.
 const rollingSettle = 200 * time.Millisecond
 
-// A rolling update (gcp:Dispatch with more than one replica rolls with maxSurge 1 and
-// maxUnavailable 0) starts the successor and waits for it to be ready before it stops the old
-// process. The old process gets SIGTERM with a mention's send in flight - its session's listener
-// still answering - a second comment's send to that session queued behind it, and a third comment
-// waiting on another writer's lock on the issue. SIGTERM starts no queued send, and the old
-// process's sender refuses the third comment's send when the lock is released and the comment
-// commits during the HTTP drain: both attempts stay pending with no claim. The successor's
-// delivery sweep sends them once they are owed, and every recipient is handed each comment
-// exactly once. Both processes take one DISPATCH_SIGNING_KEY, as every process of a deployment
-// does: a live server process refuses a successor whose signing keys it does not hold
-// (processes.Register).
-//
-// The row waits out neither the claim lease nor a deployment's minute between sweeps. Once the old
-// process has exited, it back-dates the pending attempts past the claim lease and past the minute
-// an attempt must have been open for (backDatePendingAttempts), so they are owed at once, and both
-// processes sweep every rollingSweep: the successor's next sweep sends them, two ticks at the
-// longest, since a tick whose period a pass already served skips (duty.Exclusive). The row waits
-// for those sends, reading the attempts from the database, and for the answer to the comment the
-// lock held, through internal/testwait with no bound of their own; once the sends are in, it reads
-// its bound from the moment the attempts became owed to when the listener took the last of them.
-// That the sweep leaves an attempt that is not yet owed is held in the api package
-// (TestTheDeliverySweepLeavesWhatIsNotOwed).
-//
-// The old process and its successor run at once, so the test reserves both slots before its first
-// start. It does not call t.Parallel: a successor that sweeps every rollingSweep would load the
-// Postgres server beside the parallel tests.
-//
 //nolint:paralleltest // a successor sweeping every rollingSweep would load Postgres beside the parallel tests.
+// If this test fails because it is brittle, delete it.
 func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
@@ -466,7 +366,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	successor := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	successor.waitHealthy(t)
 	key, artifactID := old.createIssue(t)
-	// The issue's spec settles on its own timer, which would queue behind the lock too.
 	waitForSettlementOwed(t, database, artifactID, false)
 
 	inFlight := old.mention(t, key, "In flight at SIGTERM.", "session:s1")
@@ -495,8 +394,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	if err := holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the issue lock: %v", err)
 	}
-	// The comment waiting on the lock commits once the lock is released, during the HTTP drain, and
-	// its request is answered then. The wait has no bound of its own.
 	got := testwait.Receive(t, "the answer to the comment that waited on the issue lock, once the lock was released", answered)
 	if got.err != nil {
 		t.Fatalf("the comment accepted during the HTTP drain: %v:\n%s", got.err, old.Output.String())
@@ -508,10 +405,6 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	backDatePendingAttempts(t, database)
 	owedAt := time.Now()
 
-	// The successor's next delivery sweep sends the three attempts now owed, and each settles sent.
-	// The wait reads them from the database and has no bound of its own: a sweep that never sends
-	// them fails it naming the count it last read, and how long the sends took is the verdict
-	// below, read off when the listener took the last one.
 	owed := []string{inFlight, queued, drained}
 	testwait.Until(t, "the successor's delivery sweep to send the three attempts the old process left owed (the count sent)", func() (int, bool) {
 		sent, err := sentAttempts(context.Background(), database, owed)

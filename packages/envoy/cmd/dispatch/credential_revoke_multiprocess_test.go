@@ -1,13 +1,5 @@
 //go:build multiprocess
 
-// Revocation on a socket across two real envoy-dispatch processes built from this tree. The two
-// serve one Postgres and one NATS, sign people in with the dev sign-in under one shared key, and
-// check broker tokens at a
-// real broker, the broker's own handlers on Postgres (ciphertest.NewRig), which skips without
-// BROKER_TEST_DATABASE_URL. Each credential opens its sockets on B and is revoked through A, the
-// database or the broker, and the row measures, on the wall clock, the time from the revocation's
-// commit to the socket's close on B and to the first request B refuses.
-
 package main
 
 import (
@@ -45,27 +37,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// revokeBound is the revocation bound: within 10 seconds of a revocation each process refuses the
-// credential and closes each socket it opened.
 const revokeBound = 10 * time.Second
 
-// revokeOpenBound is how soon after its socket's open each revocation is answered: within 3
-// seconds. The negative control's check of 15 seconds first falls 15 seconds after the open, so at
-// least 12 seconds after a revocation answered within 3 seconds, more than the 10 seconds of
-// revokeBound, and the control still fails.
 const revokeOpenBound = 3 * time.Second
 
-// revokeWriterEvery is how often the writer on A commits an event, so frames flow to B's sockets
-// while they are open.
 const revokeWriterEvery = 200 * time.Millisecond
 
-// revokeClient sends the row's requests: it follows no redirect, since the dev sign-in answers its
-// cookie on a 302 the row reads itself.
 var revokeClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-// revokeSend sends method to path on process with body as JSON and the headers of header, naming
-// revokeHost, and answers what the process answered. It never fails the test, so a row's
-// goroutine may call it.
 func revokeSend(process *dispatchProcess, method, path, body string, header http.Header) (httpAnswer, error) {
 	request, err := http.NewRequest(method, process.url(path), strings.NewReader(body))
 	if err != nil {
@@ -90,7 +69,6 @@ func revokeSend(process *dispatchProcess, method, path, body string, header http
 	return httpAnswer{status: response.StatusCode, header: response.Header, body: answer}, nil
 }
 
-// revokeCall is revokeSend on the test's goroutine, requiring status.
 func revokeCall(t *testing.T, process *dispatchProcess, method, path, body string, header http.Header, status int) []byte {
 	t.Helper()
 	answer, err := revokeSend(process, method, path, body, header)
@@ -103,9 +81,6 @@ func revokeCall(t *testing.T, process *dispatchProcess, method, path, body strin
 	return answer.body
 }
 
-// signInOn signs login in on process with the dev sign-in, and answers the headers a page of that
-// sign-in sends: its session cookie, and the dashboard origin, which a cookie's write must name
-// (the router's cookie-origin guard).
 func signInOn(t *testing.T, process *dispatchProcess, login string) http.Header {
 	t.Helper()
 	answer, err := revokeSend(process, http.MethodGet, "/auth/_dev/signin?login="+url.QueryEscape(login), "", nil)
@@ -122,8 +97,6 @@ func signInOn(t *testing.T, process *dispatchProcess, login string) http.Header 
 	return nil
 }
 
-// revokeSocket is one socket a row opened on B, read until it ends: when it opened, and when and
-// how it ended, with the data frames it was sent before.
 type revokeSocket struct {
 	opened time.Time
 	ended  chan struct{}
@@ -132,8 +105,6 @@ type revokeSocket struct {
 	frames int
 }
 
-// openLiveOn opens GET /ws/live on process with header, subscribes it to the event feed and reads
-// it until it ends. The socket is closed when the test ends.
 func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *revokeSocket {
 	t.Helper()
 	dialed := header.Clone()
@@ -172,8 +143,6 @@ func openLiveOn(t *testing.T, process *dispatchProcess, header http.Header) *rev
 	return socket
 }
 
-// openDocumentOn opens the document socket of artifactID on process with header, as the
-// dashboard's editor does, and records its end. The socket is closed when the test ends.
 func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, header http.Header) *revokeSocket {
 	t.Helper()
 	dialed := header.Clone()
@@ -191,9 +160,6 @@ func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, h
 	return socket
 }
 
-// firstRefusal asks process for GET /api/v1/whoami with the headers header answers, a fresh set
-// for each request, at the wait's own pace, until it answers 401, and answers when that was and
-// the refusal's code.
 func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Header) (time.Time, string) {
 	t.Helper()
 	type refusal struct {
@@ -210,25 +176,16 @@ func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Hea
 	return got.at, got.answer.code()
 }
 
-// revokeRow is what one row measured, for the table the test logs: the revocation's commit, the
-// close of each socket it opened, and B's first refusal.
 type revokeRow struct {
 	name    string
 	revoked time.Time
 	sockets map[string]*revokeSocket
 	refused time.Time
 	code    string
-	// bound is the row's bound from the revocation; hold, for the broker token's row alone, how
-	// long the verifier kept the broker's answer.
-	bound time.Duration
-	hold  time.Duration
+	bound   time.Duration
+	hold    time.Duration
 }
 
-// revokeAtTheBroker ends token at the rig's broker as a relayed revocation does (POST
-// /v1/oauth/revoke, RFC 7009), presenting the account Dispatch's own server calls the broker as,
-// and confirms that the broker then reads the token as revoked. It answers when the broker
-// answered the revoke 200, taken before that confirming introspection, so a slow read back does
-// not move the row's revocation time.
 func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Time {
 	t.Helper()
 	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {oauthwire.ExchangeClientID}}
@@ -254,28 +211,6 @@ func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Tim
 	return answered
 }
 
-// Across two processes: on B, a cookie opens a live socket and a document socket, a personal
-// token opens a live socket, and a broker token opens a live socket and, in a row of its own with
-// a token of its own, a document socket, each live socket subscribed to the event feed, which a
-// writer on A feeds an event every 200 ms; within 3 seconds of each open its credential is
-// revoked: a sign-out through A, a sign-in ended as Membership ends one (the person's session
-// generation advanced and their sign-in forgotten in the database, GroupRule.End; the dev sign-in
-// confirms no membership, so no process ends one itself), a revoke of the personal token through
-// A, and a revoke of each broker token at the broker. A personal token minted 30 seconds ahead
-// also reaches its expiry. For each, the row measures the time from the revocation's commit, or
-// the expiry, to each socket's close on B and to B's first refused request: at most 10 seconds for
-// the sign-ins and the personal tokens, and for a broker token at most a second more than the
-// verifier kept the broker's answer (ciphertoken.AffirmativeCacheTTL, or less where the token's
-// own expiry comes sooner, read from the broker's introspection of it). Each live socket ends on a
-// close frame of 1008, after which gorilla delivers no frame; each document socket ends with none.
-// The test logs the times as one table.
-//
-// Its negative control is DISPATCH_REVOKE_TEST_CHECK=15s in the test's environment, given to both
-// processes as DISPATCH_TEST_CREDENTIAL_CHECK: the first check then falls 15 seconds after each
-// open, and the cookie's socket on B outlives the sign-out by more than 10 seconds. The broker
-// token's document-socket row has a control of its own, a build of the processes whose document
-// socket asks after a broker token only each roomReadInterval (15 s), as a check on the heartbeat
-// would: that row alone fails, its socket outliving the hold and a second.
 func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -302,8 +237,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	pair.b.waitHealthy(t)
 	a, b := pair.a, pair.b
 
-	// The writer on A: a person of its own, an issue of project EXAMPLE, the one project the
-	// broker token names, and a rename every revokeWriterEvery until the test ends.
 	writer := signInOn(t, a, "writer@d.example")
 	revokeCall(t, a, http.MethodPost, "/api/v1/projects", `{"key":"EXAMPLE","name":"Example"}`, writer, http.StatusCreated)
 	var issue struct {
@@ -335,14 +268,12 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		defer mu.Unlock()
 		rows = append(rows, row)
 	}
-	// Registered after the processes started, so it runs after every row and before their stop.
 	t.Cleanup(func() {
 		close(stop)
 		<-written
 		logRevokeTable(t, rows)
 	})
 
-	// check reads what a row measured against its bound.
 	check := func(t *testing.T, row *revokeRow, openBound bool) {
 		t.Helper()
 		record(row)
@@ -364,7 +295,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Errorf("%s: B first refused the credential %s after the revocation, want within %s (%s)", row.name, took, row.bound, row.code)
 		}
 	}
-	// await waits for each socket of row to end.
 	await := func(t *testing.T, row *revokeRow) {
 		t.Helper()
 		for what, socket := range row.sockets {
@@ -435,8 +365,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		bearer := http.Header{"Authorization": {"Bearer " + minted.Token}}
 		row := &revokeRow{name: "a personal token's expiry", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
-		// The database's clock is the one the server judges the expiry by, and it is this
-		// machine's: the row measures from the expiry itself.
 		testwait.Until(t, "the database's clock to pass the token's expiry "+expiry.Format(time.RFC3339Nano), func() (time.Time, bool) {
 			now := expiryDatabaseNow(t, pair.database)
 			return now, now.After(expiry)
@@ -449,8 +377,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Errorf("B refused the expired token with %q, want TOKEN_EXPIRED", row.code)
 		}
 	})
-	// brokerRow opens, with a broker token of its own, the socket open answers for that token and
-	// key, revokes the token at the broker, and checks the row.
 	brokerRow := func(t *testing.T, name, what string, open func(token string, key *ecdsa.PrivateKey) *revokeSocket) {
 		t.Helper()
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -459,20 +385,11 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		token := brokerToken(t, rig, key)
 		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
-		// The verifier keeps the answer its upgrade's introspection read AffirmativeCacheTTL, or
-		// until the token's own expiry where that comes first (ciphertoken's answerCache).
 		row.hold = ciphertoken.AffirmativeCacheTTL
 		if expires := time.Unix(rig.Introspect(t, token).ExpiresAt, 0); time.Until(expires) < row.hold {
 			row.hold = time.Until(expires)
 		}
 		row.bound = row.hold + time.Second
-		// The revoke goes at once, and the row's revocation time is when the broker answered it
-		// 200, before revokeAtTheBroker's confirming introspection, which a loaded runner can
-		// stretch past revokeOpenBound. The verifier's kept answer began at the upgrade's
-		// introspection, before the open and so before the revoke. B's check wakes at the kept
-		// answer's end (whileCallerResolves) and waits for the broker at most CredentialCheck, so
-		// the socket closes within the hold and that second of the kept answer's start: inside the
-		// row's bound from the revoke by the time from that introspection to the broker's 200.
 		row.revoked = revokeAtTheBroker(t, rig, token)
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
 		await(t, row)
@@ -496,8 +413,6 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	})
 }
 
-// logRevokeTable logs what each row measured as one table, the broker token's hold beside its
-// times.
 func logRevokeTable(t *testing.T, rows []*revokeRow) {
 	slices.SortFunc(rows, func(x, y *revokeRow) int { return strings.Compare(x.name, y.name) })
 	var table strings.Builder

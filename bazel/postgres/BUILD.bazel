@@ -126,6 +126,24 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+postgres_server(
+    name = "server_without_textsearch",
+    args = ["--without-textsearch"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+postgres_server(
+    name = "server_without_textsearch_preload",
+    args = ["-c", "shared_preload_libraries="],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
+postgres_server(
+    name = "server_autovacuum",
+    args = ["-c", "autovacuum_naptime=1s"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # The server of the pg_stat tests, with pg_stat_statements and pg_textsearch preloaded and 200
 # connections. An explicit preload replaces pg_server.sh's own, so it names both.
 postgres_server(

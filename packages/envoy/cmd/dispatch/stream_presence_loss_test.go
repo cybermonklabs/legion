@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The start's read of the stream (checkStreamAtStart, through bus.Client.StreamExists) whose reply
-// the drop of its connection lost answers the loss while the connection is still down: presence
-// stays unknown, the WARN names the loss, and the follow reads the stream present once the
-// connection is back. The hold withholds the read's reply, then cuts the connection and refuses
-// every reconnect until the start check has answered, so a read that waited out its own bound
-// answers a deadline rather than the loss, and a read that waited for the reconnect never answers.
 func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *testing.T) {
 	t.Parallel()
 	_, server := testnats.Start(t)

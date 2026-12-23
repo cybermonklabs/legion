@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/mergestate"
 )
 
-// mergeStateLoop builds the loop of Dispatch's half of the merge-state path (internal/mergestate):
-// the read of GitHub's `mergeable` for each pull request whose record in the merge-state bucket
-// owes one, as the App whose key Dispatch holds, under the GitHub rate limits every process shares
-// and on counted, the process's one count of its calls to GitHub. It returns nil when it cannot
-// run: no NATS to read the records from, or no App private key. A pass while NATS is not connected
-// reads nothing and says so; mergestate.Bound opens the bucket again on each new connection, so a
-// bus that is down at boot does not stop the boot. The reads need no lease: each record is claimed
-// for its read (mergestate.Record.Take), so two processes never read one pull request at once.
 func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, counted *githubrate.Counter) (*duty.WokenLoop, error) {
 	if natsClient == nil {
 		return nil, nil
@@ -50,8 +42,6 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	return &duty.WokenLoop{MinGap: mergestate.PassInterval, Pass: reader.Pass}, nil
 }
 
-// appMergeStates reads the merge state of up to mergestate.QueryChunk pull requests of one
-// repository in one GraphQL query, as the App's installation of that repository.
 type appMergeStates struct{ client *githubapp.Client }
 
 func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
@@ -72,8 +62,6 @@ func (g appMergeStates) MergeStates(ctx context.Context, owner, repo string, num
 	return mergestate.ParseAnswer(owner, repo, numbers, body)
 }
 
-// appRepositoryCatalog reads the App's installations and their repositories fresh, for a
-// discovery pass (mergestate.NewRepositoryResolver).
 type appRepositoryCatalog struct{ client *githubapp.Client }
 
 func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {

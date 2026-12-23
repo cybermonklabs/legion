@@ -60,6 +60,21 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_without_textsearch": struct(
+        label = "//bazel/postgres:server_without_textsearch",
+        env = {"DISPATCH_TEST_NO_TEXTSEARCH_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_without_textsearch"},
+        data = [],
+    ),
+    "postgres_without_textsearch_preload": struct(
+        label = "//bazel/postgres:server_without_textsearch_preload",
+        env = {"DISPATCH_TEST_TEXTSEARCH_NOT_PRELOADED_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_without_textsearch_preload"},
+        data = [],
+    ),
+    "postgres_autovacuum": struct(
+        label = "//bazel/postgres:server_autovacuum",
+        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        data = [],
+    ),
     # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
