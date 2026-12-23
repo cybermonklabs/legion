@@ -30,9 +30,9 @@ const (
 	ArchitectGateOpenLabel = "its design gate is open"
 	// ArchitectReadmittedLabel is in the task of a tree that ran at an earlier generation.
 	ArchitectReadmittedLabel = "ran at an earlier generation"
-	// ArchitectPlanLabel is the sentence that asks for the root's plan before the approval. Only a
-	// tree nobody has architected is asked for it, so this label stands in that shape alone.
-	ArchitectPlanLabel = "its plan given"
+	// ArchitectDecompositionLabel is the sentence that asks for a decomposition. Only a tree
+	// nobody has architected is asked for one, so this label stands in that shape alone.
+	ArchitectDecompositionLabel = "every child of your decomposition filed"
 )
 
 // ArchitectStart is everything the first task of a root architect is derived from, which is the
@@ -398,8 +398,8 @@ func changeCarriesRequest(ctx context.Context, tx pgx.Tx, store record.Store, is
 // task says neither that nothing in the tree runs nor that nothing else starts it and no message
 // is coming: that member's worker runs, and its notices reach the architect. It closes on what
 // holds of the root itself, that its own first phase starts only once its design gate opens. It
-// still asks for the root's plan, since the approval starts the root's first step
-// (internal/prompts/roles/architect-root.md); a child is filed when its work is due.
+// still asks for the decomposition, since the architect files the children its spec names and
+// reads the ones already filed in Dispatch.
 func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 	runs, closing := " while nothing in it runs", " Nothing else starts this tree, and no message is coming."
 	if start.MembersRun {
@@ -407,7 +407,7 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 	}
 	fmt.Fprintf(task, "%s is yours and %s %d, holding an admission slot%s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and %s, then",
-		start.Root.Key, ArchitectFreshTreeLabel, start.Root.TreeRun(), runs, ArchitectPlanLabel)
+		start.Root.Key, ArchitectFreshTreeLabel, start.Root.TreeRun(), runs, ArchitectDecompositionLabel)
 	writeGateAsk(task, start.Gate.Steps, "")
 	task.WriteString(closing)
 }
@@ -415,7 +415,7 @@ func writeFreshTree(task *strings.Builder, start ArchitectStart) {
 // writeCarriedPhase writes the task of a root a hand-over carried in. It stands in the run that
 // hand-over carried it into, with the phase records and the pull request the carry brought and,
 // where the hand-over row says so, the design gate (GateCarried), so it is asked for no spec and
-// no plan (internal/prompts/roles/architect-root.md).
+// no decomposition (internal/prompts/roles/architect-root.md).
 //
 // The phase it names is the phase the root stands in now, which is the phase that came with it
 // until the root moves on and one of that same run after. The record does not tell the two apart
@@ -470,7 +470,7 @@ func writeCarriedPhase(task *strings.Builder, start ArchitectStart) {
 
 // writeGateStanding writes the task of a root that holds design gate rows while its gate is not
 // open: where its gate stands, step by step, and then the tree taken up from there. A spec is
-// registered under those rows already, so the task asks for no plan.
+// registered under those rows already, so the task asks for no decomposition.
 func writeGateStanding(task *strings.Builder, start ArchitectStart) {
 	fmt.Fprintf(task, "%s is yours and %s: %s. "+
 		"Take it up in this turn, as your role says: claim it in Dispatch, carry that gate on from where it stands "+

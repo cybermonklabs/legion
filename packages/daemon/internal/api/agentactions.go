@@ -68,7 +68,7 @@ func callerName(by supervise.Asker) string {
 	case supervise.AskedByOperator:
 		return "the operator"
 	default:
-		return fmt.Sprintf("a caller asking as %q, which no door of the agent actions lets in", by)
+		return fmt.Sprintf("a caller of source %q, which no door of the agent actions lets in", by)
 	}
 }
 

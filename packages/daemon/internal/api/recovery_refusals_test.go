@@ -1068,7 +1068,7 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			}
 			note := freshSessionNote(t, recorder)
 			for _, want := range []string{
-				string(token) + " was stopped for a fresh session, and the start of it in a new session failed: ",
+				string(token) + " was stopped for a fresh session, and the start of it in a new session was refused: ",
 				fmt.Sprintf("admit the claim %s: the store did not answer", token),
 			} {
 				if !strings.Contains(note, want) {
@@ -1099,7 +1099,7 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			}
 			note := freshSessionNote(t, recorder)
 			for _, want := range []string{
-				string(token) + " was stopped for a fresh session, and the start of it in a new session failed: ",
+				string(token) + " was stopped for a fresh session, and the start of it in a new session was refused: ",
 				fmt.Sprintf("write the claim %s: the store did not answer", token),
 			} {
 				if !strings.Contains(note, want) {

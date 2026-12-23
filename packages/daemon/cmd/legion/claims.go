@@ -619,7 +619,7 @@ func (c *claimsCall) retry(ctx context.Context, token string, failed, fresh bool
 // claimsList prints the claims the daemon's operator list shows, in token order.
 // Under --json it joins the pages into one answer for `legion sessions import --claims`.
 func claimsList(c *claimsCall) action {
-	issue := c.flags.String("issue", "", "list every claim of this issue, also the claims of its closed tree, which the list without --issue leaves out")
+	issue := c.flags.String("issue", "", "read every claim of this issue, including those of its closed tree, which the list leaves out")
 	return func(ctx context.Context, _ []string) int {
 		if code, ok := c.check(); !ok {
 			return code

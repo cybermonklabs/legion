@@ -551,7 +551,7 @@ var stallBackstopEnds = map[supervise.ProcessEnd]stallEndWords{
 	supervise.EndRelaunchPending: {
 		did: "and did not get a replacement started in its place",
 		end: "the launch that replaces it has not started: either its write was refused, which the daemon tries again at its probe interval, or the daemon's own shutdown cut the launch short, which the daemon's next start takes up; " +
-			"and a tree cleanup already reserved leaves it queued, and a launch budget that runs out leaves it failed, in either case with nothing started for it",
+			"and a tree cleanup already reserved or the claim's launch budget running out leaves it queued or failed with nothing started for it instead",
 		process: stallProcessLetGo},
 	supervise.EndFailed: {
 		did: "and could not make the replacement, which failed the claim",

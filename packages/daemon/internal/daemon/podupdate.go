@@ -3289,7 +3289,7 @@ func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group 
 
 // podlessReason is the reason the late-round notice gives for a round whose issue records no pod
 // (tellPodlessRound): the wait for a claim of the issue to run again.
-var podlessReason = fixedReason(boundPastReason + "No agent of this issue has a process in a pod now. The round waits until an agent of the issue runs in a pod again.")
+var podlessReason = fixedReason(boundPastReason + "No claim of this issue records a process in a pod. The round waits for a claim of the issue to run again.")
 
 // podWentWithoutItsRound is the round's pod gone before the round could finish: the message the
 // issue's spec requires is written on the issue, naming what was lost, and the round ends.
