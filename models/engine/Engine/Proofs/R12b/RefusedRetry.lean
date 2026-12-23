@@ -59,7 +59,8 @@ private theorem refuses (merge : OpaqueMerge.State) (v : RequestTransport.Varian
   let next := rejectedFleet merge
   have absent : ¬ RetryTrace.duty.effect.completed (world s) := by
     intro stored
-    rcases stored with ⟨decided, _⟩
+    have decided := stored.2
+    change none = some _ at decided
     cases decided
   have actual : TimedFleet.Step s.fleet .dispatch answerLabel next :=
     .base _ _ _ _ (.work s.fleet.fleet .dispatch (.answer 5) _
@@ -70,7 +71,9 @@ private theorem refuses (merge : OpaqueMerge.State) (v : RequestTransport.Varian
       cases kind <;> cases captured
     · rintro _ ⟨kind, _⟩ captured
       cases kind <;> try cases captured
-      simp [NativeDrain.captureCommit, answerLabel, RetryTrace.duty] at captured
+      change decide (4 = _ ∧ _ ∧ _ ∧ _ ∧ (none : Option V3.WorkRequest) = some _) = true at captured
+      obtain ⟨_, _, _, _, impossible⟩ := of_decide_eq_true captured
+      cases impossible
   exact .fleet _ (.native actual) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
     ⟨trivial, trivial⟩ drains
 
@@ -261,6 +264,7 @@ private theorem onlyNativeRetry (merge : OpaqueMerge.State) (n id : Nat) (t : Ru
 
 private def rebootLabel : TimedFleet.Event := .base (.engine (.engine .reboot))
 
+set_option maxHeartbeats 1000000 in
 private theorem originalRebootPulse (merge : OpaqueMerge.State) (n : Nat) :
     RuleRunner.Step Original (Settled.atClock (refusalReceipt merge) n) .daemon (.fleet rebootLabel)
       (Settled.atClock (refusalReceipt merge) n) := by
@@ -283,7 +287,7 @@ private def originalPolicy (merge : OpaqueMerge.State) : Policy Original Nat Boo
 private def mutantPolicy (merge : OpaqueMerge.State) : Policy (rules .removesRetryContract) Nat Bool :=
   Settled.policyWithRetryPulse (quiet merge) .wrongRetry
     (fun _ => Settled.emptyReleaseQuiet rfl _) (.request (.retry 5))
-    (fun n => .request _ rfl (.retry _ 5 RetryTrace.duty rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩)))
+    (fun _ => .request _ rfl (.retry _ 5 RetryTrace.duty rfl (Or.inr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩)))
     (noPublish merge _) (noReceive merge _)
     (fun n id t step => congrArg (fun id => RuleRunner.Event.request (.retry id)) (onlyNativeRetry merge n id t step).symm)
 
@@ -305,7 +309,7 @@ private def pulsePrefix (merge : OpaqueMerge.State) (faulty : Bool) :
     · exact ⟨originalRebootPulse merge 0, rfl, Or.inr (Or.inl trivial)⟩
     · exact ⟨retriesRecordedRefusal merge, rfl, Or.inr (Or.inl trivial)⟩
 
-private def prefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (armVariant faulty)) 29 :=
+private def refusalPrefix (merge : OpaqueMerge.State) (faulty : Bool) : Prefix (rules (armVariant faulty)) 29 :=
   appendPrefix (refusedReplyPrefix merge (armVariant faulty)) (pulsePrefix merge faulty) rfl (by cases faulty <;> rfl)
 
 private def entries : Nat → Option Input
@@ -380,10 +384,10 @@ private theorem labels {merge faulty} (tail : Runner (rules (armVariant faulty))
     (flags : Nat → Bool)
     (steps : ∀ n, tail.owner n = .daemon ∧ tail.event n = (if flags n then pulse faulty else .fleet .tick) ∧
       tail.senderEvent n = none) :
-    let r := (prefix merge faulty).join tail uniform start mail
+    let r := (refusalPrefix merge faulty).join tail uniform start mail
     ∀ n, r.owner n = owner n ∧ r.event n = event faulty flags n ∧ r.senderEvent n = signal n := by
   intro r n
-  let p := prefix merge faulty
+  let p := refusalPrefix merge faulty
   by_cases earlier : n < 29
   · rw [(p.joinBefore tail uniform start mail).2 n earlier |>.1,
       (p.joinBefore tail uniform start mail).2 n earlier |>.2.1,
@@ -415,10 +419,14 @@ attribute [local simp] RootShutdown.answer RootShutdown.release RuleRunner.Eligi
 attribute [local simp] nativeInputAt Input.isNativeIntake DispatchCommand timedEvent RuleRunner.Event.capturedFleet
 attribute [local simp] NativeDuties.Event.timedEvent answerLabel rebootLabel
 
+@[local simp] private theorem nativeQuietPulse (flag faulty : Bool) :
+    nativeInputAt (if flag then pulse faulty else .fleet .tick) = none := by
+  cases flag <;> cases faulty <;> rfl
+
 private theorem nativeFits {faulty} (r : Runner (rules (armVariant faulty))) (flags : Nat → Bool)
     (atEvent : ∀ n, r.event n = event faulty flags n) : NativeInputsFit r input := by
   constructor
-  · intro n e; rw [atEvent]; cases faulty <;> refusal_cases n <;> simp <;> split <;> simp
+  · intro n e; rw [atEvent]; refusal_cases n <;> simp
   · intro n e native arrived; rw [atEvent]
     cases faulty <;> refusal_cases n <;> simp at arrived ⊢
     all_goals first | (cases arrived; rfl) | (cases arrived; cases native)
@@ -434,7 +442,7 @@ private theorem runtimeFits {faulty} (r : Runner (rules (armVariant faulty))) (f
   · intro n id seen
     simp only [Seen, atEvent] at seen
     cases faulty <;> refusal_cases n <;> simp at seen
-    all_goals first | (cases seen; exact ⟨6, by decide, rfl⟩) | (split at seen <;> simp at seen)
+    all_goals first | (cases seen; exact ⟨6, by decide, rfl⟩) | (split at seen <;> cases seen)
 
 private theorem actorFits {faulty} (r : Runner (rules (armVariant faulty))) (flags : Nat → Bool)
     (labels : ∀ n, r.owner n = owner n ∧ r.event n = event faulty flags n ∧ r.senderEvent n = signal n) :
@@ -447,11 +455,11 @@ private theorem actorFits {faulty} (r : Runner (rules (armVariant faulty))) (fla
   · intro n e; rw [(labels n).2.2, (labels n).1, (labels n).2.1]; cases faulty <;> refusal_cases n <;> simp
   · intro n e; rw [(labels n).1, (labels n).2.1]; cases faulty <;> refusal_cases n <;> simp
   · intro n e; simp only [Seen, (labels n).1, (labels n).2.1]
-    cases faulty <;> refusal_cases n <;> simp <;> first | (intro h; cases h; simp) | trivial
+    cases faulty <;> refusal_cases n <;> simp <;> first | (intro h; cases h; rfl) | trivial
 
 private theorem sentBeforeReady {merge faulty} (tail : Runner (rules (armVariant faulty))) (uniform start mail) :
-    StartSent ((prefix merge faulty).join tail uniform start mail) 5 3 RootShutdown.key := by
-  let p := prefix merge faulty
+    StartSent ((refusalPrefix merge faulty).join tail uniform start mail) 5 3 RootShutdown.key := by
+  let p := refusalPrefix merge faulty
   have at6 := ((p.joinBefore tail uniform start mail).1 6 (by decide)).1
   refine ⟨?_, ?_, ?_⟩
   · unfold Seen
@@ -461,8 +469,8 @@ private theorem sentBeforeReady {merge faulty} (tail : Runner (rules (armVariant
   · rw [at6]; cases faulty <;> rfl
 
 private theorem stoppedBeforeFeed {merge faulty} (tail : Runner (rules (armVariant faulty))) (uniform start mail) :
-    NewStop ((prefix merge faulty).join tail uniform start mail) 15 RootShutdown.receipt := by
-  let p := prefix merge faulty
+    NewStop ((refusalPrefix merge faulty).join tail uniform start mail) 15 RootShutdown.receipt := by
+  let p := refusalPrefix merge faulty
   let r := p.join tail uniform start mail
   change r.owner 15 = _ ∧ _
   rw [((p.joinBefore tail uniform start mail).2 15 (by decide)).1]
@@ -478,8 +486,8 @@ private theorem inputFits {merge faulty} (tail : Runner (rules (armVariant fault
     (flags : Nat → Bool)
     (steps : ∀ n, tail.owner n = .daemon ∧ tail.event n = (if flags n then pulse faulty else .fleet .tick) ∧
       tail.senderEvent n = none) :
-    CausalInputs ((prefix merge faulty).join tail uniform start mail) input := by
-  let p := prefix merge faulty
+    CausalInputs ((refusalPrefix merge faulty).join tail uniform start mail) input := by
+  let p := refusalPrefix merge faulty
   let r := p.join tail uniform start mail
   have allLabels := labels tail uniform start mail flags steps
   have atEvent (n : Nat) := (allLabels n).2.1
@@ -531,14 +539,14 @@ private theorem inputFits {merge faulty} (tail : Runner (rules (armVariant fault
       cases faulty <;> intro absent <;> cases absent
 
 private theorem startsAtBoot {merge faulty} (tail : Runner (rules (armVariant faulty))) (uniform start mail) :
-    Boots ((prefix merge faulty).join tail uniform start mail) := by
-  have step := ((prefix merge faulty).joinBefore tail uniform start mail).1 0 (by decide)
+    Boots ((refusalPrefix merge faulty).join tail uniform start mail) := by
+  have step := ((refusalPrefix merge faulty).joinBefore tail uniform start mail).1 0 (by decide)
   unfold Boots
   rw [step.1, step.2]
   cases faulty <;> refine ⟨⟨1, 1, _, rfl⟩, ⟨.a2, rfl⟩, ?_, ?_, rfl, rfl⟩ <;>
     (intro c absent; cases absent <;> rfl)
 
-private theorem noCarry (merge : OpaqueMerge.State) (faulty : Bool) : (prefix merge faulty).ReleaseCarry := by
+private theorem noCarry (merge : OpaqueMerge.State) (faulty : Bool) : (refusalPrefix merge faulty).ReleaseCarry := by
   intro n before episode active _
   cases faulty <;> refusal_cases n <;> first | cases active | omega
 
@@ -565,8 +573,8 @@ private theorem startClock (s : RuleRunner.State) {offset : Nat} (zero : offset 
 set_option maxHeartbeats 900000 in
 theorem replayedRefusalOfRequests (original : CertifiedOriginal Temporal Requests) : r12_15_replayedRefusal := by
   let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
-  let p := prefix merge false
-  let q := prefix merge true
+  let p := refusalPrefix merge false
+  let q := refusalPrefix merge true
   obtain ⟨a, b, nodes, flags, zero, aRuns, bRuns, aFair, bFair⟩ :=
     Policy.pairedFairRun (originalPolicy merge) (mutantPolicy merge) rfl 0
   have aStart : a.state 0 = p.state 29 :=
