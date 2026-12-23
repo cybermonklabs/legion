@@ -267,7 +267,7 @@ go_test(
     embed = [":cipherd_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES)},  # keep
     services = ["postgres"],  # keep
-    shards = 4,  # keep
+    shards = 8,  # keep
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/answer",
