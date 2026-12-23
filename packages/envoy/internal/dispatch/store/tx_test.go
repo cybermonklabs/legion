@@ -606,6 +606,56 @@ func TestTheBeforeCommitStepsRunOnlyOnATransactionThatWrote(t *testing.T) {
 	}
 }
 
+// A transaction that wrote runs its request-write steps, in registration order, before the steps
+// of WithBeforeCommit, whichever was registered first, and a refusal among them rolls the write back
+// before any later step runs; WithoutRequestWriteCommit takes off only the request-write steps.
+func TestATransactionRunsItsRequestWriteStepsFirst(t *testing.T) {
+	t.Parallel()
+	database, ctx := transactionFixture(t)
+	var ran []string
+	step := func(name string) store.BeforeCommit {
+		return func(context.Context, pgx.Tx) error {
+			ran = append(ran, name)
+			return nil
+		}
+	}
+	ctx = store.WithBeforeCommit(ctx, step("ordinary"))
+	ctx = store.WithBeforeRequestWriteCommit(ctx, step("first"))
+	ctx = store.WithBeforeRequestWriteCommit(ctx, step("second"))
+	tx := begin(t, ctx, database.Pool)
+	execute(t, ctx, tx, writeItem, 1)
+	commit(t, ctx, tx)
+	if !slices.Equal(ran, []string{"first", "second", "ordinary"}) {
+		t.Fatalf("the steps ran %q, want first, second, ordinary", ran)
+	}
+	ran = nil
+	aside := store.WithoutRequestWriteCommit(ctx)
+	tx = begin(t, aside, database.Pool)
+	execute(t, aside, tx, writeItem, 2)
+	commit(t, aside, tx)
+	if !slices.Equal(ran, []string{"ordinary"}) {
+		t.Fatalf("without the request-write steps the steps ran %q, want ordinary alone", ran)
+	}
+	ran = nil
+	refusal := errors.New("the request-write step refuses")
+	refused := store.WithBeforeRequestWriteCommit(ctx, func(context.Context, pgx.Tx) error {
+		ran = append(ran, "refusing")
+		return refusal
+	})
+	tx = begin(t, refused, database.Pool)
+	execute(t, refused, tx, writeItem, 3)
+	if err := tx.Commit(refused); !errors.Is(err, refusal) {
+		t.Fatalf("commit error = %v, want the request-write step's refusal", err)
+	}
+	if !slices.Equal(ran, []string{"first", "second", "refusing"}) {
+		t.Fatalf("with a refusing request-write step the steps ran %q, want first, second, refusing", ran)
+	}
+	var ids []int32
+	if err := database.Pool.QueryRow(ctx, `select array(select id from classed_items order by id)`).Scan(&ids); err != nil || !slices.Equal(ids, []int32{1, 2}) {
+		t.Fatalf("committed rows = %v, %v; want the two writes no step refused", ids, err)
+	}
+}
+
 func TestTheTransactionTellsATestEachStatementsClass(t *testing.T) {
 	t.Parallel()
 	database, ctx := transactionFixture(t)

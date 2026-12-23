@@ -180,7 +180,7 @@ func (p *Pool) observeBare(ctx context.Context, sql string) (pgx.Tx, *statementO
 	if !canObserveBare(sql) {
 		return nil, nil, nil
 	}
-	tx, err := p.pool.BeginTx(ctx, censusTransaction)
+	tx, err := p.pgxFor(ctx).BeginTx(ctx, censusTransaction)
 	if err != nil {
 		recordUnobserved(classCensus, RanStatement{SQL: sql}, txrecord.UnobservedFailed)
 		return nil, nil, err

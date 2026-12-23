@@ -19,7 +19,6 @@ var attemptReworkReasons = map[guardSite]string{
 	{"api", "server.checkSourceAccess"}:               "Checks repository rights, takes an installation token, and reads the branch; none changes the repository before the source is saved.",
 	{"api", "server.putUploadedFile"}:                 "Put is keyed by the SHA-256 of the same uploaded bytes. It keeps the existing object without writing it again.",
 	{"api", "server.resolveBroadcastSessions"}:        "Reads the named listener sessions and their current state before writing the broadcast.",
-	{"api", "server.roleHolderMayBe"}:                 "Reads the current role holder to decide whether a delivery has reached its intended session.",
 	{"api", "server.sendResolvedDelivery"}:            "A persisted delivery is sent after its message or comment has committed, using its stable delivery key at the listener.",
 	{"api", "server.publishForRole"}:                  "Publishes a persisted delivery on its role's topic, the branch of sendResolvedDelivery for a role kept for its holder: it runs after the message or comment has committed, under the delivery's stable idempotency key at the listener.",
 	{"api", "server.sendSystemFrame"}:                 "Sends the definition's side question only after its transaction committed, using the definition's stable frame key; the commit prevents another attempt.",
@@ -82,6 +81,7 @@ var attemptReworkReasons = map[guardSite]string{
 	{"specresults", "Reads.CheckRun"}:                 "Reads the check run's immutable identity and latest state before recording its result.",
 	{"specresults", "Reads.FilesAt"}:                  "Reads the tree and files of the same commit to verify the result's evidence.",
 	{"specresults", "Reads.workflowAt"}:               "Reads a workflow file at the recorded commit; it neither starts nor changes a workflow.",
+	{"store", "AnnounceAccessChange"}:                 "The notification is part of the transaction that changes what someone sees. Postgres delivers it only when that transaction commits, which makes the attempt durable; a rollback sends none.",
 	{"store", "Store.InsertWritingCheckEvent"}:        "The audit insert is not the request's own write and must not make its attempt durable. rewriteAsk skips this attempt's own conflicts; every attempt that records a Rewrite request ends the request, so whether the row's COMMIT answered or not, no other attempt repeats its audit row.",
 	{guardModule + "agentloop", "run.ask"}:            "Define records the attempt durable through keepKeyedFailure before calling the model, so no new attempt repeats the call. A Rewrite's run calls it only after the request's transaction committed and its detached launch was recorded on the attempt, so no new attempt starts that run again.",
 	{guardModule + "going", "runLoop"}:                "The model runs only after the Going request committed and its detached run was recorded on that attempt.",
@@ -102,7 +102,6 @@ const goHandoff = "go statement"
 // function.
 var attemptHandoffs = map[guardSite]struct{ reason, exempt string }{
 	{"api", "server.goReadWorker"}:                  {reason: "Records the launch because the request can stop waiting at its deadline while the read worker is still running."},
-	{"api", "mentionSender.queueLocked"}:            {reason: "Records an accepted enqueue before exposing it to a worker, under the queue mutex; a rejected enqueue starts no work."},
 	{"api", "server.ensureSearchTermStats"}:         {reason: "Records the launch before handing the refresh to singleflight on the server's lifetime."},
 	{"docs", "Service.failRoomLocked"}:              {reason: "The eviction registers a wait on this failed room's recovery; the attempt runner waits for it outside the failed transaction before retrying."},
 	{"docs", "Service.scheduleSettleAfterLocked"}:   {"Replaces the room's timer and settles the current room state, never the aborted transaction's fork.", "AfterFunc"},

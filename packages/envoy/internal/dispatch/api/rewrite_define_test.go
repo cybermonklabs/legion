@@ -356,9 +356,11 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.kind != "" {
 		group.Model.Endpoint.Kind = options.kind
 	}
+	// The relay runs beside the server: a rewrite or a definition reaches its writer session as a
+	// side question the relay sends, which the rig's listener records (dispatch://INFRA-7343).
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		testHooks:   options.testHooks,
 		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit, tracer: options.tracer,
 	})
@@ -1366,7 +1368,9 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 }
 
 // A rewrite's ask.rewriting and ask.rewrite_failed notify nobody: each is stored with notify
-// false, the broker holds each quiet (events.Quiet), and no session is sent either.
+// false, the broker holds each quiet (events.Quiet), the outbox beside the server publishes each
+// on its issue's topics alone, which carry it to an open page and to no session as a card, and no
+// session is sent either.
 func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -1376,7 +1380,7 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	rig.rewrite(id)
 	rig.waitRewrite(id, model.RewriteFailed)
 	rows, err := rig.database.Pool.Query(context.Background(), `
-		select type, notify, payload, cardinality(published_destinations) from events
+		select type, notify, payload, published_destinations from events
 		where type in ('ask.rewriting', 'ask.rewrite_failed') and payload->>'id' = $1 order by id`, id)
 	if err != nil {
 		t.Fatal(err)
@@ -1388,7 +1392,7 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 			eventType    string
 			notify       bool
 			payload      []byte
-			destinations int
+			destinations []string
 		)
 		if err := rows.Scan(&eventType, &notify, &payload, &destinations); err != nil {
 			t.Fatal(err)
@@ -1397,8 +1401,11 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 		if err := json.Unmarshal(payload, &decoded); err != nil {
 			t.Fatal(err)
 		}
-		if notify || destinations != 0 || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
-			t.Errorf("%s: notify %v, published to %d topics, quiet %v; want a quiet event published to none",
+		onIssueTopics := !slices.ContainsFunc(destinations, func(subject string) bool {
+			return !strings.HasPrefix(subject, "notifications.dispatch.issue.") || !strings.HasSuffix(subject, "."+eventType)
+		})
+		if notify || !onIssueTopics || !events.Quiet(model.Event{Type: eventType, Payload: decoded}) {
+			t.Errorf("%s: notify %v, published to %q, quiet %v; want a quiet event published on its issue's topics alone",
 				eventType, notify, destinations, events.Quiet(model.Event{Type: eventType, Payload: decoded}))
 		}
 		types = append(types, eventType)

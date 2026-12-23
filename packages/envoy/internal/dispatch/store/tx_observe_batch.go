@@ -28,7 +28,7 @@ var censusTransaction = pgx.TxOptions{
 // is, unobserved.
 func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, batch *pgx.Batch) pgx.BatchResults {
 	if batch.Len() == 0 {
-		return p.pool.SendBatch(ctx, batch)
+		return p.pgxFor(ctx).SendBatch(ctx, batch)
 	}
 	contained := selfContainedBatch(batch)
 	options := pgx.TxOptions{}
@@ -36,12 +36,12 @@ func (p *Pool) sampleBareBatch(ctx context.Context, census *txrecord.Census, bat
 		for _, item := range batch.QueuedQueries {
 			if !runsAlikeInATransaction(item.SQL) && ClassOf(item.SQL) != Read {
 				unobservedBatch(census, batch, txrecord.UnobservedBare)
-				return p.pool.SendBatch(ctx, batch)
+				return p.pgxFor(ctx).SendBatch(ctx, batch)
 			}
 		}
 		options = censusTransaction
 	}
-	tx, err := p.pool.BeginTx(ctx, options)
+	tx, err := p.pgxFor(ctx).BeginTx(ctx, options)
 	if err != nil {
 		unobservedBatch(census, batch, txrecord.UnobservedFailed)
 		return errBatchResults{err: err}
