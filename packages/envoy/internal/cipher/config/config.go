@@ -224,7 +224,20 @@ type Config struct {
 	// Introspectors is keyed by the account whose tokens it binds, each answering the listed
 	// accounts that read them back, in the order given. Unset, no token is bound.
 	Introspectors map[identity.Account][]identity.Account
-	SignIn        approval.SignIn
+	// BROKER_SIGNIN_ISSUER, BROKER_SIGNIN_CLIENT_ID, BROKER_SIGNIN_CLIENT_SECRET_FILE,
+	// BROKER_SIGNIN_DOMAIN, BROKER_SIGNIN_SESSION_SECONDS: the broker's own OpenID Connect client,
+	// through which a person signs in to the broker's approval page to approve a secret request:
+	// the provider's issuer (an absolute https URL, or http only to a loopback host, for a run on
+	// one machine), the client's id, a file holding the client's secret (read at startup and
+	// trimmed; no variable carries the secret itself, so BROKER_SIGNIN_CLIENT_SECRET is refused),
+	// the Google Workspace domain a person's ID token must name in its hd claim (this domain is
+	// the gate, whatever audience the one consent screen both Google clients share is set to), and
+	// how many seconds a sign-in lasts (an absolute expiry nothing extends, at most 86400, 24
+	// hours, the default). The first four are required unless BROKER_SIGNIN is off: a broker that
+	// signs people in and is missing any of them refuses to start, naming the ones missing, since
+	// nobody could approve a secret request on a page nobody can sign in to. With BROKER_SIGNIN
+	// off every one of the five is refused, and SignIn is empty.
+	SignIn approval.SignIn
 	// BROKER_SIGNIN_WORKSPACE_DOMAINS: the other domains the Google Workspace owns beside
 	// BROKER_SIGNIN_DOMAIN, separated by commas, each a lowercase domain name; an
 	// internationalized one is written in Unicode or as its A-labels, and is held as its A-labels.
@@ -984,7 +997,140 @@ type Config struct {
 	// admits every caller's platform token, so no bearer is shared. Required with
 	// BROKER_ENVOY_URL, and read only then.
 	EnvoyAccountTokenFile string
-	NATS                  NATSCallout
+	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
+	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
+	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
+	// auth service the broker
+	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
+	// connection its configuration lists no static user for, and which answers each with a NATS
+	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
+	// the hub's servers, comma separated, each refused at start, by its place in the list and
+	// never its text, when it carries user info, an "@" after its host, a query or a fragment, or
+	// is no URL: the service connects as its seed's user, and the URLs are written to its log;
+	// BROKER_NATS_SEED_FILE the service's own NATS user seed, a user the hub lists as an auth
+	// user; BROKER_NATS_ISSUER_SEED_FILE the account seed the hub names as its auth_callout
+	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
+	// seed the hub seals each request to. Each file is read at start and refused unless it holds
+	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
+	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
+	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
+	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
+	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
+	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
+	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
+	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
+	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
+	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
+	// -, or empty;
+	// stepdown is the leader step-down service, whose grant only publishes the leader
+	// step-downs of ENVOY_NOTIFICATIONS and its consumers and subscribes its own inbox
+	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
+	// more than one, each its own account, and a client asks for one with the CONNECT user
+	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default
+	// CONNECT user service; ossv-find is the OSS Verify
+	// find-index runner, whose grant reads the info of its one durable of ENVOY_NOTIFICATIONS,
+	// ossv-find-builder, pulls its messages and acknowledges them, creates no consumer and
+	// subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job that makes
+	// that durable, whose grant creates or updates it and reads its info, and no other consumer,
+	// and subscribes its own inbox (natsgrant.OSSVFindConsumers): a create can read every message
+	// a filter subject it names admits, and deliver each to a subject of its choosing,
+	// so the deployment runs that account only in the Job of its apply; each of the two takes no
+	// machine id and refuses -;
+	// topology, the provisioning Job that applies topology's public table, whose grant creates
+	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
+	// stream create or update carries a configuration whose source or republish can read any
+	// stream of the account, so the deployment runs that account only in that Job, under an
+	// account that holds no other entry for the CONNECT user service; its entry takes no machine
+	// id and refuses -;
+	// consumer-age, the job that measures the age of the oldest message each of ClickHouse's
+	// durables has not acknowledged, whose grant reads those durables' infos and the two streams'
+	// stored messages one at a time and subscribes its own inbox (natsgrant.ConsumerAge): its entry
+	// takes no machine id and refuses -;
+	// consumer-drill, the one job that manages the drill durable and reads the notification
+	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
+	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
+	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
+	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
+	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
+	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
+	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
+	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
+	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
+	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
+	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
+	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
+	// answers that account about, whether or not the broker runs the auth service:
+	// BROKER_NATS_SERVICES set alone, every entry an edge listener's, starts no auth service and
+	// needs no NATS audience, and any other
+	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
+	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
+	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
+	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
+	// start, naming the entry. The auth service answers an edge listener's connection with
+	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
+	// service's projected Kubernetes token must carry, verified against the issuer of
+	// BROKER_K8S_OIDC_ISSUER that the token names, which it needs; it is refused at start, naming
+	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
+	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
+	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// service runs, a service entry, an edge listener's included, whose kind of token has no
+	// audience is refused at start naming it. A session presents its broker access token and
+	// needs neither.
+	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
+	// operator and the hold's probe included, the audience of each user it answers: $G, the global
+	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
+	// that keeps JetStream in an account of its own names the account its clients sit in, never the
+	// account JetStream sits in (JETSTREAM, which is refused), and must declare it before the
+	// broker names it, since a hub refuses every client placed in an account it does not have. Any
+	// value but $G or one subject token of at most 64 letters, digits, '_' and '-' that holds no
+	// nkey seed in any spelling refuses the start, naming the setting and never the value
+	// (ParseNATSAccount). BROKER_NATS_CLICKHOUSE_ISSUER is the public key of the account key that
+	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
+	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
+	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
+	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// already admitted, and from then every JWT the old key signed is refused, the reader's
+	// included: once the reader connects again or restarts, it is refused until a JWT the new key
+	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
+	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
+	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
+	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
+	// ended either way connects again and is refused unless it presents a JWT the new key signed.
+	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
+	// seed, refuses the start, naming the setting and never the value (ParseNATSClickHouseIssuer,
+	// natscallout Start); unset, no JWT is admitted. All unset, or
+	// BROKER_NATS_SERVICES alone holding only edge listeners' entries, the broker runs no auth
+	// service; any other set needs the URLs and the three seed files. BROKER_NATS_HOLD_READ, true or
+	// false, default false, is whether the auth service reads the writer hold's row from the
+	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
+	// released; true, the broker refuses to start without an operator entry in
+	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
+	// refusing every client but the operator until a row that verifies is written.
+	// BROKER_NATS_HOLD_SIGNING_KEYS is the operator's Ed25519 public keys, a list for rotation,
+	// parted by whitespace or commas, each the unpadded base64url of its 32 bytes and refused by its
+	// place in the list, never its text: every write of the /v1/nats-hold routes must be signed by
+	// one of them, and so must every row the auth service reads. It is the one list a hold record
+	// and a records-only copy (internal/bus/kvrecords) verify against: the operator signs only with
+	// the newest key and destroys the old private key at a rotation, since the broker takes any
+	// write a listed key signs. A record whose key leaves the list reads as unknown, and a journal
+	// that does then refuses every released restore; the log and the journals are kept, and no route
+	// deletes them, so a retired key stays in the list, verify-only, until the hand repair deletes
+	// every stored hold row, record, log entry, record delete and cutover row it signed. Each
+	// signature names its key's id (signedrecord.KeyID), which such a refusal names;
+	// infra/README.md gives the rotation's steps, the read of what a key signed, and the hand repair
+	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
+	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
+	// request waits on.
+	NATS NATSCallout
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
