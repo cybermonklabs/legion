@@ -89,7 +89,7 @@ const feedCandidates = readLaneColumns + `true as feed` + readLaneFrom + `
 	  and (` + controllerFeedLaneSQL + `)
 	  and ($5 || coalesce(issue_key, artifact_id::text, project_key, '')) <> all($2::text[])`
 const freshLane = ` and next_attempt_at is null
-	order by (` + controllerFeedLaneSQL + `), id limit $1`
+	order by id limit $1`
 const retryLane = ` and next_attempt_at is not null and next_attempt_at <= now()
 	order by (` + controllerFeedLaneSQL + `), next_attempt_at, id limit $1`
 
@@ -109,7 +109,7 @@ type routing struct {
 //
 // readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
 // event in each lane: the lowest-id events never tried and the earliest back-offs now due
-// (events_outbox_delivery_lane_fresh and events_outbox_delivery_lane_due). Each chosen owner
+// (the per-lane fresh indexes and events_outbox_delivery_lane_due). Each chosen owner
 // reads its own unpublished events in id order (events_outbox_delivery_lane_owner), up to
 // batchSize, due or not. An event not due holds
 // back only the later events that still need its destinations. A row with no owner is read alone.
