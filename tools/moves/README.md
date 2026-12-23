@@ -555,6 +555,7 @@ The checkout must include its complete native Bazel inputs: `MODULE.bazel`, the 
 Bazel may fetch pinned repositories and toolchains on a cache miss.
 No standalone Gazelle binary or substitute repository configuration is used.
 Each carry runs Gazelle in a new scratch checkout and removes that checkout's output base afterwards.
+Each of its Bazel commands names that output base, beside the scratch checkout, with `--output_base` on its command line, which wins over a `startup --output_base` of any rc file, so the carry never removes another workspace's output base.
 A `common --disk_cache=<dir>` line in your own `~/.bazelrc`, not the checkout's, lets later carries reuse Gazelle's build instead of compiling it again.
 Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
 A missing program is a `no-bazel-tool` refusal that names it.
