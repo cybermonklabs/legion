@@ -1,5 +1,6 @@
 import Engine.NativeDrainControls
 import Engine.Proofs.R12a2.Effects
+import Engine.Proofs.R12a2.Capacity
 
 namespace Engine.V7.Contracts.Proofs.R12a2
 
@@ -249,6 +250,78 @@ theorem configuredStaleRefusalReleasesSlot (merge : OpaqueMerge.State) :
   exact ⟨(exactReplyFork merge).1, releaseRefusedSlot merge, rfl, rfl⟩
 
 #print axioms configuredStaleRefusalReleasesSlot
+
+private def retryRequest : Admission.Reservation := ⟨4, grantKey, afterRow.row.basis, .needsGrant⟩
+
+private def retried (merge : OpaqueMerge.State) :=
+  reserveSample (releasedRefused merge) retryRequest
+
+private theorem reserveRetry (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (releasedRefused merge) .daemon
+      (.fleet (.base (.admission (.reserve 4)))) (retried merge) := by
+  let s := releasedRefused merge
+  have candidate : s.fleet.fleet.admission.candidate 0 afterRow .needsGrant :=
+    ⟨⟨rfl, rfl, rfl⟩, rfl, fun _ held => by cases held⟩
+  have rank : ∀ j y other, s.fleet.fleet.admission.candidate j y other →
+      s.fleet.fleet.admission.precedesOrTies 0 .needsGrant j other := by
+    intro j y other competing
+    by_cases same : j = 0
+    · subst j
+      have eq : afterRow = y := Option.some.inj competing.1.1
+      subst y
+      cases other
+      · exact False.elim (by cases competing.2.1)
+      · exact s.fleet.fleet.admission.precedesSelf 0 .needsGrant
+    · have impossible := competing.1.2.2
+      change put (put (fun _ : IssueId => none) 0 (some ⟨beforeRow.row.basis, true⟩))
+        0 (some newVerdict.eligibility) j = _ at impossible
+      simp [put, same] at impossible
+  have move : TimedFleet.Step s.fleet .daemon (.base (.admission (.reserve 4))) (retried merge).fleet :=
+    .base _ _ _ _ (.admission _ _ _ _
+      (.reserve _ 0 4 afterRow .needsGrant candidate (Nat.zero_lt_succ 0) rfl rank)
+      trivial ⟨0, rfl⟩) trivial trivial
+  exact liftUnattached (.native move) rfl rfl trivial (.inl rfl) ⟨trivial, trivial⟩
+    (authoredReservation rfl rfl rfl rfl rfl ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩)
+
+private def resumed (merge : OpaqueMerge.State) := answerSample (retried merge) retryRequest
+
+theorem configuredStaleRefusalReadmits (merge : OpaqueMerge.State) :
+    RuleRunner.Step Original (releasedRefused merge) .daemon
+      (.fleet (.base (.admission (.reserve 4)))) (retried merge) ∧
+    RuleRunner.Step Original (retried merge) .dispatch (.fleet (grantAnswerEvent retryRequest)) (resumed merge) ∧
+    (fleet (resumed merge)).grantReplies 4 = some (.committed ⟨0, 3⟩) := by
+  have h : ToldGrant (retried merge) retryRequest afterRow :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+      ⟨(by intro impossible; cases impossible), rfl, rfl, rfl, rfl⟩, rfl, rfl⟩
+  have reply := configuredGrantAnswer (rules := Original) (grant := ⟨0, 3⟩)
+    (nextRow := afterRow.row.edit .in_progress false) h rfl rfl rfl
+  exact ⟨reserveRetry merge, reply.1, reply.2.1⟩
+
+#print axioms configuredStaleRefusalReadmits
+
+/-- The counterexample is the exact durable commit of the obsolete
+reservation, not a refusal or a missing handler opportunity. -/
+theorem staleCommitRefutesGrantProgress {rules : Rules} (merge : OpaqueMerge.State)
+    (r : Runner rules) (b : Boundary) (n : Nat)
+    (before : r.state n = fork merge) (after : r.state (n + 1) = staleCommittedAt merge) :
+    ¬ GrantProgress r b := by
+  intro progress
+  have unanswered : (fleet (r.state n)).grantReplies 3 = none := by rw [before]; rfl
+  have committed : (fleet (r.state (n + 1))).grantReplies 3 = some (.committed ⟨0, 3⟩) := by
+    rw [after]
+    rfl
+  obtain ⟨res, row, recorded, _, _, _, _, basis, _, verdict, _⟩ := progress.2.2.2 n 3 _ unanswered committed
+  rw [before] at recorded
+  have sameRes : request = res := Option.some.inj recorded
+  subst res
+  have observed := verdict.1
+  rw [before] at observed
+  have sameRow : afterRow = row := Option.some.inj observed
+  subst row
+  have currentRevision : request.basis.revision = afterRow.row.basis.revision := congrArg V3.Basis.revision basis
+  cases currentRevision
+
+#print axioms staleCommitRefutesGrantProgress
 
 #print axioms configuredStaleGrantFork
 
