@@ -14,3 +14,4 @@ import Engine.NativeTimingControls
 import Engine.NativeDrainControls
 import Engine.Proofs.R9.AcceptedWaitIntentControl
 import Engine.Proofs.R9.KeepPersonWait
+import Engine.Proofs.R9.WakeFencedExpiry
