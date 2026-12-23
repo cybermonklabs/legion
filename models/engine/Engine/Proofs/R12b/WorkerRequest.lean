@@ -42,6 +42,33 @@ theorem originalWorldRetainsWorkerRequest {s t : World} {p action issue req work
 
 #print axioms originalWorldRetainsWorkerRequest
 
+theorem originalFleetRetainsWorkerRequest {s t : Fleet.State} {p action issue req work}
+    (step : Fleet.Step s p action t) (present : s.engine.world.dispatch.work issue req = some work) :
+    t.engine.world.dispatch.work issue req = some work := by
+  cases step <;> try exact present
+  case engine move _ _ => exact originalWorldRetainsWorkerRequest (V7.projectsWorldStep move) present
+  case admission move allowed _ =>
+    cases move <;> first | exact present | exact (show False from allowed).elim
+  case work move allowed =>
+    cases move <;> first
+      | exact present
+      | exact (show False from allowed).elim
+      | exact originalWorldRetainsWorkerRequest (by assumption) present
+  case terminal move allowed =>
+    cases move <;> first
+      | exact present
+      | exact (show False from allowed).elim
+      | cases ‹TerminalCommit _ _ _› <;> exact present
+
+#print axioms originalFleetRetainsWorkerRequest
+
+theorem originalTimedRetainsWorkerRequest {s t : TimedFleet.State} {p action issue req work}
+    (step : TimedFleet.Step s p action t) (present : s.fleet.engine.world.dispatch.work issue req = some work) :
+    t.fleet.engine.world.dispatch.work issue req = some work :=
+  originalFleetRetainsWorkerRequest (TimedFleet.projectsFleet step) present
+
+#print axioms originalTimedRetainsWorkerRequest
+
 private def RequestedFor (s : RuleRunner.State) (key : EscalationKey) (id : SessionId) : Prop :=
   ∃ req work, (world s).dispatch.work key.issue req = some work ∧
     req.runEpoch = key.epoch ∧ work.worker = id
