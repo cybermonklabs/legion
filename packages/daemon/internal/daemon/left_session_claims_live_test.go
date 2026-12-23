@@ -67,32 +67,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// leftClaimsWait bounds each read-back's wait for what a claim release does. The release runs on
-// the outbox's claim lane once the transaction that queued it commits; a release Dispatch refused
-// while it read the holder live waits out a backoff that caps at 64 seconds, so two minutes holds
-// one such retry, and a release that never comes fails well inside the driver's deadline.
 const leftClaimsWait = 2 * time.Minute
 
-// leftClaimsReader is the session every `dispatch read` of the run is made as: no session that
-// claims anything, so a read changes nothing a step holds.
 const leftClaimsReader = "ses-left-claims-reader"
 
-// leftClaimsContractHeader is the request header a caller states its plugin's contract in, which
-// the daemon places it by (internal/api's pluginContractHeader, shaping.go).
 const leftClaimsContractHeader = "Legion-Plugin-Contract"
 
-// leftClaimsEntrySlug is the slug of the contract entry `claimLeft` arrived at
-// (internal/api/contract_20261127202231_claim-left.go), as `legion version --contracts` prints it.
 const leftClaimsEntrySlug = "claim-left"
 
-// leftClaimsPerson is the person every person's act of the run is made as: the trusted identity
-// header the rig's Dispatch takes (signedInAsThePerson), whose holder the daemon writes
-// `user:smoke`.
 var leftClaimsPerson = scratchActor{Kind: "user", ID: "smoke"}
 
-// leftSessionClaimsLive is one run of the proof: the rig, the checkout whose dispatch CLI runs and
-// the home it runs under, the Envoy listener Dispatch reads every session holder from, and the
-// assertion the running step failed at (fails), which step prints.
 type leftSessionClaimsLive struct {
 	*personHandoverRig
 	checkout, cliHome string
@@ -112,10 +96,6 @@ func TestLeftSessionClaimsLive(t *testing.T) {
 	r.step("a-persons-claim-stays-with-its-reason", r.personsClaimStays)
 }
 
-// newLeftSessionClaimsLive starts the listener on the script's broker, then Dispatch on that broker
-// with ENVOY_URL at the listener, and boots the daemon on the rig with a cap of three, one slot for
-// each step's root. The design gate is off, as the blockers proof runs it, so a root's architect's
-// own registration of its design opens its tree and starts its planning.
 func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	t.Helper()
 	natsURL := os.Getenv(liveNATSURLEnv)
@@ -128,8 +108,6 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	if daemonLog != "" {
 		logs = filepath.Dir(daemonLog)
 	}
-	// The listener first, as approved-version-news.sh's part two starts the two on one broker.
-	// The listener provisions ENVOY_NOTIFICATIONS; the scratch Dispatch fixture ensures it exists.
 	listener := startSessionsListener(t, logs, natsURL)
 	board := scratchDispatchOptions{natsURL: natsURL, root: checkout, env: []string{"ENVOY_URL=" + listener}}
 	if daemonLog != "" {
@@ -148,13 +126,6 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	return r
 }
 
-// ---- how a step runs and fails ------------------------------------------------------------------
-
-// step runs one step as a subtest of its own, between its `== name` and `ok name (<s>s)` lines,
-// with every read failing that subtest rather than the whole run: the rig's reads go through r.t
-// and the daemon's through r.d.t, which are the step's own testing.T while the step runs. A step
-// that fails prints `FAIL name at <assertion> (<s>s)`, naming the assertion it failed at (fails),
-// and the next step runs.
 func (r *leftSessionClaimsLive) step(name string, body func()) {
 	parent := r.t
 	parent.Run(name, func(t *testing.T) {
@@ -176,18 +147,12 @@ func (r *leftSessionClaimsLive) step(name string, body func()) {
 	})
 }
 
-// fails ends the running step at its named assertion, which step prints and the script's negative
-// control reads back.
 func (r *leftSessionClaimsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	r.failedAt = assertion
 	r.t.Fatalf(assertion+": "+format, args...)
 }
 
-// within waits for read to hold, for leftClaimsWait at most or what is left of the test binary's
-// deadline less a second when that is sooner (testwait.Bounded), and fails the step at assertion
-// ("" for a wait that is no named assertion), naming what it waited for, the bound it waited and
-// what read last saw.
 func (r *leftSessionClaimsLive) within(assertion, what string, read func() (string, bool)) {
 	r.t.Helper()
 	bound := testwait.Bounded(r.t, leftClaimsWait, time.Second)
@@ -205,20 +170,10 @@ func (r *leftSessionClaimsLive) within(assertion, what string, read func() (stri
 	r.fails(assertion, "waited %s for %s; the last read saw %s", bound, what, last)
 }
 
-// note prints what a step drove or read, under its heading.
 func (r *leftSessionClaimsLive) note(format string, args ...any) {
 	fmt.Printf("   "+format+"\n", args...)
 }
 
-// ---- the steps ----------------------------------------------------------------------------------
-
-// Step 1. A root in planning whose architect session S1 registered on the listener claims the root
-// with the dispatch CLI. S1's process ends, and its registration with it, so Dispatch reads S1 gone.
-// The controller's fresh_session on the architect leaves S1 behind and starts the architect again
-// in a new session S2, which registers and claims nothing. Dispatch's events of the root then hold
-// an issue.released whose actor is the daemon's own session and whose previous claim is S1's
-// (released): the left session's own release, which the claim write that left S1 behind queued.
-// `dispatch read` prints `Claimed by: nobody` (claimed-by-nobody).
 func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 	root := r.create(asSession, "Invoice archive migration", map[string]any{"labels": []string{"legion"}})
 	s1, s2 := leftClaimsSession(root.Key, "s1"), leftClaimsSession(root.Key, "s2")
@@ -241,12 +196,6 @@ func (r *leftSessionClaimsLive) freshSessionReleasesTheLeftSession() {
 	r.wantClaimedByNobody("claimed-by-nobody", root.Key)
 }
 
-// Step 2. A second root in planning whose architect session S3 claims it. S3's process ends, and
-// its registration with it, so Dispatch reads S3 gone. The person moves the root to backlog and
-// leaves it there, which takes it out of the workflow. Dispatch's events of the root then hold an
-// issue.released by the daemon's own session of S3's claim (released), `dispatch read` prints
-// `Claimed by: nobody` (claimed-by-nobody), the record names no claimLeft, since the release took
-// the claim (no-claim-left), and Dispatch still shows the root in backlog (left-in-backlog).
 func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 	root := r.create(asSession, "Webhook retry budget", map[string]any{"labels": []string{"legion"}})
 	s3 := leftClaimsSession(root.Key, "s3")
@@ -267,13 +216,6 @@ func (r *leftSessionClaimsLive) moveReleasesTheTreesClaim() {
 	r.note("read back: Dispatch shows %s in backlog, where the person left it", root.Key)
 }
 
-// Step 3. The person claims a third root in planning, which then moves to backlog. The move's
-// release leaves a person's claim, and GET /legion/v1/issues/<key>/record names claimLeft with
-// holder user:<id>, reason person and the executor's time (claim-left). Dispatch keeps the claim
-// once that release has run, with no issue.released, and `dispatch read` names the person
-// (claim-stays). A caller stating the claim-left entry's own contract is served the entry
-// (served-at-the-entry); one stating the contract just below it is served no claimLeft
-// (none-below-the-entry).
 func (r *leftSessionClaimsLive) personsClaimStays() {
 	root := r.create(asSession, "Onboarding email copy", map[string]any{"labels": []string{"legion"}})
 	r.rootInPlanning(root, leftClaimsSession(root.Key, "architect"))
@@ -308,8 +250,6 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 	}
 	r.note("read back: GET /legion/v1/issues/%s/record answers %s", root.Key, read)
 
-	// The release has run, since its verdict wrote that entry: Dispatch keeps the claim, and goes on
-	// keeping it, with no release on the issue.
 	deadline := time.Now().Add(liveSettle)
 	for {
 		if holds := r.dispatchHolder(root.Key); holds == nil || *holds != leftClaimsPerson {
@@ -347,19 +287,10 @@ func (r *leftSessionClaimsLive) personsClaimStays() {
 		leftClaimsContractHeader, entry.Number, entry.ID, entry.Slug, below)
 }
 
-// ---- what the steps drive -----------------------------------------------------------------------
-
-// leftClaimsSession is the session the run names name for root: no dot, colon or space, so the
-// listener takes it as a key and the dispatch CLI as a session id.
 func leftClaimsSession(root, name string) string {
 	return "ses-" + strings.ToLower(root) + "-" + name
 }
 
-// rootInPlanning hands root, which a session created and labelled, to Legion as the person's todo,
-// waits for it to take a slot and for its architect's launch, brings that architect up on session
-// (bringUp), and has the architect register root's primary document as its design, as its tool
-// does, which with the gate off opens the tree and starts its planning. It answers the architect's
-// claim token.
 func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string) claim.Token {
 	t := r.t
 	t.Helper()
@@ -382,9 +313,6 @@ func (r *leftSessionClaimsLive) rootInPlanning(root scratchIssue, session string
 	return architect
 }
 
-// bringUp is the agent of launch coming up on session as a pane's plugins bring it up: the session
-// registered with the daemon, as registerLaunch registers it but under a session of the step's own,
-// and then with the listener (onTheListener). It answers the secret the daemon gave the session.
 func (r *leftSessionClaimsLive) bringUp(launch runtime.SpawnSpec, session string) string {
 	t := r.t
 	t.Helper()
@@ -403,9 +331,6 @@ func (r *leftSessionClaimsLive) bringUp(launch runtime.SpawnSpec, session string
 	return registered.Secret
 }
 
-// onTheListener registers session with the listener as pi-envoy does, asking for the session's own
-// consumer, and waits for the registry to read it live: what Dispatch reads of that session from
-// then on.
 func (r *leftSessionClaimsLive) onTheListener(session, title string) {
 	t := r.t
 	t.Helper()
@@ -430,9 +355,6 @@ func (r *leftSessionClaimsLive) onTheListener(session, title string) {
 	})
 }
 
-// endSession is session's process ending, and its registration with it (DELETE /v1/sessions/<id>,
-// as a plugin's stop and the daemon's clean stop send it). It waits for the listener to answer the
-// session 404 on the read Dispatch judges a claim's holder by, which Dispatch reads as gone.
 func (r *leftSessionClaimsLive) endSession(session string) {
 	t := r.t
 	t.Helper()
@@ -449,15 +371,11 @@ func (r *leftSessionClaimsLive) endSession(session string) {
 		session, session, session, last)
 }
 
-// registryRead is GET /v1/registry/<session>?include=unresponsive, the read Dispatch judges a
-// claim's holder by (envoy.Client.Session).
 func (r *leftSessionClaimsLive) registryRead(session string) (int, []byte) {
 	r.t.Helper()
 	return r.listenerCall(http.MethodGet, "/v1/registry/"+url.PathEscape(session)+"?include=unresponsive", nil)
 }
 
-// listenerCall sends one request to the listener, with body as JSON when it is not nil, and answers
-// its status and body whatever they are.
 func (r *leftSessionClaimsLive) listenerCall(method, path string, body any) (int, []byte) {
 	t := r.t
 	t.Helper()
@@ -488,8 +406,6 @@ func (r *leftSessionClaimsLive) listenerCall(method, path string, body any) (int
 	return response.StatusCode, answer
 }
 
-// claimAs is session claiming key with `dispatch claim --issue <key>`, as its agent's shell runs it,
-// and Dispatch showing session holding key's claim.
 func (r *leftSessionClaimsLive) claimAs(key, session string) {
 	t := r.t
 	t.Helper()
@@ -505,9 +421,6 @@ func (r *leftSessionClaimsLive) claimAs(key, session string) {
 	r.note("dispatch claim --issue %s as %s: %s", key, session, line)
 }
 
-// controllerFreshSession is the project controller's fresh_session on key's architect (POST
-// /legion/v1/claims/fresh-session), under a controller grant minted with the operator's bearer
-// (POST /legion/v1/grants), as `legion` mints the grant its controller's calls carry.
 func (r *leftSessionClaimsLive) controllerFreshSession(key string) {
 	t := r.t
 	t.Helper()
@@ -525,9 +438,6 @@ func (r *leftSessionClaimsLive) controllerFreshSession(key string) {
 	}
 }
 
-// movedToBacklog is the person moving key to backlog at the dashboard, once the daemon's own
-// Dispatch writes for key have run, and the daemon recording key out of the workflow off that
-// move's event.
 func (r *leftSessionClaimsLive) movedToBacklog(key string) {
 	r.t.Helper()
 	r.dispatchRowsDone(key)
@@ -539,10 +449,6 @@ func (r *leftSessionClaimsLive) movedToBacklog(key string) {
 	r.note("the person moved %s to backlog, and the daemon records it out of the workflow", key)
 }
 
-// ---- what the steps read ------------------------------------------------------------------------
-
-// leftClaimPayload is the part of an issue.claimed or issue.released payload a step reads: the
-// claim the event replaced or cleared, and why.
 type leftClaimPayload struct {
 	Previous *struct {
 		Actor scratchActor `json:"actor"`
@@ -550,8 +456,6 @@ type leftClaimPayload struct {
 	Reason string `json:"reason"`
 }
 
-// describeClaimEvent is a claim event of Dispatch's as a step prints it: `event <seq> <type> by
-// <actor> of <previous holder>'s claim (<reason>)`.
 func describeClaimEvent(event scratchEvent) string {
 	var payload leftClaimPayload
 	_ = json.Unmarshal(event.Payload, &payload)
@@ -562,8 +466,6 @@ func describeClaimEvent(event scratchEvent) string {
 	return fmt.Sprintf("event %d %s by %s:%s of %s's claim (%s)", event.Seq, event.Type, event.Actor.Kind, event.Actor.ID, previous, payload.Reason)
 }
 
-// claimEvents is every event of key of the kinds named, oldest first, as describeClaimEvent writes
-// each.
 func (r *leftSessionClaimsLive) claimEvents(key string, kinds ...string) []string {
 	r.t.Helper()
 	var events []string
@@ -575,10 +477,6 @@ func (r *leftSessionClaimsLive) claimEvents(key string, kinds ...string) []strin
 	return events
 }
 
-// releasedByTheDaemon waits, for leftClaimsWait at most, for Dispatch's events of key to hold an
-// issue.released whose actor is the daemon's own session (dispatch.DaemonSession) and whose
-// previous claim is session's, and answers it. Its failure, at assertion, names every claim event
-// key holds.
 func (r *leftSessionClaimsLive) releasedByTheDaemon(assertion, key, session string) scratchEvent {
 	r.t.Helper()
 	daemon := scratchActor{Kind: "session", ID: dispatch.DaemonSession(r.cfg.Project)}
@@ -606,8 +504,6 @@ func (r *leftSessionClaimsLive) releasedByTheDaemon(assertion, key, session stri
 	return released
 }
 
-// wantClaimedByNobody holds, at assertion, that `dispatch read --issue <key>` prints `Claimed by:
-// nobody`.
 func (r *leftSessionClaimsLive) wantClaimedByNobody(assertion, key string) {
 	r.t.Helper()
 	if line := r.claimedBy(key); line != "Claimed by: nobody" {
@@ -616,8 +512,6 @@ func (r *leftSessionClaimsLive) wantClaimedByNobody(assertion, key string) {
 	r.note("read back: dispatch read --issue %s prints \"Claimed by: nobody\"", key)
 }
 
-// claimedBy is the `Claimed by:` line `dispatch read --issue <key>` prints, read as
-// leftClaimsReader.
 func (r *leftSessionClaimsLive) claimedBy(key string) string {
 	t := r.t
 	t.Helper()
@@ -634,14 +528,11 @@ func (r *leftSessionClaimsLive) claimedBy(key string) string {
 	return ""
 }
 
-// cli runs the dispatch CLI as session in the run's own shell (cliShell), at this run's Dispatch
-// with its agent token.
 func (r *leftSessionClaimsLive) cli(session string, args ...string) (cliOutput, int) {
 	r.t.Helper()
 	return cliShell{t: r.t, dir: r.cliHome, session: session, base: r.baseURL, token: scratchAgentToken}.bun(nil, dispatchCLI(r.checkout), args...)
 }
 
-// dispatchHolder is the actor Dispatch shows holding key's claim, nil for nobody.
 func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 	r.t.Helper()
 	var read struct {
@@ -656,11 +547,6 @@ func (r *leftSessionClaimsLive) dispatchHolder(key string) *scratchActor {
 	return &read.Claim.Actor
 }
 
-// claimLeftServed is key's claimLeft as GET /legion/v1/issues/<key>/record serves it to a caller
-// stating contract in leftClaimsContractHeader (0 states none, and is served the daemon's own
-// contract), decoded as a role's read_record reads the body: plain JSON. It answers the entry, nil
-// where the record names none, what the read saw (the status and the claimLeft text, or the whole
-// answer when it is no record), and whether the route answered a record at all.
 func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[string]any, string, bool) {
 	t := r.t
 	t.Helper()
@@ -698,8 +584,6 @@ func (r *leftSessionClaimsLive) claimLeftServed(key string, contract int) (map[s
 	return left, fmt.Sprintf("200, claimLeft %s", served), true
 }
 
-// claimLeftEntry is the claim-left contract entry with the number the build the driver runs in
-// gives it, and whether that build registers one at all.
 func claimLeftEntry() (api.NumberedEntry, bool) {
 	for _, entry := range api.NumberedEntries() {
 		if entry.Slug == leftClaimsEntrySlug {

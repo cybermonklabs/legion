@@ -25,11 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// priorityWakeRig runs real outbox start rows, the listener's reports and the runtime's
-// observations against machines backed by Postgres, under the shipped pace with no jitter, so each
-// turn is one interval after the turn before it. Its clock moves one turn at a time (run), and
-// restart reads the claims the store holds into new machines in front of a fresh pacer, as a
-// daemon's boot does. The tests on it are the ones dispatch://INFRA-5682 R1 and R2 name.
 type priorityWakeRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -43,8 +38,6 @@ type priorityWakeRig struct {
 	issue   int
 }
 
-// newPriorityWakeRig is a rig over a database of its own, with the pacer's burst already spent
-// (open), so every paced wake a test raises waits its turn.
 func newPriorityWakeRig(t *testing.T) *priorityWakeRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -53,9 +46,6 @@ func newPriorityWakeRig(t *testing.T) *priorityWakeRig {
 	return r
 }
 
-// open builds the supervisor, its machines' dependencies and the outbox runner over the rig's
-// store, with a fresh clock, runtime and pacer: what a daemon's start builds, and what restart
-// builds again. It takes the fresh bucket's one burst, so the first wake a test raises waits.
 func (r *priorityWakeRig) open() {
 	r.clock = &waveClock{now: wakeOrigin}
 	r.rt, r.logged = newWaveRuntime(r.clock), &syncBuffer{}
@@ -78,9 +68,6 @@ func (r *priorityWakeRig) open() {
 	}
 }
 
-// seed records the next issue of the rig, a root of its own tree in implementing, and creates its
-// implementer's claim in state: released for suspended, with no process for queued and launching,
-// and with a live one for every other.
 func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	r.t.Helper()
 	r.issue++
@@ -106,8 +93,6 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	return c
 }
 
-// start seeds a released implementer and runs the start row a wake of kind queues for it
-// (runStart), which resumes it by rule: a paced launch that waits in the queue its class names.
 func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	r.t.Helper()
 	c := r.seed(supervise.StateSuspended)
@@ -115,10 +100,6 @@ func (r *priorityWakeRig) start(kind string) supervise.Claim {
 	return c
 }
 
-// runStart builds the start row a wake of kind queues for c (workflow's wakeRow) and runs it, and
-// returns the row for a test that runs it again. The row is created at the rig's clock, as the
-// wake's own transaction creates it (record.OutboxRow.CreatedAt), which is the moment the executor
-// marks a message wake at, and its id is the number of c's issue.
 func (r *priorityWakeRig) runStart(c supervise.Claim, kind string) record.OutboxRow {
 	r.t.Helper()
 	var id int64
@@ -134,7 +115,6 @@ func (r *priorityWakeRig) runStart(c supervise.Claim, kind string) record.Outbox
 	return row
 }
 
-// wave is n such starts, in order, and the claims they resumed.
 func (r *priorityWakeRig) wave(n int, kind string) []claim.Token {
 	r.t.Helper()
 	tokens := make([]claim.Token, 0, n)
@@ -144,9 +124,6 @@ func (r *priorityWakeRig) wave(n int, kind string) []claim.Token {
 	return tokens
 }
 
-// report applies the Envoy listener's wake report of kind for c through the workflow engine: a
-// role_message report names c's role token, and agent_message and followed_topic reports name
-// the session c records. It returns once c's machine has taken every event the report posted.
 func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	r.t.Helper()
 	pods, err := r.st.PodRecordsOf("LEGION")
@@ -168,18 +145,11 @@ func (r *priorityWakeRig) report(c supervise.Claim, kind string) {
 	}, engine); err != nil {
 		r.t.Fatal(err)
 	}
-	// A later event in the same machine inbox gives us an ordering fence, even if the report
-	// was ignored. Do not wait on a mark itself: the FIFO control must fail on launch order.
-	// The wait is testwait.Receive, so a drain the load of the tests beside it makes slow does not
-	// fail it (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 	fence := make(chan struct{})
 	r.sup.drained(c.Token, fence)
 	testwait.Receive(r.t, "supervision to drain the listener report", fence)
 }
 
-// observe tells c's machine that the runtime found its process gone: displaced by a pod that was
-// replaced under it, which charges no death, or dead of its own, here for memory, which charges
-// one.
 func (r *priorityWakeRig) observe(c supervise.Claim, displaced bool) {
 	r.t.Helper()
 	m, _ := r.sup.Machine(c.Token)
@@ -190,8 +160,6 @@ func (r *priorityWakeRig) observe(c supervise.Claim, displaced bool) {
 	}
 }
 
-// run moves the clock turn by turn until the runtime has made n launches, and returns them in the
-// order they were made, each with the moment it was made at.
 func (r *priorityWakeRig) run(n int) []waveLaunch {
 	r.t.Helper()
 	for i := 0; len(r.rt.launches()) < n && i < n+1; i++ {
@@ -206,7 +174,6 @@ func (r *priorityWakeRig) run(n int) []waveLaunch {
 	return got
 }
 
-// wantWakeOrder is launches made for the claims of want, in that order.
 func wantWakeOrder(t *testing.T, launches []waveLaunch, want []claim.Token) {
 	t.Helper()
 	got := make([]claim.Token, 0, len(launches))
@@ -306,15 +273,8 @@ func TestMessageWakesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 	})
 }
 
-// restart stops the rig's supervisor and starts a new one over the same database, as a daemon's
-// restart does, and runs the boot's pass over the launches the first left unfinished (bootOwing).
-// older's work is owed an hour before priority's, so the owed order alone would launch older
-// first: the pass must place priority in the first queue, where it runs first and says so in its
-// wake line.
 func (r *priorityWakeRig) restart(older, priority claim.Token) {
 	r.t.Helper()
-	// Boot sorts owed work within each queue. Write the competing tasks' owed times explicitly
-	// so equal times or the order the SQL read returns cannot make the priority claim win.
 	r.bootOwing(owedWork{older, wakeOrigin.Add(-time.Hour)}, owedWork{priority, wakeOrigin.Add(-time.Minute)})
 	wantWakeOrder(r.t, r.run(2), []claim.Token{priority, older})
 	if line, ok := wakeLineOf(r.t, r.logged, priority); !ok || line["queue"] != "message" {
@@ -329,8 +289,6 @@ func TestARestartKeepsTheMessageMark(t *testing.T) {
 	t.Parallel()
 	r := newPriorityWakeRig(t)
 	older := r.start(pods.WakeChecks)
-	// The wake record and start are separate: seed a released role's open resume before the
-	// start runs, without a listener report that would also write the mark under test.
 	message := r.seed(supervise.StateSuspended)
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, _, err := store.RecordPodWakeTx(ctx, tx, store.PodResume{Project: "legion", Issue: message.Issue,
@@ -373,8 +331,6 @@ func TestARetriedMessageStartAfterATurnMarksNothingThatStands(t *testing.T) {
 	if got := m.Claim(); !got.MessageMarked() {
 		t.Fatalf("the start left %s marked at %s; want a mark that stands before the role's turn", c.Token, got.MessageMarkAt)
 	}
-	// Each step is a second, short of the interval, so the bucket earns no token and every wake
-	// raised below waits its turn.
 	r.clock.advance(time.Second)
 	if err := m.Handle(t.Context(), supervise.StreamTurnStart{Claim: c.Token}); err != nil {
 		t.Fatal(err)

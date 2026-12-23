@@ -24,20 +24,6 @@ func startWriteMark(t *testing.T, pool *pgxpool.Pool, id int64) int64 {
 	return mark
 }
 
-// No count the daemon keeps gates the work: whatever the counts read, the move back hands the
-// work to the next role and the issue goes on.
-//
-// Thirty moves back are driven here, of five kinds, under a hook that fires every 3 moves back, so
-// the hook's count is past its number from the third move back on. Every move is read as it is
-// made: the issue stands in the phase the move hands the work to, and the row the outbox would
-// deliver is a start of that phase's role, written by this move
-// and runnable at once. A build that stopped or held the work at any count leaves a move whose
-// start is still the one before it, or an issue in held, and fails at the move it stopped at — a
-// proof that read only the last move could not tell a stop at move 7 from no stop at all.
-//
-// The issue holds its admission slot throughout. An issue that holds none owes its start to the
-// waiting line, and the owed row is what the next move's start replaces, so the work would wait
-// for the waiting line rather than for anything this proof is about.
 func TestNoCountGatesTheWork(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

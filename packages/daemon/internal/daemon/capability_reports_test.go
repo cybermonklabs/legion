@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// reportingClaim is a claim of this project in state, on a tmux pane at incarnation "4242:1".
 func reportingClaim(token claim.Token, role claim.Role, state supervise.ClaimState) supervise.Claim {
 	return supervise.Claim{
 		Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209", Role: role, Generation: 2,
@@ -38,8 +37,6 @@ func reportingClaim(token claim.Token, role claim.Role, state supervise.ClaimSta
 	}
 }
 
-// sessionReport is a session's report of every live row from c's process at incarnation, every
-// check passing but github's.
 func sessionReport(c supervise.Claim, incarnation string) capabilities.Report {
 	locator := *c.Locator
 	locator.Incarnation = incarnation
@@ -58,16 +55,11 @@ func sessionReport(c supervise.Claim, incarnation string) capabilities.Report {
 	}
 }
 
-// supervisorOf is a supervisor over machines for claims, as restore would build them, with nothing
-// fed to them: deployment reads each machine's published claim.
 func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 	t.Helper()
 	return supervisorOn(t, supervise.Deps{}, claims...)
 }
 
-// supervisorOn is supervisorOf with the clock and the runtime of on, as the boot restores each
-// machine: a claim restored not yet ready arms its boot and registration timers on them, which a
-// machine with neither cannot.
 func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *supervisor {
 	t.Helper()
 	deps := supervise.Deps{
@@ -91,7 +83,6 @@ func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *s
 	return sup
 }
 
-// capabilityState is the deployment report's row for name.
 func capabilityState(t *testing.T, d capabilities.Deployment, name capabilities.Name) capabilities.State {
 	t.Helper()
 	for _, state := range d.Report() {
@@ -117,7 +108,6 @@ func TestDeploymentRendersTheReportsOfLiveSessionsAlone(t *testing.T) {
 	relaunched := reportingClaim("legion-LEGION-209-planner", claim.RolePlanner, supervise.StateReady)
 	suspended := reportingClaim("legion-LEGION-209-reviewer", claim.RoleReviewer, supervise.StateSuspended)
 	processless := reportingClaim("legion-LEGION-209-merger", claim.RoleMerger, supervise.StateReady)
-	// The ready of a claim whose machine held no process reported a locator naming the claim alone.
 	bare := sessionReport(processless, "")
 	bare.Locator = runtime.Locator{Claim: processless.Token}
 	processless.Locator = nil
@@ -201,7 +191,6 @@ func TestDeploymentWithoutASupervisorRendersNoSession(t *testing.T) {
 	}
 }
 
-// fakeReportStore is the store's keeping of capability reports, with its refusal scripted.
 type fakeReportStore struct {
 	put []capabilities.Report
 	err error
@@ -316,9 +305,6 @@ func TestReportsOfClaimsKeepsThisProjectsAlone(t *testing.T) {
 	}
 }
 
-// redactionBranch is one entry of packages/contracts/fixtures/capability-redaction.json's
-// branches: upstream text one of a session's checks quotes on a row, the credential in it, and that
-// text redacted.
 type redactionBranch struct {
 	Row        string `json:"row"`
 	Upstream   string `json:"upstream"`
@@ -326,7 +312,6 @@ type redactionBranch struct {
 	Redacted   string `json:"redacted"`
 }
 
-// redactionBranches is the shared fixture's branches.
 func redactionBranches(t *testing.T) []redactionBranch {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "capability-redaction.json"))
@@ -342,9 +327,6 @@ func redactionBranches(t *testing.T) []redactionBranch {
 	return fixture.Branches
 }
 
-// wantStateRedacted reads GET /legion/v1/state and requires that no branch's credential is anywhere
-// in its body, and that both the issue's architect view and the deployment's live rows show each
-// branch's row open on its redacted text.
 func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redactionBranch) {
 	t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)

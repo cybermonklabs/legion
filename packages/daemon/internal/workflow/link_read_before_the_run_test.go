@@ -16,54 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A pull request that GitHub merged or closed before the issue's run began is no part of that run
-// (dispatch://INFRA-5910 D6; decision
-// dispatch://INFRA-5910/comment/4247e846-a1ee-4a26-98d5-7ea34578bc64): a read of its link records
-// nothing of it and marks the link read (record.PullRequestLink.ClearedRead), and the link then
-// holds nothing of the close (setHolds), so no reader of the run meets that merge. LEGION-209, a
-// child of LEGION-208, starts its run at 09:00 (retroOpened) with its own #43 open on
-// legion/LEGION-209. Its rows:
-//
-//   - the merger gets its turn: a person links #41, the pull request of LEGION-209's branch of an
-//     earlier run, which GitHub merged at 08:00; the read records nothing, and when the run reaches
-//     merging with #43 open, its merger is started;
-//   - a newer open pull request stays the own: after the same read, the pull request of the task
-//     that the roles read (scopePullRequest) is the run's #43, open, and not #41;
-//   - no check opens: a person links acme/deploy#6990, which GitHub merged at 08:00, and sets
-//     LEGION-209 done with no merge in its run: no production check opens, and no pr-merged notice
-//     names #6990;
-//   - a kept open row: LEGION-209's run links #6990, read open; a person sets it done, GitHub merges
-//     #6990 at 11:00 and no event of that merge reaches the daemon, and a person sets it back to
-//     todo, whose clear keeps #6990's open row; the next run begins at 13:00, and the clear's read,
-//     landing after, finds #6990 merged at 11:00: the record holds no row of it, so it holds no
-//     close, and the run's merge of #43 moves LEGION-209 into verifying;
-//   - a late close event of a kept open row: as the row before, but GitHub closes #6990 unmerged at
-//     11:00, and its close event, which carries GitHub's updated_at of 11:00 and no closed_at,
-//     reaches the daemon after the next run began at 13:00: it records nothing of #6990 either
-//     (decision dispatch://INFRA-5910/comment/79bdb032-dba3-46c4-9d5d-3571b2c0bf3e), its row goes
-//     and its link is marked read, LEGION-209 stays where it stands, its architect is told of no
-//     close, and the run's merge of #43 moves LEGION-209 into verifying;
-//   - a close by its closed_at: a person links acme/deploy#7001, which GitHub closed unmerged at
-//     08:00 and last changed at 09:30; GitHub's answer, read as the daemon reads it
-//     (intake.LinkRead), carries its closed_at, and the read records nothing;
-//   - a change of no known time: a person links acme/deploy#7002 and #7003, which GitHub shows
-//     merged with no merged_at, last changed at 08:30 and at 09:30: the read of #7002 records
-//     nothing, since nothing GitHub changed after 08:30 merged it, and the read of #7003, which
-//     nothing places before the run, records its merge;
-//   - the control, a run with no start (main's rule, decision 8ab5708d): LEGION-209 stands
-//     admitted with no pull request recorded, a person links its own #43 on legion/LEGION-209, and
-//     the read finds it merged at 08:00: the read records the merge, the own merge counting
-//     whenever GitHub made it, and a person's done opens the check of #43.
-//
-// The faults it catches: a read that records the merge or the close of a pull request GitHub made
-// before the run began, under which the earlier run's #41 is the task's own by its lower number
-// (pickOwnRow), so merging reads as merged already (PhaseFinished) and no merger is started, and the
-// architect is told of a merge that is no part of the run (mergedNotOwn); a read that records
-// nothing of an earlier run's merge yet leaves a kept open row standing, under which #6990 holds the
-// close for ever; a read that weighs a close by its updated_at alone; a read that takes no pull
-// request as the issue's own, under which a run with no start loses its own merge; and a close
-// event, delivered late, that records a close GitHub made before the run began, under which #6990
-// stands closed in the record and the architect is told of that close.
 func TestALinkReadOfAMergeMadeBeforeTheRunRecordsNothing(t *testing.T) {
 	t.Parallel()
 	const child = "LEGION-209"

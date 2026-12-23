@@ -125,19 +125,6 @@ func requireWordsReadByTheFunction(tb testing.TB, name string, plan json.RawMess
 	}
 }
 
-// The scan of a condition's words reads the GIN index search_items_search however many rows hold
-// them (searchBM25ConditionCandidates), and each kind's condition-first rows read theirs from it by
-// ctid, for a search of every kind and for one of comments, whose ordered scans test the kinds it
-// asks for (searchBM25KindFilter). Under the read's settings a sequential scan and the bitmap scan
-// a GIN index needs each count one disabled plan node, so the planner chose by cost, and a
-// sequential scan was the cheaper plan where many rows hold the words; it tests each row's stored
-// vector (searchConditionWordsFunction). Here 5,000 comments hold both words of conditionPhrase
-// apart, so the read's candidates are most of the table: the read reads them through the words
-// function alone, and the function's statement, planned as the function plans it, reads the GIN
-// index.
-//
-// Control: the function's statement planned under the read's settings alone, as it was planned in
-// the read's text, reads the table sequentially and fails the check.
 // If this test fails because it is brittle, delete it.
 func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *testing.T) {
 	t.Parallel()
@@ -162,16 +149,6 @@ func TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem(t *te
 		func(tb testing.TB) { requireWordsThroughGIN(tb, "the control", control) })
 }
 
-// The words function's settings hold for its own statement alone: PostgreSQL restores each when the
-// function returns, so the read's other nodes and the search's later statements run at the
-// server's work_mem, with bitmap and sequential scans off as the read set them. Its work_mem,
-// 16 MB, keeps a bitmap of every page of search_items exact on production
-// (searchConditionWordsFunction). The settings are read in a statement after the function's: the
-// order in which one statement evaluates its target list is not defined, so a read in the same
-// statement could not tell after from before.
-//
-// Control: the read's transaction with the function's work_mem set for the whole transaction, as a
-// `set local` would set it, fails the check.
 func TestTheWordsFunctionsSettingsHoldForItsStatementAlone(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDSET", 3)
@@ -231,15 +208,6 @@ func writeLanternComments(t *testing.T, ctx context.Context, w *searchAtCutWorld
 	drainThenAnalyze(t, ctx, w.database, "analyze search_items")
 }
 
-// A count of a condition's words that passes its budget (searchConditionWordsBudget) stops, marks
-// itself incomplete with a row of no kind, and the read takes its ordered scans and answers as the
-// read without condition-first rows does. Here 5,000 comments hold both words, far inside the
-// candidate limit, and the read's budget is planted at 0 ms, so the function stops at its first
-// check, after 256 rows: it answers 257 rows, one with no kind, where with an hour's budget it
-// answers every candidate, each with its kind.
-//
-// Control: the read at searchConditionWordsBudget, which the warm count of 5,023 candidates stays
-// inside, answers the comments from their condition-first rows and fails the plan's check.
 // If this test fails because it is brittle, delete it.
 func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()

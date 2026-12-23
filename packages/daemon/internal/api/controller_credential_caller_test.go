@@ -38,9 +38,6 @@ func (k *kindNotingTokens) InstalledOwners(ctx context.Context, role appauth.App
 	return k.handoffTokens.InstalledOwners(ctx, role)
 }
 
-// The controller's GitHub credential route reads the review App's installations and mints the
-// controller's tokens on a context tagged controller_credential, so none of its GitHub calls
-// counts under other.
 func TestTheControllerCredentialCountsUnderItsOwnKind(t *testing.T) {
 	tokens := &kindNotingTokens{}
 	h := newControllerCredentialHarness(t, tokens, false)

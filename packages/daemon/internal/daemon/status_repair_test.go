@@ -40,7 +40,6 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "the running root", Phase: phase.Accepting,
 		Generation: 1, Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true})
 	putOutboxIssue(t, pool, records, stranded)
-	// The fixture seeds no slot for the root, as when it waits on another issue; its child holds one.
 	putStatusRepairSlot(t, pool, records, stranded.Key)
 	openStatusRepairLifecycle(t, pool, records, "LEGION-208")
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -63,10 +62,6 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 		t.Fatalf("the stranded child's record = %+v, want the status of its phase", got)
 	}
 
-	// The board carries the issue's phase now. The record's own DispatchStatus still reads todo
-	// until Dispatch's event of that write arrives, so the next turn queues the row again and the
-	// outbox writes nothing more — the cost TestTheStatusRepairKeepsQueuingARowTheOutboxWillNotWrite
-	// records, which the repair of a stranded child pays once, not a second write over a person.
 	if _, err := intake.ApplyFact(ctx, pool, "controller", "tick-2", intake.ControllerTick{}, engine); err != nil {
 		t.Fatalf("apply the second tick: %v", err)
 	}
@@ -78,8 +73,6 @@ func TestTheStatusRepairTakesAChildWhoseRecordNeverLeftTodo(t *testing.T) {
 	}
 }
 
-// openStatusRepairLifecycle opens tree's lifecycle under the workflow's authority without granting
-// it a slot: a running root can hold none, as while it waits on another issue.
 func openStatusRepairLifecycle(t *testing.T, pool *store.Pool, records record.Store, tree string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -207,18 +200,12 @@ func TestNoOutboxFinishWritesTheRecordsDispatchStatus(t *testing.T) {
 	}
 }
 
-// staleStatusIssue is the one issue of these tests, a root of its own tree, standing in at, with
-// the record's own status and the status the record holds for Dispatch.
 func staleStatusIssue(at phase.Phase, status, shown string) record.Issue {
 	return record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: "LEGION-208", Title: "the issue whose status write was lost", Phase: at,
 		Generation: 1, Status: status, DispatchStatus: shown, Rank: "U", HandedOver: true, LastDispatchSeq: 1}
 }
 
-// putStatusRepairSlot grants the issue's slot and opens its tree's lifecycle under the workflow's
-// authority, as admission's own promotion does in one transaction. The lifecycle, not the slot
-// row, is what says a tree runs (record.TreeRuns, which the repair reads), so a fixture that
-// granted a slot and nothing else would describe a tree the daemon reads as never opened.
 func putStatusRepairSlot(t *testing.T, pool *store.Pool, records record.Store, issue string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {

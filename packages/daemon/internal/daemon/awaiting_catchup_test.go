@@ -36,10 +36,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// awaitingDispatch is the Dispatch a boot catch-up reads: the issue, the design document's
-// approval, and the root's event log, which it serves past the sequence asked for, as Dispatch's
-// events route does, recording each sequence it was asked to read after, and by an event's id
-// (IssueEvent), as the read-back reads it.
 type awaitingDispatch struct {
 	outboxDispatch
 	issue    dispatch.Issue
@@ -76,9 +72,6 @@ func (d *awaitingDispatch) IssueEvent(_ context.Context, key string, id int64) (
 	return storedEvent(d.events, key, id)
 }
 
-// storedEvent is the event of id on issue key among events, each as Dispatch's events route serves
-// it, as Dispatch reads one back (GET /api/v1/issues/{key}/events?ids={id}): the event and true,
-// and false where events hold no event of that id on that issue.
 func storedEvent(events []json.RawMessage, key string, id int64) (json.RawMessage, bool, error) {
 	for _, raw := range events {
 		var event struct {
@@ -95,13 +88,10 @@ func storedEvent(events []json.RawMessage, key string, id int64) (json.RawMessag
 	return nil, false, nil
 }
 
-// askEvent is one event of CAPTURE-100's Dispatch event log, as Dispatch's events route serves
-// it: type at seq by actor, carrying payload.
 func askEvent(seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
 	return issueEvent("CAPTURE-100", seq, eventType, actor, payload)
 }
 
-// issueEvent is one event of key's Dispatch event log: type at seq by actor, carrying payload.
 func issueEvent(key string, seq int64, eventType string, actor dispatch.Actor, payload map[string]any) json.RawMessage {
 	raw, err := json.Marshal(map[string]any{
 		"id": 1000 + seq, "issue_key": key, "seq": seq, "type": eventType, "notify": true,
@@ -114,33 +104,27 @@ func issueEvent(key string, seq int64, eventType string, actor dispatch.Actor, p
 	return raw
 }
 
-// askOpened is the architect's question ask opened at seq.
 func askOpened(seq int64, ask string) json.RawMessage {
 	return askEvent(seq, "ask.opened", architectSession, map[string]any{"id": ask, "kind": "question",
 		"author": map[string]any{"kind": architectSession.Kind, "id": architectSession.ID}})
 }
 
-// askClosed is an answer or resolution (state) of ask at seq, by actor.
 func askClosed(seq int64, state, ask, kind string, actor dispatch.Actor) json.RawMessage {
 	return askEvent(seq, "ask."+state, actor, map[string]any{"id": ask, "kind": kind})
 }
 
-// askReplied is a reply at seq in ask's thread by actor, leaving the turn waitingOn.
 func askReplied(seq int64, ask, waitingOn string, actor dispatch.Actor) json.RawMessage {
 	return askEvent(seq, "comment.created", actor, map[string]any{"ask_id": ask, "ask_waiting_on": waitingOn})
 }
 
-// specVersion is the event at seq of CAPTURE-100's spec document reaching version.
 func specVersion(seq int64, version int) json.RawMessage {
 	return askEvent(seq, "artifact.version", architectSession, map[string]any{"artifact_id": "artifact-root", "version": map[string]any{"number": version}})
 }
 
-// specApproved is a person's approval at seq of version of CAPTURE-100's spec document.
 func specApproved(seq int64, version int) json.RawMessage {
 	return askEvent(seq, "artifact.approved", alice, map[string]any{"artifact_id": "artifact-root", "version": version})
 }
 
-// specChanges is a person's changes request at seq on version of CAPTURE-100's spec document.
 func specChanges(seq int64, version int, reason string) json.RawMessage {
 	return askEvent(seq, "artifact.changes_requested", alice, map[string]any{"artifact_id": "artifact-root", "version": version, "reason": reason})
 }
@@ -151,36 +135,23 @@ var (
 	settler          = dispatch.Actor{Kind: "system", ID: "document-settlement"}
 )
 
-// catchUpHandout is the sequence of the last handout of the root a catch-up test seeds: the
-// record's last observation of it, which StartHandout takes in.
 const catchUpHandout int64 = 6
 
-// catchUpClock is the engine clock of the catch-up tests.
 func catchUpClock() time.Time { return time.Date(2026, 10, 23, 18, 0, 0, 0, time.UTC) }
 
-// justAdmitted is the moment a slot these fixtures take was taken. It is the real clock's and
-// not catchUpClock's, because admission runs its own rules on the real clock (admit.New takes
-// none of the rig's): a root admitted at the rig's fixed moment stands at admitted weeks before
-// the pass reads it, with no step of its design gate registered, which wakes the project's
-// controller (admit's architectStalls).
 func justAdmitted() time.Time { return time.Now().UTC() }
 
-// catchUpRig is the daemon's workflow runtime over a fresh store of project CAPTURE, against
-// client, with admission at cap: what the boot catch-up runs on.
 func catchUpRig(t *testing.T, client dispatch.Client, cap int) (*store.Pool, *workflowRuntime) {
 	t.Helper()
 	return catchUpRigLogging(t, client, cap, quietLogger())
 }
 
-// catchUpRigLogging is catchUpRig writing the runtime's and admission's own lines to log, for a
-// test that reads what the daemon logged rather than what the store holds.
 func catchUpRigLogging(t *testing.T, client dispatch.Client, cap int, log *slog.Logger) (*store.Pool, *workflowRuntime) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	return pool, catchUpRigOn(t, pool, client, cap, log)
 }
 
-// catchUpRigOn is catchUpRigLogging's runtime on pool, a store the test opened itself.
 func catchUpRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, cap int, log *slog.Logger) *workflowRuntime {
 	t.Helper()
 	records := record.NewStore()
@@ -191,8 +162,6 @@ func catchUpRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, cap in
 		handlers:   []intake.Handler{engine, admission}, log: log, bootID: "boot-1", catchUpRetryDelay: time.Millisecond}
 }
 
-// bootCatchUp runs the boot's catch-up as the boot does: every root it reads is held in the
-// reconcile's transaction (holdForCatchUp), then caught up (catchUpAwaiting).
 func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	t.Helper()
 	if err := store.Transact(context.Background(), w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.holdForCatchUp(context.Background(), tx) }); err != nil {
@@ -205,7 +174,6 @@ func bootCatchUp(t *testing.T, w *workflowRuntime) error {
 	return nil
 }
 
-// seedRecord runs put in a transaction of its own.
 func seedCatchUp(t *testing.T, pool *store.Pool, put func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	t.Helper()
 	ctx := context.Background()
@@ -214,15 +182,12 @@ func seedCatchUp(t *testing.T, pool *store.Pool, put func(ctx context.Context, t
 	}
 }
 
-// captureRoot is CAPTURE-100, a root of project CAPTURE in phase at, observed last at
-// catchUpHandout.
 func captureRoot(at phase.Phase, waiting *record.Awaiting) record.Issue {
 	return record.Issue{Key: "CAPTURE-100", Tree: "CAPTURE-100", Project: "CAPTURE", Title: "root", Phase: at,
 		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Awaiting: waiting, LastDispatchSeq: catchUpHandout}
 }
 
-// readIssue is key as the record holds it.
 func readIssue(t *testing.T, pool *store.Pool, key string) *record.Issue {
 	t.Helper()
 	var got *record.Issue
@@ -234,8 +199,6 @@ func readIssue(t *testing.T, pool *store.Pool, key string) *record.Issue {
 	return got
 }
 
-// catchUpAwaitingRoot seeds CAPTURE-100 waiting on waiting, its handout taken, with gate when one is given,
-// runs the boot catch-up against client, and returns the root as it stands after.
 func catchUpAwaitingRoot(t *testing.T, waiting record.Awaiting, gate *record.DesignGate, client *awaitingDispatch) *record.Issue {
 	t.Helper()
 	pool, w := catchUpRig(t, client, 0)
@@ -310,9 +273,6 @@ func TestCatchUpReadsAnAdmittedRootsAsksFromItsLastHandout(t *testing.T) {
 	})
 }
 
-// seedCaptureArchitect records CAPTURE-100's architect claim, running a turn, in session
-// session-architect, its task taken when confirmed: a root whose architect owes nothing may start
-// its wait on a person.
 func seedCaptureArchitect(ctx context.Context, tx pgx.Tx, confirmed bool) error {
 	if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
@@ -324,7 +284,6 @@ func seedCaptureArchitect(ctx context.Context, tx pgx.Tx, confirmed bool) error 
 	return err
 }
 
-// catchUpRefuser answers every read of CAPTURE-1 with status, and CAPTURE-2's normally.
 type catchUpRefuser struct {
 	awaitingDispatch
 	status int
@@ -339,8 +298,6 @@ func (d *catchUpRefuser) IssueRow(ctx context.Context, key string) (dispatch.Iss
 	return dispatch.Issue{Key: key, LastSeq: 9}, nil
 }
 
-// waitingRoots seeds an unanswered root of project CAPTURE waiting on its question ask-<key> for
-// each of keys.
 func waitingRoots(t *testing.T, pool *store.Pool, keys ...string) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -355,7 +312,6 @@ func waitingRoots(t *testing.T, pool *store.Pool, keys ...string) {
 	})
 }
 
-// answeredIn is a person's answer at seq of ask-<key> in key's event log.
 func answeredIn(key string, seq int64) json.RawMessage {
 	return issueEvent(key, seq, "ask.answered", alice, map[string]any{"id": "ask-" + key, "kind": "question"})
 }
@@ -494,17 +450,11 @@ func TestCatchUpAwaitingLeavesARootNoPersonAnswered(t *testing.T) {
 	}
 }
 
-// deletedReply is the reply askReplied makes, at seq in ask's thread by actor leaving the turn
-// waitingOn, deleted since: Dispatch's event log serves its comment.created with deleted_at and
-// deleted_by in place of its body (Dispatch's attachPostMarks).
 func deletedReply(seq int64, ask, waitingOn string, actor dispatch.Actor) json.RawMessage {
 	return askEvent(seq, "comment.created", actor, map[string]any{"id": "comment-reply", "ask_id": ask, "ask_state": "open",
 		"ask_waiting_on": waitingOn, "deleted_at": "2026-10-23T17:30:00Z", "deleted_by": map[string]any{"kind": actor.Kind, "id": actor.ID}})
 }
 
-// postCorrections are the four corrections an author makes of its posts, by actor at seq and the
-// three sequences after it: the edit and the delete of its reply in ask's thread, which carry the
-// ask's id and no turn, and the edit and the delete of a message of the issue.
 func postCorrections(seq int64, ask string, actor dispatch.Actor) []json.RawMessage {
 	const at = "2026-10-23T17:30:00Z"
 	by := map[string]any{"kind": actor.Kind, "id": actor.ID}
@@ -563,9 +513,6 @@ func TestCatchUpAwaitingFailsWhileDispatchIsDown(t *testing.T) {
 	}
 }
 
-// refusingEvents is a Dispatch whose event log read fails with refusal, wrapped as the real client
-// wraps a failure of its transport on the call, and whose approval read fails with approval, when
-// that is set.
 type refusingEvents struct {
 	awaitingDispatch
 	refusal  error
@@ -587,7 +534,6 @@ func (d *refusingEvents) Approval(ctx context.Context, artifactID string) (dispa
 	return d.awaitingDispatch.Approval(ctx, artifactID)
 }
 
-// dispatchTLSAlert is the alert crypto/tls returns over TCP: a *net.OpError naming no network.
 func dispatchTLSAlert() error {
 	return &net.OpError{Op: "remote error", Err: errors.New("tls: protocol version not supported")}
 }
@@ -603,9 +549,8 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 	t.Parallel()
 	alert := dispatchTLSAlert()
 	for _, tc := range []struct {
-		name    string
-		refusal error
-		// approval, when set, is the failure of the approval read of a gate the root holds.
+		name     string
+		refusal  error
 		approval error
 	}{
 		{name: "a TLS alert", refusal: alert},
@@ -644,14 +589,9 @@ func TestCatchUpAwaitingStopsTheStartOnATLSFailureOfDispatch(t *testing.T) {
 	}
 }
 
-// boundedCatchUpEvents holds event-window reads until their contexts end, after the independent
-// approval read has returned its configured refusal, and so each page read of the catch-up of check
-// states (EventsPage). arrived observes each held read.
 type boundedCatchUpEvents struct {
 	refusingEvents
-	arrived chan struct{}
-	// holdCalls, when positive, limits the held calls; zero holds every call. Later calls read
-	// the normal event window. wrapHeldError gives a held read the real client's transport shape.
+	arrived       chan struct{}
 	holdCalls     int
 	wrapHeldError bool
 	eventReads    int
@@ -694,9 +634,6 @@ func (d *boundedCatchUpEvents) Approval(ctx context.Context, artifactID string) 
 	return d.refusingEvents.Approval(ctx, artifactID)
 }
 
-// boundedCatchUpRig holds one root whose event-window read waits on its context, with a gate
-// whose independent approval read returns approval when it is set. The catch-up of check states
-// reads the same root's log, and its page read waits on its context too.
 func boundedCatchUpRig(t *testing.T, approval error, log *slog.Logger) (*workflowRuntime, *boundedCatchUpEvents) {
 	t.Helper()
 	client := &boundedCatchUpEvents{arrived: make(chan struct{}, 1)}
@@ -997,7 +934,6 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 		var logs syncBuffer
 		w, client := boundedCatchUpRig(t, approval, slog.New(slog.NewJSONHandler(&logs, nil)))
 		client.wrapHeldError = true
-		// Match the other per-root deadline test's load margin before its held read begins.
 		w.catchUpRootTimeout = 3 * time.Second
 		parent := testwait.Context(t)
 		attempt, cancelAttempt := context.WithCancel(parent)
@@ -1022,8 +958,6 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 	})
 }
 
-// slowFirstRoot is a Dispatch whose read of CAPTURE-1's issue never answers within the catch-up's
-// deadline for that root, the first time it is asked, and whose approval read fails for good.
 type slowFirstRoot struct {
 	awaitingDispatch
 	stalled bool
@@ -1068,8 +1002,6 @@ func TestCatchUpAwaitingBoundsEachRootAndResumesAfterTheRootsItFinished(t *testi
 	t.Parallel()
 	client := &slowFirstRoot{awaitingDispatch: awaitingDispatch{events: []json.RawMessage{answeredIn("CAPTURE-2", 9)}}}
 	pool, w := catchUpRig(t, client, 0)
-	// The bound is the stalled root's only wait; the others apply their facts well inside it, each
-	// of which runs admission's whole pass, also under a loaded suite.
 	w.catchUpRootTimeout = 3 * time.Second
 	waitingRoots(t, pool, "CAPTURE-0", "CAPTURE-1", "CAPTURE-2")
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -1122,9 +1054,6 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 				}
 				return records.PutGate(ctx, tx, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-root", LatestVersion: 4})
 			})
-			// waitAgain stands for the root's resume and its architect's hand-back, an event after
-			// the review that answered the previous wait: a fresh, unanswered wait on the same
-			// version that begins there.
 			waitAgain := func() {
 				t.Helper()
 				again := *readIssue(t, pool, root.Key)
@@ -1134,8 +1063,6 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 					return err
 				})
 			}
-			// Each catch-up is another boot's: a boot's own retries keep the roots it finished
-			// (caughtUp), a new boot starts with none.
 			catchUp := func() {
 				t.Helper()
 				w.caughtUp = nil
@@ -1198,8 +1125,6 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 		if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 			return err
 		}
-		// The root's tree was opened when it was admitted: that row, not a slot, is what says
-		// it runs, and the resume's own first phase is started from the line of a live tree.
 		if err := openTreeTx(ctx, tx, "CAPTURE", "CAPTURE-100"); err != nil {
 			return err
 		}
@@ -1229,8 +1154,6 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 	}
 }
 
-// captureArchitectTasks is the task of every architect start the outbox holds for CAPTURE-100: a
-// resume's written from the record as it stands now (startTaskNow), as its send writes it.
 func captureArchitectTasks(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var tasks []string
@@ -1260,7 +1183,6 @@ func captureArchitectTasks(t *testing.T, pool *store.Pool) []string {
 	return tasks
 }
 
-// captureArchitectOps is every supervise operation the outbox holds for CAPTURE-100's architect.
 func captureArchitectOps(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var ops []string
@@ -1283,8 +1205,6 @@ func captureArchitectOps(t *testing.T, pool *store.Pool) []string {
 	return ops
 }
 
-// captureNotices counts the outbox rows of CAPTURE-100 that tell anyone anything: architect
-// notices and controller notices.
 func captureNotices(t *testing.T, pool *store.Pool) []string {
 	t.Helper()
 	var kinds []string
@@ -1307,9 +1227,6 @@ func captureNotices(t *testing.T, pool *store.Pool) []string {
 	return kinds
 }
 
-// slottedCapture seeds CAPTURE-100 admitted in the one slot with its architect running a task it
-// took, and CAPTURE-200 waiting in line behind it, with gate when one is given; cursor names the
-// root's catch-up cursor, nil for a root recorded before the cursor existed.
 func slottedCapture(t *testing.T, pool *store.Pool, gate *record.DesignGate, cursor *int64) {
 	t.Helper()
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -1345,8 +1262,6 @@ func slottedCapture(t *testing.T, pool *store.Pool, gate *record.DesignGate, cur
 	})
 }
 
-// assertCaptureKeptItsSlot fails unless CAPTURE-100 is admitted with no wait and still holds the
-// one slot, and its architect was neither suspended nor started.
 func assertCaptureKeptItsSlot(t *testing.T, pool *store.Pool) *record.Issue {
 	t.Helper()
 	got := readIssue(t, pool, "CAPTURE-100")
@@ -1564,7 +1479,6 @@ func TestARootWaitingOnItsGateAtDeployKeepsItsRow(t *testing.T) {
 	}
 }
 
-// slotHeld says whether key holds a slot.
 func slotHeld(t *testing.T, pool *store.Pool, key string) bool {
 	t.Helper()
 	held := false
@@ -1604,8 +1518,6 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 	})
 	ctx := context.Background()
 	runner := &outbox{pool: pool, records: w.records, dispatch: client, handlers: w.handlers, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	// A version-3 seed queued earlier reads the version-4 review before the registration's own,
-	// older read applies.
 	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 3, Generation: 1}); err != nil {
 		t.Fatalf("seed the gate at version 3: %v", err)
 	}
@@ -1617,7 +1529,6 @@ func TestADelayedRegistrationDoesNotStrandARootAcrossASeedAndABoot(t *testing.T)
 		Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: 10}}, w.handlers...); err != nil {
 		t.Fatalf("register the gate at version 4: %v", err)
 	}
-	// The version-4 seed reads that same review, and a restart catches up on the same Dispatch.
 	if err := runner.seedGate(ctx, record.OutboxRow{Issue: "CAPTURE-100"}, record.GateSeed{ArtifactID: "artifact-root", Version: 4, Generation: 1}); err != nil {
 		t.Fatalf("seed the gate at version 4: %v", err)
 	}
@@ -1661,9 +1572,6 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 	}
 }
 
-// applyLive applies events as the durable Dispatch consumer delivers them after the boot's
-// catch-up: each decoded by the live decoder and applied through the live handlers under an event
-// id of its own, never the catch-up's.
 func applyLive(t *testing.T, w *workflowRuntime, events ...json.RawMessage) {
 	t.Helper()
 	for i, event := range events {
@@ -1692,7 +1600,6 @@ func TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout(t *testing.T) {
 		if err := recordtest.WriteIssue(ctx, tx, records, captureRoot(phase.Admitted, nil)); err != nil {
 			return err
 		}
-		// The row predates migration 0058; then this release admits the root.
 		if _, err := tx.Exec(ctx, `update issues set caught_up_seq = null where key = 'CAPTURE-100'`); err != nil {
 			return err
 		}
@@ -1741,12 +1648,9 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}
-		// Generation 1 was caught up through 10 at some boot.
 		if err := records.SetCaughtUp(ctx, tx, root.Key, 10); err != nil {
 			return err
 		}
-		// The root closed with no merge in its record: a person's confirmation that its work never
-		// merged (D17) is what lets the todo below take today's re-admission.
 		return records.ConfirmNeverMerged(ctx, tx, root.Key)
 	})
 	applyFact(t, pool, "dispatch", "reopen", intake.DispatchIssue{Key: "CAPTURE-100", ResolvedRepo: "acme/widgets",
@@ -1762,7 +1666,6 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 		if cursor, set, err := records.CaughtUpSeq(ctx, tx, "CAPTURE-100"); err != nil || !set || cursor != 0 {
 			t.Errorf("catch-up cursor after the re-admission = %d (set %t, %v), want 0", cursor, set, err)
 		}
-		// The new generation's architect registers version 4 of the spec.
 		return records.PutGate(ctx, tx, record.DesignGate{Issue: "CAPTURE-100", ArtifactID: "artifact-root", LatestVersion: 4})
 	})
 	if err := bootCatchUp(t, w); err != nil {
@@ -1789,7 +1692,6 @@ func TestACatchUpReadsFromACursorBelowTheLastHandout(t *testing.T) {
 	c := cursor
 	slottedCapture(t, pool, nil, &c)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		// The root's record reaches the handout's sequence, then the daemon hands it work again.
 		if _, err := tx.Exec(ctx, `update issues set last_dispatch_seq = $1 where key = 'CAPTURE-100'`, handout); err != nil {
 			return err
 		}
@@ -1823,7 +1725,6 @@ func TestACatchUpReadsFromACursorBelowTheLastHandout(t *testing.T) {
 	})
 }
 
-// failingFact fails the ask opening at seq, as a handler that refuses one event would.
 type failingFact struct{ seq int64 }
 
 func (f failingFact) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -1879,7 +1780,6 @@ func TestAnEventThatFailedOnceIsAppliedAtTheNextBoot(t *testing.T) {
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("first boot's catch-up: %v", err)
 	}
-	// The daemon boots again, with the handlers healthy.
 	w.handlers, w.caughtUp, w.bootID = healthy, nil, "boot-2"
 	if err := bootCatchUp(t, w); err != nil {
 		t.Fatalf("second boot's catch-up: %v", err)
@@ -1947,9 +1847,6 @@ func TestTwoEventsThatFailInOneWindowStopTheCursorBelowTheFirst(t *testing.T) {
 	})
 }
 
-// catchUpApplies records the id of every catch-up event fact a pool's connections begin to apply:
-// each fact transaction's processed_events insert (record.Store.MarkProcessed). all includes
-// completion facts too, for a whole boot that must finish each root only once.
 type catchUpApplies struct {
 	mu  sync.Mutex
 	ids []string
@@ -1970,7 +1867,6 @@ func (c *catchUpApplies) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (c *catchUpApplies) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// appliedIDs is a stable read while the daemon still applies facts.
 func (c *catchUpApplies) appliedIDs() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()

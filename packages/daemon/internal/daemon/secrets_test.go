@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// launchFiles writes what a tmux launch leaves under the secrets directory for token: the boot
-// token's file, the file of its Envoy bearer, and the gh directory with its two files.
 func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	t.Helper()
 	for _, name := range []string{string(token), string(token) + "-envoy_token"} {
@@ -30,7 +28,6 @@ func launchFiles(t *testing.T, stateDir string, token claim.Token) {
 	}
 }
 
-// secretEntries are the names under the secrets directory, directories included, sorted.
 func secretEntries(t *testing.T, stateDir string) []string {
 	t.Helper()
 	entries, err := os.ReadDir(runtime.SecretsDir(stateDir))
@@ -80,7 +77,6 @@ func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing
 		t.Errorf("the provider key: %v", err)
 	}
 
-	// A claim written with a process keeps everything.
 	store.written(supervise.Claim{Token: live, Locator: &runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: live, Incarnation: "4242:1", Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"},
 	}})
@@ -89,8 +85,6 @@ func TestTheClaimPruneTakesTheGhDirectoryOfAClaimWrittenWithNoProcess(t *testing
 	}
 }
 
-// releaseStore is a store whose one claim write is an operator's release (supervise.Store.
-// ReleaseHolds), which answers err, or takes the write when err is nil.
 type releaseStore struct {
 	supervise.Store
 	err error
@@ -189,8 +183,7 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 		t.Skip("as root a 0555 directory does not stop the unlink, so the removal never opens the link")
 	}
 	for _, tc := range []struct {
-		name string
-		// stateDir is a state directory whose secrets directory is reached through a link.
+		name     string
 		stateDir func(t *testing.T) string
 	}{
 		{"under a state directory that is a link", func(t *testing.T) string {
@@ -233,7 +226,6 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 			if err := os.Chmod(locked, 0o555); err != nil {
 				t.Fatal(err)
 			}
-			// The temporary directory's own cleanup could not remove the locked directory at 0555.
 			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 
 			var logged bytes.Buffer
@@ -259,14 +251,6 @@ func TestThePruneTakesAGhDirectoryWithoutFollowingALinkInIt(t *testing.T) {
 	}
 }
 
-// launchWrites writes, through the writers a launch calls, each file a tmux launch of token leaves
-// under the secrets directory of stateDir: the boot token's file and the file of each launch
-// secret, named for it lowercased (launchSecretNames of a deployment that names all three), the
-// system prompt (runtime.WriteSystemPrompt), the copy of the prompt of a role of a plan
-// (writePlanRolePrompt) and the gh directory with its two files. It answers what each file it wrote
-// holds, by path. It writes no file whose path, or whose directory's path, an entry already takes:
-// the boot token's file of a claim whose token ends in `-gh` takes the path of the gh directory of
-// the token before it.
 func launchWrites(t *testing.T, stateDir string, token claim.Token) map[string]string {
 	t.Helper()
 	text := "the work of " + string(token)

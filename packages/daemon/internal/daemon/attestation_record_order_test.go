@@ -17,10 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldAttestations is Dispatch's attestation store as #11138's workflowstore.PutAttestation keeps
-// it: by key, a write whose (attempt, entry) is not below the held one replaces the fact, and a
-// write below it changes nothing. fail answers the PUT numbered n (from 0) with a transient error,
-// as a Dispatch restart or a 503 answers it.
 type heldAttestations struct {
 	*stepRecordDispatch
 	mu   sync.Mutex

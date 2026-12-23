@@ -1,11 +1,5 @@
 package daemon
 
-// The update round the project's controller asks for over one issue's pod (requestPodUpdate,
-// api's POST /legion/v1/issues/pod-update). Each test drives the daemon's own HTTP handler over a
-// rig of podupdate_test.go or podupdate_fleet_test.go, with a controller grant minted as the
-// grants route mints one, and then the rig's real sweep: what a test reads is what the route
-// answered and what the store, the runtime and the outbox hold after it.
-
 import (
 	"bytes"
 	"context"
@@ -30,12 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// podUpdateLogLine is the line the route writes for a request it answered with a round.
 const podUpdateLogLine = "api: the controller asked for the replacement of an issue's pod"
 
-// podUpdateRoute is the daemon's own HTTP handler serving the controller's pod update through a
-// rig's supervision, as daemon_api.go wires it (api.Options.RequestPodUpdate), and the controller
-// grant the requests carry.
 type podUpdateRoute struct {
 	t       *testing.T
 	handler http.Handler
@@ -45,8 +35,6 @@ type podUpdateRoute struct {
 func newPodUpdateRoute(t *testing.T, s *supervision, sup *supervisor, log *slog.Logger) *podUpdateRoute {
 	t.Helper()
 	grants := credential.New(nil)
-	// Generation 1 is the one a project's first controller registration takes
-	// (store.MintController).
 	grant, err := grants.MintController("ses_controller", 1)
 	if err != nil {
 		t.Fatalf("mint a controller grant: %v", err)
@@ -57,8 +45,6 @@ func newPodUpdateRoute(t *testing.T, s *supervision, sup *supervisor, log *slog.
 	}).Handler}
 }
 
-// request is the controller's pod update of issue as the HTTP server hands it to the route, its
-// context ctx: the one the request's connection lives in.
 func (r *podUpdateRoute) request(ctx context.Context, issue string) *http.Request {
 	r.t.Helper()
 	body, err := json.Marshal(api.PodUpdateRequest{GrantID: r.grant, Issue: issue})
@@ -68,7 +54,6 @@ func (r *podUpdateRoute) request(ctx context.Context, issue string) *http.Reques
 	return httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/issues/pod-update", bytes.NewReader(body))
 }
 
-// ask posts the controller's pod update of issue, and answers the status and the body.
 func (r *podUpdateRoute) ask(issue string) (int, []byte) {
 	r.t.Helper()
 	recorder := httptest.NewRecorder()
@@ -76,7 +61,6 @@ func (r *podUpdateRoute) ask(issue string) (int, []byte) {
 	return recorder.Code, recorder.Body.Bytes()
 }
 
-// answered asks for the pod update of issue and holds the answer to 200 and want.
 func (r *podUpdateRoute) answered(issue string, want api.PodUpdateResponse) {
 	r.t.Helper()
 	status, body := r.ask(issue)
@@ -92,8 +76,6 @@ func (r *podUpdateRoute) answered(issue string, want api.PodUpdateResponse) {
 	}
 }
 
-// refused asks for the pod update of issue, holds the answer to status and code, and answers its
-// sentence.
 func (r *podUpdateRoute) refused(issue string, status int, code string) string {
 	r.t.Helper()
 	got, body := r.ask(issue)
@@ -107,7 +89,6 @@ func (r *podUpdateRoute) refused(issue string, status int, code string) string {
 	return failure.Error
 }
 
-// requestedRound is what the route answers a request that opened the round over the rig's pod.
 var requestedRound = api.PodUpdateResponse{Round: podUpdateRound, Reasons: requestedPodUpdateReasons, Opened: true}
 
 // The controller's request opens the round a drift opens, over a pod that has drifted from
@@ -214,8 +195,6 @@ func TestPodUpdateTheControllerAsksForIsCarriedToThePodsReplacementWithNoDrift(t
 	}
 }
 
-// charged is this daemon's own record of its openings (podUpdateOpenings' fields, read without
-// dropping any): when it last opened a round, and each opening no claim has recorded yet.
 func charged(s *supervision) (time.Time, map[string]podUpdateOpening) {
 	s.podUpdateMu.Lock()
 	defer s.podUpdateMu.Unlock()
@@ -257,8 +236,6 @@ func TestPodUpdateTheControllerAsksForOverAnOpenRoundOpensNoSecond(t *testing.T)
 	t.Run("an opening still in flight", func(t *testing.T) {
 		rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 		route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-		// A sweep's opening whose post no machine has taken yet, which is what this daemon's
-		// record holds between the post and a claim's record of it.
 		rig.s.recordPodUpdateOpening(&podUpdateSweep{}, podUpdateIssue, podUpdateRound, podUpdateDrift, podUpdateStart)
 		rig.clock.advance(time.Minute)
 
@@ -337,8 +314,7 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 		roles  []podUpdateRole
 		status int
 		code   string
-		// says is the part of the refusal's sentence that names the reading which refused it.
-		says string
+		says   string
 	}{
 		{name: "no claim records a pod", status: http.StatusNotFound, code: "NO_POD", says: "no claim of " + podUpdateIssue + " records a process in a pod",
 			roles: []podUpdateRole{
@@ -382,9 +358,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhereNoRoundCanOpen(t *testing.T)
 	}
 }
 
-// podUpdatePostedLine is the line the daemon writes for a round the controller's request opened
-// (postRequestedPodUpdate). Its roles field names the claims whose machines record the round
-// (noticeClaims): each claim the round is posted to that has not failed.
 const podUpdatePostedLine = "supervise: the project's controller asked for the replacement of this issue's pod; its update round is posted"
 
 // A claim that records no process and whose launch waits on the issue's pod for that pod's round
@@ -477,9 +450,6 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStill
 		t.Fatalf("the tester records round %q after the refused request, want none: the request posted nothing", c.UpdateRound)
 	}
 
-	// The implementer's relaunch comes up in the pod in the gone pod's place, and its machine
-	// takes the end queued behind it, with nothing of the refused request after the end. The
-	// tester's process ends with the gone pod too, and comes back beside it.
 	release()
 	rig.awaitPosted(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
@@ -528,9 +498,6 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	rig.signal(claim.RoleTester, "a1b2c3d")
 	rig.settleAll()
 
-	// The tester's relaunch is made whole before the implementer's is held: the fake runtime
-	// answers its Resumes in the order they were scripted, and a held Resume takes its answer only
-	// once it is let go.
 	rig.displacedInto(claim.RoleTester, podUpdateReplacementPod)
 	release := rig.holdRelaunch(claim.RoleImplementer, false, podUpdateReplacementPod)
 	rig.tick()
@@ -544,7 +511,6 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	rig.awaitClaim(claim.RoleTester, "the end of the round to reach the tester",
 		func(c supervise.Claim) bool { return c.UpdateRound == "" })
 
-	// The walk's read of the claims, made before it takes the turn.
 	snapshot := rig.snapshot()
 	recorded := ""
 	for _, c := range snapshot {
@@ -556,9 +522,6 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 		t.Fatalf("the implementer's claim records round %q in the walk's read, want %s: its machine is relaunching and has not taken the end", recorded, podUpdateRound)
 	}
 
-	// The implementer's relaunch comes up beside the tester and its machine takes the end. The
-	// controller's request then takes the turn ahead of the walk, over claims that record the
-	// ended round on no claim, and opens the round over the pod in the gone pod's place.
 	release()
 	rig.awaitPosted(claim.RoleImplementer)
 	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
@@ -567,7 +530,6 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	next := supervise.PodRound(podUpdateReplacementPod)
 	route.answered(podUpdateIssue, api.PodUpdateResponse{Round: next, Reasons: requestedPodUpdateReasons, Opened: true})
 
-	// The walk takes the turn after the request, and decides from its own older read.
 	rig.s.reconcilePodUpdates(rig.ctx, snapshot)
 
 	if messages := rig.messages(); len(messages) != 1 {
@@ -575,8 +537,6 @@ func TestPodUpdateTheControllerAsksForBetweenAWalksReadAndItsTurnWritesNoSecondL
 	}
 }
 
-// storedRound is the round each claim of issue records in the store, by role: what a daemon that
-// boots now restores.
 func (r *fleetRig) storedRound(issue string) map[claim.Role]string {
 	r.t.Helper()
 	claims, err := r.sup.IssueClaims(r.ctx, issue)
@@ -701,7 +661,6 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 
 	walk := rig.s.podUpdateWalkTurn()
 	walk <- struct{}{}
-	// serve hands the route the request ctx lives in, and answers its answer once it comes.
 	serve := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
 		request := route.request(ctx, podUpdateIssue)
 		answers := make(chan *httptest.ResponseRecorder, 1)
@@ -712,7 +671,6 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		}()
 		return answers
 	}
-	// busy holds an answer to the sweep's busy refusal and answers its sentence.
 	busy := func(recorder *httptest.ResponseRecorder) string {
 		t.Helper()
 		var failure api.Failure
@@ -728,7 +686,6 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		return failure.Error
 	}
 
-	// A request whose context ends before the default bound passes.
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
 	answers := serve(ctx)
@@ -748,7 +705,6 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		t.Errorf("the refusal says %q, want it to say the request ended, and to name the bound %s", refusal, defaultPodRoundRecordBound)
 	}
 
-	// A request whose context never ends, once the rig's short bound passes.
 	rig.s.podRoundRecordBound = 300 * time.Millisecond
 	asked := time.Now()
 	answers = serve(context.Background())
@@ -779,8 +735,6 @@ func TestPodUpdateTheControllerAsksForWaitsForASweepsWalkWhileItsRequestLivesAnd
 		t.Errorf("the refused requests left %d asks, want none: %+v", len(asks), asks)
 	}
 
-	// The last request opens a round, which must then be recorded under the default bound the
-	// package's parallel tests run under, not the short one of the busy refusal above.
 	rig.s.podRoundRecordBound = 0
 	<-walk
 	route.answered(podUpdateIssue, requestedRound)

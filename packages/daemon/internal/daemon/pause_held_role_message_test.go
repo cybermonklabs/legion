@@ -41,8 +41,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(
 	issue := r.issue(1)
 	worker := r.token(issue, claim.RoleImplementer)
 	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
-	// A release of the issue's pod from before the pause, which a wake no pause held would pair
-	// with.
 	if _, err := r.pool.Exec(r.ctx, `insert into pod_releases (project, issue, generation, roles, at)
 		values ($1, $2, 1, 'implementer', $3)`, r.project, issue, r.clock.Now().UTC().Add(-2*time.Hour)); err != nil {
 		t.Fatalf("record a release of %s's pod: %v", issue, err)
@@ -346,8 +344,6 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	// The clock is read when a released claim's issue has left the workflow: whether a retro after
-	// its close still holds the pod is judged at the outbox's moment (retroHoldsClaim).
 	runner := &outbox{pool: pool, records: records, trees: outboxTreeStore(t, pool), project: "legion", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	base := time.Now().UTC().Add(-time.Hour)
 	pauseOf := func(began, ended time.Time) int64 {
@@ -375,8 +371,6 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 			Project: "LEGION", Tree: key, Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: status, Rank: "U", LastDispatchSeq: 5})
 		return role{token: mustClaimToken(t, key, claim.RoleImplementer), issue: key}
 	}
-	// stop records pause's stop of the role, asked at at and ended then as end, or still open where
-	// end is empty.
 	stop := func(pause int64, of role, end store.PauseStopEnd, at time.Time) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as)
@@ -392,15 +386,6 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 			t.Fatalf("record a release of %s's pod: %v", of.issue, err)
 		}
 	}
-	// The first pause stops each role. stopped's pod was released before that stop; cancelled's
-	// stop by the second pause was cancelled by its resume; left's issue has left the workflow
-	// since; releasedSince's pod was released after the stop. Each role of a later stop has one
-	// after the first pause's: takenOver's by the second pause ended `taken_over`, open's by the
-	// pause that stands is still open, failedSince's by the second pause ended `failed`, and
-	// stoppedAgain's by the second pause ended `stopped` after a release of its pod that came after
-	// the first pause's stop. releasedElsewhere's issue has a pod release after the stop that
-	// another project's daemon recorded, on the database the two share: that daemon's pod of the
-	// issue, not this daemon's, so it ends nothing of this daemon's debt.
 	stopped, cancelled := implementer("LEGION-1", "in_progress"), implementer("LEGION-2", "in_progress")
 	left, releasedSince := implementer("LEGION-3", "backlog"), implementer("LEGION-4", "in_progress")
 	takenOver, open := implementer("LEGION-5", "in_progress"), implementer("LEGION-6", "in_progress")
@@ -433,8 +418,6 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		want int64
 	}
 	var cases []owedCase
-	// Every state a claim can be in, owed under the first pause unless the claim is gone. The
-	// suspended claim of this walk names no source, so it is no release.
 	for _, state := range supervise.States() {
 		want := first
 		if supervise.IsGone(state) {
@@ -442,10 +425,6 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		}
 		cases = append(cases, owedCase{string(state), second, view(stopped, state, ""), want})
 	}
-	// Every source of a suspension supervise declares (supervise.SuspendSources, which supervise's
-	// own test holds to its constants): owed for an idle release alone, whose issue here can be
-	// woken. Every other source, the project release's among them, takes the claim over and ends
-	// the debt.
 	for _, by := range supervise.SuspendSources() {
 		want := int64(0)
 		if by == supervise.SuspendedByReleased {
@@ -472,7 +451,6 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	}
 }
 
-// heldRowAttempts reads the attempts of outbox row id, and -1 once the row has ended.
 func heldRowAttempts(t *testing.T, r *pauseDaemonRig, id int64) func() int {
 	return func() int {
 		var n int

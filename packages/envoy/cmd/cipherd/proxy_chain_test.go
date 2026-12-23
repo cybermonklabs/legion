@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipherd/proxy_chain_test.go
-// The broker binary on each form of the proxy's chain: an intermediate from a pool (here the
-// stand-in of Certificate Authority Service the local stack runs), which it is not ready
-// without, and a mounted intermediate with its chain; and what it refuses to start on.
 package main
 
 import (

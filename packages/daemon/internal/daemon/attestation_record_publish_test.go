@@ -23,12 +23,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// attestationIssue is the issue whose attestations these tests publish.
 var attestationIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 	Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}
 
-// testerAttestation is the attestation the tester's run raised by entry writes on its own task,
-// every field set: what the completion of that run writes (workflowcore's saveEvidence).
 func testerAttestation(run record.Run, entry int64) record.Attestation {
 	return record.Attestation{Issue: attestationIssue.Key, Generation: attestationIssue.Generation, Task: run.Ref.Task().String(),
 		Attester: run.Ref.Task().String(), Position: run.Ref.Place().Place, Entry: entry, Attempt: 2,
@@ -36,7 +33,6 @@ func testerAttestation(run record.Run, entry int64) record.Attestation {
 		Verdict: "pass", Report: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"}
 }
 
-// queuedAttestations is each attestation_record row of the issue, in the order queued.
 func queuedAttestations(t *testing.T, pool *store.Pool) []record.OutboxRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select kind, issue, payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -207,7 +203,6 @@ func TestAnAttestationOfNoRunEndsWithoutAWrite(t *testing.T) {
 	}
 }
 
-// attestationDispatch is the step record stand-in that also takes attestations.
 type attestationDispatch struct {
 	*stepRecordDispatch
 	taken []dispatch.AttestationWrite

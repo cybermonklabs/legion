@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A version of the plan document that nobody gave Legion changes nothing. Dispatch holds the
-// plan document of LEGION-208 at two versions: version 1, `implementer reviewer`, which its owner
-// gives with register_plan, and version 2, `planner implementer reviewer`, which is the newest and
-// which nobody gives. The route reads the document at the version given (planAt), and the
-// daemon's own workflow takes that version: once the first step of LEGION-208 starts, it stands in
-// implementing, the first step of version 1, and its plan is version 1's alone. A route that read
-// the newest version would start planning, the first step of version 2.
 func TestAVersionNobodyGaveChangesNothing(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

@@ -163,29 +163,6 @@ func refusedRequest(t *testing.T, errs <-chan error, what string, request func(c
 	return testwait.Receive(t, "the refused request to return once its context was cancelled", returned)
 }
 
-// A native session writes its positions on its own connection, from an account with no JetStream
-// that imports the positions bucket's key subjects as a service, on one server of two accounts
-// (sessionAccountsConfig), whose session user may publish ses_a's exact keys alone
-// (sessionPublish):
-//   - UpdateLegacy and UpdateNative of each of ses_a's position vectors as that user, each at the
-//     revision its key holds, store the vector's exact bytes under its key at the revision the
-//     write answered, which the admin reads back and native's codec decodes to the vector's
-//     record; no permissions violation comes of them (granted);
-//   - the same user's UpdateLegacy of ses_b's position, and its UpdateNative of ses_b's native
-//     position, n.<pkey> of ses_b's context, each at the revision ses_b's key holds, draw the
-//     server's permissions violation of the key's subject, which each answers as *Refused naming
-//     that violation, and ses_b's keys keep the entries the admin wrote;
-//   - the same user's open of the bucket's handle, jetstream.KeyValue, which first sends
-//     $JS.API.STREAM.INFO.KV_envoy_session_positions, is refused, so a write through a handle
-//     could not run there;
-//   - UpdateLegacy at a revision the key has moved past is the conflict, for which
-//     errors.Is(err, jetstream.ErrKeyRevisionMismatch) holds, a *Refused and never an *Outage,
-//     and the key keeps the write that moved it;
-//   - UpdateNative at revision 0 of a key whose subject holds nothing, and then at the revision it
-//     answered, stores each position under the key at the revision the write answered;
-//   - UpdateNative at a revision the key has moved past is the same conflict, and the key keeps the
-//     write that moved it;
-//   - DeleteLegacy at the key's current revision leaves a delete marker last under the key.
 func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	vectors := positionVectors(t)
 	s := startSessionAccounts(t)
@@ -394,16 +371,6 @@ func TestPositionWriteFromTheSessionAccount(t *testing.T) {
 	})
 }
 
-// A position write carries no Nats-Msg-Id, since a key-value write takes no publication id. On the
-// server of sessionAccountsConfig, UpdateNative as ses_a's user in the session account, and
-// UpdateLegacy as the admin, the legacy path's writer, each store position A, then B, then A again
-// under one key, each at the revision the write before answered. The message each write stored,
-// read by a stream message get at the revision it answered before the next write replaces it (the
-// bucket keeps one entry for each key), names the key. Each write answers a revision above the one
-// before, the key holds A after the third write, and no stored message carries a Nats-Msg-Id. A
-// write that set an id of its record would have its third write answered as a duplicate inside the
-// stream's duplicate window, at A's first revision, which stores nothing and leaves B in force; one
-// that set any id would leave it on a stored message.
 func TestPositionWriteCarriesNoPublicationID(t *testing.T) {
 	vectors := positionVectors(t)
 	s := startSessionAccounts(t)

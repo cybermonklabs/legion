@@ -43,8 +43,6 @@ go_test(
     ],
 )
 
-# The backup and restore test starts ClickHouse on the rendered deployment configuration
-# and runs the backup script with GNU wget. Both binaries are declared inputs.
 # keep
 go_tagged_test(
     name = "eventstore_clickhouselive_test",

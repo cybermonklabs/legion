@@ -70,12 +70,6 @@ func implementerView(t *testing.T, pool *pgxpool.Pool, key string) api.PhaseView
 }
 
 // If this test fails because it is brittle, delete it.
-// An issue with plan rows counts each return on its task: the pass, the rounds, the cap
-// told and each move back under its pair live on the task's plan_tasks row, where the walk keeps
-// where the task stands, and the implementer's phases row counts nothing. Three reviews that
-// request changes and two failed tests on the plan `implementer tester reviewer` count five
-// passes and three rounds there, and the cap of 3 is told once. The served state's implementer
-// view shows the task's counts.
 func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -6,14 +6,6 @@ import (
 	"testing"
 )
 
-// A page's offset is the caller's input, and GET /api/v1/me/replies takes any offset up to the
-// largest int, then reads offset+limit rows of each kind (listMyReplies' reach). Near that bound
-// the sum wraps to a negative number, which Postgres refuses as a LIMIT, and the route answers 500
-// for what is the caller's input: the class dispatch://INFRA-175 closed for the integers that reach
-// an integer column (fitsIntegerColumn). The route must answer such an offset as the other paged
-// reads do, an empty page past the end (GET /api/v1/me/answers, /api/v1/issues and /api/v1/search
-// each answer 200 for it), or refuse it as a client error, and never 500. The control is an offset
-// of 0, and an offset of 3000000000, whose sum with the limit does not wrap.
 // If this test fails because it is brittle, delete it.
 func TestAnOffsetNearTheLargestIntIsNoFaultOfTheRepliesRoute(t *testing.T) {
 	t.Parallel()

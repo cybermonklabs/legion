@@ -349,18 +349,6 @@ func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *r
 	return carried
 }
 
-// Each path that opens a generation of an issue says what happens to its plan, and each
-// subtest asserts the first step that starts. A rerun of a child (rerun_child), a person's move
-// of a done child to todo and the re-admission of a root that carries no run open a run whose
-// first step takes the newest plan its owner gave, of any generation, from its start: generation
-// 2 starts at implementing, the first step of `implementer reviewer`, with every count 0, and no
-// planner starts (the workflow's planFirstStep, at StartFirstPhase and gateOpened). Each one's
-// control is the same path for an issue whose last run took the default steps, because its owner
-// gave no plan: generation 2 starts planning on the default steps. A carried orphan, handed over
-// with its run, goes on at the step it stood at: generation 2 stands at reviewing with the task
-// at the same place and counts (CarryPlan with carried, in readmit), and the reviewer is the step
-// that starts; its control is a carried orphan held for its stopped task, which stays held with
-// its task stopped and starts no step.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
 	childPaths := []struct {
@@ -533,13 +521,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	})
 }
 
-// A plan given at generation 0 for an issue the daemon never recorded waits through its giver's
-// tree leaving the workflow: the root closes, its linger ends, and a person sets it todo
-// again. The rows at generation 0 are still there, because the token of a tree's architect comes
-// from the key of its root and a re-admitted root has the same one, and the re-admitted root's
-// release of the issue starts it at implementing, the first step of that plan, with no notice of
-// a plan not taken. The control: the same release of an issue its owner gave no plan starts
-// planning on the default steps.
 func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -593,16 +574,6 @@ func TestAPlanGivenBeforeTheIssueIsRecordedWaitsThroughTheRootsReadmission(t *te
 	}
 }
 
-// A re-admission of a root runs a task held at the generation it leaves again where it stands: the
-// root's new generation starts at admitted with no hold, and nothing moves the task of the run it
-// leaves (readmit), so the task held there, at its reviewer's step for its owner's escalation, is
-// released at that run (workflow's ReleaseHeldTasks), running at its place with no hold reason, as
-// the end of any hold leaves its task, while the new generation takes its owner's plan from its
-// start.
-//
-// The fault it catches is a re-admission that ends the root's hold and leaves its task held (its
-// control: readmit without ReleaseHeldTasks, which leaves task a of generation 1 held for
-// escalated).
 func TestAReadmittedRootRunsItsHeldTaskAgainWhereItStands(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

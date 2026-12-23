@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipher/secret_tags.go
-//
-// The secret forms' tag rules: what each tag flag accepts, under the broker's own rules, and the
-// tags a write sends.
 package main
 
 import (

@@ -1,16 +1,5 @@
 package daemon
 
-// The three acts that delete an issue pod's disk after they read its workspace — the idle release,
-// the close of a left pod and an update round over a drift that does not break the pod — each end
-// by one rule for a pod whose role shims cannot answer the read: a clean read, through the shim or
-// the fallback reader the runtime chose in the same pod, lets the act go on; a read that finds work
-// keeps the pod; and a read that finds no path of the pod that can read it
-// (runtime.ErrNoWorkspaceReader) keeps the pod, records the read and its two notices once, and
-// waits for a person's confirmation. A round over a drift that breaks the pod is the control: it
-// replaces the pod whatever the read found. Each act here is driven through its own rig, and the
-// fake runtime is scripted with the outcome of the read (fake.Runtime.ScriptWorkspaceWork,
-// FailWorkspaceWork): the fallback itself is internal/runtime/sandbox's, and is not copied here.
-
 import (
 	"context"
 	"errors"
@@ -31,15 +20,10 @@ import (
 )
 
 const (
-	// readerPod is the pod an idle rig's runtime holds for the issue while a test reads it
-	// (fake.Runtime.ScriptIssuePod), and readerOtherPod the pod that takes its place.
 	readerPod      = "pod-a"
 	readerOtherPod = "pod-b"
 )
 
-// noReaderRead is the runtime's answer to a read of issue's workspace in pod where no reader of
-// the pod can read it: the shim of a role refused the read by its frame (ShimRefused), and the
-// pod's launcher said nothing of reading a workspace.
 func noReaderRead(issue, pod string) *runtime.NoWorkspaceReaderError {
 	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, ShimRefused: true, Evidence: []string{
 		fmt.Sprintf("the shim of legion-legion-%s-planner sent the read on to Oh My Pi, which refused it: %q",
@@ -48,26 +32,19 @@ func noReaderRead(issue, pod string) *runtime.NoWorkspaceReaderError {
 	}}
 }
 
-// launcherNoReaderRead is the runtime's answer to a read of issue's workspace in pod through the
-// pod's launchers alone, where no role process runs: no shim was asked, and the pod's launcher
-// said nothing of reading a workspace (sandbox's noLauncherRead with no shim evidence).
 func launcherNoReaderRead(issue, pod string) *runtime.NoWorkspaceReaderError {
 	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: []string{
 		"launcher legion-launcher-" + pod + " of pod " + pod + " did not say in its hello that it reads a workspace",
 	}}
 }
 
-// readerRead scripts the answer every read of issue's workspace in pod gets.
 type readerRead func(rt *fake.Runtime, issue, pod string)
 
-// readsClean is a read that found nothing origin lacks, answered by a reader of pod that names
-// it, as the fallback read of a shim that cannot read answers (sandbox's podWorkspaceWork).
 func readsClean(rt *fake.Runtime, issue, pod string) {
 	rt.FailWorkspaceWork(issue, nil)
 	rt.ScriptWorkspaceWork(issue, runtime.WorkspaceWork{Head: idleRigUnpushed.Head, PodUID: pod})
 }
 
-// readsUnpushed is the same read finding one commit origin does not hold.
 func readsUnpushed(rt *fake.Runtime, issue, pod string) {
 	rt.FailWorkspaceWork(issue, nil)
 	work := idleRigUnpushed
@@ -75,14 +52,10 @@ func readsUnpushed(rt *fake.Runtime, issue, pod string) {
 	rt.ScriptWorkspaceWork(issue, work)
 }
 
-// readsNoReader is a read that found no reader of pod (noReaderRead).
 func readsNoReader(rt *fake.Runtime, issue, pod string) {
 	rt.FailWorkspaceWork(issue, noReaderRead(issue, pod))
 }
 
-// readerOutcome is what one act did after its read: whether it deleted or replaced the pod, the
-// decline on record (its reason and pod, "" where none stands), and the records of reads that
-// found no reader and of confirmations (store.Store.WorkspaceReleaseRecords).
 type readerOutcome struct {
 	acted   bool
 	reason  string
@@ -90,8 +63,6 @@ type readerOutcome struct {
 	records store.WorkspaceReleaseRecords
 }
 
-// readerOutcomeOf reads the outcome of an act over issue whose deletion or replacement acted
-// says.
 func readerOutcomeOf(t *testing.T, pool *store.Pool, st *store.Store, issue string, acted bool) readerOutcome {
 	t.Helper()
 	ctx := context.Background()
@@ -106,15 +77,11 @@ func readerOutcomeOf(t *testing.T, pool *store.Pool, st *store.Store, issue stri
 	return out
 }
 
-// suspendedPods is how many teardowns or suspensions the store authorized and the rig's runtime
-// carried out.
 func suspendedPods(rig *idleRig) int {
 	_, suspended := rig.rt.reads()
 	return suspended
 }
 
-// idleReleaseOverRead is the idle release of a pod a live role runs in (newIdleRig), the runtime
-// holding readerPod, after read: one pass and a drain.
 func idleReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
 	t.Helper()
 	rig := newIdleRig(t)
@@ -128,8 +95,6 @@ func idleReleaseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// unownedReleaseOverRead is the release of a pod no claim owns (noRoleRig), which its launcher
-// reads, the runtime holding readerPod.
 func unownedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	rig, _ := noRoleRig(t, false)
@@ -143,8 +108,6 @@ func unownedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// unusedReleaseOverRead is the release of an unused pod a project's pause held, after the pause
-// ended (pausedUnusedPod): the launcher reads every head of its disk.
 func unusedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	rig := newIdleRig(t)
@@ -159,9 +122,6 @@ func unusedReleaseOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// leftPodCloseRig is the parked child whose planner an operator's resume brought back, live in a
-// pod built again (TestALeftPodWithALiveRoleIsReadBeforeItsClose), the runtime holding readerPod,
-// before any pass decides its close.
 func leftPodCloseRig(t *testing.T) *idleRig {
 	t.Helper()
 	rig := newLeftPodRig(t, false)
@@ -173,8 +133,6 @@ func leftPodCloseRig(t *testing.T) *idleRig {
 	return rig
 }
 
-// leftPodCloseOverRead is the close of leftPodCloseRig's pod through its live planner, after read:
-// the passes and a drain. It acted where the store authorized a suspension past the park's.
 func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcome) {
 	t.Helper()
 	rig := leftPodCloseRig(t)
@@ -188,8 +146,6 @@ func leftPodCloseOverRead(t *testing.T, read readerRead) (*idleRig, readerOutcom
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > parked)
 }
 
-// launcherCloseOverRead is the close of a left pod with no live claim (noRoleRig), which its
-// launcher reads, the runtime holding readerPod.
 func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	rig, _ := noRoleRig(t, true)
@@ -203,20 +159,15 @@ func launcherCloseOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, suspendedPods(rig) > 0)
 }
 
-// roundActed is whether a round's pod was replaced, through a process, by issue or by a launch.
 func roundActed(rig *podUpdateRig) bool {
 	return len(rig.replacements())+len(rig.issueReplacements())+len(rig.rt.CallsOf("ReplaceRoundPodAtLaunch")) > 0
 }
 
-// roundEnded sweeps until role's claim records no round.
 func (r *podUpdateRig) roundEnded(role claim.Role) {
 	r.t.Helper()
 	r.awaitSwept(role, "the round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 }
 
-// controllersRoundOverRead is the round the project's controller asks for over a pod an
-// implementer and a tester run in, after read: both answer, and the round reads the workspace
-// through a process of the pod and ends.
 func controllersRoundOverRead(t *testing.T, read readerRead) (*podUpdateRig, readerOutcome) {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -226,9 +177,6 @@ func controllersRoundOverRead(t *testing.T, read readerRead) (*podUpdateRig, rea
 	return rig, readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 }
 
-// reviewersRoundOverRead is the controller's round over a pod the reviewer alone runs in: the
-// round reads the issue workspace through the reviewer, whose own clone holds none of it, so the
-// runtime answers through another reader of the pod (sandbox's WorkspaceWork).
 func reviewersRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleReviewer))
@@ -244,9 +192,6 @@ func reviewersRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 }
 
-// launchRoundOverRead is the controller's round whose pod no role runs in, ended by a launch into
-// it (round_unread_disk_test.go's "at the launch"): the pod's launcher reads the workspace under
-// the launch turn, and the launch replaces the pod or keeps it.
 func launchRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	const launching = claim.RoleTester
@@ -263,10 +208,6 @@ func launchRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 }
 
-// heldWaitingLaunchRig is the pod a project's pause held, which only the implementer's launch
-// waits on, its round over a drift a launch into it is refused for
-// (TestAHeldPodItsWaitingLaunchNeedsIsKeptOnceAndTheControllerIsTold): the round reads every head
-// of its disk through its launcher. read is scripted before the round opens.
 func heldWaitingLaunchRig(t *testing.T, read readerRead) *podUpdateRig {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
@@ -280,7 +221,6 @@ func heldWaitingLaunchRig(t *testing.T, read readerRead) *podUpdateRig {
 	return rig
 }
 
-// heldRoundOverRead is heldWaitingLaunchRig's round, swept until it read the disk and ended.
 func heldRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	rig := heldWaitingLaunchRig(t, read)
@@ -295,8 +235,6 @@ func heldRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 }
 
-// breakingRoundOverRead is a round over a drift that breaks the pod, answered by both its
-// workers: the control, which replaces the pod whatever the read found.
 func breakingRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -306,9 +244,6 @@ func breakingRoundOverRead(t *testing.T, read readerRead) readerOutcome {
 	return readerOutcomeOf(t, rig.pool, rig.st, podUpdateIssue, roundActed(rig))
 }
 
-// wantNoReaderKept holds out to a pod kept for a read that found no reader of pod, made by act: the
-// pod not deleted, the decline workspace_no_reader of pod, and one record of that read with both
-// of its notices queued.
 func wantNoReaderKept(t *testing.T, out readerOutcome, pod string, act store.PodReleaseAct) {
 	t.Helper()
 	if out.acted || out.reason != pods.DeclineWorkspaceNoReader || out.pod != pod {

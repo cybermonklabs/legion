@@ -72,15 +72,6 @@ func runSweep(t *testing.T, run func(ctx context.Context)) {
 	})
 }
 
-// Two envoy-dispatch processes sweep one database, each through the sweep's woken loop and each
-// on a pool of its own (storetest.SecondProcess, as a second process has). The loop takes no
-// lease: what keeps the two from judging one page twice is the suggestion_outcome_cursor row each
-// page holds `for update` (judgeSuggestionPage). So both boot passes reach that row - a lease
-// would have left one of them waiting outside it - and this test holds the row with a lock of its
-// own to see both arrive. Once it lets go, one pass judges the page and advances the cursor, and
-// the other, which was waiting on the row, reads the cursor that pass advanced and finds its page
-// empty: one judging pass across the two, and both make progress rather than one giving its pass
-// up to the other's.
 // If this test fails because it is brittle, delete it.
 func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T) {
 	t.Parallel()
@@ -137,9 +128,6 @@ func TestTwoSuggestionSweepRunnersNeverJudgeOnePageTwiceAndBothPass(t *testing.T
 	}
 }
 
-// One runner makes one pass at boot and one per wake. The test moves the fake to each reported
-// timer, exactly one gap after the previous pass. After each pass, the loop reports the exact
-// page count and rest, and the fake holds no timer that could start an extra pass.
 // If this test fails because it is brittle, delete it.
 func TestALoneSuggestionSweepRunnerPassesOnEveryWake(t *testing.T) {
 	t.Parallel()
