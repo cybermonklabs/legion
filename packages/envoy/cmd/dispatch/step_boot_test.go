@@ -74,7 +74,8 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 // The lines a step-on server writes, on its boot goroutine, when its readiness gate opens and when
 // it starts the event store's ClickHouse migrations.
 const (
-	gateOpenedLine      = `msg="dispatch: readiness gate opened"`
+	gateOpenedMessage   = "dispatch: readiness gate opened"
+	gateOpenedLine      = `msg="` + gateOpenedMessage + `"`
 	eventStoreStartLine = `msg="dispatch: starting the event store migrations"`
 )
 
@@ -209,7 +210,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	made := logLine("dispatch: made the delivery rank cutover: one board order across projects")
 	p.awaitLog(t, started)
 	p.awaitLog(t, made)
-	gate := p.logIndex(logLine("dispatch: readiness gate opened"))
+	gate := p.logIndex(logLine(gateOpenedMessage))
 	for _, want := range []lineWant{started, made} {
 		if at := p.logIndex(want); gate < 0 || at < gate {
 			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
@@ -230,7 +231,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	// slog writes the gate's time truncated to the millisecond, so an ALTER after the gate is
 	// recorded at that time or later.
 	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
-	if opened := p.loggedAt(t, logLine("dispatch: readiness gate opened")); altered.Before(opened) {
+	if opened := p.loggedAt(t, logLine(gateOpenedMessage)); altered.Before(opened) {
 		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
 	}
 }
