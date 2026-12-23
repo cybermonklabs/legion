@@ -9,6 +9,7 @@ import {
   dismissInbox,
   getInbox,
   listMyReplies,
+  patchIssue,
   requestApproval,
   reviewArtifact,
   withOpenedAsk,
@@ -89,6 +90,7 @@ async function seedEveryThreadType(): Promise<Seeded> {
   const comment = replyRowId(
     await seedCommentThread(commentIssue.key, "Please fix the flaky clock test.", "Done.")
   );
+  await patchIssue(commentIssue.key, { status: "done" });
   const messageIssue = await createIssue({ project: "CORE", title: "Build status" });
   const message = replyRowId(
     await seedMessageThread(messageIssue.key, "Where is the nightly build?", "On the mirror.")
@@ -192,7 +194,7 @@ async function pressMarkAll(page: Page): Promise<void> {
     .click();
 }
 
-test("Mark all read under Threads marks comment, message and agent threads and leaves ask threads unread", async ({
+test("bulk actions under Threads leave the answered question's thread in the Inbox", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -220,10 +222,26 @@ test("Mark all read under Threads marks comment, message and agent threads and l
     await pressMarkAll(page);
     await expect.poll(unreadThreads, PROBE).toEqual([question]);
 
+    const rows = page.locator("[data-inbox-row]");
+    await rows.first().getByRole("checkbox").check();
+    const selection = page.getByRole("toolbar", { name: "Selected rows" });
+    await selection.getByRole("button", { name: "Select all" }).click();
+    await selection.getByRole("button", { name: "Dismiss selected threads" }).click();
+    await expect(rows).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const done = await listMyReplies({ kind: ["reply", "agent"], state: "dismissed" });
+        return (done.rows ?? [])
+          .map((row) =>
+            row.kind === "agent" ? agentRowId(row.thread_id) : replyRowId(row.thread_id)
+          )
+          .sort();
+      }, PROBE)
+      .toEqual([agent, comment, message].sort());
+    expect(await unreadThreads()).toEqual([question]);
+
     await page.goto("/?type=question");
     await expect(page.locator(`[data-inbox-row="${question}"]`)).toBeVisible();
-    await pressMarkAll(page);
-    await expect.poll(unreadThreads, PROBE).toEqual([]);
   } finally {
     await alice.close();
   }

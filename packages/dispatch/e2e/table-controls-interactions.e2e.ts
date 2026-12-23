@@ -404,10 +404,10 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
   expect(hidden, hidden.join("; ")).toEqual([]);
 });
 
-const SEVENTEEN_NARROWINGS = `/?${[
+const SIXTEEN_NARROWINGS = `/?${[
   "priority=P0,P1,P2,P3",
   "urgency=blocking,high,med,low",
-  "type=question,decision,approval,comment,message",
+  "type=question,decision,approval,reply",
   "project=CORE,EDGE,MESH,PIER",
 ].join("&")}`;
 
@@ -430,8 +430,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     ).toBeVisible();
     await expect(more, `${where}: one chip, which the line holds, draws +N more`).toHaveCount(0);
 
-    await page.goto(SEVENTEEN_NARROWINGS);
-    await expect(more, `${where}: seventeen chips draw no +N more`).toBeVisible();
+    await page.goto(SIXTEEN_NARROWINGS);
+    await expect(more, `${where}: sixteen chips draw +N more`).toBeVisible();
     const name = (await more.getAttribute("aria-label")) ?? "";
     const line = await chipNames(row);
     const cut = await row.evaluate(cutInChipsLine, await functionInPage(page, shownOf));
@@ -447,7 +447,7 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
     expect(
       `${line.length + listed.length} chips, ${new Set([...line, ...listed]).size} of them named once, ${listed.length} in the panel`,
       `${where}: the line draws ${line.join(", ")} and the panel of ${name} lists ${listed.join(", ")}`
-    ).toBe(`17 chips, 17 of them named once, ${name.split(" ")[0]} in the panel`);
+    ).toBe(`16 chips, 16 of them named once, ${name.split(" ")[0]} in the panel`);
     await page.keyboard.press("Escape");
     await expect(panel, `${where}: Escape left the panel of ${name} open`).toHaveCount(0);
     await expect(more, `${where}: Escape did not hand the focus back to ${name}`).toBeFocused();
@@ -455,8 +455,8 @@ test("the Inbox's chips that the line has no room for are listed behind one +N m
   }
 
   await page.setViewportSize({ height: 800, width: 1280 });
-  await page.goto(SEVENTEEN_NARROWINGS);
-  await expect(more, "1280x800: seventeen chips draw no +N more").toBeVisible();
+  await page.goto(SIXTEEN_NARROWINGS);
+  await expect(more, "1280x800: sixteen chips draw +N more").toBeVisible();
   await more.click();
   const panel = page.getByRole("dialog", { name: MORE_CHIPS });
   const last = panel.getByRole("button", { exact: true, name: "Remove Project: PIER filter" });
@@ -1254,9 +1254,9 @@ test("no press in the shared controls drops the keyboard focus onto the page, at
     }
 
     if (!narrowAt) {
-      await page.goto(SEVENTEEN_NARROWINGS);
+      await page.goto(SIXTEEN_NARROWINGS);
       const more = row.getByRole("button", { name: MORE_CHIPS });
-      await expect(more, `${where}: seventeen narrowings draw no +N more`).toBeVisible();
+      await expect(more, `${where}: sixteen narrowings draw +N more`).toBeVisible();
       const morePanel = page.getByRole("dialog", { name: MORE_CHIPS });
       const firstInPanel = morePanel.getByRole("button").first();
       await more.focus();
@@ -3415,7 +3415,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     [
       "Inbox",
       "/",
-      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,comment,message,agent&project=CORE,none",
+      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,reply&project=CORE,none",
       "[data-inbox-row]",
     ],
     [
@@ -3436,13 +3436,13 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     await expect(firstRow).toBeVisible();
     if (name === "Inbox") {
       const options = page.getByRole("button", { exact: true, name: "Inbox options" });
-      await expect(options).toHaveAccessibleDescription("18 active filters");
+      await expect(options).toHaveAccessibleDescription("16 active filters");
       await showPhoneOptions(page);
     }
     await expect(
       control(rowControls(page.getByTestId("main-content")), CONTROL.panelTrigger),
       `${at}: the trigger does not count the narrowings`
-    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 18" : "Filter · 9");
+    ).toHaveAccessibleName(name === "Inbox" ? "Filter · 16" : "Filter · 9");
     if (name === "Inbox") await hidePhoneOptions(page);
     await expect(
       control(row, CONTROL.chip),
