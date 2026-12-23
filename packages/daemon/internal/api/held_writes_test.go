@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -242,6 +243,49 @@ func TestASpawnWhileTheClaimsWritesAreHeldLaunchesAtTheWindowsEnd(t *testing.T) 
 
 	wantAdmittedForTheWindowsEnd(t, h, recorder, http.StatusOK, architectToken, launches)
 	wantLaunchedAtTheWindowsEnd(t, h, clock, architectToken, launches)
+}
+
+// The operator's spawn with a task, of a claim whose writes are held after a claim write the store
+// refused, is done as a spawn without one is: answered 200, the claim admitted and written
+// launching at once with the task it is to be sent, since the person who asked the spawn asked
+// the task too, and its agent resumed once at the window's end, which is sent the task once it is
+// ready.
+func TestASpawnWithATaskWhileTheClaimsWritesAreHeldSendsItAfterTheWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	refusing, clock := heldWindow(t, h)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
+		t.Fatalf("setup: spawn = %d, want 201; body %s", recorder.Code, recorder.Body)
+	}
+	h.ready(architectToken, "ses_architect", 1)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("setup: stop = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	m, _ := h.supervisor.Machine(architectToken)
+	holdWrites(t, refusing, m)
+	launches := launchesOf(h)
+	body := spawnBody()
+	body.Task = "Carry on with the plan."
+
+	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", body)
+
+	wantAdmittedForTheWindowsEnd(t, h, recorder, http.StatusOK, architectToken, launches)
+	if stored := h.stored(architectToken); stored.Pending == nil || stored.Pending.Task != body.Task {
+		t.Fatalf("the claim is stored holding %+v, want the spawn's task written with it", stored.Pending)
+	}
+	wantLaunchedAtTheWindowsEnd(t, h, clock, architectToken, launches)
+	conn := connected(h, architectToken)
+	h.ready(architectToken, "ses_architect", m.Claim().Generation)
+	settled(h, architectToken)
+	sent := 0
+	for _, prompt := range conn.Prompts() {
+		if strings.Contains(prompt.Message, body.Task) {
+			sent++
+		}
+	}
+	if sent != 1 {
+		t.Fatalf("the agent was sent %#v at its ready, want the spawn's task once", conn.Prompts())
+	}
 }
 
 // An architect's assignment that retries its reviewer, failed on a moved head, while that
