@@ -664,9 +664,9 @@ func (d *todayRig) identity(t *testing.T, c todayClient) (machine, root string) 
 
 // pushConsumer has c subscribe a fresh inbox of its own, under its inbox prefix as nats.go makes
 // one, and create p delivering there, or the store side create it for a fixture, starting at the
-// stream's next message, and returns the inbox, its subscription and the create's answer; the store
-// side deletes the consumer once the test ends.
-func (d *todayRig) pushConsumer(t *testing.T, c *rigClient, p todayPush) (string, *natsgo.Subscription, jetstream.ConsumerInfo) {
+// stream's message start, or at its next message where start is 0, and returns the inbox, its
+// subscription and the create's answer; the store side deletes the consumer once the test ends.
+func (d *todayRig) pushConsumer(t *testing.T, c *rigClient, p todayPush, start uint64) (string, *natsgo.Subscription, jetstream.ConsumerInfo) {
 	t.Helper()
 	deliver := c.NewInbox()
 	sub, err := c.SubscribeSync(deliver)
@@ -691,6 +691,9 @@ func (d *todayRig) pushConsumer(t *testing.T, c *rigClient, p todayPush) (string
 			AckPolicy: jetstream.AckExplicitPolicy,
 		}
 	}
+	if start != 0 {
+		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
+	}
 	body, err := json.Marshal(struct {
 		Stream string                   `json:"stream_name"`
 		Config jetstream.ConsumerConfig `json:"config"`
@@ -707,15 +710,14 @@ func (d *todayRig) pushConsumer(t *testing.T, c *rigClient, p todayPush) (string
 	return deliver, sub, created
 }
 
-// pushed stores a message p takes from the store side and returns its body.
-func (d *todayRig) pushed(t *testing.T, p todayPush, body string) string {
+// pushed stores body on a subject p takes from the store side and returns its stream sequence.
+func (d *todayRig) pushed(t *testing.T, p todayPush, body string) uint64 {
 	t.Helper()
 	subject := p.subject
 	if subject == "" {
 		subject = d.seed(t, p.stream)
 	}
-	storeOn(t, d.sides[p.stream].Conn, subject, body)
-	return body
+	return storeOn(t, d.sides[p.stream].Conn, subject, body)
 }
 
 // pushInfo is p's consumer info as the store side reads it from the server.
@@ -733,15 +735,15 @@ func (d *todayRig) pushInfo(t *testing.T, p todayPush) jetstream.ConsumerInfo {
 // where p takes acknowledgements, c's is confirmed and moves the consumer's acknowledgement floor,
 // and else the consumer counts the one delivery.
 func (d *todayRig) pushSwitched(t *testing.T, c *rigClient, p todayPush) {
-	deliver, sub, created := d.pushConsumer(t, c, p)
+	deliver, sub, created := d.pushConsumer(t, c, p, 0)
 	require.True(t, created.PushBound, "%s's account finds no subscriber of %s", p.stream, deliver)
-	body := d.pushed(t, p, "pushed")
+	d.pushed(t, p, "pushed")
 	msg, err := sub.NextMsg(testwait.UntilGiveUp(t))
 	for err == nil && msg.Header.Get("Status") != "" {
 		msg, err = sub.NextMsg(testwait.UntilGiveUp(t))
 	}
 	require.NoError(t, err, "no delivery on %s", deliver)
-	require.Equal(t, body, string(msg.Data))
+	require.Equal(t, "pushed", string(msg.Data))
 	require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+p.stream+"."+p.name+"."), "%s delivered %q, no message of %s", deliver, msg.Reply, p.name)
 	if !p.acks {
 		require.EqualValues(t, 1, d.pushInfo(t, p).Delivered.Consumer, "%s's deliveries", p.name)
@@ -754,15 +756,18 @@ func (d *todayRig) pushSwitched(t *testing.T, c *rigClient, p todayPush) {
 }
 
 // pushUnswitched: with p delivering to an inbox of c under a prefix no export of p's account to
-// CLIENTS covers, its bare root or a per-account prefix the account does not export, the server
-// finds no subscriber of the deliver subject in that account though c holds one in CLIENTS, and
-// keeps the stored message pending and undelivered, so none reaches c. The per-account prefix is
-// the form a client takes after its client switch, so an unswitched client's delivery reaches no
-// client at the cut.
+// CLIENTS covers, its bare root or a per-account prefix the account does not export, and starting
+// at a message the store side stored, the server finds no subscriber of the deliver subject in
+// that account though c holds one in CLIENTS, and keeps the stored message pending and
+// undelivered, so none reaches c. The per-account prefix is the form a client takes after its
+// client switch, so an unswitched client's delivery reaches no client at the cut.
 func (d *todayRig) pushUnswitched(t *testing.T, c *rigClient, p todayPush) {
-	deliver, sub, created := d.pushConsumer(t, c, p)
+	// The server raises a consumer's pending count for a message stored after the consumer was made
+	// only when its signal goroutine runs, which may come after the publish acknowledgement; a
+	// consumer made at a stored message counts it from the stream as the server makes it.
+	start := d.pushed(t, p, "unswitched")
+	deliver, sub, created := d.pushConsumer(t, c, p, start)
 	require.False(t, created.PushBound, "%s's account finds a subscriber of %s", p.stream, deliver)
-	d.pushed(t, p, "unswitched")
 	info := d.pushInfo(t, p)
 	require.False(t, info.PushBound, "%s's account finds a subscriber of %s", p.stream, deliver)
 	require.EqualValues(t, 1, info.NumPending, "%s holds no stored message for %s", p.name, deliver)
