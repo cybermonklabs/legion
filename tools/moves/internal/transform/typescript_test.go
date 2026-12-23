@@ -5,7 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -1279,37 +1282,65 @@ func tsReadStep() []tsRow {
 	}
 }
 
+const configReadFailure = "planted TypeScript configuration read error"
+
+// faultConfigReader launches the real bridge with a TypeScript module that throws only when a
+// config is read. Every other TypeScript export still comes from the installed module.
+func faultConfigReader(t *testing.T) {
+	t.Helper()
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	module := filepath.Join(dir, "config-failure.mjs")
+	shim := filepath.Join(dir, "bun")
+	ts := `import { pathToFileURL } from "node:url";
+const module = await import(pathToFileURL(process.env.LEGION_TEST_REAL_TYPESCRIPT).href);
+export default {
+  ...(module.default ?? module),
+  getParsedCommandLineOfConfigFile() { throw new Error(` + fmt.Sprintf("%q", configReadFailure) + `); },
+};
+`
+	const launcher = `#!/bin/sh
+if [ "$#" -eq 3 ] && [ "$1" = --no-install ]; then
+  export LEGION_TEST_REAL_TYPESCRIPT="$3"
+  exec "$LEGION_TEST_REAL_BUN" "$1" "$2" "$LEGION_TEST_CONFIG_FAILURE_MODULE"
+fi
+exec "$LEGION_TEST_REAL_BUN" "$@"
+`
+	if err := os.WriteFile(module, []byte(ts), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shim, []byte(launcher), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LEGION_TEST_REAL_BUN", bun)
+	t.Setenv("LEGION_TEST_CONFIG_FAILURE_MODULE", module)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A config-reader exception is an operational error, not a refusal about the input file.
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
-	wanted := errors.New("bridge could not read project configuration")
-	ctx := transform.WithTestParser(t.Context(), func([]tsbridge.File) ([]tsbridge.Parsed, error) {
-		return nil, wanted
-	})
-	lab := newGitTSLab(t, ctx)
+	lab := newTSLab(t)
+	faultConfigReader(t)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/ui/foo.ts": tsModule("foo.ts"),
 		"src/main.ts":   `import { foo } from "./ui/foo";` + "\n",
+		"tsconfig.json": "{}\n",
 	}})
 	_, err := transform.Apply(lab.ctx, lab.r, tree, tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"))
 	var refusal *refuse.Refusal
-	if !errors.Is(err, wanted) || errors.As(err, &refusal) {
-		t.Fatalf("Apply = %v, want the bridge's error %v and no refusal", err, wanted)
+	if err == nil || errors.As(err, &refusal) || !strings.Contains(err.Error(), configReadFailure) {
+		t.Fatalf("Apply = %v, want the config-reader failure, not a refusal", err)
 	}
 }
 
+// The read-only pass reports file diagnostics without reading the config, even when the
+// config reader would throw if it were called.
 func TestResolveSpecifiersReadsAsApplyDoes(t *testing.T) {
-	ctx := transform.WithTestParser(t.Context(), func(files []tsbridge.File) ([]tsbridge.Parsed, error) {
-		parsed := make([]tsbridge.Parsed, len(files))
-		for i, file := range files {
-			if len(file.At) != 0 || file.Path == "tsconfig.json" {
-				return nil, fmt.Errorf("read step tried to parse %s with project configuration", file.Path)
-			}
-			if file.Path == "src/a.ts" {
-				parsed[i].Diagnostics = []tsbridge.Diagnostic{{Line: 2, Message: "unterminated string"}}
-			}
-		}
-		return parsed, nil
-	})
-	lab := newGitTSLab(t, ctx)
+	lab := newTSLab(t)
+	faultConfigReader(t)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
 		"src/a.ts":      `import { foo } from "./ui/foo";` + "\nconst s = \"unterminated\n",
 		"src/ui/foo.ts": tsModule("foo.ts"),
