@@ -37,13 +37,13 @@ def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
     go_test_part(
         name = "daemon_kept_property_test",
-        size = "large",
+        size = "medium",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_KEPT_PROPERTY),
         ],
-        deadline = 1800,
+        deadline = 120,
         env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
         services = [
             "nats_jetstream",
