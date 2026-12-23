@@ -631,38 +631,44 @@ func (s *causalStore) reset(t *testing.T) {
 	}
 }
 
-func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
+func TestEveryOrderOfTwoStatusRequestsFromPersonKeepsItsInitiatingRequest(t *testing.T) {
+	testEveryOrderOfTwoStatusRequests(t, record.RequesterPerson)
+}
+
+func TestEveryOrderOfTwoStatusRequestsFromControllerKeepsItsInitiatingRequest(t *testing.T) {
+	testEveryOrderOfTwoStatusRequests(t, claim.RoleController)
+}
+
+func TestEveryOrderOfTwoStatusRequestsFromArchitectKeepsItsInitiatingRequest(t *testing.T) {
+	testEveryOrderOfTwoStatusRequests(t, claim.RoleArchitect)
+}
+
+func testEveryOrderOfTwoStatusRequests(t *testing.T, first claim.Role) {
+	t.Helper()
 	t.Parallel()
 	started := time.Now()
-	roles := []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect}
-	var schedules atomic.Int64
+	var schedules, rows atomic.Int64
 	var resets, routes, checks atomic.Int64
-	rows := 0
 	var pairs sync.WaitGroup
-	for _, first := range roles {
-		for _, second := range roles {
-			askers := [2]claim.Role{first, second}
-			var pairRows [][2]causalWriteOutcome
-			for _, firstOutcome := range causalWriteOutcomes {
-				for _, secondOutcome := range causalWriteOutcomes {
-					rows++
-					pairRows = append(pairRows, [2]causalWriteOutcome{firstOutcome, secondOutcome})
+	for _, second := range []claim.Role{record.RequesterPerson, claim.RoleController, claim.RoleArchitect} {
+		askers := [2]claim.Role{first, second}
+		pairs.Go(func() {
+			t.Run(string(second), func(t *testing.T) {
+				size := 2
+				if second == claim.RoleArchitect {
+					size = 1
 				}
-			}
-			pairs.Go(func() {
-				t.Run(fmt.Sprintf("%s-%s", first, second), func(t *testing.T) {
-					size := 2
-					if second == claim.RoleArchitect {
-						size = 1
-					}
-					fixtures := make(chan *causalRig, size)
-					for range size {
-						fixtures <- newCausalFixture(t)
-					}
-					var cases sync.WaitGroup
-					for _, outcomes := range pairRows {
+				fixtures := make(chan *causalRig, size)
+				for range size {
+					fixtures <- newCausalFixture(t)
+				}
+				var cases sync.WaitGroup
+				for _, firstOutcome := range causalWriteOutcomes {
+					for _, secondOutcome := range causalWriteOutcomes {
+						outcomes := [2]causalWriteOutcome{firstOutcome, secondOutcome}
 						cases.Go(func() {
 							t.Run(fmt.Sprintf("%s-%s", outcomes[0], outcomes[1]), func(t *testing.T) {
+								rows.Add(1)
 								pending := [][]causalRouteAction{nil}
 								explored := 0
 								for len(pending) != 0 {
@@ -688,16 +694,16 @@ func TestEveryOrderOfTwoStatusRequestsKeepsItsInitiatingRequest(t *testing.T) {
 							})
 						})
 					}
-					cases.Wait()
-				})
+				}
+				cases.Wait()
 			})
-		}
-	}
-	if rows != 225 {
-		t.Fatalf("the matrix holds %d rows, want every pair of the 3 askers and the 5 outcomes: 225", rows)
+		})
 	}
 	pairs.Wait()
-	t.Logf("explored %d schedules over %d asker and outcome rows in %s", schedules.Load(), rows, time.Since(started))
+	if got := rows.Load(); got != 75 {
+		t.Fatalf("explored %d asker and outcome rows for %s, want all 75", got, first)
+	}
+	t.Logf("explored %d schedules over %d asker and outcome rows in %s", schedules.Load(), rows.Load(), time.Since(started))
 	t.Logf("time across fixtures: reset and seed %s; status routes and event application %s; assertions and withdrawals %s",
 		time.Duration(resets.Load()), time.Duration(routes.Load()), time.Duration(checks.Load()))
 }

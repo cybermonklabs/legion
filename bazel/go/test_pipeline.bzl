@@ -8,12 +8,19 @@ load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_at
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 
-def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None):
+def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, shard_resources = {}):
     """The public tests that run the go_test `inner` with inner_args: one, `name`, or with shards
     one a shard, `name` the first and `<name>_shard_<n>` the n-th. A tag, a check or shards runs
     the inner through wrapper.sh; public holds the run attributes (env, env_inherit, size, ...)."""
+    for shard, overrides in shard_resources.items():
+        if type(shard) != "int" or shard < 1 or shard > shards:
+            fail("%s: shard_resources key %r is not in 1..%s" % (name, shard, shards))
+        for resource, amount in overrides.items():
+            if resource not in ["cpu", "memory"] or type(amount) != "int" or amount < 1:
+                fail("%s: shard %d requires a positive integer cpu or memory override, not %r=%r" % (name, shard, resource, amount))
     for index in range(shards or 1):
         public_name = name if index == 0 else "%s_shard_%d" % (name, index + 1)
+        public_tags = _shard_tags(tags, shard_resources.get(index + 1, {}))
         runner_args = []
         runner_data = []
         if tagged:
@@ -33,14 +40,14 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
             run_data = data
             args = inner_args
         if services:
-            _service_go_test(public_name, inner, src, args, run_data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb)
+            _service_go_test(public_name, inner, src, args, run_data, public_tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb)
             continue
         run = dict(
             name = public_name,
             deadline = deadline,
             data = run_data,
             args = args,
-            tags = tags,
+            tags = public_tags,
             cacheable = cacheable,
             target_compatible_with = target_compatible_with,
             **public
@@ -49,6 +56,23 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
             with_tools_test(test = src, tools = tools, images = images, race_memory_limit_kb = race_memory_limit_kb, **run)
         else:
             deadline_test(src = src, **run)
+
+def _shard_tags(tags, overrides):
+    if not overrides:
+        return tags
+    cpu = overrides.get("cpu")
+    memory = overrides.get("memory")
+    result = [
+        tag
+        for tag in tags
+        if not (cpu and (tag.startswith("cpu:") or tag.startswith("resources:cpu:"))) and
+           not (memory and tag.startswith("resources:memory:"))
+    ]
+    if cpu:
+        result.append("cpu:%d" % cpu)
+    if memory:
+        result.append("resources:memory:%d" % memory)
+    return result
 
 def _service_go_test(name, inner, src, args, data, tags, tools, cacheable, deadline, services, images, public, target_compatible_with, race_memory_limit_kb):
     env = dict(public.get("env") or {})

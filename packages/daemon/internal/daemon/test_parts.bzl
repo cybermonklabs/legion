@@ -31,10 +31,25 @@ _PROJECT_MOVE = [
     "TestAProjectMovesToAnotherClusterAndBack",
 ]
 
-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
+_CAUSAL_STATUS_REQUESTS = [
+    ("architect", "TestEveryOrderOfTwoStatusRequestsFromArchitectKeepsItsInitiatingRequest"),
+    ("controller", "TestEveryOrderOfTwoStatusRequestsFromControllerKeepsItsInitiatingRequest"),
+    ("person", "TestEveryOrderOfTwoStatusRequestsFromPersonKeepsItsInitiatingRequest"),
+]
+
+PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + [test for _, test in _CAUSAL_STATUS_REQUESTS]
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    for role, test in _CAUSAL_STATUS_REQUESTS:
+        go_test_part(
+            name = "daemon_causal_status_requests_" + role + "_test",
+            of = "daemon_test",
+            args = ["-test.run", anchored([test])],
+            shared = True,
+            tools = ["jj", "tmux"],
+        )
+
     go_test_part(
         name = "daemon_kept_property_test",
         size = "medium",

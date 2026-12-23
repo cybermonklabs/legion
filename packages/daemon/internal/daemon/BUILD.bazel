@@ -173,10 +173,18 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    shard_resources = {
+        16: {"cpu": 20},
+        29: {"cpu": 20},
+        31: {"cpu": 28},
+        50: {"cpu": 16},
+        81: {"cpu": 16},
+        94: {"cpu": 12},
+    },
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
-        "cpu:16",
+        "cpu:10",
         "x86_64",
     ],  # keep
     tools = [
