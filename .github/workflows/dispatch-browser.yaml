@@ -300,6 +300,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Resolve the previous release for the multiprocess comparison
+        run: |
+          previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
+          printf 'TWO_BUILDS_PREVIOUS=%s\n' "$previous" >> "$GITHUB_ENV"
       - *setup_bazel
       - name: Build the multiprocess test inputs
         run: bazel build --config=ci --build_tests_only //packages/dispatch:e2e_multiprocess

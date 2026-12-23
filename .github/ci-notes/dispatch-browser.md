@@ -1216,8 +1216,10 @@ It reports the shard and withholds the total if an expected blob or usable row c
 one sign-in target, and three previous-release shards. Each starts two Dispatch processes
 behind the round-robin proxy, with PostgreSQL and Chromium supplied by Bazel.
 
-Only the `e2e_multiprocess_two_builds_*` shards read the pinned previous release. They serve
-that release's web files from the current server and check that each build has a lazy asset the other lacks.
+Only the `e2e_multiprocess_two_builds_*` shards read the earlier release. The nightly job selects
+it from Git history and passes its full commit to Bazel as `TWO_BUILDS_PREVIOUS`. Without that
+override, Bazel uses the checked-in pin. The shards serve the release's web files from the
+current server and check that each build has a lazy asset the other lacks.
 If the pair has no such witnesses, the test fails instead of fetching and building another release.
 
 ## Chromium install
@@ -1280,7 +1282,7 @@ binaries: `.github/scripts/dispatch-browser-built-inputs.sh` runs it before the 
 
 ## Two builds
 
-The previous-release shards serve this tree's web app from Dispatch A and the pinned release's
+The previous-release shards serve this tree's web app from Dispatch A and the earlier release's
 web app from Dispatch B, using the current server for both. The roll rows stop one of the
 processes and check that a tab from its build can still load lazy files from the survivor.
 `e2e_cross_build_previous` is separate: it boots the older release's server as well as its web app.
