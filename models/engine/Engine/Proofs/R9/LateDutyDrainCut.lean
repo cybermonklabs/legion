@@ -1048,6 +1048,30 @@ theorem growingLateTailReleaseFair (merge : OpaqueMerge.State) (sender : RuleRun
   rw [same] at active
   cases active
 
+/-- At the first tail sample the old carry is already offered. The tape takes
+the new check first; pointwise scheduler coverage would instead require a
+legal transition selecting the old carry at this very sample. -/
+theorem growingTailFirstCarryOffTape (merge : OpaqueMerge.State) (sender : RuleRunner.SenderState) :
+    let r := growingLateTail merge sender
+    (∃ e t, DutyDispositionSelects 0 0 (.work 0) (r.state 0) e ∧
+      RuleRunner.Step growing (r.state 0) .dispatch e t ∧
+      RuleRunner.NativeUrgency.permits growing (r.state 0) e) ∧
+    ¬ DutyDispositionSelects 0 0 (.work 0) (r.state 0) (r.event 0) := by
+  dsimp only
+  let p := seed merge
+  have edge := carryLateStep p.state 0 p.debt {} p.limits p.control p.grows
+    (p.noSnapshot 0) (p.noInherited 0) p.eligible (p.freshProposal 0 (Nat.le_refl 0))
+    (p.noDisposition 0)
+  have offered : p.state.dutyDrainMayRecord 0 0 (.work 0) ⟨p.debt, .carry⟩ := by
+    cases edge
+    assumption
+  refine ⟨⟨_, _, ⟨_, rfl, offered⟩, edge, ?_⟩, ?_⟩
+  · exact Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, growingLateTail, lateTailQuiet]))
+  · rintro ⟨record, impossible, _⟩
+    cases impossible
+
+#print axioms growingTailFirstCarryOffTape
+
 #print axioms growingLateTailEnvoyFair
 #print axioms growingLateTailReleaseFair
 #print axioms growingLateTailDispositionFair
