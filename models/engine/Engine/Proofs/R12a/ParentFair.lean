@@ -77,13 +77,15 @@ private theorem noBase {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
       obtain ⟨r, held⟩ : ∃ r, r ∈ (fleet (parentReleased m bad)).occupied := ⟨_, by assumption⟩
       rw [(parentStopSlotRelease m bad).2] at held
       exact List.not_mem_nil held
-    case answer => exact grantAnswered (by assumption) (by assumption)
+    case answer => exact grantAnswered (m := m) (bad := bad) (n := n) (by assumption) (by assumption)
   case work =>
     cases ‹WorkStep _ _ _ _› <;> try exact required
     case enqueue => exact noReadyWork (m := m) (bad := bad) (n := n) (by assumption)
     all_goals cases bad <;> contradiction
   case terminal =>
-    cases ‹TerminalStep _ _ _ _› <;> first | exact required | exact terminalAnswered (by assumption) (by assumption)
+    cases ‹TerminalStep _ _ _ _› <;> first
+    | exact required
+    | exact terminalAnswered (m := m) (bad := bad) (n := n) (by assumption) (by assumption)
   all_goals exact required
 
 private theorem noTimed {m : OpaqueMerge.State} {bad : Bool} {n : Nat} {p e t}
