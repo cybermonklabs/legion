@@ -139,6 +139,7 @@ var configCheckCases = map[string]configCheckCase{
 	"NATS_SERVICE_GOOGLE_AUDIENCE":                 {"invalid-secret", map[string]string{"NATS_SERVICE_TOKEN_FILE": "unread-on-purpose"}},
 	"ENVOY_NATS_SOCKS5_PROXY":                      {"invalid-secret", map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1"}},
 	"ENVOY_NATS_REPLICAS":                          {"invalid-secret", nil},
+	"ENVOY_STREAMS_OPERATOR_MADE":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_REPOS":                  {"invalid-secret", nil},
 	"DISPATCH_MERGE_WINDOW_WORKER_URL":             {"https://user:secret@worker.example", nil},
 	"DISPATCH_MERGE_WINDOW_QUEUE_CAPS":             {"invalid-secret", nil},
