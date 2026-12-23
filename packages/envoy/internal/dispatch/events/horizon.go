@@ -62,13 +62,15 @@
 // return, form feed or vertical tab (eventidtest's whiteSpace). It refuses:
 //   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
 //     resolves to is the catalog guard's check) and its first argument is one string constant,
-//     with no cast, holding a sequence name with or without its schema, each part a plain
+//     with no cast or with one cast to regclass, spelled bare or as pg_catalog's, with no type
+//     modifier, array bound or SETOF (what a bare regclass resolves to is the catalog guard's
+//     check too), holding a sequence name with or without its schema, each part a plain
 //     identifier (a letter, _ or non-ASCII character, then letters, digits, _, $ or non-ASCII
 //     characters) or a double-quoted one (letters, digits, _, ., $, white space and non-ASCII
 //     characters), with white space allowed around each part, whose last part, an unquoted one
 //     folded to lower case, is not events_id_seq; so an OID, a three-part name, any other
-//     character, and events_id_seq in any schema are refused; and a call of currval other than
-//     pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'));
+//     character, any other cast, and events_id_seq in any schema are refused; and a call of
+//     currval other than pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'));
 //   - nextval or setval as a name, or anywhere in a string constant;
 //   - a routine a statement creates or renames under the name format, in any schema: a CREATE
 //     FUNCTION, CREATE PROCEDURE or CREATE AGGREGATE of that name, or an ALTER FUNCTION,
@@ -123,7 +125,7 @@
 //     argument, each outside every quote, with the template's edge, white space, ( or , before it
 //     and the template's edge, white space, ) or , after it (what a bare format resolves to is
 //     kept pg_catalog's by the routine rule above and by the catalog guard); COPY with PROGRAM;
-//     and a CREATE EXTENSION of anything but btree_gin, pg_textsearch and vector;
+//     and a CREATE EXTENSION of anything but btree_gin, pg_prewarm, pg_textsearch and vector;
 //   - a routine or DO block in a language other than sql or plpgsql, a routine with a
 //     SQL-standard body in a language other than sql, or a routine or DO block whose body the
 //     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
@@ -146,7 +148,8 @@
 // plain table; events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE; no function but Postgres's
 // own has the name, oid or C function of currval, nextval, setval, lastval or
 // pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf, lo_export or
-// format; pg_catalog's int2, int4 and int8 are Postgres's own base types (oids 21, 23 and 20); no
+// format; pg_catalog's int2, int4 and int8 are Postgres's own base types (oids 21, 23 and 20), and
+// regclass is Postgres's own (oid 2205), with no other type of its name in any schema; no
 // function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
 // language other than sql or plpgsql was made by initdb or belongs to an extension.
 //

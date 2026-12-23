@@ -121,8 +121,9 @@ func TestAnalyzeSeparatesTheSafeCurrvalCall(t *testing.T) {
 	}
 }
 
-// TestAnalyzeReadsWhichSequenceACallDraws: a nextval or setval of one plain literal naming
-// another sequence draws no event id, and every other spelling of the sequence is unsafe.
+// TestAnalyzeReadsWhichSequenceACallDraws: a nextval or setval of one literal, plain or cast to
+// regclass (bare or pg_catalog's), naming another sequence draws no event id, and every other
+// spelling of the sequence is unsafe.
 func TestAnalyzeReadsWhichSequenceACallDraws(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -144,7 +145,19 @@ func TestAnalyzeReadsWhichSequenceACallDraws(t *testing.T) {
 		{`select nextval('16402')`, false},
 		{`select nextval(E'events\137id\137seq')`, false},
 		{`select nextval('events\137id\137seq')`, false},
-		{`select nextval('other_seq'::regclass)`, false},
+		{`select nextval('other_seq'::regclass)`, true},
+		{`select pg_catalog.nextval('public.meaning_vectors_default_writes'::regclass)`, true},
+		{`select pg_catalog.nextval('public.other_seq'::pg_catalog.regclass)`, true},
+		{`select setval(cast('other_seq' as regclass), 1)`, true},
+		{`select nextval('events_id_seq'::regclass)`, false},
+		{`select nextval('public.events_id_seq'::pg_catalog.regclass)`, false},
+		{`select nextval(('other' || '_seq')::regclass)`, false},
+		{`select nextval('other_seq'::text::regclass)`, false},
+		{`select nextval('other_seq'::public.regclass)`, false},
+		{`select nextval('other_seq'::"REGCLASS")`, false},
+		{`select nextval('other_seq'::regclass[])`, false},
+		{`select nextval('16402'::regclass)`, false},
+		{`select nextval($1::regclass)`, false},
 		{`select nextval(16402)`, false},
 		{`select nextval($1)`, false},
 		{`select util.nextval('other_seq')`, false},
