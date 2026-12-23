@@ -104,7 +104,8 @@ private def suffix {rules : Rules} {s : RuleRunner.State} (w : Shutdown rules s)
     · exact stop.2.2
     · omega
 
-private theorem ordinarySuffix (merge : OpaqueMerge.State) : Shutdown Original (recovered merge) := by
+private theorem ordinarySuffix (merge : OpaqueMerge.State) (variant : RequestTransport.Variant) :
+    Shutdown { request := variant } (recovered merge) := by
   constructor
   · constructor <;> first | rfl | exact (fun h => by cases h) | exact ⟨(by intro h; cases h), rfl, rfl, rfl, rfl⟩
   · exact List.mem_cons_self ..
@@ -132,7 +133,7 @@ private theorem lostSuffix (merge : OpaqueMerge.State) :
     rcases n with _ | _ | _ | _ | _ | later <;> first | exact (show True from trivial) | omega
   · exact Or.inr (Or.inr ⟨_, rfl, rfl⟩)
 
-def recoveredShutdown (merge : OpaqueMerge.State) : Prefix Original 11 := suffix (ordinarySuffix merge)
+def recoveredShutdown (merge : OpaqueMerge.State) : Prefix Original 11 := suffix (ordinarySuffix merge .original)
 
 def lostShutdown (merge : OpaqueMerge.State) : Prefix { request := .dropsTimedOutRetry } 11 :=
   suffix (lostSuffix merge)
@@ -179,6 +180,16 @@ def recoveredRetryHistory (merge : OpaqueMerge.State) : Prefix Original 31 :=
 
 def strandedRetryHistory (merge : OpaqueMerge.State) : Prefix { request := .dropsTimedOutRetry } 31 :=
   appendShutdown (retryComparisonPrefix merge true) (lostShutdown merge) rfl rfl
+
+def wrongIdRetryHistory (merge : OpaqueMerge.State) : Prefix { request := .removesRetryContract } 31 :=
+  appendShutdown (wrongIdPrefix merge true) (suffix (ordinarySuffix merge .removesRetryContract)) rfl rfl
+
+theorem wrongIdReceiptsMatch (merge : OpaqueMerge.State) :
+    (wrongIdRetryHistory merge).state 31 = (recoveredRetryHistory merge).state 31 ∧
+    (wrongIdRetryHistory merge).sender 31 = (recoveredRetryHistory merge).sender 31 := ⟨rfl, rfl⟩
+
+#print axioms wrongIdRetryHistory
+#print axioms wrongIdReceiptsMatch
 
 #print axioms recoveredRetryHistory
 #print axioms strandedRetryHistory
