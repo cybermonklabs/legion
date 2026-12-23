@@ -1,7 +1,6 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
-import { statusGlyph } from "../web/src/components/list/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
@@ -244,7 +243,8 @@ test("the header holds its list and its limits at every width @phone", async ({ 
     // Its one link is the parent's, named exactly. The priority and the assignee are each the
     // shared list's single pick, a button named for its list and then the value it draws. The
     // words it draws outside a control are in it: the project, the crumbs' separators, the key,
-    // and the one chip's "Not requested". The status's shape is an svg with no words.
+    // and the one chip's "Not requested". The status's shape is the rings icon of the issue's
+    // status, an svg with no words, named by its test id.
     const named = [
       new RegExp(`^a ${seeded.parentKey}$`),
       /^button Open navigation$/,
@@ -254,6 +254,7 @@ test("the header holds its list and its limits at every width @phone", async ({ 
       /^h1 /,
       exactly(`button ${CONTROL_LABELS.edit_title}`),
       /^select Status$/,
+      exactly("status-icon-rings-in_progress"),
       new RegExp(`^button Priority of ${seeded.key} P1$`),
       new RegExp(`^button Assignee of ${seeded.key} alice$`),
       /^issue-header$/,
@@ -383,11 +384,11 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await header.getByRole("combobox", { name: "Status" }).inputValue(),
         `the status reads otherwise at ${width} px`
       ).toBe("in_progress");
-      // The status draws its shape beside its word, as an svg that names the shape it draws.
+      // The status draws its rings icon beside its word, as an svg that names the status it draws.
       await expect(
         header.locator('label:has(> select[aria-label="Status"]) svg[data-status-glyph]'),
-        `the status draws another shape, or none, at ${width} px`
-      ).toHaveAttribute("data-status-glyph", statusGlyph("in_progress"));
+        `the status draws another status's rings icon, or none, at ${width} px`
+      ).toHaveAttribute("data-status-glyph", "in_progress");
       // Approve is filled with the page's ink, its words the paper's (row 17).
       expect(
         await header

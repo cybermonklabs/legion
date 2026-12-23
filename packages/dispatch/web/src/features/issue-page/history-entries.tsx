@@ -399,7 +399,7 @@ const STEP_FIELDS = CONTROL_LABELS.step_fields;
 const STEP_RESULTS = CONTROL_LABELS.step_results;
 
 /** The colour each result Details has a word for is drawn in, as Details' other states are
- *  drawn: a run that runs in the in-progress blue, one that passed in the passed green, one that
+ *  drawn: a run that runs in the in-progress yellow, one that passed in the passed green, one that
  *  failed in the failed red, and one that stopped in the ink every value of a run is drawn in
  *  (`RunField`). Each is a state of `StepEnd` but `other`, so a state `StepEnd` adds fails to
  *  compile until it has a colour here. */

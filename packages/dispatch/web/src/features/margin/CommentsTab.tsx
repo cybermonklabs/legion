@@ -236,6 +236,7 @@ export const MarginAskCard = memo(function MarginAskCard({
           documentLink={false}
           markRead
           owner={owner.kind === "document" ? owner : undefined}
+          showUrgencyWord={section === "needs-you"}
           variant="compact"
         />
       </MarginReadTogether>

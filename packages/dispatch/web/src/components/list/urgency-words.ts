@@ -5,16 +5,7 @@
  * without the components of `urgency.tsx`.
  */
 import type { AskUrgency } from "../../api/types";
-import { askBlockTint, askUrgencyAccent, badgeHigh, badgeLow, badgeMed } from "../../theme/classes";
-import { badgeBlocking } from "../../theme/shell-classes";
-
-/** The row badge's colour on the canvas; the block pill lifts the same hues one step. */
-export const URGENCY_BADGES: Record<AskUrgency, { bg: string; text: string }> = {
-  blocking: badgeBlocking,
-  high: badgeHigh,
-  low: badgeLow,
-  med: badgeMed,
-};
+import { askBlockTint, askUrgencyAccent } from "../../theme/classes";
 
 /** The human label of each ask urgency, shared by the Inbox card, the composer's urgency picker,
  * and a document's decision blocks. */
@@ -36,13 +27,13 @@ export function askUrgency(value: string): AskUrgency {
   return ASK_URGENCIES_ASCENDING.find((known) => known === value) ?? "med";
 }
 
-/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
- *  the failed red, high the waiting orange, med the questions' blue, low the hairline grey. */
+/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking the
+ *  failed red, every other urgency the hairline grey (the design's Part 5, rule 7). */
 const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
   blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
+  high: "border-l-page-hair",
   low: "border-l-page-hair",
-  med: "border-l-page-question",
+  med: "border-l-page-hair",
 };
 
 /** The frame's urgency accent on the main canvas or inside `NoTooltips`. */

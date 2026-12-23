@@ -67,6 +67,8 @@ export interface AskCardProps {
    *  Inbox, the drawer and the Conversation name it. The margin passes `false` — the reader is
    *  already on that document, so the link would point at the page under it. */
   documentLink?: boolean;
+  /** Show the visible urgency word for a High or Blocking open ask. */
+  showUrgencyWord?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: AskAnswered;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
@@ -105,10 +107,9 @@ export interface AskCardProps {
  * changed, hands its thread to the body (`AskBodyProps.thread`), which draws it under the
  * question, as every thread draws its root first, on the side of the options and the answer box
  * the reader's thread order puts a reply box (`AskBodyProps.answerFirst`): above them in Oldest
- * first, below them in Newest first. The urgency is the card's coloured edge alone, and its name
- * for a screen reader: no label on the card repeats it, in a phone's reading view either. It also
- * holds the form that holds the ask's state (`useAskAnswerForm`), which reads the ask's thread
- * while the card stands on screen or near it (`useQueriesOnScreen`).
+ * first, below them in Newest first. The card names urgency for a screen reader, and a host can
+ * also show its word beside the kind. The card holds the form (`useAskAnswerForm`) that reads the
+ * ask's thread while the card stands on screen or near it (`useQueriesOnScreen`).
  */
 export function AskCard({
   artifactSlug,
@@ -121,6 +122,7 @@ export function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  showUrgencyWord = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -322,6 +324,7 @@ export function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
+      showUrgencyWord={showUrgencyWord}
       thread={completed === null ? threadNode : undefined}
     />
   );

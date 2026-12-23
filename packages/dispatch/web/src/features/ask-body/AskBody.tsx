@@ -213,12 +213,11 @@ export interface AskBodyProps {
   renderText: AskTextRenderer;
   /** Rewrite's write (`ask-writes.ts`'s `rewriteAsk`): the card's menu and its `r` press it. */
   rewrite: (id: string, bounds: WriteBounds) => Promise<AskRewriteAnswer>;
-  /** Whether the body draws, beside the ask's kind on the first line, the words a card leaves
-   *  out: the ask's urgency word ("Blocking", "High"), where an urgency so high carries one, and
-   *  an approval request's mark. Dashboard sets it, where no card stands around the body. Off,
-   *  the body draws neither: the card's coloured edge keeps the urgency, its name says it to a
-   *  screen reader, and an approval request's question begins "Approve" and names its document. */
+  /** Draw the approval request's mark and, by default, the urgency word beside the kind.
+   *  Dashboard sets this because no card stands around the body. */
   kindWords: boolean;
+  /** Show the urgency word independently of the approval wording. Defaults to `kindWords`. */
+  showUrgencyWord?: boolean;
   /** The ask's thread, which the caller hands the body to draw while the ask takes an answer
    *  (`AskCard`): its replies, the fold over the earlier ones and, under an answered ask whose
    *  answer the reader changes, its reply box. A thread draws its root first, and an ask's root is
@@ -275,6 +274,7 @@ export function AskBody({
   form,
   frame,
   kindWords,
+  showUrgencyWord = kindWords,
   markRecord,
   marks,
   onAnswered,
@@ -419,9 +419,8 @@ export function AskBody({
     [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
-  // The urgency word a caller asked for stands beside the kind, where no card's coloured edge
-  // keeps it: for an ask so urgent it carries one.
-  const drawsUrgencyWord = kindWords && (urgency === "blocking" || urgency === "high");
+  // Only High and Blocking need an urgency word beside the kind.
+  const drawsUrgencyWord = showUrgencyWord && (urgency === "blocking" || urgency === "high");
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   // The root while the body draws an ask to answer: the element the card's actions are kept by
