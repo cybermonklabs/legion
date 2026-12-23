@@ -243,6 +243,12 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 		return nil, fmt.Errorf("read the blocks %s replies name: %w", kind, err)
 	}
 	defer rows.Close()
+	return scanReplyBlocks(rows, kind)
+}
+
+// scanReplyBlocks reads ReplyBlocksStatement(kind)'s rows, keyed by reply id.
+func scanReplyBlocks(rows pgx.Rows, kind ItemKind) (map[string]*model.ReplyBlock, error) {
+	blocks := make(map[string]*model.ReplyBlock)
 	for rows.Next() {
 		replyID, block, err := ScanReplyBlock(rows, kind)
 		if err != nil {
@@ -316,18 +322,9 @@ func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []s
 		replyIDs = []string{}
 	}
 	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
-		*blocks = make(map[string]*model.ReplyBlock)
-		for rows.Next() {
-			replyID, block, err := ScanReplyBlock(rows, kind)
-			if err != nil {
-				return err
-			}
-			(*blocks)[replyID] = block
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read the blocks %s replies name: %w", kind, err)
-		}
-		return nil
+		var err error
+		*blocks, err = scanReplyBlocks(rows, kind)
+		return err
 	})
 	return nil
 }

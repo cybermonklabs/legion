@@ -650,21 +650,9 @@ func (s *server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
 	// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
-	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
-	var issueKeys, sessions []string
-	for index := range rows {
-		row := &rows[index]
-		if showGates && row.Issue != nil {
-			issueKeys = append(issueKeys, row.Issue.Key)
-		}
-		if row.Session != nil {
-			sessions = append(sessions, row.Session.ID)
-		}
-	}
 	var second pgx.Batch
-	queueMyReplyAnswers(&second, rows, answered, s.deps.Origins)
-	gates := queueApprovalGates(ctx, &second, issueKeys)
-	titles := delivery.QueueSessionTitles(&second, sessions)
+	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
+	gates, titles := queueMyReplyPageDetails(ctx, &second, rows, answered, showGates, s.deps.Origins)
 	if err := s.deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
 	}
@@ -865,6 +853,30 @@ func scanMyReplyRow(scanned pgx.Row, origins text.Origins) (displaymodel.MyReply
 	return row, answerWrite, nil
 }
 
+// queueMyReplyPageDetails queues in b the second stage of the page readMyReplies answers: the
+// answers of its answered rows (queueMyReplyAnswers), the approval gates of its issue rows where
+// showGates says the state shows them, and the titles of its Agent rows' sessions. A page with no issue row reads no gate:
+// no personal read serves a cut (AS_OF_NOT_SERVED), so the stage is one exchange either way.
+func queueMyReplyPageDetails(ctx context.Context, b *pgx.Batch, page []displaymodel.MyReplyRow, answered map[string]struct{}, showGates bool, origins text.Origins) (map[string][]displaymodel.ApprovalGateLine, map[string]string) {
+	var issueKeys []string
+	sessions := []string{}
+	for index := range page {
+		row := &page[index]
+		if showGates && row.Issue != nil {
+			issueKeys = append(issueKeys, row.Issue.Key)
+		}
+		if row.Session != nil {
+			sessions = append(sessions, row.Session.ID)
+		}
+	}
+	queueMyReplyAnswers(b, page, answered, origins)
+	var gates map[string][]displaymodel.ApprovalGateLine
+	if len(issueKeys) != 0 {
+		gates = queueApprovalGates(ctx, b, issueKeys)
+	}
+	return gates, delivery.QueueSessionTitles(b, sessions)
+}
+
 // queueMyReplyAnswers queues in b inboxsql.MyReplyAnswers for the rows of page whose newest write
 // by somebody else is their ask's answer (answered, by thread), and sets each such row's reply from
 // that answer once b is sent (answerReply). The statement is one of its own, over those asks alone,
@@ -912,7 +924,11 @@ func scanMyReplyAnswer(row pgx.Row) (model.Ask, error) {
 	return asks.ReadAnswer(id, state, answer, nodeAnswer)
 }
 
-// answerReply sets reply from ask's answer, where the ask holds one (queueMyReplyAnswers says how).
+// answerReply sets reply from ask's answer as the ask's node holds it (asks.ReadAnswer), as every
+// read of an answer reads it (R3): kind answer, the answerer as its author, and the answer's one
+// line (model.AskAnswer.Line) as its first line, cut as the page cuts every other first line
+// (refs.FirstLine), so no reference is cut in half. A row whose ask holds no answer as its node
+// holds it keeps the reply the page's statement read for it, a reply with no author and no line.
 func answerReply(reply *displaymodel.MyReplyReply, ask model.Ask, origins text.Origins) {
 	if ask.Answer == nil {
 		return

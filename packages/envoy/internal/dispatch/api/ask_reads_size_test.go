@@ -438,19 +438,18 @@ func (b *readSize) personalReplies(call askSizeCall) {
 	})
 	page := rows[:min(reach, len(rows))]
 	var batch pgx.Batch
-	queueMyReplyAnswers(&batch, page, answered, s.deps.Origins)
-	if answers := batch.QueuedQueries[0]; len(answers.Arguments[0].([]string)) != 0 {
-		b.stage(call, "inboxsql.MyReplyAnswers", answers.SQL, answers.Arguments...)
-	}
-	var sessions []string
-	for index := range page {
-		if session := page[index].Session; session != nil {
-			sessions = append(sessions, session.ID)
+	queueMyReplyPageDetails(ctx, &batch, page, answered, false, s.deps.Origins)
+	for _, q := range batch.QueuedQueries {
+		if len(q.Arguments[0].([]string)) == 0 {
+			continue
 		}
-	}
-	delivery.QueueSessionTitles(&batch, sessions)
-	if batch.Len() > 1 {
-		q := batch.QueuedQueries[1]
-		b.stage(call, "resolveSessionTitlesQuery", q.SQL, q.Arguments...)
+		switch q.SQL {
+		case inboxsql.MyReplyAnswers:
+			b.stage(call, "inboxsql.MyReplyAnswers", q.SQL, q.Arguments...)
+		case delivery.ResolveSessionTitlesQuery:
+			b.stage(call, "resolveSessionTitlesQuery", q.SQL, q.Arguments...)
+		default:
+			b.t.Fatalf("the page's second stage queued a statement this test does not name: %s", q.SQL)
+		}
 	}
 }

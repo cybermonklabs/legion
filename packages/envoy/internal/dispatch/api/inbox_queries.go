@@ -244,7 +244,7 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 // roster goes last in that stage, and each routed reach is read from it once the batch has
 // released its connection, since only then may the roster reader call the listener. On tx it
 // queues no roster, since a failed read of it would end tx: tx's caller reads the routes once tx
-// has ended (listedAskThreadRows.resolveRoutes).
+// has ended (listedAskThreadRows.resolveRoutes, or shapeInboxAsks for the Inbox).
 func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, reaches map[string]askReach, at func(int) string, trees bool) error {
 	_, atCut := asof.CutFrom(ctx)
 	routed := false
@@ -256,29 +256,22 @@ func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Ac
 			}
 		}
 	}
+	// The side tables and the cut's omissions are queued for a thread with no reply too, so the
+	// stage's statements, each an exchange of its own at a cut, do not depend on the replies.
 	var sides pgx.Batch
-	var applySides func()
-	if len(replies) != 0 {
-		var err error
-		applySides, err = queueCommentSideTables(&sides, who, replies)
-		if err != nil {
-			return err
-		}
+	applySides, err := queueCommentSideTables(&sides, who, replies)
+	if err != nil {
+		return err
 	}
 	applyCut := queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	var roster *queuedRouteRoster
 	if routed {
 		roster = s.queueRouteRoster(&sides)
 	}
-	if sides.Len() != 0 {
-		err := s.sendStage(ctx, tx, &sides).Close()
-		if err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
-			return err
-		}
+	if err := s.sendStage(ctx, tx, &sides).Close(); err != nil && (roster == nil || roster.err == nil || !errors.Is(err, roster.err)) {
+		return err
 	}
-	if applySides != nil {
-		applySides()
-	}
+	applySides()
 	applyCut()
 	if routed {
 		got, err := roster.finish(ctx, s)
@@ -320,7 +313,6 @@ func (rows *singleAskThreadRows) shape(id string, reader *displayTreeReader) ask
 	}
 }
 
-// queueAskReaches queues inboxsql.AskReaches for askIDs, its rows read into reaches.
 func queueAskReaches(b *pgx.Batch, askIDs []string, reaches *map[string]askReach) {
 	b.Queue(inboxsql.AskReaches, askIDs).Query(func(rows pgx.Rows) error {
 		var err error

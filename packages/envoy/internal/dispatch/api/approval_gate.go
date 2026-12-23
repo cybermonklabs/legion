@@ -68,11 +68,11 @@ func issueApprovalGate(issue model.Issue, steps []string, artifacts []model.Arti
 }
 
 // queueApprovalGates fills gates for the issues on the answered page. The batch's last
-// callback uses the review and request facts read by its first two statements.
+// callback uses the review and request facts read by its first two statements. It queues all
+// three for a page with no issue too: at a cut each statement is an exchange of its own, and a
+// page of document asks alone sends as many as a page with an issue ask.
 func queueApprovalGates(ctx context.Context, b *pgx.Batch, keys []string) map[string][]displaymodel.ApprovalGateLine {
-	if len(keys) == 0 {
-		return nil
-	}
+	keys = append([]string{}, keys...)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
 	gates := make(map[string][]displaymodel.ApprovalGateLine, len(keys))

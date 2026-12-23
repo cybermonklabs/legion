@@ -867,7 +867,7 @@ type commentSideRows struct {
 	deliveries []model.CommentDelivery
 }
 
-// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// scanCommentSideTables reads inboxsql.CommentSideTables's rows into each comment's mentions and
 // delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
 // and then the row as that kind: a mention's comment id, target, delivery and resolved session id
 // from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination

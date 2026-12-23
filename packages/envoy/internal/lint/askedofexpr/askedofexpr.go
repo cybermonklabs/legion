@@ -85,9 +85,9 @@ var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpa
 
 // ruleJoin is the match of the join the rule needs that makes it its own, the project reached
 // through either owner; the other two left joins are ordinary beside any ask. The match is the
-// needle rather than the whole join, since ask_rows.go holds it once and reads it both in that
-// join and in the lateral read of the project's default assignee. Its words are apart by \s+, so
-// this source spells no match of its own.
+// needle rather than the whole join, since inboxsql's OwnerProjectJoin spells it once and
+// AskOwnerProject cuts it from that join for the lateral read of the project's default assignee
+// (api's askReadFromByKey). Its words are apart by \s+, so this source spells no match of its own.
 var ruleJoin = regexp.MustCompile(`p\.key\s+=\s+coalesce\(i\.project_key,\s+ar\.project_key\)`)
 
 // spellings are the two texts written once, in RuleFile, each with how a message names it, and

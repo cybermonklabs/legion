@@ -200,7 +200,7 @@ go_test(
         "replay_reconstruction_fixture_test.go",
     ],
     embed = [":loadtest_lib"],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = ["//packages/envoy/dispatchwire/documents"],
 )
 
 go_test(

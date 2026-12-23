@@ -152,7 +152,7 @@ func (s *server) commentsAtTheCut(ctx context.Context, comments []model.Comment,
 // The caller applies the result after the side tables have filled deliveries and reply blocks.
 func queueCommentsAtTheCut(ctx context.Context, b *pgx.Batch, comments []model.Comment, at func(int) string, trees bool) func() map[string]bool {
 	cut, atCut := asof.CutFrom(ctx)
-	if !atCut || len(comments) == 0 {
+	if !atCut {
 		return func() map[string]bool { return nil }
 	}
 	emptied, anchored, unpinned := commentCutIDs(comments)

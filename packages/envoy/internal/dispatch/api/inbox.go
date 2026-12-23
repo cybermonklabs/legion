@@ -162,13 +162,11 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	asks := shapeInboxAsks(reads, s.askRouteReachReader(ctx), reader)
 	reader.resolve()
 	// At a cut the read has left out what the records at the cut do not give of each ask and its
-	// thread (queueAskListDetails, completeListedAskThreads); the caller's snooze keeps no history,
-	// and the approval gate's own omissions are its.
+	// thread (queueAskListDetails, completeListedAskThreads).
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		at := elementsOf("")
 		for index := range asks {
-			leaveOut(ctx, at(index)+"/snoozed_until")
-			approvalGateAtTheCut(ctx, asks[index].ApprovalGate, at(index))
+			leaveOutInboxEntryAtTheCut(ctx, asks[index].ApprovalGate, at(index))
 		}
 	}
 	gated := 0

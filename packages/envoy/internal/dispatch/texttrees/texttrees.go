@@ -231,11 +231,11 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
-// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
-// text_trees is partitioned by version (store.EnsureTextTreePartition). ReadKeys sends it unnamed
-// (store.Pool.SendBatchInOneTrip), so each run is planned with $1's value and locks only $1's
-// partition. Under a generic plan, which plan_cache_mode = force_generic_plan forces or a
+// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it
+// unnamed (store.Pool.SendBatchInOneTrip), and the Inbox splices it in over the texts of its page.
+// The version is bound, not written out: text_trees is partitioned by version
+// (store.EnsureTextTreePartition), and an unnamed run is planned with $1's value and locks only
+// $1's partition. Under a generic plan, which plan_cache_mode = force_generic_plan forces or a
 // connection that prepares the statement may settle on, it locks every attached partition and
 // prunes at run time; once a retention's detach of a partition has taken its first step, such a
 // plan locks only the attached partitions, so no read waits on the partition being dropped

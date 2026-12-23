@@ -51,7 +51,7 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 // askEditsAndRewriteStatement reads, $1 one ask's id and $2 askRewriteBound, every ask.edited of
 // that ask, oldest first, each beside the ask's ask_rewrites row: the edits of the single-ask read
 // and its rewrite in one statement (queueAskEditsAndRewrite). The edits are read by ask id in a
-// materialized step, through events_ask_payload_id, as askRewritesStatement's are. An ask never
+// materialized step, through events_ask_payload_id, as inboxsql.AskRewrites's are. An ask never
 // edited answers one row, which holds no edit.
 const askEditsAndRewriteStatement = `
 	with edits as materialized (
@@ -179,7 +179,7 @@ func scanAskRewrite(source pgx.Row, bound time.Duration, into map[string]model.T
 	return nil
 }
 
-// askRewriteRow is one row of askRewritesStatement.
+// askRewriteRow is one row of inboxsql.AskRewrites.
 type askRewriteRow struct {
 	id                    string
 	editedAt              *time.Time

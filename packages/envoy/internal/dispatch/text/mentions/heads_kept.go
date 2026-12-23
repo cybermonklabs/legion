@@ -8,7 +8,7 @@ import (
 )
 
 // keptHeadsBytes bounds the heads keptHead keeps: 16 MiB. A window is at most
-// longestWholeReferenceRunes runes past a cut of a few hundred, so an entry is a few kilobytes at
+// LongestWholeReferenceRunes runes past a cut of a few hundred, so an entry is a few kilobytes at
 // most, and the bound holds the cuts of tens of thousands of texts: every first line of every
 // Inbox a server answers, read again on each read of that Inbox.
 const keptHeadsBytes = 16 << 20

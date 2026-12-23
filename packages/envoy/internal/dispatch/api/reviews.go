@@ -239,7 +239,7 @@ type approvalFacts struct {
 // artifact read gets latest from what it already reads, the number of the document's newest
 // version (queueApprovals' newest: newestListedVersion where it holds the version list,
 // artifactHead.newest where it holds the head), and retired from its row
-// (model.Artifact.Retired); a gate reads only those two facts (gateVersionsStatement). A retired
+// (model.Artifact.Retired); a gate reads only those two facts (inboxsql.GateVersions). A retired
 // document's approval is superseded by its retirement (docs.RetireDocument), which writes no
 // version, so it reads stale at its latest version as an approval a later version left behind
 // reads: a gate or a reader that asks whether the document stands approved hears that it does not.

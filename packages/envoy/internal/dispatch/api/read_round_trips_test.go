@@ -129,6 +129,7 @@ var roundTripRoutes = []roundTripRoute{
 	{http.MethodGet, inboxRoute, "", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "assignee=me", true, inboxStages()},
 	{http.MethodGet, inboxRoute, "project=RINB", true, inboxStages()},
+	{http.MethodGet, inboxRoute, "project=RDOC", true, inboxStages()},
 	{http.MethodGet, v1CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "", true, []readStage{readCommentStage, readReplySides}},
 	{http.MethodGet, v2CommentRoute, "include=blocks", true, []readStage{{beginSnapshot}, slices.Concat(readCommentStage, readCommentBlocksStage), slices.Concat(readReplySides, readStage{"refs.BlockEmbeddingStatesQuery"}), {commitRead}}},
@@ -165,7 +166,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 		myRepliesRoute: {"", "limit=50", "kind=reply,agent&limit=50"}, myThreadsRoute: {"", "kind=reply,agent"},
 		openAsksRoute: {"project=RINB", "author_session=session-0123456789abcdef"},
 		v2AsksRoute:   {"state=open&include=thread", "state=open&include=thread&waiting_on=me"},
-		inboxRoute:    {"", "assignee=me", "project=RINB"}, v1CommentRoute: {""}, v2CommentRoute: {"", "include=blocks"},
+		inboxRoute:    {"", "assignee=me", "project=RINB", "project=RDOC"}, v1CommentRoute: {""}, v2CommentRoute: {"", "include=blocks"},
 	}
 	declared := map[string]bool{}
 	for _, route := range (&server{}).routes() {

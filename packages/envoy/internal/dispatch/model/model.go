@@ -3070,7 +3070,7 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 // shows: the labels it selected, ", " between them, then " - " and the text it was given, with
 // either half alone where the other is empty, and nothing where both are. An ask's answer part
 // (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
-// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's scanMyReplyAnswers)
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReply)
 // are each this line. The TypeScript client renders its own copy (askAnswerText in
 // packages/envoy-client/src/ask-answer.ts); the shared cases of
 // testdata/cases/ask-answer-lines.json hold both to the same line.

@@ -1263,7 +1263,7 @@ const (
 )
 
 // answerEventsQuery selects one event per answer from events aliased e.
-// readMyAnswers filters by person; at a cut, askEventsSource restricts the source by ask ID.
+// readMyAnswers filters by person; at a cut, inboxsql.AskEventsSource restricts the source by ask ID.
 func answerEventsQuery(columns, from, filter string) string {
 	return `select distinct on (` + answerEventKey + `) ` + columns + `
 		from ` + from + `
@@ -1289,7 +1289,7 @@ const askAnswerColumns = `e.payload->>'id', e.payload->'answer', e.id`
 
 // askAnswersStatement reads every real answer to the asks whose ids $1 holds (text[]) from their
 // ask.answered events, at the time ctx carries: at a cut from the cut's own events
-// (askEventsSource).
+// (inboxsql.AskEventsSource).
 func askAnswersStatement(ctx context.Context) string {
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		from, filter := inboxsql.AskEventsSource(ctx)

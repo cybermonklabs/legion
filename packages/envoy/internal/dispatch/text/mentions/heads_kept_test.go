@@ -18,7 +18,7 @@ func TestAKeptHeadIsTheCutOfItsOwnText(t *testing.T) {
 	crossing := strings.Repeat("a", 150) + " " + address + " " + strings.Repeat("b", 400)
 	fresh := func(value string, limit int, ellipsis string, origins text.Origins) string {
 		keep := limit - len([]rune(ellipsis))
-		window := text.HeadRunes(value, limit+longestWholeReferenceRunes)
+		window := text.HeadRunes(value, limit+LongestWholeReferenceRunes)
 		cut := len(text.HeadRunes(value, keep))
 		_, mark := text.WithoutLeadingMark(value)
 		return headOf(window, len(window) < len(value), cut, mark, ellipsis, origins) + ellipsis

@@ -102,11 +102,19 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 	}
 }
 
-// inboxAtTheCutUnder names what GET /api/v2/me/inbox's ask entries, each at at(index) in the
+// leaveOutInboxEntryAtTheCut names what the Inbox ask entry at place leaves out at a cut beyond its
+// ask and its thread: the caller's snooze, which keeps no history, and its approval gate's own
+// omissions. GET /api/v1/inbox and GET /api/v2/me/inbox both read it.
+func leaveOutInboxEntryAtTheCut(ctx context.Context, gate []displaymodel.ApprovalGateLine, place string) {
+	leaveOut(ctx, place+"/snoozed_until")
+	approvalGateAtTheCut(ctx, gate, place)
+}
+
+// meInboxAtTheCut names what GET /api/v2/me/inbox's ask entries, each at at(index) in the
 // answer (/items/<position>/ask), leave out at a cut (decision 10): the caller's snooze, which
 // keeps no history, the fields of askFieldsAtTheCut, and of the row's thread what threadsAtTheCut
 // names. trees is whether the rows carry display trees.
-func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
+func (s *server) meInboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool, at func(int) string) error {
 	if _, atCut := asof.CutFrom(ctx); !atCut {
 		return nil
 	}
@@ -115,8 +123,7 @@ func (s *server) inboxAtTheCutUnder(ctx context.Context, rows []inboxAsk, trees 
 	places := make([]string, len(rows))
 	for index := range rows {
 		asks[index] = rows[index].Ask
-		leaveOut(ctx, at(index)+"/snoozed_until")
-		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index))
+		leaveOutInboxEntryAtTheCut(ctx, rows[index].ApprovalGate, at(index))
 		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
 	}
 	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {

@@ -36,6 +36,7 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 	assignIssue(t, handler, issue, "alice")
 	artifact := createProjectDocument(t, handler, "RHEAVY", "Document with its own asks", "Separate from the issue.\n")
 	c := threadCorpus{issue: issue, artifact: artifact.ID}
+	seedDocumentAskAlone(t, handler, body("document ask alone", 0))
 	ask := createPartAsk(t, handler, heavy, body("question", 0), map[string]string{"label": "Yes"})
 	c.ask = ask.ID
 	askPath := "/api/v1/asks/" + ask.ID
@@ -188,6 +189,25 @@ func seedThreadCorpus(t *testing.T, handler http.Handler, database *store.Store,
 	requireSeedCount(t, "personal reply threads", kinds["reply"], n)
 	requireSeedCount(t, "personal agent threads", kinds["agent"], agentCount)
 	return c
+}
+
+// seedDocumentAskAlone opens RDOC, whose Inbox holds one document ask with no reply and no issue
+// ask: its read sends the statements of an Inbox of issue asks with replies, each over an empty
+// list, since at a cut each statement is an exchange of its own.
+func seedDocumentAskAlone(t *testing.T, handler http.Handler, question string) {
+	t.Helper()
+	project := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "RDOC", "name": "RDOC project"}, "alice")
+	requireRoundTripSeedResponse(t, project, http.StatusCreated, "create the project of a document ask alone")
+	document := createProjectDocument(t, handler, "RDOC", "Document with an ask alone", "No issue.\n")
+	created := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+		"question": question, "actor": sessionActor(),
+	})
+	requireRoundTripSeedResponse(t, created, http.StatusCreated, "open the document ask alone")
+	inbox := roundTripSeedRead[[]inboxAsk](t, handler, "/api/v1/inbox?project=RDOC")
+	requireSeedCount(t, "RDOC Inbox asks", len(inbox), 1)
+	if inbox[0].Issue != nil || len(inbox[0].Thread.Replies) != 0 {
+		t.Fatalf("RDOC's Inbox ask has issue %+v and %d replies, want none of either", inbox[0].Issue, len(inbox[0].Thread.Replies))
+	}
 }
 
 // Replies cannot carry anchors on create. Seed the stored row and its event to exercise

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // askWaitingOn reads whom the open ask askID waits on, for the approval route's hand-back decision.
@@ -106,7 +105,7 @@ func askSearchPiecesOf(ask string) string {
 // table, as a hash of the plain joins would.
 var askReadFromByKey = `from asks a
 	left join lateral (select id, slug, is_primary from artifacts where id = a.block_artifact_id limit 1) ba on true
-	left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + ` limit 1) aa on true
+	left join lateral (select project_key, slug, name, is_primary from artifacts where id = ` + inboxsql.AskAnchorArtifactID + ` limit 1) aa on true
 	left join lateral (select project_key, slug, name, is_primary from artifacts where id = (a.approval->>'artifact_id')::uuid limit 1) pa on true
 	left join lateral (select key, project_key, assignee from issues i where i.key = a.issue_key limit 1) i on true
 	left join lateral (select project_key from artifacts ar where ar.id = a.artifact_id limit 1) ar on true
