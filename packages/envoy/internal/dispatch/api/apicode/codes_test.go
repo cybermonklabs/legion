@@ -71,9 +71,6 @@ func v2NameClashes(codes []Code) []string {
 	return clashes
 }
 
-// A v2 name answers with one status wherever it is written, so the v2 document can list each name
-// once with its status, and a client can read a code without its status: two constants may share a
-// v2 name (ParentCycle and DependencyCycle are ISSUE_CYCLE) only at one status.
 func TestAV2NameHasOneStatus(t *testing.T) {
 	for _, clash := range v2NameClashes(All()) {
 		t.Error(clash)

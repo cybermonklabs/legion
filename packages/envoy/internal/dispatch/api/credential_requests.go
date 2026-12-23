@@ -1,22 +1,3 @@
-// credential_requests.go relays Dispatch's credential pages to the secrets broker (its account
-// routes). Dispatch lists the credential requests waiting on the signed-in person, and the expired
-// ones nobody has dismissed, each secret request carrying the broker's approve_url, the page where
-// that person, signed in to the broker, decides it; it relays a machine login's approve or deny
-// with the code the person typed; it relays a person's dismissal of an expired request; and it
-// relays a person's revoke of a grant or a machine login. Every handler does the same five things:
-// require a human caller, require the broker to be configured, resolve or read its input, call
-// the matching cipher.Client method, and forward the broker's exact status and body — the
-// broker decides. Without a broker, /api/v1's pending list answers null and the capabilities read
-// of both versions answers machine_code_page false (getCredentialCapabilities), rather than 404
-// FEATURE_OFF.
-// The one thing Dispatch supplies is who acts: a machine login's approve and deny, a dismissal, a
-// revoke and the machine-login list send the login actingPerson resolved, in Dispatch's canonical
-// lowercase form, as the approver, which the broker takes on Dispatch's word, and never forward
-// the browser's body, so nothing a browser sends can name the approver.
-//
-// These decisions write no Dispatch event - the broker records the decision itself - so the agent
-// that made one for its person is recorded on Dispatch's own access-log line instead
-// (noteActingAgent), which is the only record of the decision Dispatch keeps.
 package api
 
 import (

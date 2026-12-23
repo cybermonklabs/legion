@@ -80,13 +80,6 @@ func (row authRow) requireTimedOnce(t *testing.T, registry *metrics.Registry) {
 	requireAuthMoved(t, row.name, before, authCounts(t, registry), map[authCredential]int64{row.want: 1})
 }
 
-// Each request is observed once, under the credential it presented: a sign-in cookie on a cookie
-// server, a personal token, a broker-issued token, the shared token, a service-account token,
-// header identity on a header server, an IAP assertion on an IAP server, and a request that
-// presents nothing on a route that resolves its caller, which is none. An issue create, which
-// resolves its caller more than once (requireAuthenticated, then requireActor), is one
-// observation too. Each row reads the series before and after its one request, so the requests a
-// server's setup sends are counted apart.
 func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 	t.Parallel()
 	t.Run("on a header server", func(t *testing.T) {
@@ -241,11 +234,6 @@ func newAuthSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake, r
 	return rig
 }
 
-// A socket's upgrade is observed once, under the credential that opened it, and the checks of
-// its caller the open socket makes are observed never: the live socket and the document socket
-// each open with a sign-in cookie, and 20 of the server's checks of the open socket, each of
-// which looks the cookie up again (resolvedThrough, which waits for each check's lookup to return
-// on a fake the row moves a check at a time), leave the series where the upgrade left it.
 func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 	t.Parallel()
 	const check = 250 * time.Millisecond
@@ -287,9 +275,6 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 	}
 }
 
-// A route that never resolves its caller spends no time on authentication and is not observed,
-// whatever its request carries: the API's and the block schema's indexes in both versions, asked
-// by a person the header names and by nobody.
 func TestARouteThatResolvesNoCallerRecordsNoAuthTime(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -306,10 +291,6 @@ func TestARouteThatResolvesNoCallerRecordsNoAuthTime(t *testing.T) {
 	}
 }
 
-// Background.TimeAuth and TimeSignIn time mounts beside the API route table (the /auth routes and
-// the GitHub proxy): each call to TimeSignIn adds its span under the browser credential signIn
-// reads, observed once when the wrapped handler returns; a wrapped handler that calls no
-// TimeSignIn records nothing; and TimeSignIn on an unwrapped request still runs signIn.Login.
 func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()

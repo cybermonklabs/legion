@@ -25,15 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// scratchStatusWalkFile is the scratch Dispatch issue's event log that intake's decoder test reads
-// (intake's scratchStatusWalk says what it is and what produces it). These tests serve it as the
-// ancestor's Dispatch event log, so the outbox reads the events Dispatch writes, and they require
-// the moves walkMoves names to be in it.
 const scratchStatusWalkFile = "../intake/testdata/dispatch-events/scratch-status-walk.json"
 
-// walkEvent is one issue event of the captured walk as these tests place it, read from the raw
-// event apart from the code under test: its sequence, its actor's kind and id, the status it
-// leaves the issue at, and whether its changed list holds status (an issue.closed always moves it).
 type walkEvent struct {
 	seq     int64
 	actor   dispatch.Actor
@@ -41,7 +34,6 @@ type walkEvent struct {
 	changed bool
 }
 
-// statusWalk is the captured walk's raw events, oldest first, and its issue events.
 type statusWalk struct {
 	raw    []json.RawMessage
 	events []walkEvent
@@ -79,8 +71,6 @@ func readStatusWalk(t *testing.T) statusWalk {
 	return walk
 }
 
-// moveAfter is the first issue event of the walk after seq that moved the status to status, made
-// by an actor of kind (`user` or `session`); the walk must hold one.
 func (w statusWalk) moveAfter(t *testing.T, after int64, kind, status string) walkEvent {
 	t.Helper()
 	for _, event := range w.events {
@@ -92,7 +82,6 @@ func (w statusWalk) moveAfter(t *testing.T, after int64, kind, status string) wa
 	return walkEvent{}
 }
 
-// through is the walk's raw events at or before seq.
 func (w statusWalk) through(t *testing.T, seq int64) []json.RawMessage {
 	t.Helper()
 	var events []json.RawMessage
@@ -110,9 +99,6 @@ func (w statusWalk) through(t *testing.T, seq int64) []json.RawMessage {
 	return events
 }
 
-// The moves of the walk these tests read, in the walk's order: the session's retro the set-back is
-// over, the person's in_progress after it, the session's retro after that, the person's
-// in_progress again, the person's retro, and the person's done.
 type walkMoves struct {
 	sessionRetro, movedAway, laterSessionRetro, backAtWork, personsRetro, personsDone walkEvent
 }
@@ -129,11 +115,6 @@ func (w statusWalk) moves(t *testing.T) walkMoves {
 	return m
 }
 
-// setBackWorld is the basis seed rig with the root's spec step waiting on the ancestor's request
-// ask-100, which Dispatch shows open, and the walk's session retro of the ancestor set back, as
-// that event's own transaction left it (workflow's sessionStatusWrite): the record and the copy of
-// Dispatch hold the session's retro at its sequence, and the set-back over retro observed there is
-// queued. The outbox logs to logs.
 type setBackWorld struct {
 	t     *testing.T
 	rig   *basisSeedRig
@@ -169,8 +150,6 @@ func newSetBackWorld(t *testing.T) *setBackWorld {
 	return w
 }
 
-// showThrough serves Dispatch's event log of the ancestor through cut, and the ancestor as cut
-// leaves it.
 func (w *setBackWorld) showThrough(cut walkEvent) {
 	w.t.Helper()
 	w.rig.client.eventLog = w.walk.through(w.t, cut.seq)
@@ -178,7 +157,6 @@ func (w *setBackWorld) showThrough(cut walkEvent) {
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true}
 }
 
-// setBackRow is the id of the ancestor's set-back still in the outbox, 0 for none.
 func (w *setBackWorld) setBackRow() int64 {
 	w.t.Helper()
 	var id int64
@@ -190,7 +168,6 @@ func (w *setBackWorld) setBackRow() int64 {
 	return id
 }
 
-// drain runs the issue's due rows of kind as its lane runs them.
 func (w *setBackWorld) drain(issue string, kind record.OutboxKind) {
 	w.t.Helper()
 	if drained, _ := w.rig.runner.drain(context.Background(), issue, []record.OutboxKind{kind}); !drained {
@@ -198,8 +175,6 @@ func (w *setBackWorld) drain(issue string, kind record.OutboxKind) {
 	}
 }
 
-// wroteNothing fails t unless the outbox made no status write of the ancestor and left none of
-// its set-backs queued.
 func (w *setBackWorld) wroteNothing() {
 	w.t.Helper()
 	if statuses := w.rig.client.statuses; len(statuses) != 0 {
@@ -210,7 +185,6 @@ func (w *setBackWorld) wroteNothing() {
 	}
 }
 
-// waits fails t unless the root's spec step still waits on ask-100.
 func (w *setBackWorld) waits(what string) {
 	w.t.Helper()
 	if gate := w.rig.gate(); !gate.PendingOnBasis() {
@@ -218,20 +192,16 @@ func (w *setBackWorld) waits(what string) {
 	}
 }
 
-// queuedSeeds is how many pending-basis seeds of the root the outbox holds.
 func (w *setBackWorld) queuedSeeds() int {
 	w.t.Helper()
 	return len(pendingBasisSeedsOf(w.t, w.rig.pool, basisSeedRoot))
 }
 
-// seededLines is the outbox's lines of a set-back that finished without writing and queued seeds.
 func (w *setBackWorld) seededLines() []map[string]any {
 	w.t.Helper()
 	return loggedMessages(w.t, w.logs.String(), "outbox set-back finished without writing under a person's move to an accepted status, and queued the seeds of the steps waiting on its issue")
 }
 
-// tick applies the controller tick through an engine of the rig's configuration and answers the
-// status repair's run line and the ancestor's status writes left queued.
 func (w *setBackWorld) tick(id string) (string, []record.StatusWrite) {
 	w.t.Helper()
 	var logged bytes.Buffer
@@ -266,8 +236,6 @@ func (w *setBackWorld) tick(id string) (string, []record.StatusWrite) {
 	return line, writes
 }
 
-// hookedEvents is basisDispatch running before once, as the set-back reads the ancestor's events:
-// a change a test makes while the row's run holds its lease, after its issue read.
 type hookedEvents struct {
 	*basisDispatch
 	before func()
@@ -281,9 +249,6 @@ func (d *hookedEvents) EventsAfter(ctx context.Context, key string, after int64)
 	return d.basisDispatch.EventsAfter(ctx, key, after)
 }
 
-// movedOnWrite is basisDispatch answering the status write ISSUE_CHANGED, as Dispatch refuses a
-// write fenced on a read some event came after, having run moved first: the change that lands
-// between the row's read and its write.
 type movedOnWrite struct {
 	*basisDispatch
 	moved func()
@@ -459,9 +424,7 @@ func TestASetBackFinishedUnderAPersonsMoveAwayQueuesNoSeed(t *testing.T) {
 func TestASetBackWithoutReadableEventsFinishesAndQueuesNoSeed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// arrange shapes the world before the set-back runs, and afters is each sequence its reads
-		// of the ancestor's events ask after.
+		name    string
 		arrange func(w *setBackWorld)
 		afters  func(m walkMoves) []int64
 	}{

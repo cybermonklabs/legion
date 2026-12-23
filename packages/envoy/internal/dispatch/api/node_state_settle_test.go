@@ -115,40 +115,6 @@ func storedNodeOf(t *testing.T, database *store.Store, address string) graphstor
 	return node
 }
 
-// TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor is c-settle
-// of the verification document (plan V18). alice signs in with her cookie and
-// holds a personal token with the person scope and two without it; two agents each hold a
-// broker-issued token bound to a session of its own, one for bob and one for carol, so each
-// proves an author - the person a broker session that names one proves - and holds no person
-// scope. The spec holds four requirements, each the block a version of its own first held: one
-// the first agent wrote, two the second wrote, one written on the shared bearer, beside a fifth
-// the shared bearer wrote that stays live. Each agent moves its own requirements into proposed
-// itself, as their author, and alice the shared bearer's, since that bearer proves no author;
-// she marks her own lens, reserved for her, proposed too. She settles the second agent's first
-// proposal, and the first agent its own, each read back settled with its writer as the tuple's
-// writer. The first agent is refused the second agent's other proposal, which alice's token then
-// settles as her. alice's personal token without the person scope writes one more proposal, a pod
-// token of another workload is refused its settle, and a second personal token of hers without
-// the person scope settles it, since both of her tokens prove her (graphstore.SameAuthor). alice
-// is refused a node already settled, and the shared bearer its own proposal. The first agent's
-// settle of alice's hidden lens answers, byte for byte, what a lens nobody wrote answers. The
-// second agent writes a third proposal of its own and settles it, and a broker session acting for
-// alice settles a proposal another session of hers wrote, both sessions proving her. alice writes
-// a Verification document whose one check serves the live requirement, and marks the check
-// proposed. Through the state route the shared bearer is refused 403 STATE_NOT_PERMITTED, naming
-// the node, its move of the requirement alice settled to live, its move of the live requirement to
-// proposed and its move of alice's proposed check to live, and the second agent the same refusal
-// for its move of the first agent's settled proposal to overtaken, each node reading as before and
-// holding no new state tuple. After the refused move of the check the coverage read still counts
-// no check serving the live requirement, and once alice, a person, moves the check to live it
-// counts that one; the first agent then moves its own settled proposal to live. Last, the first
-// agent writes two pre-mortems of its own, one holding only its own finding and one under which
-// alice reserves a risk for herself: its gone on each is 403 STATE_NOT_PERMITTED naming the lens,
-// the two answers alike byte for byte once the lens is substituted, and both lenses stay live; it
-// marks the first overtaken, and alice's gone on the second takes her risk gone with it. The tree
-// a gone takes whole, on the same rig (settleRig), is TestANodeTakenGoneTakesItsWholePartOfSubtree's
-// (gone_subtree_test.go), and the lenses a document's removal takes gone are
-// TestRemovingADocumentTakesEveryLensOnItGone's.
 // If this test fails because it is brittle, delete it.
 func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	t.Parallel()
@@ -477,19 +443,6 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	}
 }
 
-// TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote holds the settle, and the read of what a
-// token reserved for itself, to the root's one author rule (graphstore.SameAuthor, spec v43 R5)
-// for the two credentials that prove no id of their own: a personal token without the person
-// scope, which proves its owner, and a pod's service-account token, which proves its workload. A
-// lens either writes project-visible is made by the session its body names, with that owner or
-// that workload beside it, and one it reserves for its author by the credential itself
-// (writeReasoningNodes); the rule reads both as the owner's or the workload's. Each settles both
-// of its own proposals, and is refused 403 SETTLE_NOT_PERMITTED, naming the node, on a proposal a
-// token of another owner, another workload or the other kind of credential wrote. A pod reads the
-// lens it reserved for itself, and a pod of another workload reads it, and is refused its settle,
-// as a lens nobody wrote. The shared bearer settles nothing, not even the proposal it wrote, and
-// nothing a caller is refused moves a node. Each writer marks its own lens proposed, as its
-// author, but for the shared bearer, which proves no author: alice, a person, marks its lens.
 // If this test fails because it is brittle, delete it.
 func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	t.Parallel()
@@ -620,17 +573,6 @@ func TestATokenThatProvesNoIDOfItsOwnSettlesWhatItWrote(t *testing.T) {
 	settled(workerA, podsOwn, "the lens it reserved for itself")
 }
 
-// TestABrokerSessionOfAWorkloadIsNotThatWorkload holds the one author rule where a workload's
-// credentials meet: a pod token of one workload, and two sessions the broker verified for that
-// same workload and no person. The pod's write records the workload (graphstore.SameAuthor reads
-// a session that is not proven beside a service as that service), so the pod reads and settles
-// the lens it reserved for itself. Each broker session's credential is Proven (brokerTokenActor),
-// so its author is its own session and not the workload: it reads that lens
-// as a lens nobody wrote, byte for byte once the address is substituted. Such a session writes
-// nothing at all, since no person stands behind it (writeNeedsASignedInPerson), so its settle is
-// refused 403 SIGN_IN_REQUIRED, naming the service it acts for, and the lens stays proposed; two
-// such sessions therefore author no proposal to be told apart by, and what tells them from the
-// workload is the read.
 func TestABrokerSessionOfAWorkloadIsNotThatWorkload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -181,19 +181,6 @@ func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	})
 }
 
-// Every case R1 names as a refusal is refused with its own code and a message naming what Dispatch
-// shows, and records nothing: no fact reaches the intake, R's record and its Dispatch issue are as
-// they were before the call, and Dispatch takes no write. That holds the cases only this fake can
-// build, a session's approval, Dispatch's own and P's live text past its approved version, to what
-// the scratch Dispatch rig holds its own cases to. Each case is the world k2's negative control
-// names with that one case put in, so each refusal comes from its case and not from the world;
-// TestBasisGateOpenings opens the step on that same world.
-//
-// An unapproved root whose basis names P's version approved by a session, or by a person's plan
-// review (kind plan_review), is refused BASIS_NOT_BY_PERSON, whose message names the kind where the
-// kind is the cause, and the daemon logs the one approval it passed over: one
-// NotAPersonsApprovalLine naming P's review, as the ancestor's approval read showed it, and not
-// R's.
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
@@ -435,10 +422,6 @@ func setStatus(world *statusRecorder, key, status string) {
 	world.issues[key] = issue
 }
 
-// The step opens on a basis exactly where R1 says it does: the world k2's negative control names
-// opens it, with a reason of exactly 1,000 characters, and so do the cases R1 counts as fine. Each
-// records one registration fact naming the basis it rests on, the requirement references R's
-// checks serve, the reason and the registering session, and the view fact naming the ancestor.
 func TestBasisGateOpenings(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepSpec})
@@ -577,10 +560,6 @@ func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 		ViewOf: basisP}
 }
 
-// A deployment that gates the criteria step takes, as its basis, P's Verification document a
-// person approved: the step's document of the ancestor, as stepDocument binds one. R's checks are
-// held to the requirement blocks of P's primary document at its latest version, which a basis of
-// another document never names. A registration of the criteria step reads no view fact.
 func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec})
@@ -606,12 +585,6 @@ func TestTheCriteriaStepsBasisGateIsTheAncestorsVerificationDocument(t *testing.
 	}
 }
 
-// Every registration of the spec step records the view fact (R4), with a basis or without: the
-// nearest reviewed ancestor on the root's chain, where it marks requirement blocks at its latest
-// version and the root's documents read as a view on them, and "" otherwise. A read of those
-// documents Dispatch fails refuses the registration with DISPATCH_FAILED, and a version Dispatch
-// gives without its blocks with BLOCKS_UNREADABLE; each records nothing, so no registration
-// records a view fact it could not read.
 func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
@@ -703,9 +676,6 @@ func TestEveryGateRegistrationOfTheSpecStepRecordsItsViewFact(t *testing.T) {
 	})
 }
 
-// A registration on a basis and one with none, of one version at one sequence, are two facts: the
-// fact's id names the basis document, its version and whether it is pending, so the second is not
-// taken as a duplicate that answers 200 and changes nothing. A retry of the same basis stays one.
 func TestARegistrationWithNoBasisAfterOneOnABasisIsItsOwnFact(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)
@@ -768,13 +738,6 @@ func specGateOf(t *testing.T, h *harness) *record.DesignGate {
 	return gate
 }
 
-// Calls at one sequence of the root that move the step's basis back and forth are each a fact the
-// workflow applies, never a duplicate of an earlier call of the same body that answers 200 and
-// changes nothing: the fact's id names how many times the step's basis has moved
-// (record.DesignGate.BasisMoves). A registration with no basis over a step that a pending basis
-// left waiting ends that wait, and a registration on the pending basis again after that puts the
-// step back on it. A call made again over a step whose basis its first attempt left as it was
-// stays one fact.
 func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
 	t.Parallel()
 	noBasis := func(architect liveClaim) map[string]any {
@@ -816,11 +779,6 @@ func TestARegistrationOverAStepWhoseBasisMovedIsItsOwnFact(t *testing.T) {
 	}
 }
 
-// register_gate reads the ancestor not accepted, and the ancestor's sign-off commits before the
-// registration's fact does: at the seam between the route's reads and its fact, the daemon records
-// P in retro, as the sign-off leaves it. The workflow reads P again in the fact's own transaction
-// and refuses the registration as the route refuses an accepted ancestor, with 409 BASIS_ACCEPTED,
-// and nothing is recorded: no gate row for R, and no register_gate fact marked as applied.
 func TestARegistrationOnAnAncestorAcceptedAfterItsReadIsRefused(t *testing.T) {
 	t.Parallel()
 	world := basisWorld(530)
@@ -866,30 +824,6 @@ func servedBlocks(t *testing.T, answer versionAnswer, artifactID string, version
 	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).VersionBlocks(t.Context(), artifactID, version)
 }
 
-// The gate basis is read from Dispatch's block read of each version (dispatch.Client.VersionBlocks),
-// never from the version's Markdown. Each version is Dispatch's own answer of a build whose
-// requirements and checks hold any block (TestAVersionReadListsRequirementsAndChecksThatHoldAList in
-// packages/envoy/internal/dispatch/api), read through the daemon's own client: P is ACME-1, whose
-// primary document marks, at version 2, p2 and p:4, each holding a bullet list, and R's
-// Verification document holds, at version 1, k1 serving p2 and k2 serving p:4, each holding a list.
-//
-//   - A registration on P's approved version 2 opens with the basis serving p2 and p:4, pinned to
-//     that version, and one with no basis records the view fact on P.
-//   - R's primary document at the version that marks p2 and p:4: 409 VIEW_HOLDS_REQUIREMENT.
-//   - P's version answered with its markdown holding p2 and its blocks leaving it out: the daemon
-//     counts no p2, so k1 serves no requirement of P, 409 VIEW_SERVES_OUTSIDE_BASIS.
-//   - P's version given without its blocks, with no blocks key or as a build's 409 DOC_SCHEMA or
-//     409 DOC_NEWER_CONTENT: 502 BLOCKS_UNREADABLE naming the version and Dispatch's answer, and
-//     saying that a retry can pass once a roll of Dispatch ends and that otherwise Dispatch needs an
-//     upgrade or the version a fix. P's version served as a stored file's bytes: 409
-//     VERSION_STORED_FILE naming the version and P, and saying that no retry passes and that the
-//     document needs a version written as Markdown. A failed request, a 503, is 502
-//     DISPATCH_FAILED. Each refusal names P's document by its issue. None records anything.
-//
-// The fault is a reader of the version's Markdown with a block reader older than the Dispatch that
-// wrote it: it drops p2, p:4, k1 and k2, so the first registration is refused
-// BASIS_NO_REQUIREMENTS and R's own requirements read as none; and a reader of the Markdown counts
-// the p2 the blocks leave out.
 func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses, architect := basisHarness(t, nil)

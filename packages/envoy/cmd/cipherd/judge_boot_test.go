@@ -1,7 +1,3 @@
-// packages/envoy/cmd/cipherd/judge_boot_test.go
-// The model judge as the real binary boots it: which of the two brokers a deployment's settings
-// make, read off the one line each logs, and the fact that neither the model nor Dispatch is
-// called before a request is ever judged.
 package main
 
 import (

@@ -419,13 +419,10 @@ func (a *errorAnswer) Header() http.Header         { return a.header }
 func (a *errorAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
 func (a *errorAnswer) WriteHeader(status int)      { a.status = status }
 
-// RecordRefusalCode keeps the code and the call status apirefusal rendered into the answer, so
-// that it implements apirefusal.CodeRecorder.
 func (a *errorAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 	a.code, a.callStatus = code, callStatus
 }
 
-// Unwrap is the request's writer (outer), nil where errorAnswer answers for no request.
 func (a *errorAnswer) Unwrap() http.ResponseWriter { return a.outer }
 
 type ambiguousTargetError struct {

@@ -19,19 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// storedRegistration is what the fake listener's registry holds for the session under test: the
-// client process whose registration it is — empty for an entry a client predating that field
-// wrote — and the moment that process last wrote it, which the listener stamps on its own clock
-// at every write. absent is a registry that holds no record of the session at all.
 type storedRegistration struct {
 	absent           bool
 	clientInstanceID string
 	lastSeen         time.Time
 }
 
-// askedRoute is what one of the listener's routes was asked: the method, path, query and bearer
-// of the last request to reach it, and how many reached it at all, so a test can show that one
-// stop is one request and that nothing is sent twice.
 type askedRoute struct {
 	method, path, query, bearer string
 	requests                    int
@@ -42,27 +35,14 @@ type listenerRecording struct {
 	entryRemoved bool
 }
 
-// listenerRecorder is the pair of routes one clean stop uses — the registry read it makes first
-// (GET /v1/registry/<session_id>) and the session delete it then sends (DELETE
-// /v1/sessions/<session_id>) — keeping what each was asked and answering as the real listener
-// does. held is the registration both routes work on, and relaunched, when a test sets it,
-// replaces it the moment the read has been answered: a claim relaunching under the same session
-// id while the stop is in flight. The delete is judged as deleteSessionHandler judges it
-// (packages/envoy/cmd/listener/api.go), under both conditions at the moment it lands, and
-// entryRemoved says whether the registration went. readStatus is a registry route that refuses
-// the read instead of answering it, and heldRead one that answers only once the test closes it
-// (or the request's own context ends first): a read still in flight when the daemon's stop
-// begins, or, never closed, a read held past the stop's own budget.
 type listenerRecorder struct {
 	mu       sync.Mutex
 	held     storedRegistration
 	recorded listenerRecording
 
-	// Set before starting the server. The test can release a held read by closing heldRead.
-	relaunched *storedRegistration
-	readStatus int
-	heldRead   chan struct{}
-	// arrived is closed on the first request; settled is closed after the first delete is answered.
+	relaunched       *storedRegistration
+	readStatus       int
+	heldRead         chan struct{}
 	arrived, settled chan struct{}
 }
 
@@ -102,11 +82,6 @@ func (l *listenerRecorder) snapshot() listenerRecording {
 	return l.recorded
 }
 
-// answerRead is the registry route: it answers the held registration, 404 for a registry that
-// holds none, and leaves out client_instance_id for an entry that names no process, as the real
-// route's registration view does (listenerwire.SessionRegistration). A
-// relaunch the test staged takes the entry's place once this answer is written, so the delete
-// that follows meets what the relaunch wrote and not what the read reported.
 func (l *listenerRecorder) answerRead(w http.ResponseWriter, r *http.Request) {
 	if l.heldRead != nil {
 		select {
@@ -143,10 +118,6 @@ func (l *listenerRecorder) answerRead(w http.ResponseWriter, r *http.Request) {
 		session, l.held.clientInstanceID, l.held.lastSeen.UnixMilli())
 }
 
-// answerDelete judges the delete as the listener does: an id naming a client instance other than
-// the stored one keeps the registration, so does a registration written after the moment the
-// delete belongs to, and otherwise the entry goes. Both answers are 200, since the caller has
-// nothing to retry either way. The caller holds mu.
 func (l *listenerRecorder) answerDelete(w http.ResponseWriter, r *http.Request) {
 	conditions, _ := url.ParseQuery(r.URL.RawQuery)
 	w.Header().Set("Content-Type", "application/json")
@@ -164,10 +135,6 @@ func (l *listenerRecorder) answerDelete(w http.ResponseWriter, r *http.Request) 
 	_, _ = io.WriteString(w, `{"deleted":true}`)
 }
 
-// deleteConditions is what the stop's delete named, read out of the query the fake recorded, so
-// a test here asserts the conditions the delete holds under and leaves the query's own spelling
-// — the parameter order and the escaping — to the one package that writes it
-// (packages/daemon/internal/notify's session_test.go).
 func (r listenerRecording) deleteConditions(t *testing.T) url.Values {
 	t.Helper()
 	conditions, err := url.ParseQuery(r.delete.query)
@@ -521,7 +488,6 @@ func TestCleanSessionStopSentAfterTheFinalWaitBeganStillDeletesTheRegistration(t
 	server := listener.server(t)
 	var inFlight sessionStopsInFlight
 	stop := cleanSessionStop(&inFlight, server.URL, listenerCredential{bearer: "envoy-token"}, quietLogger())
-	// Nothing is counted yet, so the wait returns at once, and from here it has begun.
 	inFlight.wait()
 
 	stop("ses_dead")
@@ -643,8 +609,6 @@ func TestCleanSessionStopFitsTwiceInTheStopBudget(t *testing.T) {
 	}
 }
 
-// awaitFinalWaitBegun waits until stops' final wait has begun, which is the moment start stops
-// counting: each stop the poll counts before then it ends again at once.
 func awaitFinalWaitBegun(t *testing.T, stops *sessionStopsInFlight) {
 	t.Helper()
 	testwait.Eventually(t, "the final wait to begin", func() bool {

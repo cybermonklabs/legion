@@ -1,10 +1,6 @@
 package api
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"strings"
@@ -17,11 +13,7 @@ import (
 
 func appInstallationServer(t *testing.T, github http.HandlerFunc) http.Handler {
 	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("generate fixture key: %v", err)
-	}
-	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	pemText := fixtureAppPEM(t)
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: github})
 	handler, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -30,8 +22,6 @@ func appInstallationServer(t *testing.T, github http.HandlerFunc) http.Handler {
 	return handler
 }
 
-// An agent asks whether Dispatch's App is installed on a repository: GitHub's installation is
-// true, whatever permissions it grants, and GitHub's 404 is false.
 func TestAgentReadsWhetherTheAppInstallationExists(t *testing.T) {
 	t.Parallel()
 	handler := appInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +66,6 @@ func TestASuspendedInstallationIsAnsweredAsNotInstalled(t *testing.T) {
 	}
 }
 
-// Dispatch with no App key cannot ask GitHub, which is no answer about the repository.
 func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})
@@ -89,7 +78,6 @@ func TestAppInstallationWithoutAnAppKeyAnswers503(t *testing.T) {
 
 const installationUnreadable = "GitHub could not be read for the GitHub App installation on acme/widgets"
 
-// A lookup GitHub fails is no answer either: 502 naming the repository and none of GitHub's words.
 func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	t.Parallel()
 	handler := appInstallationServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -103,9 +91,6 @@ func TestAppInstallationGitHubFailureAnswers502(t *testing.T) {
 	}
 }
 
-// A lookup GitHub fails with a page that is no JSON carries the page in its error as
-// githubapp.ShownBody shows it, and the 502 holds none of it: not the start of the page, not its
-// size.
 func TestAppInstallationGitHubFailureWithAPageAnswersAFixedMessage(t *testing.T) {
 	t.Parallel()
 	page := "<html>" + strings.Repeat("x", 4096) + "</html>"
@@ -123,8 +108,6 @@ func TestAppInstallationGitHubFailureWithAPageAnswersAFixedMessage(t *testing.T)
 	}
 }
 
-// A rate limit GitHub answers the lookup with names its message in the error, and the 502 holds
-// none of it, as it holds none of any other GitHub answer.
 func TestAppInstallationGitHubFailureWithARateLimitAnswersAFixedMessage(t *testing.T) {
 	t.Parallel()
 	const message = "API rate limit exceeded for installation ID 77."
@@ -142,12 +125,6 @@ func TestAppInstallationGitHubFailureWithARateLimitAnswersAFixedMessage(t *testi
 	}
 }
 
-// The installation read's path is held to the names GitHub allows, as a source's is
-// (githubRepoPath): its halves go into the lookup's own path as they are, and `...git` and
-// `.git` are no dot segments, so the mux does not clean them, while the trailing `.git` trimmed
-// leaves `..` or an empty name, which would ask GitHub about `/repos/acme/../installation`.
-// `.git.git` and `...git.git` are the same names once canonicalising has trimmed one `.git`. Each
-// is refused 400 INVALID_REPOSITORY, and GitHub is asked nothing.
 func TestAppInstallationPathIsHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32

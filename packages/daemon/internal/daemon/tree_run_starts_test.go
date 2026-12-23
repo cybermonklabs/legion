@@ -15,13 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// fenceDropLine is the supervise fence's line for a row it finishes without acting because the row
-// serves a generation other than the one the issue's record holds for it (the outbox's supervise).
 const fenceDropLine = "outbox supervise row serves an earlier generation; finished without acting"
 
-// nextChange raises the root's own generation as its next change does, and leaves its tree's run
-// where it stands: PutStanding writes a record of the same tree with the tree_generation the store
-// holds. The root's architect runs on that run (record.Issue.ArchitectGeneration).
 func (r *mainPathRig) nextChange() record.Issue {
 	r.t.Helper()
 	before := r.issue()
@@ -36,14 +31,12 @@ func (r *mainPathRig) nextChange() record.Issue {
 	return after
 }
 
-// watchFence gives the rig's outbox a log the test reads, and returns it.
 func (r *mainPathRig) watchFence() *syncBuffer {
 	logs, log := watchedLog()
 	r.runner.log = log
 	return logs
 }
 
-// newestArchitectStart is the newest start of the root's architect the outbox holds.
 func (r *mainPathRig) newestArchitectStart() entryStartRow {
 	r.t.Helper()
 	starts := roleStartRows(r.t, r.pool, r.key, claim.RoleArchitect)
@@ -53,10 +46,6 @@ func (r *mainPathRig) newestArchitectStart() entryStartRow {
 	return starts[len(starts)-1]
 }
 
-// assertBackOnTheTreesRun holds the root architect's claim to what start, the newest start of it,
-// was queued to do: bring the claim back from its release, holding task where task is not empty.
-// The fence finishes a root architect's start of any generation but its tree's run without
-// acting, and the claim then stays released.
 func (r *mainPathRig) assertBackOnTheTreesRun(logs *syncBuffer, start entryStartRow, root record.Issue, what, task string) {
 	r.t.Helper()
 	held := r.machine().Claim()
@@ -109,7 +98,6 @@ func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterI
 	root := r.nextChange()
 	r.release()
 	r.recordClaim()
-	// The mark holds the token of each claim the release suspended (20261203182606_release_suspends_claims).
 	if _, err := r.pool.Exec(r.ctx, `insert into issue_releases
 		(project, issue, generation, first_row, boundary_row, last_row, started_row, role, suspended, marked_at)
 		values ('legion', $1, $2, 1, 2, 3, 0, 'architect', $3, now())`,
@@ -127,9 +115,6 @@ func TestTheResumeOfACancelledReleaseBringsARootArchitectBackOnTheTreesRunAfterI
 	r.assertBackOnTheTreesRun(logs, start, root, "The resume of the cancelled release", "")
 }
 
-// nextChange raises the root's own generation as its next change does, and leaves its tree's run,
-// which its architect runs on (record.Issue.ArchitectGeneration). It returns the root as the store
-// reads it back.
 func (r *newsReconcileRig) nextChange(root record.Issue) record.Issue {
 	r.t.Helper()
 	run := root.ArchitectGeneration()
@@ -147,10 +132,6 @@ func (r *newsReconcileRig) nextChange(root record.Issue) record.Issue {
 	return *got
 }
 
-// rootArchitectOwedItsSummary records the root's architect as the record holds it once it took
-// version 4 of the spec, which stands approved at 5: an idle claim given entry 2, the entry its
-// phases row names, so a news-only start reaches it (the reconcile's recordedClaimTakesNews). The
-// root's phase holder took version 5 and is owed nothing.
 func (r *newsReconcileRig) rootArchitectOwedItsSummary() {
 	r.t.Helper()
 	r.told(reconcileRoot, record.AudienceHolder, 5)
@@ -162,7 +143,6 @@ func (r *newsReconcileRig) rootArchitectOwedItsSummary() {
 	})
 }
 
-// startsAt names each news-only start by who it goes to and the generation it serves.
 func startsAt(starts []entryStartRow) []string {
 	named := make([]string, len(starts))
 	for i, start := range starts {

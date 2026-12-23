@@ -51,19 +51,13 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 		Mark: record.EventMark{Seq: 50, At: asked.Add(time.Hour)}}
 	approved := intake.DispatchArtifact{Key: basisSeedAncestor, ArtifactID: basisSeedDoc, Kind: intake.DispatchArtifactApproved, Version: 4,
 		Actor: basisSeedPerson, Mark: record.EventMark{Seq: 51, At: asked.Add(2 * time.Hour)}}
-	// Every copy names version 3 of the ancestor's document, the person, the review's mark and the
-	// document reviewed; the reason, which names the root's step, is other tests' to read.
 	want := record.Notice{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice",
 		Ref: "dispatch://LEGION-100/spec", Review: changes.Mark, Artifact: basisSeedDoc}
 	const supersededAtDelivery = "outbox changes request finished without publishing: the person's approval followed it"
 	const supersededAtQueue = "workflow: the person's approval followed the changes request on the ancestor's document, so its architect is not told it"
 	for _, tc := range []struct {
-		name string
-		// queued are the facts applied before the first attempt, and waited those applied while
-		// the rows wait for their architects.
-		queued, waited []intake.Fact
-		// queuedOnAncestor is whether the workflow queues the ancestor's copy, and toldAncestor
-		// whether the ancestor's architect is told it.
+		name                           string
+		queued, waited                 []intake.Fact
 		queuedOnAncestor, toldAncestor bool
 	}{
 		{name: "the person approved a later version while the ancestor's copy waited",
@@ -179,8 +173,6 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 	}
 }
 
-// basisChangesRows is every basis-changes-requested notice row the outbox holds keyed by issue,
-// oldest first: its id and the notice it carries.
 func basisChangesRows(t *testing.T, pool *store.Pool, issue string) []queuedRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -210,8 +202,6 @@ func basisChangesRows(t *testing.T, pool *store.Pool, issue string) []queuedRow 
 	return notices
 }
 
-// basisChangesTold is how many basis-changes-requested notices were published to the architect of
-// the root and to the architect of the ancestor, by the issue whose architect it is.
 func basisChangesTold(t *testing.T, publisher *holderPublisher) map[string]int {
 	t.Helper()
 	_, delivered := publisher.snapshot()

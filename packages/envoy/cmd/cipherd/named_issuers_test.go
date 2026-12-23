@@ -1,13 +1,3 @@
-// named_issuers_test.go drives the REAL compiled broker trusting two named Kubernetes issuers
-// (BROKER_K8S_OIDC_ISSUER=a=<URL>,b=<URL>), each a local OpenID issuer standing in for one cluster,
-// on a real Postgres and over HTTP alone: each token is checked by the issuer it names, an issuer
-// the broker cannot read stops neither the boot nor the other issuer and its tokens are answered
-// 503 ISSUER_UNAVAILABLE with Retry-After until it can be read, the token exchange takes the
-// issuers BROKER_EXCHANGE_K8S_ISSUER names, a listed account is taken only from the issuers its
-// entry names, a person's pod (BROKER_POD_OPERATORS) logs in only from the issuers its login entry
-// names, and an account BROKER_SESSION_ACCOUNT_PAIRS pairs with a name's holder takes the name only
-// with a token its own entry took. Every request and answer is logged, with no token, as the live
-// run's transcript.
 package main
 
 import (

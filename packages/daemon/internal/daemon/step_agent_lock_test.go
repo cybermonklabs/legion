@@ -63,8 +63,6 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 			SuspendedBy: supervise.SuspendedByDaemon, Session: "ses-planner"}, "")
 		created <- err
 	}()
-	// Create holds the supervisor's lock from its start to its end, so once a backend of this
-	// database waits on an advisory lock, Create is inside it, waiting on the fact lock.
 	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
 		var waiting int
 		err := pool.QueryRow(ctx, `select count(*) from pg_locks
@@ -97,8 +95,6 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	case <-time.After(10 * time.Second):
 		t.Fatal("Create did not finish once the fact lock was free")
 	}
-	// The claim holds its session as a registration leaves it; this machine has not seen that
-	// answer, so the read asks claim_sessions in the fact's own transaction.
 	if _, err := st.HoldSessions(ctx, "legion", planner, supervise.RecordedHolds("ses-planner", "")); err != nil {
 		t.Fatalf("hold ses-planner for %s: %v", planner, err)
 	}
@@ -112,9 +108,6 @@ func TestTheReadOfAStepsAgentWaitsOnNoCreateThatWaitsOnTheFactLock(t *testing.T)
 	}
 }
 
-// stepAgentRig is a supervisor on the real store of pool, with LEGION-208's root recorded and the
-// store it reads counting each HoldSessions call, and the workflow runtime that reads a step's
-// agent through it.
 func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workflowRuntime, *countingHolds) {
 	t.Helper()
 	ctx := context.Background()
@@ -138,7 +131,6 @@ func stepAgentRig(t *testing.T) (*store.Pool, *store.Store, *supervisor, *workfl
 	return pool, st, sup, w, counted
 }
 
-// countingHolds is a supervise.Store that counts the HoldSessions calls made through it.
 type countingHolds struct {
 	supervise.Store
 	holds atomic.Int64

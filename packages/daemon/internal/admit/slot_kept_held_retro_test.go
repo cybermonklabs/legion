@@ -12,17 +12,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart checks that a parent's real
-// approval frees its slot while a working child holds it before its retro. The child's close
-// restores a bound parent's slot in the same fact that starts its retro. A parent left held
-// by the earlier rule starts its retro on the same close, but does not take or wait for a slot.
-//
-// Two issues whose work came back compete for the slots the hold and the close free: the first
-// takes the slot the parent's hold gave back, and the second stands in the line ahead of the
-// parent, since its owed start is older than the retro start the child's close writes. So the
-// bound parent can hold a slot after that close only through its approval's restore, never
-// through the line, and the second competitor takes the slot the child freed only where no
-// approval owes the parent one.
 func TestAHoldBeforeTheRetroTakesASlotOnlyWhereTheRetroMayStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

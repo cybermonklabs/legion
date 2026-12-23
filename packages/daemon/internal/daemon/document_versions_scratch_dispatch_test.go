@@ -21,17 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// storedJSONFile is a file a person saved as JSON whose bytes spell what a document version's JSON
-// answers: Markdown "", version 1 and no blocks. Dispatch serves it as the file it is, its bytes
-// under its own type, application/json, with Content-Disposition: attachment (serveFileVersion),
-// so that header alone tells it from a document version that holds "".
 const storedJSONFile = `{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`
 
-// storedTextFile is a plan typed in an editor and saved as text: a file that is no JSON at all.
 const storedTextFile = "The plan, typed in an editor and saved as plan.txt.\n"
 
-// convertedPlanMarkdown is the Markdown upload under plan.md that makes a stored file the issue's
-// plan document at version 2. It holds one plan task, so a plan read from it holds a block.
 const convertedPlanMarkdown = "# Plan\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nRead each version by what it stores.\n:::\n"
 
 // The daemon's two readers of a document version, DocumentVersion and PlanDocument, read no version
@@ -73,7 +66,6 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 
-	// An issue holds one plan.md, so each stored file is the plan of an issue of its own.
 	jsonIssue := createScratchDispatchIssue(t, d.base)
 	issueOf := func(title string) string {
 		t.Helper()
@@ -164,9 +156,6 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
 }
 
-// requireDispatchRefusal fails the test unless err is Dispatch's refusal with status and code,
-// whose message names version where it is not 0, the version Dispatch refused, and is not
-// ErrDocumentNotFound, which the daemon reads as a deleted document.
 func requireDispatchRefusal(t *testing.T, what string, err error, status int, code string, version int) {
 	t.Helper()
 	var refusal *dispatch.Error
@@ -176,12 +165,6 @@ func requireDispatchRefusal(t *testing.T, what string, err error, status int, co
 	}
 }
 
-// seedPlanFile stores plan.md on issueKey by SQL as a file with no role, a row the upload route
-// refuses to write under a role's name: an artifact of kind file whose version 1 holds content in
-// its row under contentType, with its hash beside it where hashed says so. A nil content stores no
-// bytes and no hash: a row that records nothing. The statements are envoy's
-// apitest.SeedRoleDocumentAsFile's (packages/envoy/internal/dispatch/api/apitest/role_file.go). It
-// answers the artifact's id.
 func seedPlanFile(t *testing.T, ctx context.Context, conn *pgx.Conn, issueKey, contentType string, content []byte, hashed bool) string {
 	t.Helper()
 	var id string
@@ -206,9 +189,6 @@ func seedPlanFile(t *testing.T, ctx context.Context, conn *pgx.Conn, issueKey, c
 	return id
 }
 
-// emptyMarkdownUpload is the multipart body of an empty plan.md, typed text/markdown, and the
-// Content-Type to send it with: an upload Dispatch records as "", where a JSON upload with no
-// content onto an artifact that exists is refused.
 func emptyMarkdownUpload(t *testing.T) ([]byte, string) {
 	t.Helper()
 	var body bytes.Buffer
@@ -228,10 +208,6 @@ func emptyMarkdownUpload(t *testing.T) ([]byte, string) {
 	return body.Bytes(), form.FormDataContentType()
 }
 
-// convertPlanFile posts body, an upload of contentType under plan.md, to the upload route of
-// issueKey on the scratch Dispatch at baseURL as the person, and fails the seeding unless Dispatch
-// answers that it made plan, the file seedPlanFile stored there, the issue's plan document at
-// version 2.
 func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, body []byte) {
 	t.Helper()
 	replies, cancel := replyContext(t)
@@ -268,8 +244,6 @@ func convertPlanFile(t *testing.T, baseURL, issueKey, plan, contentType string, 
 	}
 }
 
-// scratchVersionAnswer is GET /api/v1/artifacts/{artifactID}/versions/{number} on the scratch
-// Dispatch d as its agent token, as Dispatch answers it: the status, the headers and the body.
 func scratchVersionAnswer(t *testing.T, d *scratchDispatch, artifactID string, number int) (int, http.Header, []byte) {
 	t.Helper()
 	replies, cancel := replyContext(t)

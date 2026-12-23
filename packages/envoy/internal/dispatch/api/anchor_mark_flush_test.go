@@ -16,14 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A comment anchored by mark_id writes the comment's margin record (ProjectMark) into the same
-// transaction as the version its anchor is pinned to (SnapshotVersion), whose capture takes the
-// document's advisory lock and holds it to the commit. So the request joins the document's live
-// write before that version (resolveAnchor's mark_id branch, docs.JoinWrite): the join is what
-// asks the other processes for their rooms' flush, and asked under the lock it would be skipped.
-// The request answers exactly as it did: 201, the browser's own mark, a pinned version holding
-// it, and nothing orphaned - on a closed issue too, where this branch takes the version from the
-// stored document.
 func TestAMarkAnchoredCommentAsksItsFlushBeforeTheDocumentsLock(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

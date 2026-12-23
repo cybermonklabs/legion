@@ -16,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// releasePodRuntime is a runtime that runs pods, as the Kubernetes runtime does: the fake runtime,
-// with pods as the project's pods it gives the release (runtime.ProjectPods).
 type releasePodRuntime struct {
 	*fake.Runtime
 	*releasePods

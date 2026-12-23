@@ -17,25 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
-// daemonTools are the binaries Legion itself runs on the host, or hands a pane: the git and jj of
-// workspace provisioning and removal (internal/workspace), and the real gh every pane's `legion gh`
-// runs, which a pane is told as LEGION_GH_PATH. Boot resolves each once, past the daemon's own
-// launcher directory (resolveTool), so no Legion-owned child is the wrapper that directory holds,
-// which heads the PATH of the daemon and of every pane (tmux.CheckLauncherFirst). A pane's gh is
-// that directory's `legion gh`, and its git and its jj are its `legion git --after` and
-// `legion jj --after` wrappers where workerbin.Install writes each; the daemon's own are the real
-// programs past them. Workspace jj then runs the real git as its git.executable-path, and
-// provisioning and checkJJVersion run the real jj.
 var daemonTools = []string{"git", "jj", "gh"}
 
-// toolEnv is the daemon's own override for a tool at boot, LEGION_<TOOL>_PATH. A pane is told
-// LEGION_GH_PATH, the gh boot resolved, so a daemon started from a pane's shell resolves that
-// pane's real gh rather than the `legion gh` first on the pane's PATH.
 func toolEnv(tool string) string { return "LEGION_" + strings.ToUpper(tool) + "_PATH" }
 
-// resolveTools resolves each daemon tool (resolveTool) under the daemon's state directory. It
-// names every missing tool with its override in one error, and refuses a jj older than the oldest
-// the daemon runs (checkJJVersion).
 func resolveTools(lookupEnv func(string) (string, bool), stateDir string) (map[string]string, error) {
 	tools := map[string]string{}
 	var missing []string
@@ -59,10 +44,6 @@ func resolveTools(lookupEnv func(string) (string, bool), stateDir string) (map[s
 	return tools, nil
 }
 
-// resolveTool is tool's LEGION_<TOOL>_PATH override, which must be an absolute executable, or
-// the first executable tool on the daemon's PATH past the launcher directory under stateDir
-// (ToolPastLauncher), or "" when there is neither. An override is the operator's own word and is
-// taken as it is.
 func resolveTool(lookupEnv func(string) (string, bool), stateDir, tool string) (string, error) {
 	if configured, ok := lookupEnv(toolEnv(tool)); ok && configured != "" {
 		if !filepath.IsAbs(configured) || !isExecutable(configured) {
@@ -105,13 +86,6 @@ func ToolPastLauncher(path, stateDir, tool string) (string, error) {
 	return "", nil
 }
 
-// resolveSudo is the sudo a daemon whose panes run as a user of their own starts every helper
-// through: LEGION_SUDO_PATH, else the first sudo on the daemon's PATH past its launcher
-// directory (resolveTool, as every other tool of the daemon's is resolved), and a refusal
-// naming the variable where the host has neither. It is resolved only where
-// `runtime.tmux.pane_user` is set, so a deployment whose panes run as the daemon's own user is
-// never held to having a sudo at all. It is no entry of daemonTools for the same reason: those
-// are the tools every daemon of this runtime needs.
 func resolveSudo(lookupEnv func(string) (string, bool), stateDir, paneUser string) (string, error) {
 	sudo, err := resolveTool(lookupEnv, stateDir, "sudo")
 	if err != nil {
@@ -123,19 +97,6 @@ func resolveSudo(lookupEnv func(string) (string, bool), stateDir, paneUser strin
 	return sudo, nil
 }
 
-// resolveTmux is the tmux the tmux runtime runs: every command of the daemon's own private
-// server, and the marker command of every pane (tmux's shimShellCommand). It is
-// LEGION_TMUX_PATH, else the first tmux on the daemon's PATH past its launcher directory
-// (resolveTool, as every other tool of the daemon's is resolved), and a refusal naming the
-// variable where the host has neither. Boot resolves it here, where it resolves git, jj and gh,
-// so that the boot and `legion config check` read it under one rule and the check refuses the
-// LEGION_TMUX_PATH a start would refuse, before a pane is opened on a tmux the operator did not
-// mean: a check mode runs the start's own checks. The runtime is handed the path boot resolved
-// (tmux.Options.TmuxPath) and resolves nothing itself.
-//
-// It is no entry of daemonTools because those are resolved only for a configuration with a
-// repository — the git and jj of workspace provisioning, and the real gh a pane's `legion gh`
-// runs — while every daemon of this runtime runs tmux whatever its projects are.
 func resolveTmux(lookupEnv func(string) (string, bool), stateDir string) (string, error) {
 	found, err := resolveTool(lookupEnv, stateDir, "tmux")
 	if err != nil {
@@ -149,8 +110,6 @@ func resolveTmux(lookupEnv func(string) (string, bool), stateDir string) (string
 	return found, nil
 }
 
-// resolveReviewGit keeps a compiled Git selected by boot. A shell wrapper can still serve
-// workspace commands, but the verified reader needs the compiled executable behind it.
 func resolveReviewGit(preferred, searchPath string) string {
 	if filepath.IsAbs(preferred) && isExecutable(preferred) {
 		if _, compiled, err := lookpath.Kind(preferred); err == nil && compiled {
@@ -181,32 +140,12 @@ func RefuseScriptGH(gh string) error {
 	return nil
 }
 
-// minimumJJ is the oldest jj the daemon runs, as major and minor: 0.38, the release that moved a
-// repository's and a workspace's own configuration out of the repository and into the config
-// home, under the id `.jj/repo/config-id` or `.jj/workspace-config-id` names (jj's CHANGELOG,
-// 0.38.0). Provisioning and removal assume that layout: the runner removes a `.jj/repo/config.toml`
-// with no config-id beside it as a legacy file jj would migrate into the configuration it reads
-// (internal/workspace, disarmLegacyConfig), and on a jj before 0.38 that file is the repository's
-// live configuration, the one `jj config set --repo` writes Legion's own
-// git.abandon-unreachable-commits into. The worker image's jj is 0.46; this holds the host's jj,
-// which the tmux runtime runs, to the same layout.
 var minimumJJ = [2]int{0, 38}
 
-// jjVersionTimeout bounds `jj --version`, which starts no other process.
 const jjVersionTimeout = 30 * time.Second
 
-// jjVersion reads the release from `jj --version`'s first line, `jj <major>.<minor>.<patch>`, a
-// build's suffix after it (`-<hash>`, a fork's `-sami.<date>-<hash>`) ignored.
 var jjVersion = regexp.MustCompile(`^jj (\d+)\.(\d+)\.\d+`)
 
-// checkJJVersion runs jj --version and refuses a jj older than minimumJJ, or one whose version it
-// cannot read, naming the path, what it found and LEGION_JJ_PATH.
-//
-// It takes no lock: `jj --version` prints the binary's own release and opens no repository, so it
-// can leave no lock file behind for the next reader of one. R8 of dispatch://INFRA-3098 gives a
-// process group of its own and the SIGTERM-then-grace-then-SIGKILL stop to the two command runners
-// of internal/workspace, whose jj and git do take locks, and leaves a read that takes none as it
-// is: this child needs neither the group nor the grace.
 func checkJJVersion(jj string) error {
 	override := toolEnv("jj")
 	floor := fmt.Sprintf("%d.%d", minimumJJ[0], minimumJJ[1])

@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// subArchitectCatchUp is the catch-up of LEGION-2's own architect as the workflow composes it
-// (workflow.QueueCatchUp): the child and the issue under it, no gate, for generation and launch.
 func subArchitectCatchUp(generation, launch uint64) record.Notice {
 	return record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: fmt.Sprintf("the issues under LEGION-2 at generation %d, launch %d", generation, launch),
 		CatchUp: &record.CatchUp{Generation: generation, Launch: launch, Gates: []record.CatchUpGate{}, Issues: []record.CatchUpIssue{
@@ -25,7 +23,6 @@ func subArchitectCatchUp(generation, launch uint64) record.Notice {
 		}}}
 }
 
-// subArchitectOn creates LEGION-2's architect claim in state at launch, suspended by by.
 func subArchitectOn(t *testing.T, sup *supervisor, state supervise.ClaimState, launch uint64, by supervise.SuspendSource) {
 	t.Helper()
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{
@@ -91,8 +88,7 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			name  string
 			state supervise.ClaimState
 			by    supervise.SuspendSource
-			// held is whether the catch-up still waits for the sub-architect after the ticks.
-			held bool
+			held  bool
 		}{
 			{name: "its claim failed", state: supervise.StateFailed},
 			{name: "its claim retired", state: supervise.StateRetired},
@@ -106,8 +102,6 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 				subArchitectOn(t, sup, tc.state, 1, tc.by)
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", subArchitectCatchUp(1, 1), time.Now()))
-				// A later notice the root owns, written after the catch-up: the catch-up held for
-				// the child's architect holds nothing of the root's back.
 				enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "design-approved", Version: 2}, time.Now()))
 				publisher := &holderPublisher{}
 				publisher.setAbsent(architectTopic(t, "LEGION-2"))
@@ -138,18 +132,13 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 			state        supervise.ClaimState
 			by           supervise.SuspendSource
 		}{
-			// A park suspends the child's architect and keeps its claim (workflow's leave).
 			{name: "parked to backlog", status: "backlog", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
-			// A close as done retires it, its session kept for a reopen (supervise's issue close).
 			{name: "closed as done", status: "done", state: supervise.StateRetired},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool := isolatedOutboxPool(t)
 				records := record.NewStore()
 				noticeTree(t, pool, records, false)
-				// The child left the workflow (workflow's leave): its phase is done, and its
-				// architect's claim stands at the catch-up's launch, with the child at the
-				// catch-up's generation, so nothing supersedes the row.
 				root := "LEGION-1"
 				putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root,
 					Parent: &root, Title: "Child", Phase: phase.Done, Generation: 1, Status: tc.status})
@@ -164,8 +153,6 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 				runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
 					supervisor: sup, project: "legion", now: func() time.Time { return clock }, engine: wakeEngine(records, nil, func() time.Time { return clock }), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 
-				// Eight ticks, each past the row's backoff: a row held for a suspended claim would
-				// run on every one and warn from the seventh attempt (settle's waitWarnAttempts).
 				for tick := range 8 {
 					if err := runner.RunOnce(context.Background()); err != nil {
 						t.Fatalf("tick %d: %v", tick, err)
@@ -229,7 +216,6 @@ func TestASubArchitectsCatchUpGoesToItAlone(t *testing.T) {
 	})
 }
 
-// containsAll is whether line holds every one of parts.
 func containsAll(line string, parts []string) bool {
 	for _, part := range parts {
 		if !strings.Contains(line, part) {

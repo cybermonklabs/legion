@@ -272,9 +272,6 @@ func writeUnder(t *testing.T, version apiVersion, write http.HandlerFunc) writte
 	return writtenRefusal{status: response.Code, code: body.Code, body: response.Body.String()}
 }
 
-// One constant renders its v1 pair on a request the mount marked v1, or left unmarked, and its v2
-// pair on a request marked v2, split constants among them; a code the version does not answer is
-// the server's mistake and answers 500 INTERNAL rather than a code the version never declared.
 func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

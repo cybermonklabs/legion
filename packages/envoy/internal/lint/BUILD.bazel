@@ -27,6 +27,7 @@ go_library(
         "//packages/envoy/internal/lint/decisionblock",
         "//packages/envoy/internal/lint/decisionsdoc",
         "//packages/envoy/internal/lint/deletedwriters",
+        "//packages/envoy/internal/lint/dispatchboundary",
         "//packages/envoy/internal/lint/errorbody",
         "//packages/envoy/internal/lint/errortext",
         "//packages/envoy/internal/lint/eventinsert",

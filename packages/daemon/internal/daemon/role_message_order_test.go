@@ -18,10 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// roleMessageOrderRig is an outbox whose implementer of the hook runner's issue is working, under a
-// resume a wake opened and a first turn stamped, so a role message the listener answers with no
-// holder is owed to it (wokenMessageOwed), and queue, which puts a role message of that issue in
-// the outbox, due at once, and answers its row.
 func roleMessageOrderRig(t *testing.T, publisher *outboxPublisher) (*outbox, *store.Pool, claim.Token, func(record.RoleMessage) record.OutboxRow) {
 	t.Helper()
 	ctx := context.Background()
@@ -80,7 +76,6 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		return !nextAt.After(clock), true
 	}
 
-	// The topic is unheld: the first row waits on its debt, the others behind it, each backing off.
 	for _, row := range rows {
 		if err := runner.runRow(ctx, row); err != nil {
 			t.Fatalf("run row %d while the topic is unheld: %v", row.ID, err)
@@ -90,7 +85,6 @@ func TestOutboxHeldRoleMessagesDrainInOrderWithoutWaitingOutTheirBackoff(t *test
 		}
 	}
 
-	// The session holds its topic, and the first row's backoff comes due.
 	publisher.err = nil
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := runner.records.ExpediteOutbox(ctx, tx, rows[0], clock)

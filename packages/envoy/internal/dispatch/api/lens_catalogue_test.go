@@ -18,21 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestLensKindCatalogueIsSeededWithItsSources is c-lens-catalogue
-// (spec requirement r-lens-catalogue). The store a test opens is migrated, so it holds
-// the seed; the catalogue is read back through GET /api/v1/schema/blocks. Every kind carries one
-// constrained_by tuple to a constraint node, and a kind with none fails naming the kind and its
-// missing source; every constraint the seed holds is the far end of exactly one constrained_by
-// tuple from a lens_kind node, and one that is not fails naming it.
-//
-// Then the catalogue is shown to be data and not code: a further kind is added at runtime through
-// graphstore.AddLensKind, the write `envoy-dispatch lens-kind-add` runs, and in this same process,
-// with no restart and no reload, the same catalogue read answers it with its source and a lens
-// written with a has_kind tuple to it is taken, the edge standing in graph_edges. A has_kind tuple
-// to a kind id no lens_kind node holds, written through the route a lens's kind is written by
-// (POST /api/v1/issues/{key}/lenses), is refused 400 INVALID_POINTER naming the kind, and the store
-// holds no lens and no tuple of it after. The schema version the store's type nodes build is one
-// value before and after.
 func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})

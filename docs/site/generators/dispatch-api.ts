@@ -1,17 +1,8 @@
 #!/usr/bin/env bun
-// Writes <content dir>/dispatch/reference/api.md and api-v1.md from Dispatch's route table (the
-// route declarations and route rows of packages/envoy/internal/dispatch/api), read through
-// `envoy-dispatch routes --version 2` and `envoy-dispatch routes`, which print the bodies GET
-// /api/v2 and GET /api/v1 serve without a database or a listener. api.md is /api/v2, the API to
-// call; api-v1.md is the deprecated /api/v1, kept while clients still call it. Contract:
-// scripts/generate.ts; lib/reference.ts runs the binary.
 import type { DispatchScope } from "../../../packages/contracts/src/dispatch-api-core.ts";
 import { inline, writePage } from "./lib/markdown.ts";
 import { readTable } from "./lib/reference.ts";
 
-/** The release that first serves /api/v2. The Envoy image does not know the version of its own
- *  release (it is built from the commit alone, beside the release job that picks its
- *  `legion-envoy` version), so the pages name it by the pull request it carries. */
 const V2_FIRST_RELEASE = "the first `legion-envoy` release that carries pull request #4274";
 
 const CALLERS: Record<string, { label: string; meaning: string }> = {
@@ -71,7 +62,6 @@ const KINDS: Record<string, { label: string; meaning: string }> = {
   stream: { label: "a stream", meaning: "a read that answers server-sent events." },
 };
 
-/** How a log's position field is written in `after` and `before` (`positionType`). */
 const POSITIONS: Record<string, string> = {
   integer: "an integer",
   "time,id": "a time and an id, `<RFC 3339 time>,<id>`",
@@ -85,8 +75,6 @@ interface Route {
   description: string;
 }
 
-/** A route as GET /api/v2 lists it: every member present, the declarations a client reads to
- *  call it (`routeIndexV2Entry` in the source). */
 interface RouteV2 extends Route {
   scopes: string[];
   resource: string;
@@ -98,8 +86,6 @@ interface RouteV2 extends Route {
   cross_project: boolean;
 }
 
-/** Refuses a route whose auth or scopes this page has no words for, so a new value fails the
- *  build rather than rendering blank. */
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
   if (!Object.hasOwn(CALLERS, route.auth as string)) {
     throw new Error(`route ${route.method} ${route.path} has unknown auth ${route.auth}`);
@@ -121,7 +107,6 @@ function readRoutesV1(): Route[] {
     "auth",
     "description",
   ]).map((route) => {
-    // A /api/v1 route that needs no scope leaves the field out, so a present one names one or more.
     if (route.scopes !== undefined && (!Array.isArray(route.scopes) || route.scopes.length === 0)) {
       throw new Error(`route ${route.method} ${route.path} has unreadable scopes`);
     }
@@ -138,7 +123,6 @@ function readRoutesV2(): RouteV2[] {
     "description",
   ]).map((route) => {
     const where = `route ${route.method} ${route.path}`;
-    // GET /api/v2 writes every member of every route, empty where the route declares nothing.
     checkCaller(route, route.scopes);
     for (const field of ["resource", "kind", "key"]) {
       if (typeof route[field] !== "string") {
@@ -179,13 +163,9 @@ function codeList(names: readonly string[]): string {
   return spans.length === 1 ? spans[0] : `${spans.slice(0, -1).join(", ")} and ${spans.at(-1)}`;
 }
 
-/** How the /api/v1 page's routes answer a read at a past time. */
 const PAST_TIME_V1 =
   "A GET route that answers `as_of` takes an RFC 3339 time and answers what existed at that time, the cut. Its answer names the cut in the `Dispatch-As-Of` header, and names each member that it leaves out in `Dispatch-As-Of-Absent` where it leaves out any. Every other route below refuses `as_of` `400 AS_OF_NOT_SERVED`. The description of each GET route below says which of the two it does, and how it answers a read-only token that carries a cut.";
 
-/** How the /api/v2 page's routes answer a read at a past time: none answers one, since /api/v2
- *  stands where it was frozen, before Dispatch answered reads at a past time. unbound names the
- *  routes that keep their /api/v1 answers (unboundPaths), which refuse as_of as /api/v1 does. */
 function pastTimeV2(unbound: string): string {
   const unboundRefusal =
     unbound === ""
@@ -194,8 +174,6 @@ function pastTimeV2(unbound: string): string {
   return `No route below answers \`as_of\`: \`/api/v2\` stands where it was frozen, before Dispatch answered reads at a past time. A route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, \`GET /api/v2/me\` names the cut and the caller-introspection routes (currently \`GET /api/v2/openapi\`) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
 }
 
-/** The sections both pages open with: who may call a route, the scopes it can need, and how the
- *  page's routes answer a read at a past time (pastTime). */
 function callerSections(pastTime: string): string[] {
   return [
     "## Who may call a route",
@@ -339,8 +317,6 @@ writePage({
   title: "HTTP API",
   description:
     "Every route Dispatch serves under /api/v2: method, path, who may call it, the OAuth scopes it needs, what it serves and how a client pages it, and what it does.",
-  // The route files and the route rows, one a route: the directory, since no one file holds the
-  // table any more.
   sources: ["packages/envoy/internal/dispatch/api"],
   body: () => renderV2(readRoutesV2()),
 });
@@ -350,8 +326,6 @@ writePage({
   title: "HTTP API v1 (deprecated)",
   description:
     "Every route Dispatch still serves under the deprecated /api/v1, until the end a deployment sets: method, path, who may call it, the OAuth scopes it needs, and what it does.",
-  // The route files and the route rows, one a route: the directory, since no one file holds the
-  // table any more.
   sources: ["packages/envoy/internal/dispatch/api"],
   body: () => renderV1(readRoutesV1()),
 });

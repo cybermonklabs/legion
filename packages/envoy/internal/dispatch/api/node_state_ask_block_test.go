@@ -14,16 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk holds one question to one state
-// (askHoldsState). A spec holds one `:::ask` block, q1, and once settlement indexes its ask the
-// question is two nodes the store holds: the block, `<ref_key>#q1` at dispatch://<KEY>/spec#b-q1,
-// which is only the question's place in the spec, and its ask, ask/<uuid> at
-// dispatch://<KEY>/ask/<uuid>, whose node holds the question's state. alice's cookie writes
-// proposed, overtaken and live on the block by its dispatch address and proposed by its store
-// address, and settles it by its dispatch address: each is 409 ASK_HOLDS_STATE naming the ask, and
-// neither node moves its state or gains a state tuple. Her proposed by the ask's own address is
-// then written as on any other node: the ask's row holds proposed, its newest state tuple is
-// proposed written by her, and the block's row holds the state it held before.
 func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
@@ -83,10 +73,6 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	}
 }
 
-// TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk uploads the spec's text as a second
-// document of the same issue. Once the copy's block has a current copied_from to the source ask
-// and no ask of its own, its proposed write is 409 ASK_HOLDS_STATE naming that source. The
-// refusal leaves both nodes' states and state tuple counts as they were.
 func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 	t.Parallel()
 	copied := uploadAskBlockCopy(t, "Copy of a question")
@@ -102,16 +88,6 @@ func TestTheStateRouteRefusesACopiedAskBlockNamingItsSourceAsk(t *testing.T) {
 	copied.requireProposedRefused(t, "proposed on the copied ask block")
 }
 
-// TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames holds the state route to
-// the question map's third case (refs.QuestionMap): a copy no settlement of this build has claimed,
-// whose block has no ask of its own and whose node holds no copied_from tuple, and whose latest
-// version's opening line names the ask it copies as copied_from. The spec's text is uploaded as a
-// second document of the same issue; once settlement has written the copy's provenance into its
-// latest version and owes the copy nothing more, the test takes the copied_from tuples off the
-// copy's block node, so the store holds the copy as the release before left one, its source named
-// in its opening line alone. The question map then gives the block the source ask, and the copy's
-// proposed write is 409 ASK_HOLDS_STATE naming that same ask. The refusal leaves both nodes'
-// states and state tuple counts as they were.
 func TestTheStateRouteRefusesAnUnclaimedCopyNamingTheAskItsOpeningLineNames(t *testing.T) {
 	t.Parallel()
 	copied := uploadAskBlockCopy(t, "An unclaimed copy of a question")

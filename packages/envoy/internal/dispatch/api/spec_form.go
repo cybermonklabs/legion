@@ -34,21 +34,11 @@ const (
 
 const actRead specform.Act = "read"
 
-// SpecForm is the form of The Spec that a process judges with: the roots that DISPATCH_SPEC_ROOTS
-// names, and the server's origins, against which a judgment reads links (baseContext). The zero
-// SpecForm names no root, so only the read route judges anything with it.
 type SpecForm struct {
 	roots   []string
 	origins text.Origins
 }
 
-// NewSpecForm builds the form of The Spec from specRoots, as DISPATCH_SPEC_ROOTS writes them, and
-// the server's origins (text.ServerOrigins), and sets its gate on documents (carryBreaksForm):
-// each carry of an approval that service writes is then judged as the person's own Approve is. It
-// is the one setter of a document service's gate. The server builds its form once, before the
-// boot's restoration schedules a settlement, and builds its API with it; each backfill command
-// builds one for the service it writes through. A value that is no list of issue keys refuses
-// startup.
 func NewSpecForm(specRoots string, origins text.Origins, documents docs.API) (SpecForm, error) {
 	roots, err := parseSpecRoots(specRoots)
 	if err != nil {
@@ -361,7 +351,6 @@ func (r *specFormRefusal) words() specform.Words {
 	return specform.Message(r.act, r.plain(), len(r.findings), r.more, r.notes()...)
 }
 
-// Error is the refusal's words, whole.
 func (r *specFormRefusal) Error() string {
 	return r.words().String()
 }

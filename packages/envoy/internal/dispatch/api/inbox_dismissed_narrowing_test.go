@@ -21,10 +21,6 @@ const (
 	dismissedNarrowingQuery    = "?kind=reply,agent&state=dismissed"
 )
 
-// The Dismissed view answers full pages until the cursor after the fifth page reads no row.
-// A `limit` is not a query parameter of this state. The two SQL statements that cut the page
-// are explained with the arguments the route sent: their generic plans must read no more rows
-// at 1,000 dismissed threads than at 250.
 func TestTheDismissedNarrowingAnswersAtMostOnePage(t *testing.T) {
 	t.Parallel()
 	shape := seedDismissedNarrowing(t)

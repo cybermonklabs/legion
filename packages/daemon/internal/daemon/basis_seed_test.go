@@ -26,8 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The root whose spec step rests on, or waits on, the ancestor's primary document in these tests
-// (dispatch://INFRA-3320, R1 and R3), and the two documents.
 const (
 	basisSeedRoot     = "LEGION-208"
 	basisSeedRootDoc  = "artifact-208"
@@ -35,16 +33,11 @@ const (
 	basisSeedDoc      = "artifact-100"
 )
 
-// basisSeedPerson is the person who reviews the ancestor's document, and basisSeedApprovedAt
-// Dispatch's time of their approval of its version 3.
 var (
 	basisSeedPerson     = dispatch.Actor{Kind: "user", ID: "alice"}
 	basisSeedApprovedAt = time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
 )
 
-// basisDispatch is outboxDispatch with each document's own approval and reviews, by document id,
-// the issue each document belongs to, which the approval read names, each issue as Dispatch
-// shows it, by key, and each ask as Dispatch reads it by its id.
 type basisDispatch struct {
 	outboxDispatch
 	approvals map[string]dispatch.Approval
@@ -80,9 +73,6 @@ func (d *basisDispatch) Ask(_ context.Context, id string) (dispatch.Ask, error) 
 	return ask, nil
 }
 
-// basisSeedRig is the outbox of one daemon over a store holding the root, admitted in its own
-// running tree, and the ancestor, the root of a running tree of its own, with the workflow engine
-// applying the facts the seeds read.
 type basisSeedRig struct {
 	t       *testing.T
 	pool    *store.Pool
@@ -96,7 +86,6 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	// Dispatch shows the root too, whose last_seq the root's gate seed reads before its document.
 	client := &basisDispatch{approvals: map[string]dispatch.Approval{}, reviews: map[string][]dispatch.Review{},
 		owners: map[string]string{basisSeedDoc: basisSeedAncestor, basisSeedRootDoc: basisSeedRoot},
 		issues: map[string]dispatch.Issue{basisSeedAncestor: {Key: basisSeedAncestor, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true},
@@ -113,14 +102,10 @@ func newBasisSeedRig(t *testing.T) *basisSeedRig {
 		putOutboxIssue(t, pool, records, issue)
 		openTree(t, pool, "LEGION", issue.Key)
 	}
-	// The root's own document stands at the version registered, with no review: its read
-	// returns there.
 	client.approvals[basisSeedRootDoc] = dispatch.Approval{IssueKey: basisSeedRoot, State: "draft", LatestVersion: 4, Primary: true}
 	return rig
 }
 
-// basisSeedBasis is the ancestor's approval of version of its document, or its request ask-100
-// for one while pending, as the registration recorded it.
 func basisSeedBasis(version int) record.GateBasis {
 	return record.GateBasis{Issue: basisSeedAncestor, ArtifactID: basisSeedDoc, Version: version,
 		Approval: record.EventMark{Seq: 40, At: basisSeedApprovedAt}, Approver: basisSeedPerson.Name(),
@@ -128,21 +113,16 @@ func basisSeedBasis(version int) record.GateBasis {
 		RegisteredAt: basisSeedApprovedAt.Add(time.Hour)}
 }
 
-// openOnBasis writes key's spec step open at version 4 of its own document on the ancestor's
-// approval of version 3.
 func (r *basisSeedRig) openOnBasis(key, document string) {
 	r.t.Helper()
 	putOutboxGate(r.t, r.pool, r.records, record.OpenOnBasis(record.DesignGate{Issue: key, ArtifactID: document, LatestVersion: 4}, basisSeedBasis(3)))
 }
 
-// pendingOnBasis writes key's spec step closed at version 4, waiting on the ancestor's request
-// ask-100 for a person's approval of version 4.
 func (r *basisSeedRig) pendingOnBasis(key, document string) {
 	r.t.Helper()
 	putOutboxGate(r.t, r.pool, r.records, record.PendOnBasis(record.DesignGate{Issue: key, ArtifactID: document, LatestVersion: 4}, basisSeedBasis(4), "ask-100"))
 }
 
-// gate is the root's spec step as the store holds it.
 func (r *basisSeedRig) gate() record.DesignGate {
 	r.t.Helper()
 	var gate *record.DesignGate
@@ -156,16 +136,11 @@ func (r *basisSeedRig) gate() record.DesignGate {
 	return *gate
 }
 
-// noticesOfKind is every notice of kind the outbox holds keyed by issue, oldest first, delivered
-// or not: the basis tests' rigs read what the daemon told an architect through it.
 func noticesOfKind(t *testing.T, pool *store.Pool, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	return noticesIn(t, pool, "outbox", issue, kind)
 }
 
-// noticesIn is every notice of kind that table holds keyed by issue, or of every kind where kind
-// is "", oldest first: the outbox itself (noticesOfKind) or its record of every row written
-// (outbox_written, writtenNotices).
 func noticesIn(t *testing.T, pool *store.Pool, table, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from `+table+` where kind = $1 and issue = $2
@@ -199,7 +174,6 @@ func (r *basisSeedRig) execute(payload record.OutboxPayload) {
 	}
 }
 
-// basisSeedPending is the pending-basis seed a registration of the root's pending step queues.
 func basisSeedPending(generation uint64) record.PendingBasisSeed {
 	return record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: basisSeedDoc, BasisVersion: 4,
 		Ask: "ask-100", Generation: generation, RegisteredAt: basisSeedBasis(4).RegisteredAt}
@@ -221,8 +195,6 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 	t.Parallel()
 	approvedAt, sentBackAt := basisSeedApprovedAt.Add(24*time.Hour), basisSeedApprovedAt.Add(25*time.Hour)
 	reason := "name the rollback path"
-	// The review list of version 4 Dispatch serves, newest first: the person approved it, and then
-	// sent it back.
 	history := []dispatch.Review{{Version: 4, State: "changes_requested", Actor: basisSeedPerson, At: sentBackAt, Reason: reason},
 		{Version: 4, State: "approved", Actor: basisSeedPerson, At: approvedAt}}
 	changesEnded := `user:alice requested changes on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec): "name the rollback path".`
@@ -260,7 +232,6 @@ func TestThePendingBasisSeedOpensOrEndsTheWaitAsDispatchShowsIt(t *testing.T) {
 			if tc.ancestor != nil {
 				rig.client.issues[basisSeedAncestor] = *tc.ancestor
 			}
-			// What Dispatch shows of the request, which only a read that finds it closed reads.
 			rig.client.asks["ask-100"] = dispatch.Ask{State: "resolved", ClosedBy: dispatch.Actor{Kind: "session", ID: "session-architect"}}
 			generation := max(tc.generation, 1)
 
@@ -340,7 +311,6 @@ func TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest(t *testing.T) {
 			t.Fatalf("basis-ended notices after %s = %#v, want %d, the last naming %q", after, ended, want, unlabelled)
 		}
 	}
-	// Dispatch shows the request open on version 4 throughout.
 	rig.client.approvals[basisSeedDoc] = dispatch.Approval{State: "awaiting", LatestVersion: 4, AskID: "ask-100", WaitingOn: "human"}
 
 	first := register("register", 6)
@@ -374,8 +344,6 @@ func TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce(t *testin
 	t.Run("two changes requests after the approval", func(t *testing.T) {
 		rig := newBasisSeedRig(t)
 		rig.openOnBasis(basisSeedRoot, basisSeedRootDoc)
-		// The document's approval shows the newest review alone, so the first one's reason is the
-		// review list's to give.
 		restore := "and the restore path"
 		rig.client.approvals[basisSeedDoc] = dispatch.Approval{State: "changes_requested", LatestVersion: 3, Version: new(3), Reason: &restore,
 			At: basisSeedApprovedAt.Add(2 * time.Hour), Seq: 47, By: basisSeedPerson}
@@ -466,7 +434,6 @@ func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 	} {
 		putOutboxIssue(t, rig.pool, rig.records, issue)
 	}
-	// The root waits in a phase of its tree, which the boot's catch-up does not read.
 	root := *readIssue(t, rig.pool, basisSeedRoot)
 	root.Phase = phase.Implementing
 	putOutboxIssue(t, rig.pool, rig.records, root)
@@ -521,10 +488,6 @@ func TestTheBootQueuesAPendingBasisSeedForEachPendingStep(t *testing.T) {
 	}
 }
 
-// countedBasisDispatch is basisDispatch counting each document's approval reads and reviews
-// reads, each issue's reads and each ask's reads, and answering failure to every read of the
-// document, issue or ask failing names. onApproval, where set, runs at each approval read before
-// it answers, as an act that lands while the seed's read is on the wire.
 type countedBasisDispatch struct {
 	*basisDispatch
 	approvalReads map[string]int
@@ -573,8 +536,6 @@ func (d *countedBasisDispatch) Ask(ctx context.Context, id string) (dispatch.Ask
 	return d.basisDispatch.Ask(ctx, id)
 }
 
-// cueReadsCounted counts how often the workflow looks up steps by basis document, pending
-// request, or ancestor issue while deciding which steps an event cues.
 type cueReadsCounted struct {
 	record.Store
 	reads int
@@ -595,7 +556,6 @@ func (s *cueReadsCounted) GatesRestingOn(ctx context.Context, tx pgx.Tx, ancesto
 	return s.Store.GatesRestingOn(ctx, tx, ancestors...)
 }
 
-// pendingBasisSeedsOf is every pending-basis seed the outbox holds for issue, oldest first.
 func pendingBasisSeedsOf(t *testing.T, pool *store.Pool, issue string) []record.PendingBasisSeed {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select payload from outbox where kind = $1 and issue = $2 order by id`,
@@ -622,9 +582,6 @@ func pendingBasisSeedsOf(t *testing.T, pool *store.Pool, issue string) []record.
 	return seeds
 }
 
-// The ancestor of TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues, its primary document
-// and its approval request: an issue the daemon does not record, so each of its events reaches the
-// steps that wait or rest on it and no record of its own.
 const (
 	cueAncestor = "LEGION-150"
 	cueDoc      = "artifact-150"
@@ -675,13 +632,9 @@ func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 	waiting := record.PendingBasisSeed{Step: record.DesignStepSpec, ArtifactID: basisSeedRootDoc, BasisArtifactID: cueDoc, BasisVersion: 4, Ask: cueAsk,
 		Generation: 1, RegisteredAt: basis(4).RegisteredAt}
 	for _, tc := range []struct {
-		name string
-		fact intake.Fact
-		// waits says the root's spec step waits on the request; open's step stands open on the
-		// document in every case.
-		waits bool
-		// cue says fact is a cue for the waiting step, and none that it can be a cue for no step
-		// at all.
+		name      string
+		fact      intake.Fact
+		waits     bool
 		cue, none bool
 	}{
 		{name: "a person's approval of the version", fact: review(intake.DispatchArtifactApproved, 4), waits: true, cue: true},
@@ -712,7 +665,6 @@ func TestAnEventReadsDispatchOnlyThroughTheSeedOfEachStepItCues(t *testing.T) {
 				putOutboxGate(t, rig.pool, rig.records, record.PendOnBasis(record.DesignGate{Issue: basisSeedRoot, ArtifactID: basisSeedRootDoc, LatestVersion: 4},
 					basis(4), cueAsk))
 			}
-			// What Dispatch shows: the request open on version 4, and the ancestor at work.
 			rig.client.owners[cueDoc] = cueAncestor
 			rig.client.approvals[cueDoc] = dispatch.Approval{State: "awaiting", LatestVersion: 4, AskID: cueAsk, WaitingOn: "human"}
 			rig.client.issues[cueAncestor] = dispatch.Issue{Key: cueAncestor, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true}
@@ -773,8 +725,7 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 	for _, tc := range []struct {
 		name     string
 		approval dispatch.Approval
-		// closed says the approval shows ask-100 closed, so the seed reads it once.
-		closed bool
+		closed   bool
 	}{
 		{name: "approved by the person", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), At: approvedAt, Seq: 60, By: basisSeedPerson}},
 		{name: "approved naming nobody", approval: dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), At: approvedAt, Seq: 60}},
@@ -870,9 +821,7 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 		name    string
 		failing string
 		failure error
-		// closed has Dispatch show the request closed with no approval, which the seed's read of
-		// it would end the wait on, rather than the person's approval, which would open the step.
-		closed bool
+		closed  bool
 	}{
 		{"Dispatch down for the document", basisSeedDoc, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}, false},
 		{"Dispatch refusing the document", basisSeedDoc, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such artifact"}, false},
@@ -883,8 +832,6 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 			ctx := context.Background()
 			rig := newBasisSeedRig(t)
 			rig.pendingOnBasis(basisSeedRoot, basisSeedRootDoc)
-			// What Dispatch would answer: the person's approval of the version, which would open the
-			// step, or the request closed by a session, which would end the wait.
 			rig.client.approvals[basisSeedDoc] = dispatch.Approval{State: "approved", LatestVersion: 4, Version: new(4), At: basisSeedApprovedAt.Add(24 * time.Hour),
 				Seq: 60, By: basisSeedPerson}
 			if tc.closed {
@@ -942,8 +889,6 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		unreadFailed = "outbox pending-basis seed finishes after its failed read: no step waits on it now"
 	)
 	ctx := context.Background()
-	// seedRig is the rig with the counted client as its Dispatch, which shows ask-100 still
-	// waiting on a person, and its outbox's log on logs.
 	seedRig := func(t *testing.T, logs *syncBuffer) (*basisSeedRig, *countedBasisDispatch) {
 		t.Helper()
 		rig := newBasisSeedRig(t)
@@ -952,7 +897,6 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 		rig.runner.dispatch, rig.runner.log = client, jsonLogger(logs)
 		return rig, client
 	}
-	// runSeed queues seed, of the root's step on ask-100, and drains the outbox once.
 	runSeed := func(t *testing.T, rig *basisSeedRig, seed record.PendingBasisSeed) {
 		t.Helper()
 		enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, basisSeedRoot, seed, time.Now()))
@@ -960,7 +904,6 @@ func TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead(t *testing.T) {
 			t.Fatalf("run the outbox: %v", err)
 		}
 	}
-	// named is every line of logs whose message starts with msg and that names the root and ask-100.
 	named := func(t *testing.T, logs *syncBuffer, msg string) []map[string]any {
 		t.Helper()
 		return slices.DeleteFunc(loggedMessages(t, logs.String(), msg), func(line map[string]any) bool {
@@ -1087,8 +1030,6 @@ func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
 			}
 			client := newCountedBasisDispatch(rig.client)
 			client.failing, client.failure = basisSeedRootDoc, failure
-			// The held clock also holds the lease renewal's ticks, so no tick reads the clock while
-			// the test moves it.
 			clock := microClock()
 			t0 := clock.Now()
 			var logs syncBuffer
@@ -1099,7 +1040,6 @@ func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
 			if err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("date the gate seed of %s at %s: %d rows, %v; want its one row", basisSeedRoot, t0, tag.RowsAffected(), err)
 			}
-			// seed is the gate seed's attempts and next_at, and false where the root has none left.
 			seed := func() (int, time.Time, bool) {
 				t.Helper()
 				rows, err := rig.pool.Query(ctx, `select attempts, next_at from outbox where kind = $1 and issue = $2`, string(record.OutboxKindGateSeed), basisSeedRoot)
@@ -1176,8 +1116,6 @@ func TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing(t *testing.T) {
 	}
 }
 
-// basisOfAnotherProject is basisSeedBasis on issue, an issue of another project than the rig's,
-// with document as its primary document.
 func basisOfAnotherProject(issue, document string, version int) record.GateBasis {
 	basis := basisSeedBasis(version)
 	basis.Issue, basis.ArtifactID = issue, document

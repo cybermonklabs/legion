@@ -21,10 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// releaseRecordRefused is the real release store whose record of a stopped claim on the release's
-// mark (ReleaseSuspendedClaim) fails while err is set. The stop's row then fails after its
-// suspension, as it does when that record's transaction fails or the daemon stops before it, and
-// the row stays queued for its retry. Every other call reaches the real store.
 type releaseRecordRefused struct {
 	outboxTrees
 	err error
@@ -37,9 +33,6 @@ func (s *releaseRecordRefused) ReleaseSuspendedClaim(ctx context.Context, projec
 	return s.outboxTrees.ReleaseSuspendedClaim(ctx, project, issue, token, row)
 }
 
-// queueRoleMessageWake takes a role message's wake of role while the release stands and queues
-// the start the workflow's wake queues for it (workflow's wakeRow): the wake's kind and detail,
-// and WakeTask for a session the release stopped. It answers that start's task.
 func (r *idleRig) queueRoleMessageWake(t *testing.T, role claim.Role) string {
 	t.Helper()
 	ctx := context.Background()
@@ -53,7 +46,6 @@ func (r *idleRig) queueRoleMessageWake(t *testing.T, role claim.Role) string {
 	return task
 }
 
-// startsOf is the task of each start of role the outbox holds for the rig's issue, in id order.
 func (r *idleRig) startsOf(t *testing.T, role claim.Role) []string {
 	t.Helper()
 	var tasks []string
@@ -65,8 +57,6 @@ func (r *idleRig) startsOf(t *testing.T, role claim.Role) []string {
 	return tasks
 }
 
-// runRow runs the rig issue's one outbox row of kind, and of the supervise op where op is not "",
-// as the outbox's lane runs it.
 func (r *idleRig) runRow(t *testing.T, kind, op string) {
 	t.Helper()
 	ctx := context.Background()
@@ -80,11 +70,8 @@ func (r *idleRig) runRow(t *testing.T, kind, op string) {
 	}
 }
 
-// wakePair is what one resume of a role pairs with: the release it names (pod_resumes.release_id)
-// and the pause that holds it (pod_resumes.pause_id), each 0 for none.
 type wakePair struct{ release, pause int64 }
 
-// wakePairs is what each resume of role pairs with, for the rig's issue, in id order.
 func (r *idleRig) wakePairs(t *testing.T, role claim.Role) []wakePair {
 	t.Helper()
 	rows, err := r.pool.Query(context.Background(), `select release_id, coalesce(pause_id, 0) from pod_resumes
@@ -134,8 +121,6 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 	t.Run("a role the release stopped and its mark does not record", func(t *testing.T) {
 		rig := newIdleRig(t)
 		ctx := context.Background()
-		// An earlier release of the issue's pod, recorded before this release: a wake taken while
-		// this release stands pairs with it (store.LatestPodRelease).
 		earlier, _, err := rig.st.RecordPodRelease(ctx, store.PodRelease{Project: "legion", Issue: rig.issue.Key, Generation: 1,
 			Roles: []string{string(claim.RoleImplementer)}, At: time.Now().UTC().Add(-2 * time.Hour)})
 		if err != nil {
@@ -155,9 +140,6 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 		}
 
 		released := rig.queueRoleMessageWake(t, claim.RoleImplementer)
-		// The controls of the checks after the cancel. The wake's start says that the pod was
-		// released and that the message came while the pod was gone, and its resume pairs with the
-		// earlier release.
 		if starts := rig.startsOf(t, claim.RoleImplementer); len(starts) != 1 || !strings.Contains(starts[0], "had been released") ||
 			!strings.Contains(starts[0], "while your pod was gone") {
 			t.Fatalf("the implementer's starts before the cancel = %q, want its wake's one start, whose task says that the pod had been released and that the message came while the pod was gone",
@@ -280,8 +262,6 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 			got.State, got.SuspendedBy, rig.marked(t))
 	}
 
-	// The settlement's wake, as the workflow takes it (wakeReleased): the resume, and the start
-	// that carries the wake's task and the wake's kind (workflow's wakeRow).
 	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
@@ -296,8 +276,6 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 		t.Fatalf("queue the wake's start: %v", err)
 	}
 
-	// The issue's run moves on, so the teardown's store read cancels the release, and the
-	// outbox carries the cancel out.
 	if _, err := rig.pool.Exec(ctx, `update issues set generation = 2 where key = $1`, rig.issue.Key); err != nil {
 		t.Fatalf("move the issue's generation on: %v", err)
 	}
@@ -316,8 +294,6 @@ func TestACancelAfterASettlementWakeTellsTheRoleTheSettlement(t *testing.T) {
 	starts := startRequestsOf(t, rig.pool, rig.issue.Key)
 	const cancelled = "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. " +
 		"Your session, your workspace and any work you had not pushed are as you left them. "
-	// The cancel's start carries the dropped wake's task as the retell of a release that did not
-	// finish gives it, from the wake's kind, detail and task (workflow.CancelledWakeTask).
 	want := workflow.CancelledWakeTask(pods.WakeChecks, "head1 failed build", workflow.WakeTask(pods.WakeChecks, "head1 failed build", workflow.StoppedByRelease))
 	if !strings.HasPrefix(want, cancelled) || !strings.Contains(want, "head1 failed build") {
 		t.Fatalf("the retell of the wake's task = %q, want the cancelled preamble and the settlement", want)
@@ -351,9 +327,6 @@ func TestACancelWhileThePausedProjectTellsTheKeptWakeThatThePauseStoppedTheRole(
 	}
 	pause := openLegionPause(t, rig.pool, time.Now().UTC())
 
-	// The settlement's wake, as the workflow takes it while the project is paused (wakeReleased):
-	// a held wake of the pause, and its start, whose task WakeTask wrote for a session the release
-	// stopped.
 	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
@@ -475,16 +448,11 @@ func TestACancelOfAnIssueThatLeftTheWorkflowLetsItsCloseDeleteTheSandbox(t *test
 	ctx := context.Background()
 	engine := workflow.New(rig.issues, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour}, quietLogger(), workflowtest.Core)
-	// The cancel names the roles it queued a resume for, which is the one place that set is
-	// read after the fact: a resume the lane has already run leaves no row behind.
 	logs := &syncBuffer{}
 	rig.runner.log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	rig.runner.handlers = []intake.Handler{engine}
 	rig.w.releaseIdlePod(ctx, rig.issue.Key)
 
-	// Under the teardown's pod lock, before the store is asked: a person parks the root, which
-	// lingers its tree and queues the close's own rows. The close's SuspendIssue runs through
-	// the same hook, and parks nothing a second time.
 	var parked sync.Once
 	rig.rt.beforeAuthorize = func() {
 		parked.Do(func() {

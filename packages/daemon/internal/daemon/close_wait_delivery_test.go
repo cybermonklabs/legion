@@ -23,53 +23,40 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// leftVerifyingLine is the one line a close-wait notice writes when its delivery finds it no
-// longer true of its issue and finishes it unpublished, and publishedLine the one line of a
-// notice the listener took (noticePublished).
 const (
 	leftVerifyingLine = "outbox notice finished without publishing: its issue left verifying"
 	publishedLine     = "outbox notice published"
 )
 
-// standingNotice is the close-wait-standing notice the workflow queues on LEGION-2 while it waits
-// in verifying, worded as the workflow words it (workflow's tellEachStanding).
 var standingNotice = record.Notice{Kind: record.CloseWaitStandingNotice, Role: claim.RoleArchitect,
 	Reason: "LEGION-2 still waits in verifying for its close. Other terms that hold it:\n- Its child LEGION-3 is open in Dispatch at in_progress since 2026-01-01T00:00:00Z.\nRead the whole wait in close-wait.md."}
 
 var productionNoResultNotice = record.Notice{Kind: record.CloseWaitNoResultNotice, Role: claim.RoleArchitect,
 	Reason: "The production check of LEGION-2 closed as not_run, at generation 1 and merge commit merge-2. These checks have no pass:\n- c-done (no, no_result)\nLEGION-2 stays open in verifying. Read what its close waits for in close-wait.md."}
 
-// checkSettings is each `production_check` the project of the runner's workflow can hold: the
-// tester's role, and off (no role).
 var checkSettings = []struct {
 	name string
 	role claim.Role
 }{{name: "production_check tester", role: claim.RoleTester}, {name: "production_check off"}}
 
-// closeWaitChild is LEGION-2's record standing in at with status, at its first generation.
 func closeWaitChild(at phase.Phase, status string) record.Issue {
 	root := "LEGION-1"
 	return record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: root, Parent: &root, Title: "Child", Phase: at, Generation: 1, Status: status}
 }
 
-// onNextChange is LEGION-2 taken into its first next change: in implementing at generation 2, the
-// change open (record.OnNextChange).
 func onNextChange() record.Issue {
 	child := closeWaitChild(phase.Implementing, "in_progress")
 	child.Generation, child.NextChange, child.NextChanges = 2, 2, 1
 	return child
 }
 
-// backInVerifying is LEGION-2 back in verifying after its first next change: at generation 2,
-// with no change open.
 func backInVerifying() record.Issue {
 	child := closeWaitChild(phase.Verifying, "testing")
 	child.Generation, child.NextChanges = 2, 1
 	return child
 }
 
-// byHand is a move of LEGION-2 written on its record by hand, each record in turn.
 func byHand(moves ...record.Issue) func(*closeWaitRig) {
 	return func(r *closeWaitRig) {
 		r.t.Helper()
@@ -79,9 +66,6 @@ func byHand(moves ...record.Issue) func(*closeWaitRig) {
 	}
 }
 
-// personMoves applies a person's Dispatch move of the child through the runner's workflow, as the
-// daemon applies that event (workflow's dispatchIssue, then leave), and answers the record it
-// left.
 func personMoves(r *closeWaitRig, id, kind, status string) record.Issue {
 	r.t.Helper()
 	open := readIssue(r.t, r.pool, "LEGION-2")
@@ -93,11 +77,6 @@ func personMoves(r *closeWaitRig, id, kind, status string) record.Issue {
 	return *moved
 }
 
-// closedByAPersonOnANextChange takes LEGION-2 into its first next change, written by hand, and
-// has a person close it there: Dispatch's issue.closed with status done and no session behind it.
-// A person's close ends the change (workflow's personClosedPast), so the record it leaves is done
-// with a status the workflow runs in and no change open, and only its phase takes it out of the
-// workflow.
 func closedByAPersonOnANextChange(r *closeWaitRig) {
 	r.t.Helper()
 	byHand(onNextChange())(r)
@@ -108,11 +87,6 @@ func closedByAPersonOnANextChange(r *closeWaitRig) {
 	}
 }
 
-// parkedByAPersonOnANextChange takes the child into its first next change, written by hand, and
-// has a person park it there: Dispatch's issue.updated with status backlog. No leave ends a
-// change, so the record it leaves is done with that change still open, under a lifecycle status
-// the workflow runs in: a delivery that read the open change, or the status, rather than the
-// phase the record holds would take the parked issue for one still at work.
 func parkedByAPersonOnANextChange(r *closeWaitRig) {
 	r.t.Helper()
 	byHand(onNextChange())(r)
@@ -123,15 +97,6 @@ func parkedByAPersonOnANextChange(r *closeWaitRig) {
 	}
 }
 
-// closeWaitRig is tree LEGION-1 as a notice of its child meets it: the root LEGION-1 in
-// implementing, its architect's claim idle over a live process, and the child LEGION-2 in
-// verifying with no architect of its own, so the child's notices reach the root's architect
-// (record.OwningArchitect). The listener has no session on the root architect's topic yet. The
-// runner holds a workflow engine (outbox.engine) whose project names checkRole as the role of its
-// production check, none for `production_check: off`, and a person's close of the child is
-// applied through that engine. Each attempt runs the one row it is given (attempt) at the time of a
-// held clock the test moves, whose timers, the lease renewal's ticks among them, run only when the
-// test fires them, and the runner writes JSON lines into logged.
 type closeWaitRig struct {
 	t         *testing.T
 	pool      *store.Pool
@@ -172,7 +137,6 @@ func newCloseWaitRig(t *testing.T, checkRole claim.Role) *closeWaitRig {
 	return r
 }
 
-// enqueue queues notice on issue, due before the rig's clock, and returns its row with its id.
 func (r *closeWaitRig) enqueue(issue string, notice record.Notice) record.OutboxRow {
 	r.t.Helper()
 	row := mustOutboxRow(r.t, issue, notice, r.clock.Now().Add(-time.Minute))
@@ -185,10 +149,6 @@ func (r *closeWaitRig) enqueue(issue string, notice record.Notice) record.Outbox
 	return row
 }
 
-// attempt runs row as a lane runs it (runRow) at the rig's clock and returns that moment, then
-// moves the clock two minutes on, past the backoff of a row that waited. It runs no other row, so
-// a row a person's close queues beside it, such as the child-closed notice whose delivery wakes a
-// released architect, publishes nothing and wakes nobody in its place.
 func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	r.t.Helper()
 	at := r.clock.Now()
@@ -199,10 +159,6 @@ func (r *closeWaitRig) attempt(row record.OutboxRow) time.Time {
 	return at
 }
 
-// queueWaiting queues notice on LEGION-2 in verifying and runs its first attempt, which waits: the
-// root architect's claim holds its role and no session holds its topic, the listener's no-holder
-// answer. It fails the test unless that attempt tried one publish, delivered nothing and left the
-// row queued, and returns the row.
 func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
 	r.t.Helper()
 	row := r.enqueue("LEGION-2", notice)
@@ -214,10 +170,6 @@ func (r *closeWaitRig) queueWaiting(notice record.Notice) record.OutboxRow {
 	return row
 }
 
-// release suspends the root architect's claim as an idle release's role stop leaves it, its
-// session kept and its process gone (supervise.SuspendedByReleased), and records the claim's row
-// in the store the runner's delivery wake takes its resume against (recordedReleasedClaim says
-// why). Only a wake brings it back.
 func (r *closeWaitRig) release() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -235,7 +187,6 @@ func (r *closeWaitRig) release() {
 	}
 }
 
-// stands is whether outbox row id is still queued.
 func (r *closeWaitRig) stands(id int64) bool {
 	r.t.Helper()
 	var queued bool
@@ -245,17 +196,12 @@ func (r *closeWaitRig) stands(id int64) bool {
 	return queued
 }
 
-// deliveryRead is LEGION-2 as a close-wait notice's delivery reads it in the read that routes the
-// notice: the phase and the lifecycle status the daemon's record holds, and the runner's clock at
-// that read.
 type deliveryRead struct {
 	phase  phase.Phase
 	status string
 	at     time.Time
 }
 
-// childRead is LEGION-2 as the record holds it now, which the next attempt's read finds. It fails
-// the test unless LEGION-2 stands at at, and at status where status is not empty.
 func (r *closeWaitRig) childRead(at phase.Phase, status string) deliveryRead {
 	r.t.Helper()
 	child := readIssue(r.t, r.pool, "LEGION-2")
@@ -265,15 +211,11 @@ func (r *closeWaitRig) childRead(at phase.Phase, status string) deliveryRead {
 	return deliveryRead{phase: child.Phase, status: child.Status}
 }
 
-// rowLines is each line of msg the log holds for row id. Lines of other rows are not counted.
 func (r *closeWaitRig) rowLines(msg string, id int64) []map[string]any {
 	r.t.Helper()
 	return slices.DeleteFunc(loggedMessages(r.t, r.logged.String(), msg), func(line map[string]any) bool { return line["row"] != float64(id) })
 }
 
-// wantLine fails the test unless the log holds one Info line of msg for row id, of kind and
-// issue, that names read's phase and status and, as phase_read_at, read's moment as a time in
-// UTC. A nil read wants a line that names none of phase, status and phase_read_at.
 func (r *closeWaitRig) wantLine(msg string, id int64, kind record.NoticeKind, issue string, read *deliveryRead) {
 	r.t.Helper()
 	lines := r.rowLines(msg, id)
@@ -306,9 +248,6 @@ func (r *closeWaitRig) wantLine(msg string, id int64, kind record.NoticeKind, is
 	}
 }
 
-// dropped fails the test unless the attempt that read read finished row, a notice of kind, with
-// nothing published: no publish tried after the first attempt's, nothing delivered, the row gone,
-// no published line of it, and its one drop line naming read.
 func (r *closeWaitRig) dropped(row record.OutboxRow, kind record.NoticeKind, read deliveryRead) {
 	r.t.Helper()
 	attempts, delivered := r.publisher.snapshot()
@@ -322,9 +261,6 @@ func (r *closeWaitRig) dropped(row record.OutboxRow, kind record.NoticeKind, rea
 	r.wantLine(leftVerifyingLine, row.ID, kind, row.Issue, &read)
 }
 
-// published fails the test unless the last attempt published row's notice once, as it was queued,
-// to LEGION-1's architect and finished the row, with no drop line of it and one published line
-// naming read (nil: naming no read).
 func (r *closeWaitRig) published(row record.OutboxRow, notice record.Notice, read *deliveryRead) {
 	r.t.Helper()
 	if drops := r.rowLines(leftVerifyingLine, row.ID); len(drops) != 0 {
@@ -341,10 +277,6 @@ func (r *closeWaitRig) published(row record.OutboxRow, notice record.Notice, rea
 	r.wantLine(publishedLine, row.ID, notice.Kind, row.Issue, read)
 }
 
-// closeWaitCase is one way LEGION-2 stands at the attempt after the one a close-wait notice waited
-// at in verifying: the move that takes it there (nil leaves it in verifying), the phase and the
-// status its record then holds ("" for whichever status the move left), and whether the delivery
-// drops the notice there rather than publish it.
 type closeWaitCase struct {
 	name    string
 	move    func(*closeWaitRig)
@@ -353,11 +285,6 @@ type closeWaitCase struct {
 	dropped bool
 }
 
-// runCloseWaitCases judges notice in each case on a rig of its own whose workflow's project names
-// checkRole. A case that drops the notice runs twice: once with the root architect's session
-// holding its role again at the judged attempt, and once with the architect's pod released
-// between the attempts, where the drop also wakes nobody. A case that publishes it runs once, the
-// session holding its role.
 func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice, cases []closeWaitCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -381,11 +308,6 @@ func runCloseWaitCases(t *testing.T, checkRole claim.Role, notice record.Notice,
 	}
 }
 
-// judge queues notice on LEGION-2 in verifying, its first attempt waiting (queueWaiting), then
-// releases the root architect where released is set and has its session hold its role again
-// where it is not, moves LEGION-2 as tc says, and judges the next attempt against LEGION-2 as its
-// record then stands: a publish, or a drop that leaves a released architect's pod down, with no
-// resume recorded and the claim still released.
 func (tc closeWaitCase) judge(t *testing.T, checkRole claim.Role, notice record.Notice, released bool) {
 	r := newCloseWaitRig(t, checkRole)
 	row := r.queueWaiting(notice)

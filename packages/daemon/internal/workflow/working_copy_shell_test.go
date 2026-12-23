@@ -29,10 +29,6 @@ func workingCopyShellArgs(t *testing.T, command, workspace string) []string {
 	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
 }
 
-// A remedy's -R argument preserves a task directory as one literal argument, including spaces,
-// both kinds of quote, variable expansion and command substitution. The issue's own working copy
-// still expands LEGION_WORKSPACE intentionally. The old double-quoted concatenation either splits
-// this path or expands its bytes; neither can satisfy the exact argv assertion.
 func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`
@@ -68,10 +64,6 @@ func TestARemedysWorkingCopyIsOneLiteralShellArgument(t *testing.T) {
 	}
 }
 
-// Every repair command names the task directory as exactly one literal argument. Each form of a
-// join repair keeps the subsequent argv intact, including the merge message and revset. The old
-// bare path concatenation cannot pass these checks. Existing join-text tests retain the complete
-// expected repair instructions; this test checks what their commands do at the shell boundary.
 func TestTheJoinRepairCommandsKeepTheWorkingCopyAsOneLiteralShellArgument(t *testing.T) {
 	t.Parallel()
 	const where = `/work/a space/'single'/"double"/$HOME/$(printf expanded)`

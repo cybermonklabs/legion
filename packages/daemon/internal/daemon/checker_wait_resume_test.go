@@ -54,8 +54,6 @@ func TestARejectedCheckerWakeClosesOnlyItsOwnUnfinishedResume(t *testing.T) {
 			payload := record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
 				Generation: root.Generation, CheckOpenedAt: check.OpenedAt, WakeKind: pods.WakeRoleMessage}
 			if name == "wrong-role" {
-				// The row still resolves the checking claim, but names a different role than the
-				// waiting check. Its resume is the claim's, not the incorrectly named role's.
 				payload.Role, payload.Claim = claim.RoleTester, token
 			}
 			enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, root.Key, payload, at))
@@ -155,7 +153,6 @@ func TestAnObsoleteCheckerWakeKeepsTheResumeOfANewerWake(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				// The pause's stop closes before it takes the replacement wake (projectPause.stopTx).
 				if _, err := store.CloseRoleOpenResumeTx(ctx, tx, "legion", root.Key, token, at); err != nil {
 					return err
 				}
@@ -229,9 +226,6 @@ func checkerWaitOtherResume(t *testing.T, r *retroOutboxRig, issue string, token
 		At: time.Now().Add(-time.Minute).UTC().Truncate(time.Microsecond)})
 }
 
-// checkerWaitRejectedResume checks the row itself, the open-resume API, the warning selection
-// at its actual stuck-clock bound, and the warning pass's durable mark. The other claim of the
-// same role stays open and is selected and marked, so suppressing warnings cannot satisfy this.
 func checkerWaitRejectedResume(t *testing.T, r *retroOutboxRig, resume, other int64) {
 	t.Helper()
 	var closed, turned bool
@@ -266,10 +260,6 @@ func checkerWaitRejectedResume(t *testing.T, r *retroOutboxRig, resume, other in
 	}
 }
 
-// checkerWaitBeforeMessageMark uses pgx's existing query tracer at the start of the message-mark
-// statement. supervise has passed the early fence and recorded StartedBy, but has not locked the
-// claim for the mark or read its final state. before can therefore end the real machine through
-// its ordinary decisions on the fixture's original pool, without racing a clock or a held lock.
 func checkerWaitBeforeMessageMark(t *testing.T, r *retroOutboxRig, before func()) {
 	t.Helper()
 	cfg := r.pool.Config()

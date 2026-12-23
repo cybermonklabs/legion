@@ -1,12 +1,5 @@
 package daemon
 
-// A delivery the project release held reaches its claim after the claim's start, and a row the
-// release holds spends no attempt. A release ends with
-// its process, so the tests of a delivery stand in a later process: the claims they read are ones
-// that process's boot found stopped by the release (releaseStoppedClaims), read from the store as
-// openSupervision reads them, and the set, the outbox and the supervisor's durable-state callback
-// are wired as attach wires them.
-
 import (
 	"bytes"
 	"context"
@@ -37,10 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// releaseDeliveries is the three rows that publish to a role's own topic and that a role nobody
-// holds does not reach: each names its recipient and builds its row for that recipient's claim.
-// kept is a phase-ended message's and a hook prompt's row, which keeps its message for the role
-// (publishKeptToRole) where a role message's row ends (nobodyHolds says each rule).
 var releaseDeliveries = []struct {
 	name    string
 	role    claim.Role
@@ -61,10 +50,7 @@ type releaseDeliveryRig struct {
 	sup       *supervisor
 	runner    *outbox
 	publisher *holderPublisher
-	// clock is the rig's one clock: the outbox runs its rows by it, and the supervisor stamps a
-	// claim's ready by it (supervise.Claim.LastReady), so the first-turn bound the outbox counts
-	// from that ready is counted on the time the test moves.
-	clock *heldClock
+	clock     *heldClock
 }
 
 func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDeliveryRig {
@@ -79,12 +65,6 @@ func newReleaseDeliveryRig(t *testing.T, boot ...supervise.Claim) *releaseDelive
 	return rig
 }
 
-// boot wires the rig as a boot of the daemon wires it, over claims, the claims that boot read from
-// the store: a supervisor of its own on the rig's clock, the set openSupervision reads from those
-// claims and from the newest project release the database holds (readReleaseStoppedClaims), and
-// the outbox and the supervisor's durable-state callback, the daemon's own, as attach wires them.
-// A second call is a restart over the same database: the outbox runs on the new supervisor, and
-// the test supervises each claim again as the store held it.
 func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -95,15 +75,10 @@ func (r *releaseDeliveryRig) boot(t *testing.T, claims ...supervise.Claim) {
 	}
 	sup.OnDurableState((&workflowRuntime{pool: r.pool, records: r.records, log: quietLogger(), releaseStopped: stopped}).claimDurableState)
 	r.sup = sup
-	// The tree store is the one a kept role message reads a role's open resume from (wakeComing).
 	r.runner = &outbox{dispatchProject: "LEGION", pool: r.pool, records: r.records, supervisor: sup, project: "legion",
 		notices: r.publisher, log: quietLogger(), now: r.clock.Now, releaseStopped: stopped, trees: r.st}
 }
 
-// recordEndedRelease writes a project release that stopped each of stopped's claims as the
-// release and the boot that ended it write it (store.StartProjectRelease, FinishProjectRelease,
-// EndProjectReleasesAtBoot): its result names each claim it stopped, and the boot ended it at
-// endedAt.
 func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time, stopped ...supervise.Claim) {
 	t.Helper()
 	ctx := context.Background()
@@ -129,8 +104,6 @@ func (r *releaseDeliveryRig) recordEndedRelease(t *testing.T, endedAt time.Time,
 	}
 }
 
-// stoppedByRelease is role's claim on LEGION-208 as a project release leaves it in the store:
-// suspended with the source `project_release`, on the session it ran in.
 func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 	t.Helper()
 	return supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
@@ -138,7 +111,6 @@ func stoppedByRelease(t *testing.T, role claim.Role) supervise.Claim {
 		Session: "ses-" + string(role), SessionFile: "/tmp/" + string(role) + ".jsonl"}
 }
 
-// supervise gives held its machine, as the boot's restore gives each stored claim one.
 func (r *releaseDeliveryRig) supervise(t *testing.T, held supervise.Claim) *supervise.Machine {
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, r.sup, context.Background(), held, "")
@@ -187,12 +159,6 @@ func (r *releaseDeliveryRig) endsUndelivered(t *testing.T, when string, attempts
 	}
 }
 
-// nobodyHolds runs the row and requires the outbox's rule for a role nobody holds, which is the
-// row's kind's: a role message is published once, refused, and finished undelivered
-// (endsUndelivered). A phase-ended message or a hook prompt (kept) is its own row's to keep
-// (publishKeptToRole): published once and refused, it waits for a session to hold the role within
-// its hour, but for a role whose claim failed or retired (ended), which no session holds again, so
-// its row ends before any publish (keptRoleMessageEnded).
 func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when string, attemptsBefore, deliveredBefore int) {
 	t.Helper()
 	if !kept {
@@ -290,8 +256,6 @@ func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *test
 	}
 }
 
-// start starts held's claim as the boot's start does, a resume by rule, with a connection
-// registered for its process to come up on.
 func (r *releaseDeliveryRig) start(t *testing.T, machine *supervise.Machine, held supervise.Claim) {
 	t.Helper()
 	r.sup.deps.Conns.(*fake.Conns).Register(held.Token, fake.NewConn())
@@ -322,7 +286,6 @@ func (r *releaseDeliveryRig) register(t *testing.T, machine *supervise.Machine, 
 	}
 }
 
-// ready reports machine's claim ready, as its agent does before its session takes its role.
 func (r *releaseDeliveryRig) ready(t *testing.T, machine *supervise.Machine, held supervise.Claim) {
 	t.Helper()
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: held.Token, Generation: machine.Claim().Generation, Session: held.Session}); err != nil {
@@ -359,14 +322,11 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 				t.Fatalf("5 s after the ready the row is present=%t with %s, want it waiting until %s, the first-turn bound and its margin after the ready",
 					present, row, roleBy.Format(time.RFC3339Nano))
 			}
-			// The wait says what it waits for, the claim's start after the project release, and
-			// not an idle release's pod coming back, which no wake here brings.
 			if !strings.Contains(row.lastError, "after the start the daemon's boot gives a claim the project release stopped") ||
 				strings.Contains(row.lastError, "released pod") {
 				t.Fatalf("5 s after the ready the row waits with %q, want the wait for the start the boot gives after the project release", row.lastError)
 			}
 
-			// The session takes its role 20 seconds after its ready, at no turn of its own.
 			rig.clock.advance(15 * time.Second)
 			rig.publisher.setAbsent()
 			rig.runAfter(t, roleBy.Sub(rig.clock.Now()))
@@ -414,7 +374,6 @@ func TestAMergeForwardMessageHeldThroughAProjectReleaseWaitsForTheBootsStart(t *
 	rig.publisher.setAbsent(topic)
 	rig.enqueue(t, ask)
 	id := noticeRowID(t, rig.pool)
-	// Read while the row stands: its key names its created_at too (record.OutboxPublishKey).
 	key := publishKey(t, rig.pool, id)
 
 	rig.waits(t, "before the boot's start of the claim has run")
@@ -455,9 +414,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsOutThePacingOfItsStart(t *testi
 		t.Run(tc.name, func(t *testing.T) {
 			stored := stoppedByRelease(t, tc.role)
 			rig := newReleaseDeliveryRig(t, stored)
-			// A machine takes its deps where it is built, so the pacing goes in before the claim
-			// is supervised: it lets the first paced launch out parkedTurn after the rig's now
-			// (parkedFor), and the rig's clock fires that let-out's timer only when a test fires it.
 			rig.sup.deps.WakePace = parkedFor(rig.clock, parkedTurn)
 			machine := rig.supervise(t, stored)
 			rig.publisher.setAbsent(notify.RoleTopicPrefix + string(stored.Token))
@@ -505,8 +461,6 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *te
 			}
 			rig.waits(t, "in the first boot, while the claim it started is launching")
 
-			// The daemon restarts before the claim's session holds its role, and the second boot
-			// reads the claim launching, as the store holds it.
 			launching := machine.Claim()
 			rig.boot(t, launching)
 			machine = rig.supervise(t, launching)
@@ -537,10 +491,8 @@ func TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart(t *te
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
 		for _, since := range []struct {
-			name  string
-			state supervise.ClaimState
-			// turn and ready are how long after the release ended the claim last began a turn
-			// and last reported ready, zero for never.
+			name        string
+			state       supervise.ClaimState
 			turn, ready time.Duration
 		}{
 			{"had a turn and relaunches", supervise.StateLaunching, 2 * time.Minute, time.Minute},
@@ -579,11 +531,10 @@ func TestADeliveryForAClaimThatHeldItsRoleSinceTheReleaseEndsAfterARestart(t *te
 func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		role  claim.Role
-		by    supervise.SuspendSource
-		start record.SuperviseRequest
-		// entry is the entry the role's run names, 0 for none raised.
+		name    string
+		role    claim.Role
+		by      supervise.SuspendSource
+		start   record.SuperviseRequest
 		entry   int64
 		started bool
 	}{
@@ -604,7 +555,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			machine := rig.supervise(t, stored)
 			rig.sup.deps.Conns.(*fake.Conns).Register(stored.Token, fake.NewConn())
 			if tc.entry > 0 {
-				// A phase worker's entry is its run's (record.RunEntry), never its phases row's.
 				if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 					_, err := recordtest.SeedEntry(ctx, tx, rig.records, "LEGION-208", tc.role,
 						record.RunEntry{Entry: tc.entry, Task: "the work of entry 2"}, rig.clock.Now())
@@ -615,7 +565,6 @@ func TestABootStartOfAStoppedPhaseOwnerStartsItAfterItsIssueLeftThePhase(t *test
 			}
 			start := tc.start
 			start.Op, start.Tree, start.Role, start.Generation = "start", "LEGION-208", tc.role, 1
-			// A start queued for news alone is never resumed by rule (record.NewOutboxRow).
 			start.RuleResume = !start.News
 			rig.enqueue(t, start)
 
@@ -657,9 +606,6 @@ func TestAStartTakenOutByAnotherRolesStartStillStartsTheClaimTheProjectReleaseSt
 	if err := rig.st.PutClaim(ctx, stored); err != nil {
 		t.Fatalf("store the tester's claim as the release left it: %v", err)
 	}
-	// The record stands in implementing, where the tester's fail moved it. The tester's start was
-	// written when the issue entered testing and held through the release; the implementer's is
-	// the move back.
 	for _, start := range []record.SuperviseRequest{
 		{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 			Task: "Test the change at its head.", Entry: 1},
@@ -702,7 +648,6 @@ func TestADeliveryForAClaimNoReleaseStoppedEndsWhenNobodyHoldsItsRole(t *testing
 	for _, tc := range releaseDeliveries {
 		for _, state := range []supervise.ClaimState{supervise.StateLaunching, supervise.StateRegistered} {
 			t.Run(tc.name+" for a claim that is "+string(state), func(t *testing.T) {
-				// The claim as the boot read it: coming up, and stopped by no release.
 				held := stoppedByRelease(t, tc.role)
 				held.State, held.SuspendedBy = state, ""
 				rig := newReleaseDeliveryRig(t, held)
@@ -761,7 +706,6 @@ func TestADeliveryForAStoppedClaimOfAClosedIssueWaitsWhileTheBootStartsIt(t *tes
 	for _, tc := range []struct {
 		name string
 		role claim.Role
-		// runs records what the closed issue still runs of token's claim, and answers its end.
 		runs func(t *testing.T, rig *releaseDeliveryRig, closed record.Issue, token claim.Token) (end func())
 	}{
 		{name: "the agent of an open retro after the close", role: claim.RoleImplementer,
@@ -857,7 +801,6 @@ func TestARowTheProjectReleaseHoldsSpendsNoAttempt(t *testing.T) {
 				reads++
 				return githubrest.Client{}, githubPullRequest{}, errors.New("GitHub answered 502")
 			},
-			// Every read fails, so the row applies no answer of GitHub's.
 			applyMergeability: func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error) {
 				return intake.PullRequestMergeability{}, errors.New("a failed read applies no mergeability")
 			},

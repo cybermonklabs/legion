@@ -176,7 +176,6 @@ type readAnswer struct {
 	request http.ResponseWriter
 }
 
-// PartOf is the writer of the request this answer is a member of (accesslog.Part).
 func (a *readAnswer) PartOf() http.ResponseWriter { return a.request }
 
 func (a *readAnswer) Header() http.Header { return a.header }

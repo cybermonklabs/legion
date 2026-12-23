@@ -148,7 +148,6 @@ func (w *drainingWriter) WriteHeader(status int) {
 	}
 }
 
-// Write is the answer's body; a first Write without WriteHeader answers 200, as net/http's does.
 func (w *drainingWriter) Write(p []byte) (int, error) {
 	w.begin(http.StatusOK)
 	if w.replaced {
@@ -157,8 +156,6 @@ func (w *drainingWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
-// Flush flushes the answer once the body is drained, so a handler that flushes early cannot send
-// the answer ahead of it.
 func (w *drainingWriter) Flush() {
 	w.begin(http.StatusOK)
 	if !w.replaced {
@@ -166,7 +163,6 @@ func (w *drainingWriter) Flush() {
 	}
 }
 
-// Unwrap is the connection's own writer, for http.ResponseController.
 func (w *drainingWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }

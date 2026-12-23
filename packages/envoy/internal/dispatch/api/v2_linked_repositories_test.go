@@ -25,13 +25,6 @@ func readChecksV2(t *testing.T, handler http.Handler, issue string) issueResults
 	return issueResults{Issue: issue, Checks: decodeBody[page[displaymodel.CheckBlock]](t, response).Items}
 }
 
-// A result at the head of a pull request the issue links in another repository is taken by POST
-// /api/v2/issues/{key}/results, and its dry run answers the line first, as on /api/v1
-// (TestABeforeMergeResultAtALinkedCommitIsReadThroughThatRepository): the record keeps the linked
-// repository with the row, and GET /api/v2/issues/{key}/checks compares the result with the
-// linked pull request's head, the basis and the compared head naming that repository as repo,
-// while the issue's own pull request names none. Recorded against the issue's own repository
-// alone, the commit would be 400 RESULT_COMMIT_UNKNOWN, since acme/widgets does not hold it.
 func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
@@ -81,17 +74,6 @@ func TestV2RecordsAndReadsAResultAtALinkedRepositorysCommit(t *testing.T) {
 	}
 }
 
-// A read of a linked pull request that did not answer, where no repository is shown to hold the
-// commit, refuses the /api/v2 record and its dry run alike with 502 GITHUB_UNREADABLE, and nothing
-// is stored; a 500 is refused in the same words by both. The words are Dispatch's alone
-// (linkedReadRefusal): none of GitHub's answer reaches them, and a rate-limited read adds the wait
-// GitHub named, in the sentence as in Retry-After. A rate-limited dry run names GitHub's wait in
-// Retry-After. The record after it is refused by the limit Dispatch then holds and sends GitHub
-// nothing; it words the wait that limit has left, the same whole seconds as its Retry-After, which
-// Dispatch reads from the database's clock, and the row's verdict does not depend on how much
-// time passes while GitHub's wait has not run out. That limit must have been recorded with the
-// wait GitHub named. The negative control is the same body where GitHub answers the linked read:
-// the record takes it.
 func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9e"
@@ -178,11 +160,6 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 	}
 }
 
-// The /api/v2 app-installation read holds the path's repository to the names GitHub allows, as its
-// /api/v1 predecessor does (TestAppInstallationPathIsHeldToTheNamesGitHubAllows): `...git` and
-// `.git` leave `..` or an empty name once `.git` is trimmed, and each is 400 INVALID_REPOSITORY,
-// the read asking GitHub nothing. The negative control is a path GitHub allows, which the read
-// asks GitHub about.
 func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
@@ -209,11 +186,6 @@ func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	}
 }
 
-// The mention rules the dispatch_comment tool quotes in Dispatch's words (the contracts'
-// COMMENT_MENTION_*_RULE, validateCommentMentions) are POST /api/v2/issues/{key}/comments's own:
-// a target of another form, a target named twice and an eleventh target are each 400
-// MENTION_INPUT in the same words as POST /api/v1/issues/{key}/comments, and no comment is
-// written by either.
 func TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

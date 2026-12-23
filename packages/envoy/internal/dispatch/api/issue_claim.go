@@ -43,11 +43,6 @@ type claimConflict struct {
 	forcible   bool
 }
 
-// Error is the refusal a caller reads, and it never says more than was established. A live
-// session is named with the title it is running under and can be asked to release the issue;
-// an unresponsive one is named with the state it is in and when it was last seen, because the
-// caller's question is whether to wait and this answers it; a human holder had no liveness to
-// check and no session to message, so the text names the person to ask instead.
 func (c *claimConflict) Error() string {
 	at := c.claim.At.UTC().Format(time.RFC3339)
 	alternative := "or any human can"

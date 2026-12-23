@@ -1,7 +1,3 @@
-// credential_requests_test.go is the unit layer: a fake broker (httptest.Server) proves the
-// proxy's own logic — FEATURE_OFF, approver=me resolution and its refusal, the approver Dispatch
-// names on every decision, and status/body forwarding both ways — without a real broker.
-// contract_test.go is what proves a real broker's handlers round-trip through these same routes.
 package api
 
 import (
@@ -83,7 +79,6 @@ func newCredentialTestHandlerReading(t *testing.T, brokerURL, tokenFile string) 
 }
 
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // captureLog replaces the default logger.
@@ -173,10 +168,6 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 	}
 }
 
-// Every page reads the pending list, since the Needs-you badge counts it, and a Dispatch with no
-// broker is an ordinary deployment: its list answers 200 null, never the 404 a browser logs as a
-// failed request, while the request is held to the same human caller and `approver=me` as one a
-// broker would answer.
 func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 	t.Parallel()
 	t.Run("without a broker", func(t *testing.T) {
@@ -266,8 +257,6 @@ func newFakeBrokerRig(t *testing.T) *fakeBrokerRig {
 	return rig
 }
 
-// The pending list relays the broker's answer untouched, a secret request's approve_url among its
-// rows. That link is the broker's, and Dispatch adds nothing to it.
 func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -297,10 +286,6 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 	}
 }
 
-// A secret request is decided on the broker's page alone, so the broker refuses Dispatch's approve
-// or deny of one; the browser gets that refusal's status and code, Dispatch's own message for the
-// code (never the broker's words), and the page it names,
-// which is the broker's approve_url as the broker sent it.
 func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 	t.Parallel()
 	const brokerWords = "decide it at https://secrets.example.com/approve/rec1"
@@ -337,13 +322,6 @@ func TestCredentialRouteRelaysBrokerRefusalWithFixedMessage(t *testing.T) {
 	}
 }
 
-// TestACredentialRouteRelaysTheBrokersRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE,
-// asking for a wait, when it could not check Dispatch's own account token because the key set of
-// that token's issuer could not be read. The page gets the broker's 503, its code and its
-// Retry-After, a wait past a minute included, so it does not ask again sooner than the broker
-// asked, under Dispatch's fixed message for the code (brokerFixedMessages) and none of the
-// broker's words. The stand-in replays the broker's own answer, captured from its server
-// (unreadablekeysettest).
 func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, retryAfter string }{
@@ -566,14 +544,6 @@ func TestTheSignInListsPassApproveThrough(t *testing.T) {
 	}
 }
 
-// TestDecisionsNameTheCallerNeverTheBrowsersApprover pins the one thing Dispatch adds to a
-// decision: the broker trusts the approver field on its listed caller's word, so approve, deny,
-// dismiss and revoke must send the login Dispatch's own session resolved, canonical lowercase, and
-// forward a machine login's typed code — never an approver, or anything else, the browser put in
-// its body. A dismissal reads no body at all, so it sends the approver alone whatever the browser
-// sent.
-// Approval of a Dispatch sign-in forwards the scopes the browser selected; a denial forwards none,
-// whatever the browser sent, since a denial grants nothing.
 // If this test fails because it is brittle, delete it.
 func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	t.Parallel()
@@ -624,14 +594,7 @@ func TestCredentialRouteTransportFailureIsAgentSecretsUnavailable(t *testing.T) 
 	}
 }
 
-// A token file Dispatch cannot read stops the call before the broker is asked, so the answer
-// names Dispatch's own credential, never the unreachable broker 503 AGENT_SECRETS_UNAVAILABLE
-// would send the operator to, and the one log line it writes names the setting that holds the
-// file and why it could not be read, never the path: the path here is a made-up token, as one
-// pasted where the path goes would be.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
@@ -668,9 +631,6 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	}
 }
 
-// The list asks the broker for the caller's own records in both states, the pending ones and the
-// expired ones nobody has dismissed, on every call: the browser's URL names neither, and a state
-// the browser does add narrows nothing.
 // If this test fails because it is brittle, delete it.
 func TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin(t *testing.T) {
 	t.Parallel()
@@ -722,8 +682,6 @@ func TestApproverLiteralOtherValueIsRejectedBeforeReachingTheBroker(t *testing.T
 	}
 }
 
-// A sign-in belongs to one person, so the two routes that read and end one must name that person
-// from Dispatch's own session and never from the browser, exactly as every decision does.
 // If this test fails because it is brittle, delete it.
 func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	t.Parallel()
@@ -752,10 +710,6 @@ func TestSignInRoutesNameTheCallerNeverTheBrowser(t *testing.T) {
 	})
 }
 
-// One person must reach none of another's sign-ins, and the two halves of that sit in different
-// places: the list is held to the caller by the person Dispatch names, and the revoke by the
-// broker, which answers a sign-in of anybody else as an unknown id. This drives both against a
-// broker that behaves as the real one does.
 func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	t.Parallel()
 	signIns := map[string]string{"signin-alice": "alice", "signin-bob": "bob"}
@@ -819,11 +773,6 @@ func TestOnePersonReachesNoneOfAnothersSignIns(t *testing.T) {
 	}
 }
 
-// The capability route is Dispatch's relay of one fact out of the broker's RFC 8414 metadata, so
-// it has to follow that document, cost the broker one read however many pages ask, answer for a
-// Dispatch with no broker at all, and keep the page rather than lose it when the broker cannot
-// be read. What a lapsed window does with a broker that has stopped answering is the client's
-// own test (internal/dispatch/cipher).
 func TestCredentialCapabilitiesFollowTheBrokersMetadata(t *testing.T) {
 	t.Parallel()
 	const metadata = "GET /.well-known/oauth-authorization-server"

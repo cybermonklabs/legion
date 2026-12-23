@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Under a credential that proves no session, only the daemon of the issue's project rates a retro,
-// as only it writes the retro's record: a person, an agent's session and the daemon of another
-// project, each sending the rating the daemon's own write lands with, are refused 403 STEP_WRITER,
-// whether the retro's record exists or not, and the retro the daemon recorded stays unrated; the
-// daemon's rating of it lands, which is the control.
 func TestARatingIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -54,10 +49,6 @@ func (exactLogin) Login(r *http.Request) (string, error) {
 	return "", identity.ErrNoIdentity
 }
 
-// The writer of an issue's records is the daemon's session, kind and id both: a signed-in person
-// whose login is legion-daemon:LEG is refused the plan write, the rating write and the experiment
-// write 403 STEP_WRITER with nothing written, where the session of that id writes all three, which
-// is the control.
 func TestTheDaemonsIDIsNoWriterButAsASession(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{identity: exactLogin{}})
@@ -97,11 +88,6 @@ func workflowRows(t *testing.T, database *store.Store) int {
 	return rows
 }
 
-// Under a credential that proves no session, only the daemon of the issue's project writes its
-// plan, as it writes its steps (403 STEP_WRITER); an issue Dispatch does not hold is 404
-// ISSUE_NOT_FOUND; a closed issue takes it; the write appends no event of the issue (its
-// plan.recorded is a row no issue owns, TestAPlanWriteAppendsItsEvent) and answers the plan as it
-// stands.
 func TestAPlanWriteIsTheDaemonsAlone(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
