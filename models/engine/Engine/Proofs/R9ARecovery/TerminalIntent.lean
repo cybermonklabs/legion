@@ -1,4 +1,5 @@
 import Engine.Proofs.R9ARecovery.DecisionEffect
+import Engine.Proofs.R9.R9C
 
 namespace Engine.V7.Contracts.Proofs.R9ARecovery
 
@@ -173,5 +174,16 @@ theorem terminalIntentReceivesDisposition (r : Runner Original) (input : InputTr
   exact ⟨m, by omega, result⟩
 
 #print axioms terminalIntentReceivesDisposition
+
+/-- The terminal part of RecoveryRecords uses the certified exact reply
+contract, not an additional assumption about an available reply. -/
+theorem certifiedTerminalIntentReceivesDisposition (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input) (fair : Temporal r)
+    (n issue id : Nat) (intent : (project r input).actionIntent n issue (.terminal id)) :
+    ∃ m ≥ n, ∃ result, DispositionAt r (project r input) (n+1) m issue (.terminal id) result := by
+  have terminal := R9.certifiedR9C r input boot causal ⟨fair.2.1, fair.2.2.1⟩
+  exact terminalIntentReceivesDisposition r input boot terminal n issue id intent
+
+#print axioms certifiedTerminalIntentReceivesDisposition
 
 end Engine.V7.Contracts.Proofs.R9ARecovery
