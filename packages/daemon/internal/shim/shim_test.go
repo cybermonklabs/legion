@@ -1376,19 +1376,17 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	path := socketPath(t)
 	daemon := listen(t, path)
 	child := newOMP(t, "LEGION_WORKSPACE=/legion/workspaces/acme/widgets/widgets-7", "FAKE_OMP_IGNORE_SIGTERM=1")
-	var mu sync.Mutex
-	var returned time.Time
-	ended := make(chan struct{})
+	ended, release := make(chan struct{}), make(chan struct{})
 	cfg := config(t, path, child)
+	// A stop grace that leaves the drain its floor, as TestTheWaitForTheWarmUpIsBoundedByTheStopGrace
+	// sets, so the shim's wait for the warm-up is the one wait of shim.MinWarmUpDrain.
+	cfg.StopGrace = grace + 500*time.Millisecond
 	cfg.WarmCodegraph = func(ctx context.Context, _ procgroup.Starter, _ string, _ time.Time) {
 		<-ctx.Done()
 		close(ended)
-		// What a real warm-up does here: its codegraph child ends on the same context, it logs the
-		// end and releases the lease. That takes time the shim must wait out.
-		time.Sleep(300 * time.Millisecond)
-		mu.Lock()
-		returned = time.Now()
-		mu.Unlock()
+		// What a real warm-up does here — its codegraph child ends on the same context, it logs the
+		// end and releases the lease — takes time the shim must wait out: the test holds it.
+		<-release
 	}
 	clock := newClock()
 	sh := run(t, cfg, clock)
@@ -1401,14 +1399,17 @@ func TestTheShimEndsOnlyOnceAnInFlightWarmUpHasReturned(t *testing.T) {
 	// The child is ignoring its SIGTERM and still running; the warm-up has already been ended.
 	testwait.Receive(t, "the warm-up's context to end when the child was told to stop", ended)
 	expired.elapse()
+	// The child is killed; Run now waits for the warm-up, bounded on its clock (drainWarmUp), and
+	// has not returned while the warm-up is held.
+	clock.next(t, shim.MinWarmUpDrain)
+	select {
+	case <-sh.done:
+		t.Fatalf("Run returned with the warm-up still running; log:\n%s", sh.log)
+	default:
+	}
+	close(release)
 	if code := sh.wait(t); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("the shim exited %d, want the child's %d", code, 128+int(syscall.SIGKILL))
-	}
-	exited := time.Now()
-	mu.Lock()
-	defer mu.Unlock()
-	if returned.IsZero() || returned.After(exited) {
-		t.Fatalf("Run returned at %s with the warm-up still running (it returned at %s); log:\n%s", exited.Format(time.StampMilli), returned.Format(time.StampMilli), sh.log)
 	}
 }
 

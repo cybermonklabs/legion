@@ -336,9 +336,9 @@ func TestDispatchRefusesAnExistingClusterDispatchCannotRunIn(t *testing.T) {
 // refusals that named the seed name what is left of them: a cluster with no Workload Identity pool
 // is refused for the pods' principal alone, and one with the Secret Manager add-on off is refused
 // only where the app's pod still mounts a Secret Manager secret through the add-on's CSI driver,
-// azureEmbedKeySecret or legionStateTokens, naming each it mounts. A cluster with the add-on off is
-// taken where no pod mounts one, the keyless Azure sign-in's projected token included, and the
-// component then registers no SecretProviderClass at all. Each refusal leaves nothing of the
+// azureEmbedKeySecret, chatTokenSecret or legionStateTokens, naming each it mounts. A cluster with
+// the add-on off is taken where no pod mounts one, the keyless Azure sign-in's token included,
+// and the component registers no SecretProviderClass. Each refusal leaves nothing of the
 // component registered, as TestDispatchRefusesAnExistingClusterDispatchCannotRunIn's do.
 func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *testing.T) {
 	t.Parallel()
@@ -370,6 +370,11 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 			refused + "has the Secret Manager add-on off: the app's pod mounts legionStateTokens through it"},
 		{"the Secret Manager add-on off and azureEmbedKeySecret", setAzureKey, addOnOff,
 			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret through it"},
+		{"the Secret Manager add-on off and chatTokenSecret", func(a *gcp.DispatchArgs) {
+			a.ChatEndpoint = pulumi.String("https://example.invalid/v1")
+			a.ChatModel = pulumi.StringRef("example-chat-model")
+			a.ChatTokenSecret = pulumi.String("projects/example-project/secrets/dispatch-chat")
+		}, addOnOff, refused + "has the Secret Manager add-on off: the app's pod mounts chatTokenSecret through it"},
 		{"the Secret Manager add-on off, azureEmbedKeySecret and legionStateTokens", func(a *gcp.DispatchArgs) { setAzureKey(a); setLegionStateToken(a) }, addOnOff,
 			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret and legionStateTokens through it"},
 	} {

@@ -489,7 +489,7 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 	fetchSideBySide(ctx, len(keys), func(fetchCtx context.Context, index int) {
 		key := keys[index]
 		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub,
+			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(),
 			c.answers, carry, key[0], key[1], key[2], c.server.resultsNow())
 	})
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
@@ -899,7 +899,7 @@ type commitPullRead struct {
 // Two requests planning before either claims can both fetch a pair; only apply takes the claim.
 // A result is planned once, by learn's memo key (readThroughKey).
 func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) map[[2]string]commitPullRead {
-	if c.server.deps.GitHub == nil {
+	if c.server.deps.resultsGitHub() == nil {
 		return nil
 	}
 	c.readAnsweredElsewhere(ctx, checks)
@@ -942,7 +942,7 @@ func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []dis
 	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
 		read := &reads[index]
 		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, read.repo, read.sha, c.server.resultsNow())
+			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, read.repo, read.sha, c.server.resultsNow())
 		read.fetched, read.whole = true, fetchCtx.Err() == nil
 	})
 	fetched := make(map[[2]string]commitPullRead, len(reads))
@@ -1384,7 +1384,7 @@ func (c *comparisonReader) onNamedBranch(
 // pull request whose head reaches that commit after the record would never be learned. The read
 // of the repository is that repository's own.
 func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, reads map[[2]string]commitPullRead) bool {
-	if c.server.deps.GitHub == nil {
+	if c.server.deps.resultsGitHub() == nil {
 		return false
 	}
 	issue, sha := result.CheckIssueKey, result.CommitSHA
@@ -1484,7 +1484,7 @@ func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string
 func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
 	if !read.fetched {
 		return c.server.deps.Attributor.ReadCommitPulls(
-			ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, &c.messages, repo, sha, now)
+			ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, repo, sha, now)
 	}
 	// The fetch stamps its heads, but application is the serial read's observation moment.
 	for index := range read.pulls.Heads {
@@ -1770,9 +1770,9 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	var branch string
 	var read delivery.RepositoryRead
 	if c.readOnly {
-		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.GitHub, &c.carried, repo, c.server.resultsNow())
+		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
 	} else {
-		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.GitHub, repo, c.server.resultsNow())
+		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
 	}
 	c.defaults[repo] = defaultBranchAnswer{branch: branch, read: read}
 	return branch, read
@@ -1807,7 +1807,7 @@ func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		carry = &c.carried
 	}
 	answer := c.server.branches.ApplyCommitOnBranch(
-		ctx, c.server.deps.Store.Pool, c.server.deps.GitHub, c.answers,
+		ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
 		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.commits[memo] = answer

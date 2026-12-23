@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
@@ -406,16 +407,13 @@ func TestLiveSeedReachesNATS(t *testing.T) {
 // this module's go.mod requires.
 const pulumiSDK = "github.com/pulumi/pulumi/sdk/v3"
 
-// goOutput runs the go command in dir and returns its stdout, failing the test with its stderr
-// when it exits non-zero.
+// goOutput runs go in dir, streaming its stderr and returning stdout, or failing with both streams.
 func goOutput(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	var stderr strings.Builder
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	require.NoError(t, err, "go %s in %s:\n%s", strings.Join(args, " "), dir, stderr.String())
+	out, err := testgo.Output(cmd)
+	require.NoError(t, err, "go %s in %s", strings.Join(args, " "), dir)
 	return string(out)
 }
 
@@ -534,6 +532,6 @@ func main() {
 		pulumiSDK, resolved, pulumiSDK, pinned)
 	build := exec.Command("go", "build", "./...")
 	build.Dir = dir
-	out, err := build.CombinedOutput()
-	require.NoError(t, err, "go build ./... of the SDK consumer:\n%s", out)
+	_, err := testgo.Output(build)
+	require.NoError(t, err, "go build ./... of the SDK consumer")
 }

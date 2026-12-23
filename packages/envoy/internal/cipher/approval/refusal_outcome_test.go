@@ -21,6 +21,7 @@ import (
 // page is printed, so the current policy no longer lets ada approve it. The reason travels to the
 // page in a fixed code the broker maps to its own sentence, so a forged code, or one outside the
 // set, reads as a line with no reason did before, and the address can write no words of its own.
+// If this test fails because it is brittle, delete it.
 func TestARefusedDecisionSaysWhyItIsStillPending(t *testing.T) {
 	r := newRig(t)
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -58,6 +59,7 @@ func TestARefusedDecisionSaysWhyItIsStillPending(t *testing.T) {
 // secret whose requesters name a Google group the broker has not read in the last two hours is
 // refused and leaves the request pending, and the page says why in its own words, not as a policy
 // that no longer lets her approve it: the same approval works once the group is read.
+// If this test fails because it is brittle, delete it.
 func TestARefusalForAnUnreadGroupSaysToApproveOnceItIsRead(t *testing.T) {
 	const group = "operators@example.com"
 	directory := groupstest.New()

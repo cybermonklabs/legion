@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/logtest"
 )
 
-// A client built without WithLogger wrote each line through slog.Default() as the line was
-// written, before the client took a logger, so a program that set the default after it built a
-// client found that client's lines where it set them. The logger such a client takes still does:
-// the row builds the options first, sets the default after, and reads the line, attributes and
-// group included, from the default set last.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the whole process shares and which is what this row reads.
 func TestAClientBuiltWithoutALoggerWritesWhereTheDefaultPointsAtEachLine(t *testing.T) {
 	opts := parseConnectOptions([]ConnectOption{})
@@ -31,16 +25,6 @@ func TestAClientBuiltWithoutALoggerWritesWhereTheDefaultPointsAtEachLine(t *test
 	}
 }
 
-// The default can change between a logger's Enabled and its handler's Handle. followsDefault's
-// Handle checks the record against the handler it hands it to, so a record below the level of the
-// default in force when it is written is dropped, as slog.Default() would have dropped it. The row
-// sets a WARN-level default and hands an INFO record straight to the handler, the call Enabled
-// would have let through under an earlier default. The row swaps the process default, which is
-// the thing under test. It stays because it catches a real regression and the other rows cannot:
-// a handler that forwards to slog.Default() but reads Enabled on itself, or on the default it was
-// built over, takes a record the current default would drop. followsDefault reads the target
-// handler once per record and asks that handler, and this row fails the moment it stops doing so.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault), which the whole process shares and which is what this row reads.
 func TestTheDefaultFollowingHandlerDropsARecordTheCurrentDefaultDoesNotTake(t *testing.T) {
 	var logs logtest.Buffer

@@ -38,15 +38,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// docsPackage is the package whose file and tests the rule reads.
-	docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
-	// reviewFile is the file whose constants the rule reads.
-	reviewFile = "approval_review.go"
-	// census is the test file's variable that names the planned reads, and constantField the
-	// field of each of its rows that names a read's constant.
-	census        = "newestReviewQueries"
-	constantField = "constant"
-	// reviewOrderIndex is the index a planned read takes.
+	docsPackage      = "github.com/sjawhar/envoy/internal/dispatch/docs"
+	reviewFile       = "approval_review.go"
+	census           = "newestReviewQueries"
+	constantField    = "constant"
 	reviewOrderIndex = "artifact_reviews_by_artifact_event_seq"
 )
 
@@ -96,8 +91,6 @@ func run(pass *analysis.Pass) (any, error) {
 				if index >= len(value.Values) {
 					continue
 				}
-				// A query constant is written as a raw string spliced with ReviewColumns and
-				// ReviewOrder, and only its own literals, joined by a space, say which table it reads.
 				text := strings.ToLower(sqltext.LiteralsWithin(value.Values[index]))
 				if !strings.Contains(text, "from artifact_reviews") || !strings.Contains(text, "limit 1") {
 					continue
@@ -111,9 +104,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// plannedConstants is the constant each row of the census names: the string value of its
-// constant field, keyed or in its place. A census or a row in a form the rule cannot read is
-// reported where it is, never passed over, and ok is false when the census itself is such.
 func plannedConstants(pass *analysis.Pass, rows ast.Expr) (planned map[string]bool, ok bool) {
 	literal, ok := astread.Composite(pass, rows, census, "the constants it names")
 	if !ok {
@@ -131,8 +121,6 @@ func plannedConstants(pass *analysis.Pass, rows ast.Expr) (planned map[string]bo
 	return planned, true
 }
 
-// rowConstant is the string value of row's constant field, or nil where row is no struct literal
-// with such a field holding a string constant.
 func rowConstant(pass *analysis.Pass, row ast.Expr) *string {
 	literal, ok := row.(*ast.CompositeLit)
 	if !ok {

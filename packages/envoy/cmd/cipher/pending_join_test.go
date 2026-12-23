@@ -99,6 +99,7 @@ func (b *heldBroker) took() []string {
 	return slices.Clone(b.calls)
 }
 
+// If this test fails because it is brittle, delete it.
 // TestAUseCommandRefusedOverAPendingRequestWaitsForItAndAsksNoMore: an ask the broker refuses
 // REQUEST_PENDING over a request whose sentence names it is not asked again while that request
 // waits. With --wait 0s the command exits 75 naming the request and the command that reads it. A

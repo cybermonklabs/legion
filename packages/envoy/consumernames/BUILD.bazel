@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "consumernames_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "family_keys_test.go",

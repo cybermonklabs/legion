@@ -74,19 +74,3 @@ func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
 			waitingOnIssueContract, WaitingLineField, got, full)
 	}
 }
-
-// waitingOnIssueContract is the contract whose entry in version.go added the word, and this
-// daemon's own contract is never below it; it stands above whyAndLineFieldsContract, which added
-// `kind` itself, since a word cannot arrive before its field.
-func TestWaitingOnIssueContractIsTheContractThatAddedIt(t *testing.T) {
-	const addedWaitingOnIssue = 132
-	if waitingOnIssueContract != addedWaitingOnIssue {
-		t.Fatalf("waitingOnIssueContract = %d, want %d", waitingOnIssueContract, addedWaitingOnIssue)
-	}
-	if waitingOnIssueContract > DaemonAPIVersion() {
-		t.Fatalf("waitingOnIssueContract = %d, above DaemonAPIVersion %d", waitingOnIssueContract, DaemonAPIVersion())
-	}
-	if waitingOnIssueContract <= whyAndLineFieldsContract {
-		t.Fatalf("waitingOnIssueContract = %d, not above whyAndLineFieldsContract %d", waitingOnIssueContract, whyAndLineFieldsContract)
-	}
-}

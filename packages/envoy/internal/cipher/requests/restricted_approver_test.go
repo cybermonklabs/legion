@@ -912,6 +912,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		{"the name server does not answer in time", readsThrough(resolvedAs(&net.DNSError{Err: "i/o timeout", Name: "dispatch.example", IsTimeout: true}))},
 	} {
 		t.Run("the named approver's revoke goes ahead: "+fault.name, func(t *testing.T) {
+			t.Parallel()
 			rows := ownerApproverRows(t, secondMember)
 			fault.set(t, rows)
 			wentAhead(t, rows, secondMember)
@@ -922,6 +923,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	// clocktest.Fake here: the revoke runs on a goroutine of its own, and once the read has reached
 	// Dispatch the test moves the fake past the bound (passBound).
 	t.Run("the named approver's revoke goes ahead: Dispatch answers after the read's bound", func(t *testing.T) {
+		t.Parallel()
 		rows := ownerApproverRows(t, secondMember)
 		fake := clocktest.New(time.Now())
 		rows.m.Clock = fake
@@ -995,6 +997,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		// runs on a clocktest.Fake that no row moves: the fault, not how long a loaded machine
 		// takes to reach it, decides the read.
 		t.Run("the named approver's revoke is refused: "+fault.name, func(t *testing.T) {
+			t.Parallel()
 			rows := ownerApproverRows(t, secondMember)
 			rows.m.Clock = clocktest.New(time.Now())
 			fault.set(t, rows)
@@ -1002,6 +1005,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		})
 	}
 	t.Run("the named approver's revoke is refused: Dispatch's delayed TLS certificate does not verify", func(t *testing.T) {
+		t.Parallel()
 		rows := ownerApproverRows(t, secondMember)
 		now := time.Now()
 		readClock, handshakeClock := clocktest.New(now), clocktest.New(now)
@@ -1037,6 +1041,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}
 	})
 	t.Run("the named approver's revoke whose caller hung up while it read is refused", func(t *testing.T) {
+		t.Parallel()
 		rows := ownerApproverRows(t, secondMember)
 		ctx, hangUp := context.WithCancel(t.Context())
 		// Dispatch has the request when the caller goes: the transport fails with the caller's
@@ -1101,6 +1106,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}},
 	} {
 		t.Run("while Dispatch's person route "+outage.name+", the named approver's revoke goes ahead", func(t *testing.T) {
+			t.Parallel()
 			rows := ownerApproverRows(t, secondMember)
 			down := personRouteFails(t, rows, outage.fail)
 			wentAhead(t, rows, secondMember)
@@ -1111,6 +1117,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		for _, arm := range everyArm {
 			for _, person := range []string{secondMember, guestMember} {
 				t.Run("while Dispatch's person route "+outage.name+", "+person+"'s revoke of "+arm.name+" is refused", func(t *testing.T) {
+					t.Parallel()
 					rows := arm.build(t)
 					down := personRouteFails(t, rows, outage.fail)
 					refused(t, rows, person, nil, unread)
@@ -1122,6 +1129,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}
 	}
 	t.Run("while Dispatch answers, the named approver's revoke ends the grant with their member kind read", func(t *testing.T) {
+		t.Parallel()
 		rows := ownerApproverRows(t, secondMember)
 		kinds := projectaccesstest.NewServer(t, nil, approverKinds())
 		rows.m.Projects = kindsAskedOf{
@@ -1143,6 +1151,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 	})
 	for _, arm := range servicePodArms {
 		t.Run("while Dispatch answers, a full member's revoke of "+arm.name+" ends it", func(t *testing.T) {
+			t.Parallel()
 			rows := arm.build(t)
 			capture := captureRecords(rows.m)
 			if err := rows.m.RevokeByApprover(t.Context(), rows.grant, secondMember, record.HumanActor(secondMember)); err != nil {
@@ -1166,6 +1175,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 			}, dispatchread.ErrBrokerRefused, refusedUs},
 		} {
 			t.Run("a member's revoke of "+arm.name+" is refused while Dispatch's person route answers "+fault.name, func(t *testing.T) {
+				t.Parallel()
 				rows := arm.build(t)
 				personRouteFails(t, rows, fault.set)
 				refused(t, rows, secondMember, fault.is, fault.why)
@@ -1173,6 +1183,7 @@ func TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer(t *testing.T) 
 		}
 	}
 	t.Run("a failure an earlier read kept is asked again", func(t *testing.T) {
+		t.Parallel()
 		rows := ownerApproverRows(t, guestMember)
 		rows.dispatch.SetDown(true)
 		// The grant list asks what kind of member guestMember is, and the client keeps the failure

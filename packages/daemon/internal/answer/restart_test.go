@@ -352,6 +352,7 @@ func TestAnswerAgainListsEveryRecordOfTheQuestion(t *testing.T) {
 // question: each opens the list with its sentence (recordedCallsIntro) and the record's call line,
 // and the run whose session does not show the question gives its records before the question. A
 // question with no record of an earlier run gets no list and no such sentence.
+// If this test fails because it is brittle, delete it.
 func TestTheListOfRecordsOpensWithItsSentence(t *testing.T) {
 	ran, viewed := 0, "PR #7 is open."
 	earlier := []store.AnswerToolCall{{Seq: 1, Tool: store.ToolGH, Args: []string{"pr", "view", "7"}, Result: &viewed, Exit: &ran}}

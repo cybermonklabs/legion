@@ -44,6 +44,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testgo",
         "//packages/envoy/testnkeys",
         "@com_github_pulumi_pulumi_command_sdk//go/command",
         "@com_github_pulumi_pulumi_docker_sdk_v5//go/docker",

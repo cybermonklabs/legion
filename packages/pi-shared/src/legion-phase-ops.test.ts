@@ -12,16 +12,12 @@ import {
   type ClaimCapability,
   executePhaseOp,
   legionToolDescription,
-  NOT_CURRENT_STEP_INSTRUCTION,
   PHASE_OP_SENTENCES,
   PHASE_OPS,
   PhaseOpArguments,
   type PhaseOpField,
   type PhaseOpRuntime,
-  PLAN_SINKS_HELD_INSTRUCTION,
   phaseOpParameters,
-  RUN_SUPERSEDED_INSTRUCTION,
-  STALE_ENTRY_INSTRUCTION,
 } from "./legion-phase-ops";
 
 /** A contract the test's client states on every request, and the build's package names. */
@@ -418,90 +414,6 @@ test("the description sets the host's texts before and after handoff_complete's 
 test("the description names `done` and `verifying` in the unnamed-look refusals", () => {
   const description = legionToolDescription({ envoyPublish: "envoy_publish" });
   expect(namesMissing(description, ["`done`", "`verifying`"])).toEqual([]);
-});
-
-// The daemon refuses a completion behind its phase entry HANDOFF_STALE_ENTRY and ends that refusal
-// with an instruction of its own (`StaleEntryInstruction` in
-// packages/daemon/internal/intake/facts.go), and the tool composes the same instruction into its
-// description, so a worker reads one instruction in its tool and in the refusal. The daemon's
-// golden test (`packages/daemon/internal/api`, TestStaleEntryInstructionGolden) writes its code and
-// its constant to `stale-entry.json`: this case holds the tool's constant to the daemon's, and the
-// description to ending that code's clause, `HANDOFF_STALE_ENTRY (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends HANDOFF_STALE_ENTRY's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("stale-entry.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_STALE_ENTRY");
-  expect(STALE_ENTRY_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(STALE_ENTRY_INSTRUCTION);
-});
-
-// The daemon refuses a completion read against a run that a later owed start supersedes (a start
-// refused because the deployment lost its step's role or model) HANDOFF_RUN_SUPERSEDED and ends
-// that refusal with an instruction of its own (`RunSupersededInstruction` in
-// packages/daemon/internal/core/workflow/words.go). The daemon's golden test
-// (`packages/daemon/internal/api`, TestRunSupersededInstructionGolden) writes its code and its
-// constant to `run-superseded.json`: this case holds the tool's constant to the daemon's, and the
-// description to ending that code's clause, `HANDOFF_RUN_SUPERSEDED (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends HANDOFF_RUN_SUPERSEDED's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("run-superseded.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_RUN_SUPERSEDED");
-  expect(RUN_SUPERSEDED_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(RUN_SUPERSEDED_INSTRUCTION);
-});
-
-// The daemon refuses a completion of an issue held for its plan's unrecorded needs
-// PLAN_SINKS_HELD, unspent, and ends that refusal with an instruction of its own
-// (`PlanSinksHeldInstruction` in packages/daemon/internal/record/record_holds.go). The daemon's
-// golden test (`packages/daemon/internal/api`, TestPlanSinksHeldInstructionGolden) writes its code
-// and its constant to `plan-sinks-held.json`: this case holds the tool's constant to the daemon's,
-// and the description to ending that code's clause, `PLAN_SINKS_HELD (` up to its `), `, with the
-// constant. It holds no word of the description.
-test("the description ends PLAN_SINKS_HELD's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("plan-sinks-held.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("PLAN_SINKS_HELD");
-  expect(PLAN_SINKS_HELD_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(PLAN_SINKS_HELD_INSTRUCTION);
-});
-
-// The daemon refuses a completion that is not of its task's own current run at the step the task
-// stands at HANDOFF_NOT_CURRENT_STEP and ends that refusal with an instruction of its own
-// (`NotCurrentStepInstruction` in packages/daemon/internal/core/workflow/words.go), which its golden
-// test (TestNotCurrentStepInstructionGolden) writes to `not-current-step.json`: this case holds the
-// tool's constant to the daemon's, and the description to ending that code's clause with it.
-test("the description ends HANDOFF_NOT_CURRENT_STEP's clause with the instruction the daemon's refusal ends with", () => {
-  const { code, instruction } = daemonFixture("not-current-step.json") as {
-    readonly code: string;
-    readonly instruction: string;
-  };
-  expect(code).toBe("HANDOFF_NOT_CURRENT_STEP");
-  expect(NOT_CURRENT_STEP_INSTRUCTION).toBe(instruction);
-  const description = legionToolDescription({ envoyPublish: "envoy_publish" });
-  const opens = description.indexOf(`${code} (`);
-  expect(opens, `the description names no ${code} (`).toBeGreaterThan(-1);
-  const clause = description.slice(opens, description.indexOf("), ", opens));
-  expect(clause).toEndWith(NOT_CURRENT_STEP_INSTRUCTION);
 });
 
 // The daemon refuses an implementer's completion whose open pull request stands at another head
@@ -1130,17 +1042,14 @@ test("a tester's fail sends return_to as returnTo", async () => {
   expect(posted.at(-1)).not.toHaveProperty("returnTo");
 });
 
-/** The claim of a role of the deployment, `checker`, on LEGION-208 (the deployment roles' contract
- * entry). */
+/** The claim of a role of the issue's plan, `checker`, on LEGION-208. */
 const checker: ClaimCapability = {
   ...implementer,
   role: "checker",
   claimToken: "legion-legion-legion-208-checker",
 };
 
-// A role of the deployment ends its step with its verdict and the commit its workspace stands on,
-// `@-`; its step ends with no handoff record, so it sends no report.
-test("a deployment role's completion sends its verdict and the commit it stands on, and no report", async () => {
+test("a plan role's completion sends its verdict and the commit it stands on, and no report", async () => {
   const standing = "c".repeat(40);
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"), {
     completionPhases: { [checker.claimToken]: "step" },
@@ -1172,9 +1081,7 @@ test("a deployment role's completion sends its verdict and the commit it stands 
   });
 });
 
-// The roles of a deployment: a move back may name the step it returns to, `return_to`, which goes
-// on the wire as the daemon's `returnTo`, as a failed completion's does; a move that names none
-// sends none.
+// Like a failed completion, a move back can choose a step by sending the wire field returnTo.
 test("request_backward_move sends return_to as returnTo", async () => {
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
   await expect(

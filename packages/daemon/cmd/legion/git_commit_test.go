@@ -432,7 +432,7 @@ func TestGitWrapperTrailerTakesTheSessionDispatchActsAs(t *testing.T) {
 	}{
 		{"LEGION_ROLE unset", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id"}, []string{"Omp-Session: dispatch-id"}},
 		{"LEGION_ROLE=Bogus, outside the role grammar", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=Bogus"}, []string{"Omp-Session: dispatch-id"}},
-		{"LEGION_ROLE=checker, a role a deployment defines", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=checker"},
+		{"LEGION_ROLE=checker, a role an issue's plan defines", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=checker"},
 			[]string{"Omp-Session: dispatch-id", "Legion-Role: checker"}},
 		{"LEGION_ROLE=controller", []string{"DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=dispatch-id", "LEGION_ROLE=controller"},
 			[]string{"Omp-Session: dispatch-id", "Legion-Role: controller"}},

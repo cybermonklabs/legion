@@ -30,65 +30,23 @@ import (
 // dials the server's URL, which names the server's relay and so survives Server.Stop and
 // Server.Start.
 type Gate struct {
-	t       testing.TB
-	address string
-	server  string
-	// claim and reservation hold the gate's port from StartGate to the test's end, open or closed
-	// (holdGatePort).
+	t           testing.TB
+	address     string
+	server      string
 	claim       net.Listener
 	reservation int
 
-	mu sync.Mutex
-	// relay is the gate's listener and its copies while the gate is open, and nil while it is
-	// closed.
+	mu    sync.Mutex
 	relay *relay
 }
 
-// While a gate is closed nothing listens at its address, since a listening or accepting port would
-// let the test the gate serves pass while testing nothing. The port is never free all the same:
-// from StartGate to the test's end the gate holds it twice over (holdGatePort).
-//
-//   - A reservation: a socket bound to the gate's address with SO_REUSEADDR that never listens
-//     (testport.Reserve). A dial of it is refused, and the gate's listener binds beside it at each
-//     Open, since Go's listeners set SO_REUSEADDR too. A program that binds the port without
-//     SO_REUSEADDR is refused, closed gate or open.
-//   - A claim: the abstract unix socket gateClaim(port), which one socket of the machine's network
-//     namespace can hold at a time. Every gate's own sockets set SO_REUSEADDR, so the reservation
-//     alone would let a second gate bind beside a closed one; the claim keeps every other gate off
-//     the port.
-//
-// Both hold only on Linux. The reservation rests on Linux's bind rules (testport.Reserve), and a
-// unix socket name that starts with @ is abstract only on Linux: elsewhere it is a file in the
-// current directory that nothing unlinks. So StartGate refuses to run on any other system. Every
-// place a Gate runs today is Linux: CI's ubuntu-24.04 runners, the development boxes, and Legion's
-// worker pods, whose gVisor sandbox presents the Linux interface.
-//
-// What neither stops is another program that picks the number itself and binds it with
-// SO_REUSEADDR. Docker does that for a container's published random host port inside the
-// kernel's ephemeral range: it picks the number from its own allocator over that range and binds
-// it with SO_REUSEADDR before it listens (moby daemon/libnetwork/portallocator,
-// OSAllocator.RequestPortsInRange and bindTCPOrUDP). So a gate's port lies below that range, where
-// no :0 bind, no connect and no Docker host port is given.
-//
-// That range is the machine's, not a constant: Linux's default is 32768-60999, and in a Legion
-// worker pod (gVisor) it is 16000-65535. So the gate reads it from ephemeralRangePath and picks
-// from the gatePortCount ports just below its first port (gatePorts).
 const (
-	ephemeralRangePath = "/proc/sys/net/ipv4/ip_local_port_range"
-	// fallbackEphemeralLow is the first ephemeral port assumed when ephemeralRangePath cannot be
-	// read or parsed: the lowest any machine this rig runs on has shown, so an unknown machine
-	// gets the band that the most ranges leave alone rather than Linux's default.
+	ephemeralRangePath   = "/proc/sys/net/ipv4/ip_local_port_range"
 	fallbackEphemeralLow = 16000
 	gatePortCount        = 1000
-	// gatePortFloor is the lowest port a gate's band may start at: below it lie the ports that
-	// system services and fixed listeners take.
-	gatePortFloor = 2048
+	gatePortFloor        = 2048
 )
 
-// gatePorts returns the band a gate picks its port from, first through first+count-1, given text,
-// the content of ephemeralRangePath: two decimal fields, the range's first port and its last. Text
-// that is not such a range is read as a range starting at fallbackEphemeralLow. It returns an error
-// naming the range when the band below its first port would start under gatePortFloor.
 func gatePorts(text string) (first, count int, err error) {
 	low := fallbackEphemeralLow
 	if fields := strings.Fields(text); len(fields) == 2 {
@@ -115,7 +73,6 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 		t.Fatalf("testnats: a gate holds its port with Linux's bind rules and an abstract unix socket, and this system is %s", runtime.GOOS)
 		return nil
 	}
-	// An unreadable file is empty text, which gatePorts reads as the fallback range.
 	text, _ := os.ReadFile(ephemeralRangePath)
 	first, count, err := gatePorts(string(text))
 	if err != nil {
@@ -139,7 +96,6 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 			continue
 		}
 		g.relay = newRelay(listener, g.target, false, "")
-		// Cleanups run last first: the gate closes, then gives up its port.
 		t.Cleanup(g.release)
 		t.Cleanup(g.Close)
 		return g
@@ -148,14 +104,8 @@ func StartGate(t testing.TB, srv *Server) *Gate {
 	return nil
 }
 
-// gateClaim is the abstract unix socket a gate on port holds for its whole life, so no other gate
-// of the machine's network namespace takes the port.
 func gateClaim(port int) string { return "@legion-testnats-gate-" + strconv.Itoa(port) }
 
-// holdGatePort takes port for a gate at ip, a loopback address of its own (testport.LoopbackIP):
-// its claim, then its reservation at ip, as the comment above ephemeralRangePath describes. It
-// fails when another gate holds the claim, or when a socket already on the address refuses the
-// reservation: one that listens, or one without SO_REUSEADDR.
 func holdGatePort(ip net.IP, port int) (net.Listener, int, error) {
 	claim, err := net.Listen("unix", gateClaim(port))
 	if err != nil {
@@ -169,14 +119,11 @@ func holdGatePort(ip net.IP, port int) (net.Listener, int, error) {
 	return claim, reservation, nil
 }
 
-// release gives up the gate's port: its reservation and its claim.
 func (g *Gate) release() {
 	_ = syscall.Close(g.reservation)
 	_ = g.claim.Close()
 }
 
-// target is the address the gate's relay dials: the server's relay, whose port the server's URL
-// names for the test's life.
 func (g *Gate) target() (string, error) { return g.server, nil }
 
 // URL is the client URL of the gate's address, which is the same for the test's whole life.

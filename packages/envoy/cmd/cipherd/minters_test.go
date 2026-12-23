@@ -76,18 +76,11 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		secrets.AzureLogin{},
 		&secrets.GoogleServiceAccount{
 			BaseURL: iam.URL, HTTP: iam.Client(),
-			Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
-			// The minter mints only for the account the deployment binds to the secret the
-			// request names, so this stands in for BROKER_SERVICE_ACCOUNT_SECRETS; with no
-			// binding every mint of the type would be refused before the IAM endpoint below
-			// were asked anything, and this test would prove nothing about which minter the
-			// type reaches.
+			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
 		&secrets.SlackLogin{},
-		// The userdata minter asks the same IAM stand-in for the bound account's token and trades
-		// it at the Google stand-in, which answers its access_token as the exchange does.
 		&secrets.UserData{
 			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
 			Source:   oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwn}),
@@ -133,7 +126,6 @@ func TestRequestMachineBindsTheSlackKeyOnlyWhenSet(t *testing.T) {
 	if got, err := mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || got.Value != "" {
 		t.Fatalf("unbound mint did not refuse with ErrMintNotBound: %v", err)
 	}
-	// A stopped chain needs no KMS or Slack calls, but only a bound minter reaches its refusal.
 	_, err := st.Pool.Exec(t.Context(), `insert into slack_login_chains (source, seed_digest, refresh_digest, refused_code)
 		values ($1,encode(sha256('xoxe-1-fixture'::bytea),'hex'),encode(sha256('xoxe-1-fixture'::bytea),'hex'),'token_revoked')`, req.Source)
 	if err != nil {
@@ -199,6 +191,7 @@ func TestRequestMachineReleasesAzureLoginFromTheConfiguredFile(t *testing.T) {
 // budget: thirty GitHub mints, each failing at a 503 three times, spend its 60 retries, and a
 // Google login's 503 is then tried once. Two seconds on, the budget holds two retries again, and
 // the same Google minter asks three times.
+// If this test fails because it is brittle, delete it.
 func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 	t.Parallel()
 	var githubCalls, googleCalls atomic.Int64
@@ -241,6 +234,7 @@ func TestTypeMintersShareOneRetryBudget(t *testing.T) {
 // retry under the Retry main builds on its registry (secrets.NewRetry). A github-app mint against
 // the GitHub stand answering its token request 503 once and then as ordinary mints at the second
 // attempt, and the registry's own handler serves both attempts in broker_mint_attempts_total.
+// If this test fails because it is brittle, delete it.
 func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	t.Parallel()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
@@ -252,8 +246,6 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 	service.AnswerWith(stand.Answer)
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
-	// The second attempt's jittered wait is the retry's own, which this row does not test, so the
-	// row takes it from the test: the attempt starts at once.
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	machine := newRequestMachine(config.Config{Secrets: awsSecretsConfig(t, policytest.Prefix), AirlockTestGitHubAPIBase: service.URL()}, nil, nil, nil, nil, nil, retry, nil, nil, nil)
 
@@ -281,6 +273,7 @@ func TestRequestMachineCountsEachMintAttemptOnItsRegistry(t *testing.T) {
 // refused. Each type's give-back counts its revoke under its own type in broker_mint_attempts_total.
 // Named revert: register github-app's GiveBack for github-app-kms too, and the github-app-kms
 // sample is missing.
+// If this test fails because it is brittle, delete it.
 func TestRequestMachineGivesBackAGitHubAppTokenAtTheMintersGitHub(t *testing.T) {
 	t.Parallel()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})

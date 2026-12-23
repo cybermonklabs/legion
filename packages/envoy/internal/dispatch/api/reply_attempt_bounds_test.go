@@ -27,7 +27,7 @@ func TestAnAttemptNumberAReplyNamesAboveTheColumnsRangeIsNotFoundNotAFault(t *te
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Look at this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	// The mention sender delivers attempt 1 after the comment's response (INFRA-606).
+	// The relay delivers attempt 1 after the comment's response (dispatch://INFRA-7343).
 	if settled := settledCommentDeliveries(t, database, comment.ID); len(settled) != 1 || settled[0].State != "sent" {
 		t.Fatalf("the mention's attempts = %#v, want attempt 1 sent", settled)
 	}

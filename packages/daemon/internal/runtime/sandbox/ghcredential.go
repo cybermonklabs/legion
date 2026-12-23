@@ -58,8 +58,8 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // GitHub credentials. A valid launch record supplies the role unless the stored claim is
 // newer. Otherwise the slot uses the stored claim's role, or its own name if there is no
 // stored holder (slotAppRole). A slot whose role names no App on the issue its Secret records
-// (appauth.RoleApps.Of: a role that neither Legion, the deployment nor that issue's plan
-// defines) keeps its last credential.
+// (appauth.RoleApps.Of: a role that neither Legion nor that issue's plan defines) keeps its last
+// credential.
 // The kubelet rewrites the gh files each container projects (GHConfigDir) once its Secret changes.
 // The walk covers Pending and Running pods of this project that are not being deleted. It skips
 // repository cache pods (refreshCacheTokens) and Secrets another Sandbox owns.
@@ -333,7 +333,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 // using the same App can wait for a different token from the one this tick's bundle holds.
 // The role's App is read on the issue the Secret records (annotationIssue), whose plan can define
 // the role: the slot of an agent named for a role of that plan (`coder`) holds the App of its
-// type there. A role that neither Legion, the deployment nor that issue's plan defines
+// type there. A role that neither Legion nor that issue's plan defines
 // (appauth.ErrRoleNotDefined) is written nothing and logs nothing, so its lease expires without
 // another mint; a read of the plan that fails is logged, and the slot keeps its last tokens until
 // the next tick.
@@ -369,8 +369,8 @@ var (
 
 // namesApp is whether role acts as an App for a claim of issue (appauth.RoleApps.Of over the
 // runtime's roleApps, the reader the daemon's bundle source reads too): each of Legion's roles,
-// each role the deployment defines, and each role the plan in force of issue defines, as the App
-// of its type there, and no role that none of them defines (appauth.ErrRoleNotDefined). A role
+// and each role the plan in force of issue defines, as the App of its type there, and no role that
+// neither defines (appauth.ErrRoleNotDefined). A role
 // of a plan is its issue's alone, so two issues can define one name, and an issue whose plan does
 // not define it gives it no App. A read of the plan that fails is the error, and no answer that
 // the role names none.

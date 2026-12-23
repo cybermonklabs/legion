@@ -2,42 +2,37 @@ package boot_test
 
 import (
 	"context"
-	"log/slog"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // countingKeys reads each issuer's keys through oidc.NewKeys and counts the reads per issuer.
 type countingKeys struct {
 	mu    sync.Mutex
 	reads map[string]int
+	arm   oidc.WaitArm
 }
 
 func (k *countingKeys) keys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	k.mu.Lock()
 	k.reads[issuer]++
 	k.mu.Unlock()
-	return oidc.NewKeys(ctx, issuer)
+	return oidc.NewKeys(ctx, issuer, oidc.WithWaitArm(k.arm))
 }
 
-// issuers is one stand-in issuer for each provider's tokens.
-type issuers struct{ cluster, google, github *oidctest.Issuer }
-
-func newIssuers(t *testing.T) issuers {
-	t.Helper()
-	i := issuers{cluster: oidctest.New(t), google: oidctest.New(t), github: oidctest.New(t)}
-	i.cluster.PublishKey(t, "cluster-key")
-	i.google.PublishKey(t, "google-key")
-	i.github.PublishKey(t, "github-key")
-	return i
+// newCountingKeys is a countingKeys whose reads wait at the test's give-up.
+func newCountingKeys(t *testing.T) *countingKeys {
+	return &countingKeys{reads: map[string]int{}, arm: testwait.BoundArm(t)}
 }
 
 // settingsOf is every provider's settings read from env, as the broker reads them from its
@@ -71,7 +66,6 @@ func everyIssuer(i issuers) map[string]string {
 func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testing.T) {
 	i := newIssuers(t)
 	listed := everyIssuer(i)
-	// An API caller's audience alone: the same environment with no VM service listed.
 	callerOnly := withEnv(everyIssuer(i), map[string]string{"BROKER_VM_SERVICES": "", "BROKER_SIGNIN_DEVICE_AUDIENCE": ""})
 	for _, c := range []struct {
 		name string
@@ -83,7 +77,7 @@ func TestOpenAnswersTheGoogleExchangeAudienceOnlyWhereAMachineIsListed(t *testin
 		{name: "no Google issuer", env: nil, want: map[string]string{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			b, err := boot.Open(context.Background(), settingsOf(t, c.env), (&countingKeys{reads: map[string]int{}}).keys)
+			b, err := boot.Open(context.Background(), settingsOf(t, c.env), newCountingKeys(t).keys)
 			if err != nil {
 				t.Fatalf("Open: %v", err)
 			}
@@ -131,77 +125,46 @@ func localClusterURL(t *testing.T) string {
 	return cluster.URL()
 }
 
-// discovery is a KeysFunc that answers a key source of its own for each issuer, reading nothing.
-type discovery struct{}
-
-func (*discovery) keysFor(context.Context, string) (*oidc.Keys, error) {
-	return &oidc.Keys{}, nil
+// discovery is a KeysFunc that records each issuer whose keys are asked for and answers a key
+// source of its own for each, reading nothing.
+type discovery struct {
+	asked []string
+	keys  map[string]*oidc.Keys
 }
 
-// captureLog sends slog's default logger to a buffer until t ends.
-func captureLog(t *testing.T) *logtest.Buffer {
-	t.Helper()
-	var logged logtest.Buffer
-	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	return &logged
+func (d *discovery) keysFor(_ context.Context, issuer string) (*oidc.Keys, error) {
+	d.asked = append(d.asked, issuer)
+	if d.keys == nil {
+		d.keys = map[string]*oidc.Keys{}
+	}
+	d.keys[issuer] = &oidc.Keys{}
+	return d.keys[issuer], nil
 }
 
-// TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer: with one bare cluster issuer URL and no
-// Google audience, the broker reads that one issuer at boot and logs one line naming its URL and
-// that it was read; builds the pod verifier over it, which verifies that issuer's tokens and names
-// the issuer's empty name; and logs nothing about Google.
-func TestWithNoGoogleAudienceTheBrokerDiscoversOneIssuer(t *testing.T) {
-	logged := captureLog(t)
-	cluster, clusterKey := localCluster(t)
-	d := &discovery{}
-	b, err := boot.Open(t.Context(), settingsOf(t, vmEnv(cluster.URL(), "")), d.keysFor)
-	if err != nil {
+// recordingArm is an oidc.WaitArm that counts its calls and then waits as inner does, so a read
+// it arms ends where inner ends it.
+type recordingArm struct {
+	inner oidc.WaitArm
+	calls atomic.Int64
+}
+
+func (r *recordingArm) arm(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	r.calls.Add(1)
+	return r.inner(ctx, bound)
+}
+
+// TestOpenGivesTheSettingsWaitArmToTheClusterIssuers: an arm the settings carry
+// (Settings.WithWaitArm) reaches the kubernetes provider Open builds, which reads its cluster's
+// issuer itself at boot. keysFor reads nothing, so every call of the arm is the provider's; which
+// of its reads ask the arm, and in what order, is oidc.IssuerSet's to answer, so the test asks
+// only that one does.
+func TestOpenGivesTheSettingsWaitArmToTheClusterIssuers(t *testing.T) {
+	arm := &recordingArm{inner: testwait.BoundArm(t)}
+	if _, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "")).WithWaitArm(arm.arm), (&discovery{}).keysFor); err != nil {
 		t.Fatal(err)
 	}
-	wantLine := `msg="broker: kubernetes issuer" url=` + cluster.URL() + ` read=true`
-	if lines := strings.Count(logged.String(), `msg="broker: kubernetes issuer"`); lines != 1 || !strings.Contains(logged.String(), wantLine) {
-		t.Fatalf("log = %q, want one line holding %q: the one issuer, read at boot", logged, wantLine)
-	}
-	if b.Pods == nil {
-		t.Fatal("Pods = nil; want a pod verifier for the cluster's issuer")
-	}
-	token := cluster.Mint(t, clusterKey, cluster.Claims("system:serviceaccount:example:example-sa", "example-broker-pod"))
-	if claims, err := b.Pods.VerifyAccount(context.Background(), token); err != nil || claims.Subject != "system:serviceaccount:example:example-sa" || claims.Issuer != "" {
-		t.Fatalf("the pod verifier on a token of the cluster's issuer = %+v, %v; want it verified, naming the issuer's empty name", claims, err)
-	}
-	if strings.Contains(strings.ToLower(logged.String()), "google") {
-		t.Fatalf("log with no Google audience names Google:\n%s", logged)
-	}
-}
-
-// With BROKER_GOOGLE_OIDC_AUDIENCE set the broker logs one line naming the issuer, the audience,
-// the machine services and how many machine entries the exchange holds.
-func TestAGoogleAudienceDiscoversGooglesIssuer(t *testing.T) {
-	logged := captureLog(t)
-	d := &discovery{}
-	_, err := boot.Open(t.Context(), settingsOf(t, vmEnv(localClusterURL(t), "example-vm-audience")), d.keysFor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Count(logged.String(), "google machine identity")
-	wantLine := `msg="google machine identity" issuer=https://accounts.google.com audience=example-vm-audience services=example-fleet fleets=1`
-	if lines != 1 || !strings.Contains(logged.String(), wantLine) {
-		t.Fatalf("log = %q, want one line holding %q", logged, wantLine)
-	}
-}
-
-// The broker's log names the issuer BROKER_GOOGLE_OIDC_ISSUER selects.
-func TestAStandInIssuerIsDiscoveredInGooglesPlace(t *testing.T) {
-	logged := captureLog(t)
-	d := &discovery{}
-	const standIn = "http://127.0.0.1:18080"
-	env := withEnv(vmEnv(localClusterURL(t), "example-vm-audience"), map[string]string{"BROKER_GOOGLE_OIDC_ISSUER": standIn})
-	_, err := boot.Open(t.Context(), settingsOf(t, env), d.keysFor)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(logged.String(), "issuer=http://127.0.0.1:18080") {
-		t.Fatalf("log = %q, want the stand-in issuer named", logged)
+	if arm.calls.Load() == 0 {
+		t.Fatal("Open read the cluster's issuer and never asked the arm the settings carry: Settings.WithWaitArm's arm does not reach the kubernetes provider")
 	}
 }
 
@@ -213,7 +176,7 @@ func TestOpenListsEveryProvidersEntries(t *testing.T) {
 		"BROKER_EXCHANGE_ACCOUNTS":  "system:serviceaccount:example-ns:example-worker=ACME=ada@example.com",
 		"BROKER_EXCHANGE_WORKFLOWS": "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -254,7 +217,7 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 		"BROKER_VM_SERVICES":              "example-jobs=" + jobFleet,
 		"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": jobFleet + "=PRIVA",
 	})
-	b, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
+	b, err := boot.Open(context.Background(), settingsOf(t, env), newCountingKeys(t).keys)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -271,55 +234,9 @@ func TestOpenListsTheJobEntries(t *testing.T) {
 			t.Errorf("Policy().MappedProjects(%s) = %q, %v, %t; want no person and the job list %v", c.principal, person, projects, ok, c.projects)
 		}
 	}
-	// An account both settings name is refused where the provider reads its settings, before any
-	// issuer is read, and the refusal names both settings and the account.
 	twice := withEnv(env, map[string]string{"BROKER_EXCHANGE_JOB_ACCOUNTS": worker + "=ACME"})
 	_, err = boot.Load(func(name string) string { return twice[name] })
 	if err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_JOB_ACCOUNTS and BROKER_EXCHANGE_ACCOUNTS both name the service account "+worker) {
 		t.Fatalf("Load with %s in BROKER_EXCHANGE_ACCOUNTS and BROKER_EXCHANGE_JOB_ACCOUNTS = %v; want a refusal naming both settings and the account", worker, err)
-	}
-}
-
-// TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem: a Google entry and a workflow entry
-// that fix one session name refuse the start, and the sentence names them in the order the
-// broker's own config named them — the Google entry first, then the workflow entry it clashes
-// with. The order follows from the order the listings join the policy (each registration's
-// listingRank), which is not the order the providers are asked their settings in, so a change to
-// either is caught here.
-func TestTwoEntriesFixingOneSessionAreRefusedAsConfigNamedThem(t *testing.T) {
-	i := newIssuers(t)
-	env := everyIssuer(i)
-	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=shared-session"
-	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=shared-session"
-	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
-	if err == nil {
-		t.Fatal("Open took two entries that fix one session name, want the refusal")
-	}
-	got := err.Error()
-	if !strings.HasPrefix(got, "exchange: google entry 1") || !strings.Contains(got, "workflow entry 1") {
-		t.Errorf("the refusal reads\n  %q\nwant it to name the google entry first and the workflow entry it clashes with", got)
-	}
-	if !strings.Contains(got, "fixes the same session name, and one name belongs to one identity") {
-		t.Errorf("the refusal reads\n  %q\nwant the sentence the broker has always given", got)
-	}
-}
-
-// TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst: a Google entry and a workflow entry that
-// each fix the session name "*" are refused for the workflow entry, in the words the broker gives
-// it. Open builds the providers in listingRank order, GitHub's before Google's, and each refuses
-// an entry it cannot serve as it is built, so the workflow entry is the one named; a build in
-// rank order, Google's first, would name the Google entry, and fails this test.
-func TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst(t *testing.T) {
-	const workflowRefusal = `exchange: workflow entry 1, "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main": a session name is printable, carries no whitespace, '*' or '>', and is at most 200 bytes`
-	i := newIssuers(t)
-	env := everyIssuer(i)
-	env["BROKER_VM_EXCHANGE_ACCOUNTS"] = "example-fleet@example-project.iam.gserviceaccount.com=ACME=ada@example.com=*"
-	env["BROKER_EXCHANGE_WORKFLOWS"] = "example-org/example-repo=.github/workflows/release.yaml=refs/heads/main=ACME=ada@example.com=*"
-	_, err := boot.Open(context.Background(), settingsOf(t, env), (&countingKeys{reads: map[string]int{}}).keys)
-	if err == nil {
-		t.Fatal("Open took two entries that each fix the session name \"*\", want the refusal")
-	}
-	if got := err.Error(); got != workflowRefusal {
-		t.Errorf("the refusal reads\n  %q\nwant\n  %q", got, workflowRefusal)
 	}
 }

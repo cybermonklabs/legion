@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// anchorDocument is the document aa resolves to in an ask read, read straight from artifacts, so a
-// test compares the fields the read resolves against the row it resolves them from.
 func anchorDocument(t *testing.T, service *Service, artifactID string) model.AskAnchorArtifact {
 	t.Helper()
 	var document model.AskAnchorArtifact
@@ -78,8 +76,6 @@ func TestLoadAnchorRefreshedAskAnswersOverAnAnchorArtifactIDThatDoesNotCast(t *t
 	if ask.BlockArtifact == nil || ask.BlockArtifact.ID != blockDocument {
 		t.Fatalf("uncastable anchor ask's block document = %#v, want %q", ask.BlockArtifact, blockDocument)
 	}
-	// Its scope is its block's document, which the scope reads first, and the anchor that names no
-	// document is never cast.
 	if scopes[uncastable] != blockDocument {
 		t.Fatalf("uncastable anchor ask's scope = %q, want its block's document %q", scopes[uncastable], blockDocument)
 	}

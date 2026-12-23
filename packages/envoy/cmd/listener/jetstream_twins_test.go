@@ -205,6 +205,26 @@ func (j racedRoleJS) Update(ctx context.Context, key string, value []byte, revis
 	return j.KeyValue.Update(ctx, key, value, revision)
 }
 
+func (kv *grantThenAnother) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return &grantThenAnotherJS{KeyValue: inner, kv: kv}
+}
+
+// grantThenAnotherJS is grantThenAnother's jetstream twin: an update that lands is weighed by the
+// wrapper's own hook (grantThenAnother.landed), so the other listener's grant lands once, after
+// the first record naming the claimant through either handle.
+type grantThenAnotherJS struct {
+	jetstream.KeyValue
+	kv *grantThenAnother
+}
+
+func (j *grantThenAnotherJS) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
+	revision, err := j.KeyValue.Update(ctx, key, value, last)
+	if err == nil {
+		j.kv.landed(key, value)
+	}
+	return revision, err
+}
+
 func (p *bucketWriteProbe) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &bucketWriteProbeJS{KeyValue: inner, p: p}
 }

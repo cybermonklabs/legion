@@ -29,11 +29,6 @@ import (
 	"github.com/sjawhar/envoy/testport"
 )
 
-// broker is a stub token endpoint that mints tok-N for each trade, bound to the key the trade's
-// DPoP proof embeds, for the session the trade names, expiring an hour past now's present. It
-// records the error of each trade's form it could not read (formErr), which the test asserts on
-// its own goroutine once the server has closed: a failure on the handler's goroutine cannot stop
-// the test.
 type broker struct {
 	mu      sync.Mutex
 	bound   map[string]oauthwire.Introspection
@@ -42,7 +37,6 @@ type broker struct {
 	now     clock.Clock
 }
 
-// newBroker is a broker stamping on now.
 func newBroker(t *testing.T, now clock.Clock) *broker {
 	t.Helper()
 	b := &broker{bound: map[string]oauthwire.Introspection{}, now: now}
@@ -128,8 +122,6 @@ func TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes(t *testing.T) {
 // stopping the run, so the control reaches the run that prints them.
 func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {
 	const digits = "8472915603918274"
-	// The URL is built here, so no source line holds a URL with a password. Its user is an IP
-	// address, so the head's host is one nats.go dials without a lookup.
 	split := "nats://127.0.0.1:" + digits + ",nats://madeUpProbeTail@" + "127.0.0.1:99999"
 	for range 10 {
 		var stdout, stderr bytes.Buffer

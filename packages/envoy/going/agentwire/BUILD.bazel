@@ -7,9 +7,11 @@ go_library(
         "client.go",
         "frame.go",
         "health.go",
+        "saved_result.go",
     ],
     importpath = "github.com/sjawhar/envoy/going/agentwire",
     visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/agentloop"],
 )
 
 go_test(
@@ -17,6 +19,7 @@ go_test(
     srcs = [
         "agentwire_test.go",
         "main_test.go",
+        "saved_result_test.go",
     ],
     embed = [":agentwire"],
     deps = [

@@ -175,6 +175,7 @@ func TestTheWriterKnowsEachCaseOfR6(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestASentenceThatNamesABoundSaysTheBoundItIsGiven(t *testing.T) {
 	for _, row := range []struct {
 		c          Case

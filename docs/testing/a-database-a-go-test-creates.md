@@ -17,7 +17,6 @@ The setting is the database's, and a clone does not copy its template's, so each
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).
 `testpg.URL`, which may start a container, keeps that cost for the tests that need it.
-The broker's `storetest` holds itself to it: `TestStoretestLinksNoContainerRuntime` fails when its dependencies reach testcontainers.
 A caller that cannot run on the current machine calls `packages/envoy/testskip`'s `SkipOutsideCI` directly: it skips locally and fails under `GITHUB_ACTIONS=true`, without importing unrelated database helpers.
 
 A test that needs the schema takes a clone of a template its package migrated once, rather than running the migrations itself:

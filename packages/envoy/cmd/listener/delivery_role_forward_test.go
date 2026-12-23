@@ -49,7 +49,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 			if err := harness.sessions.Put(tc.holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 				t.Fatalf("register the holder: %v", err)
 			}
-			if _, err := harness.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
+			if _, _, err := harness.registry.SetRole(tc.holder, "test-machine", role, false); err != nil {
 				t.Fatalf("claim the role: %v", err)
 			}
 			subject := contracts.LegacyAgentSubject(tc.holder)
@@ -57,7 +57,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 
 			for index, item := range tc.sends {
 				cfg := harness.config
-				cfg.dedupeCache, cfg.attemptCache = dedupe.New(10*time.Minute), dedupe.New(5*time.Minute)
+				cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](10*time.Minute), dedupe.New[bus.MsgKey](5*time.Minute)
 				t.Cleanup(cfg.dedupeCache.Stop)
 				t.Cleanup(cfg.attemptCache.Stop)
 				var forwardErr error

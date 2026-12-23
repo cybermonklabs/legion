@@ -1,5 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# stockgit is a Go module of its own (go.mod), so its import path is its module path, not the
+# daemon module's path plus this directory.
+# gazelle:prefix github.com/cybermonklabs/legion/packages/daemon/stockgit
+
 go_library(
     name = "stockgit",
     srcs = ["stockgit.go"],

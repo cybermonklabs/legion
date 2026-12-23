@@ -1150,7 +1150,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		if source.issue.fetched {
 			return nil
 		}
-		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false)
+		bytes, refs, defaults, err := fetchIssuePod(ctx, run, cloneDir, source, false, 0)
 		if err != nil {
 			return err
 		}

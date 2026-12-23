@@ -174,6 +174,7 @@ go_test(
         "//packages/envoy/logtest",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testport",
         "//packages/envoy/tlstimeout",
         "@com_github_zricethezav_gitleaks_v8//config",

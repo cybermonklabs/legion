@@ -29,25 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// docsTestParallelism is how many of this package's tests run at once when the command line names
-// no -parallel. Every test of the package calls t.Parallel but those that change or measure
-// something the whole process shares (the default logger, the GC, heap statistics, a package
-// variable), which stay serial and run before the rest. go test's default of GOMAXPROCS would run
-// hundreds at once on a dev box, each with a database and pools of its own (storetest.Open),
-// past the connections testlimits.ServerConnections sizes the test server for, and under the race
-// detector past the memory the package's race targets reserve (resources:memory in BUILD.bazel).
-//
-// Six was chosen before testcleanup.Add, when three runs at eight under the race detector on
-// 4 vCPU peaked at 7.0, 7.7 and 7.9 GB of the 8 GB the native race job then allowed, most of it
-// memory that finished tests held. Since that fix, runs at six peak at 4.77 to 5.31 GB (the
-// build-cluster soak, legion-race-docssoak-*); eight has not been measured again.
-//
-// go test parses its flags inside m.Run, so a -parallel on the command line still wins.
 const docsTestParallelism = 6
 
 const (
-	// heapPeerChildEnv makes this test binary run as a Yjs websocket peer for room_heap_test.go,
-	// keeping the peer's decoded document out of the measured test process.
 	heapPeerChildEnv = "DOCS_HEAP_PEER_CHILD"
 	heapPeerURLEnv   = "DOCS_HEAP_PEER_URL"
 	heapPeerRoomEnv  = "DOCS_HEAP_PEER_ROOM"
@@ -92,44 +76,6 @@ type heapPeerReply struct {
 	Error string `json:"error,omitempty"`
 }
 
-// heapPeerCopy is the path of this test binary, which a test runs as a heap peer with
-// heapPeerChildEnv=1 in the copy's environment. It fails t where heapPeerCopyRefusal refuses.
-func heapPeerCopy(t testing.TB) string {
-	t.Helper()
-	if err := heapPeerCopyRefusal(); err != nil {
-		t.Fatal(err)
-	}
-	return os.Args[0]
-}
-
-// heapPeerCopyRefusal is why this process may start no copy of this test binary, nil when it may.
-// A process that has heapPeerChildEnv=1 was started as a heap peer, and TestMain runs such a
-// process as a peer, so one that runs the tests runs in a build without TestMain, and a copy
-// started there would run the tests again.
-func heapPeerCopyRefusal() error {
-	if os.Getenv(heapPeerChildEnv) == "1" {
-		return fmt.Errorf("this process has %s=1, so a test started it as a heap peer, but it runs the tests: this build of the tests has no TestMain that runs the peer, and a copy started here would run the tests again", heapPeerChildEnv)
-	}
-	return nil
-}
-
-func withoutEnvKeys(env []string, keys ...string) []string {
-	drop := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		drop[key] = struct{}{}
-	}
-	filtered := make([]string, 0, len(env))
-	for _, entry := range env {
-		name, _, _ := strings.Cut(entry, "=")
-		if _, omit := drop[name]; !omit {
-			filtered = append(filtered, entry)
-		}
-	}
-	return filtered
-}
-
-// runHeapPeerChild runs a standalone Yjs websocket client driven by JSON lines on stdin/stdout,
-// configured by heapPeerURLEnv, heapPeerRoomEnv and heapPeerUserEnv.
 func runHeapPeerChild() int {
 	fail := func(format string, args ...any) int {
 		fmt.Fprintf(os.Stderr, "heap peer: "+format+"\n", args...)
@@ -240,7 +186,6 @@ func runHeapPeerChild() int {
 func waitForPeerTextSHA256(peer *docstest.Peer, wantSHA256 string, within time.Duration) error {
 	deadline := time.NewTimer(within)
 	defer deadline.Stop()
-	// DialContext has already sent one SyncStep1, so wait for its answer before asking again.
 	asked := true
 	for {
 		rendered := peerMarkdown(peer)
@@ -321,7 +266,6 @@ func createDocument(t *testing.T, database *store.Store, markdown string) string
 	return createIssueDocument(t, database, 1, markdown)
 }
 
-// createIssueDocument creates a document on issue DOC-<number>, creating the issue if need be.
 func createIssueDocument(t testing.TB, database *store.Store, number int, markdown string) string {
 	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
@@ -414,8 +358,6 @@ func createProjectDocument(t *testing.T, database *store.Store, markdown string)
 	return artifactID
 }
 
-// genRandomSuffix makes an artifact slug unique: a test can make hundreds of documents on one issue
-// in one database, where a slug that repeats fails the insert on artifacts_ref_key_key.
 func genRandomSuffix(t testing.TB) string {
 	t.Helper()
 	var value [16]byte

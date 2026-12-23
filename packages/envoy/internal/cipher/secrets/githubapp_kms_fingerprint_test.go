@@ -33,6 +33,7 @@ func lineOf(logged, message string) string {
 //
 // It runs alone, not beside the package's other tests: the lines it reads are the process's
 // default log, which the other github-app-kms tests write the same lines to.
+// If this test fails because it is brittle, delete it.
 func TestACheckedBindingLogsItsKeyVersionsFingerprint(t *testing.T) {
 	for _, refused := range []bool{false, true} {
 		var logged logtest.Buffer

@@ -1,5 +1,3 @@
-// packages/envoy/cmd/cipher/urlcredential_test.go
-
 package main
 
 import (
@@ -124,8 +122,6 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 	t.Cleanup(srv.Close)
 	credentialed := strings.Replace(srv.URL, "://", "://demouser7q:demopass9z-not-a-secret@", 1)
 	words = "the request object names " + credentialed + ", which is not this broker"
-	// status is `agent-secrets status req-1` against address: its stderr, and the refusal its
-	// client reads.
 	status := func(t *testing.T, address string) (string, error) {
 		t.Helper()
 		t.Setenv("AGENT_SECRETS_URL", address)
@@ -185,7 +181,6 @@ func TestABrokerRefusalPrintsNoCredentialItsWordsRepeat(t *testing.T) {
 				}
 			}
 		}
-		// status left AGENT_SECRETS_URL naming srv.URL, which answers the pod login's call too.
 		tokenFile := writePodToken(t, fakePodToken(t, testPodAccount, testPodUID))
 		var stdout, podStderr bytes.Buffer
 		if code := cmdEnroll([]string{"--pod", "--service", testPodService, "--pod-token-file", tokenFile, "--out", t.TempDir()}, &stdout, &podStderr); code != 1 {

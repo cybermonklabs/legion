@@ -32,6 +32,9 @@ export const Features = z.strictObject({
       message:
         "a sub-owner's launch is probed where the plan-check takes a task's owner, and only there",
     }),
+  // launchable: whether the label's owner's launch tells the owner a role a file of its workspace's
+  // `.legion/roles` defines (label-features.ts's planted zqprobedrole), the way a case of B3 gives
+  // its roles.
   roles: z.strictObject({ ...Feature.shape, launchable: z.boolean() }),
   // rule: the request and answer of the attestation capability probe (label-features.ts
   // UNATTESTED_PLAN), whose refusal alone makes attestation present. It is required, so that a

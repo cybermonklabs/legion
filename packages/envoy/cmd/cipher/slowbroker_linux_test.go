@@ -61,8 +61,6 @@ func serveRealHelperWith(t *testing.T, brokerURL, operator string, client *http.
 		apply(srv)
 	}
 	if srv.Clock == nil {
-		// Keep the exchange open past the test's client calls, including a client held between
-		// connect and write. Fake-clock rigs retain the five-second default.
 		srv.ExchangeBound = testwait.UntilGiveUp(t)
 	}
 	sock := filepath.Join(shortTempDir(t), "helper.sock")
@@ -138,7 +136,6 @@ type brokerEnrollment struct {
 // enrollmentsOf reads rig's enrollments of runtimeID, oldest first.
 func enrollmentsOf(t *testing.T, rig *ciphertest.Rig, runtimeID string) []brokerEnrollment {
 	t.Helper()
-	// Query's error comes back from the rows, and CollectRows returns it (pgx's Query doc allows this).
 	rows, _ := rig.Store.Pool.Query(testwait.Context(t),
 		`select id::text, revoked_at is null and lease_expires_at > now() from enrollments where runtime_id = $1 order by created_at`, runtimeID)
 	got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[brokerEnrollment])
@@ -179,9 +176,6 @@ func liveIDs(rows []brokerEnrollment) []string {
 func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *testing.T) {
 	// Not parallel: t.Setenv of AGENT_SECRETS_HELPER_SOCK and AGENT_SECRETS_KEY_DIR, which cmdEnrollHelper reads from the process.
 
-	// The row's own durations, never read from the code under test: the client's wait for the
-	// enroll op, the helper's bound on one broker-call op, how long after the bound the helper's
-	// timer answers, and how long after the timer the connection stays open for the answer's write.
 	const (
 		clientWait = 30 * time.Second
 		opBound    = 20 * time.Second
@@ -196,17 +190,6 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 	letGo := sync.OnceFunc(func() { close(release) })
 	slow := &slowEnrollments{base: http.DefaultTransport, release: release}
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, &http.Client{Transport: slow}, func(srv *helper.Server) { srv.Clock = calls })
-	// done closes once cmdEnrollHelper returns, and stays nil until the command starts. Cleanups
-	// run last first, so on a failure before the row lets the held answer go, letGo lets it go.
-	// Then this cleanup, where the command has not returned, moves the row's clock on by the
-	// client's 30 s wait, the longest wait the command and the helper's op arm on it, so the move
-	// reaches every deadline they have armed: it ends the command's call context, the helper's
-	// timer at its bound plus 1 s and the drain retry's sleep, after which the retry's deadline has
-	// come and its next answer is its last. So the command returns on every answer or silence of
-	// the helper but one: a helper that answered DRAINING and then never answers the next call,
-	// whose context is armed after the move (no helper of this row drains). The cleanup then joins
-	// the command, and only then the helper's cleanup waits for Serve. On the passing path the
-	// command has already returned and the clock does not move.
 	var done chan struct{}
 	t.Cleanup(func() {
 		if done != nil {
@@ -237,7 +220,6 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 		exit = cmdEnrollHelper(calls, runtimeID, thumbprint, "", nil, &stdout, &stderr)
 	}()
 
-	// offsets names each deadline by how far past the row's start it is.
 	offsets := func(armed []time.Time) []string {
 		named := make([]string, len(armed))
 		for i, at := range armed {
@@ -249,8 +231,6 @@ func TestEnrollThroughTheHelperAnswersTheBrokersOutcomeWhenTheBrokerIsSlow(t *te
 		Held  int64
 		Armed []string
 	}
-	// requireRunning fails the row once the command has returned: the transport holds the answer,
-	// so no return may come before the row lets it go.
 	requireRunning := func(when string) {
 		select {
 		case <-done:

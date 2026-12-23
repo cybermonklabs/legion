@@ -39,7 +39,9 @@ type asOfThreadWorld struct {
 // writes project with alice as its default assignee and one issue on it.
 func newAsOfThreadWorld(t *testing.T, project string) (*asOfThreadWorld, func() asof.Cut) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t)})
+	// The relay runs beside the server: the world's message is taken by its session before the cut,
+	// and each thread reads that attempt at the cut.
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), relay: true})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Threads at a cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	world := &asOfThreadWorld{handler: handler, served: served}

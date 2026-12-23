@@ -279,7 +279,7 @@ func nextFault(seen *int, faults *[]fault) int {
 	return 0
 }
 
-// RefuseSigning makes signBlob answer IAM's 403 refusal while on is true, as IAM answers a caller
+// RefuseSigning makes signBlob answer IAM's refusal while on is true, as IAM answers a caller
 // that may not sign as the account.
 func (s *Server) RefuseSigning(on bool) {
 	s.mu.Lock()

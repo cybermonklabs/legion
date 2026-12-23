@@ -28,7 +28,7 @@ export interface DocumentWrites {
   heard(): Promise<void>;
 }
 
-export interface DocumentFrames {
+interface DocumentFrames {
   /** What each frame the page sent that writes would change, in the order the page sent them. */
   readonly writes: readonly string[];
   /** Judges a frame the page sent on a socket of the document at `path`, then follows it. */
@@ -52,7 +52,7 @@ export interface DocumentFrames {
  * not send back: a page that deleted an item the server held sends that deletion again in each
  * reply.
  */
-export function documentFrames(): DocumentFrames {
+function documentFrames(): DocumentFrames {
   const writes: string[] = [];
   const copies = new Map<string, Y.Doc>();
   const copyOf = (path: string): Y.Doc => {

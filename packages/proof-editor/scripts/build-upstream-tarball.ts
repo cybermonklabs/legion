@@ -32,11 +32,10 @@
  * `--check` is what `tests/upstream-pin.test.ts` runs, so an import of a fork module the tarball
  * does not export, or a change that leaves its declarations stale, fails until it is repacked.
  *
- * The packing halves are split because only the second one can be tested: a test that fetched
- * those 31 MB from api.github.com would put back in CI the exact network dependency this tarball
- * removes. `fetchUpstream` is the network half, and nothing tests it; `packUpstream` is a pure
- * function of a source directory and a module list, and `tests/build-upstream-tarball.test.ts`
- * runs it over a fixture tree of its own.
+ * The packing halves are split so that the network half stays out of every check: a check that
+ * fetched those 31 MB from api.github.com would put back in CI the exact network dependency this
+ * tarball removes. `fetchUpstream` is the network half; `packUpstream` is a pure function of a
+ * source directory and a module list.
  *
  * The bytes are reproducible: the member list is sorted here rather than left to readdir order,
  * every entry carries the commit's author date as its mtime and `0:0` as its numeric ownership,

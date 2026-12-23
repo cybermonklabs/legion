@@ -29,11 +29,13 @@ import (
 
 	"github.com/sjawhar/envoy/logtest"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/envoy/testtmp"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -106,10 +108,6 @@ func fakeOMPCopyRefusal() error {
 		return fmt.Errorf("this process has %s=1, so a shim started it as the fake OMP, but it runs the tests: this build of the tests has no TestMain that runs the fake, and a copy started here would run the tests again", fakeOMPEnv)
 	}
 	return nil
-}
-
-func TestTheTestProcessIsGuarded(t *testing.T) {
-	fixtureenv.RequireGuarded(t)
 }
 
 // runRemovingTheBuiltLegion runs the package's tests and removes the directory the built
@@ -218,9 +216,8 @@ func buildLegion(t *testing.T) string {
 		if build.Dir, legionErr = testcheckout.Find(); legionErr != nil {
 			return
 		}
-		out, err := build.CombinedOutput()
-		if err != nil {
-			legionErr = fmt.Errorf("go build cmd/legion: %v\n%s", err, out)
+		if _, err := testgo.Output(build); err != nil {
+			legionErr = fmt.Errorf("go build cmd/legion: %v", err)
 		}
 	})
 	if legionErr != nil {
@@ -568,14 +565,14 @@ func bridge(t *testing.T, legion, addr string) {
 	}
 
 	// A prompt is acknowledged, and its turn is observed through Events().
-	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1): %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})
 
 	// The same delivery again: the shim acknowledges it itself and replays the turn it already
 	// saw, naming the delivery; OMP is not prompted a second time.
-	if _, err := conn.Prompt(ctx, "delivery-1", "the first task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-1"), "the first task"); err != nil {
 		t.Fatalf("Prompt(delivery-1) repeated: %v", err)
 	}
 	first.expect(t, stream.TurnStart{Claim: integrationClaim, DeliveryID: "delivery-1"}, stream.TurnEnd{Claim: integrationClaim})
@@ -626,7 +623,7 @@ func bridge(t *testing.T, legion, addr string) {
 	if err != nil {
 		t.Fatalf("Await after the restart: %v", err)
 	}
-	if _, err := conn.Prompt(ctx, "delivery-2", "the second task"); err != nil {
+	if err := conn.Prompt(ctx, runtime.NewSend("delivery-2"), "the second task"); err != nil {
 		t.Fatalf("Prompt(delivery-2): %v", err)
 	}
 	second.expect(t, stream.TurnStart{Claim: integrationClaim}, stream.TurnEnd{Claim: integrationClaim})

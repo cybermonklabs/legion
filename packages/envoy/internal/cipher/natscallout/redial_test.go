@@ -139,10 +139,6 @@ func TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive(t *testing.T) {
 						require.Equal(t, checked, pass.pass, "redial pass out of order")
 						require.True(t, pass.wait >= want.low && pass.wait < want.top,
 							"redial pass %d drew %s, want [%s, %s)", pass.pass, pass.wait, want.low, want.top)
-						// nats.go v1.55.0's connect makes the first dial before doReconnect.
-						// With one server, doReconnect draws pass 1 before redialling, then
-						// one pass after each refusal. At pass n, /varz must therefore count
-						// at least n dials: the initial one and n-1 redials.
 						require.GreaterOrEqual(t, hubConnects(t, server)-baseline, int64(pass.pass),
 							"the hub missed a refused dial by redial pass %d", pass.pass)
 					}

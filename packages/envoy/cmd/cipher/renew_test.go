@@ -167,7 +167,6 @@ func TestRenewSendsThePodsCurrentToken(t *testing.T) {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
 	testwait.Receive(t, "the first renewal", first)
-	// A third of the hour's lease.
 	next := renewStart.Add(20 * time.Minute)
 	awaitRenewWait(t, fake, result, "the wait after the first renewal", next)
 	fake.Set(next)
@@ -414,7 +413,6 @@ func TestRenewNeverSendsABlankLaterToken(t *testing.T) {
 		result <- renewLoop(ctx, client, signer, enrollmentID, tokenFile, leasetime.Production(), &stderr, fake)
 	}()
 	testwait.Receive(t, "the first renewal", first)
-	// A third of the hour's lease, then production's first backoff.
 	next := renewStart.Add(20 * time.Minute)
 	awaitRenewWait(t, fake, result, "the wait after the first renewal", next)
 	fake.Set(next)

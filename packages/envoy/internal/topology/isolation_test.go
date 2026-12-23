@@ -36,6 +36,7 @@ import (
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/envoy/testnkeys"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -643,17 +644,15 @@ func (h *isolationHub) awaitDeliveries(t *testing.T, durable string, unacknowled
 
 // declaredServiceKinds reads all NATSServiceKind constants from config's source, including typed
 // constants, literal conversions and constants inferred from a switch or composite literal. Like
-// natscallout's declaredValues (internal/cipher/natscallout/publishers_test.go), it type-checks
+// natscallout's declaredValues (internal/cipher/natscallout/room_grant_test.go), it type-checks
 // source against import export data.
 func declaredServiceKinds(t *testing.T) []config.NATSServiceKind {
 	t.Helper()
 	const path = "github.com/sjawhar/envoy/internal/cipher/config"
 	list := exec.CommandContext(testwait.Context(t), "go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export", path)
 	list.Dir = testcheckout.In(t, "../..")
-	var stderr strings.Builder
-	list.Stderr = &stderr
-	output, err := list.Output()
-	require.NoError(t, err, "go list config's sources: %s", stderr.String())
+	output, err := testgo.Output(list)
+	require.NoError(t, err, "go list config's sources")
 	type listedPackage struct {
 		ImportPath, Dir, Export string
 		GoFiles                 []string

@@ -2808,7 +2808,6 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-
 class ProxyConnection(http.client.HTTPConnection):
     """A connection to the proxy's unix socket. The host it names is not read: the proxy sends
     each request to the Dispatch server a dispatch command resolves."""
@@ -2820,7 +2819,6 @@ class ProxyConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
-
 
 def main():
     with open(os.path.join(HERE, "input.json")) as orders_file:
@@ -2901,7 +2899,6 @@ def main():
     with open(os.path.join(HERE, "output.json"), "w") as written:
         json.dump(out, written)
     return 1 if out["error"] else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

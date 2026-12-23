@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# Real-process reader proof. Run in CI or a build Job, never an issue
-# pod. Reuses lib/live-daemon-proof.sh: loopback LEGION_TEST_PG_DSN (pgvector and CREATEDB),
-# Go, Bun after bun install, git, jj, jq, tar, awk, python3 and libpq are required. No model key,
-# live session database, Docker or OMP process is used. The library starts the real NATS server.
-# The only available case in the reader release is readers; unavailable requests fail outright.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -41,7 +36,6 @@ done
 for tool in go bun git jj jq tar awk python3; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
 [[ -n "${LEGION_TEST_PG_DSN:-}" ]] || refuse_input 'LEGION_TEST_PG_DSN must name an isolated loopback test server'
-# These are never read, copied or handed to a child, even if the caller is a live agent pane.
 unset OMP_SESSION_SQL_DSN_FILE OMP_SESSION_SQL_DSN OMP_SESSION_STORAGE
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
@@ -58,8 +52,6 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
-# Controls change one cause in a disposable copy of the exact committed head. They run the same
-# case and require its specific behavioral failure; compilation or setup failure is not evidence.
 if [[ -n "$control" ]]; then
   case "$control" in
     remove-issue) assertion='want since 17 and creatable_since' ;;
@@ -78,7 +70,6 @@ if [[ -n "$control" ]]; then
   status=0
   bash "$scratch/control/scripts/e2e/composed-workflows.sh" --cases "$cases" --evidence-dir "$evidence/run" >"$evidence/control.log" 2>&1 || status=$?
   [[ "$status" -ne 0 ]] || refuse_input "control $control passed; its behavioral assertion did not fail"
-  # Fixed text, never a source-file assertion. This is the test's actual value/creatability failure.
   awk -v expected="$assertion" 'index($0, expected) { found=1 } END { exit !found }' "$evidence/control.log" ||
     refuse_input "control failed before its required behavioral assertion; see $evidence/control.log"
   sha256sum "$patch" >"$evidence/control-source.sha256"
@@ -93,9 +84,6 @@ if [[ -n "$control" ]]; then
   exit 0
 fi
 
-# Archive production bytes by hash. If a shallow checkout lacks them, fetch into a scratch Git
-# repository, never into the caller's checkout or its branches. The archive is kept in evidence
-# by checksum, not copied into a public fixture or an artifact with installed dependencies.
 source_repo=$root
 if ! git -C "$root" cat-file -e "$pinned^{commit}" 2>/dev/null; then
   git init --bare "$scratch/source.git"
@@ -107,11 +95,6 @@ git -C "$source_repo" archive "$pinned" >"$scratch/producer.tar"
 sha256sum "$scratch/producer.tar" | awk '{print $1}' >"$evidence/producer-archive.sha256"
 tar -xf "$scratch/producer.tar" -C "$scratch/previous"
 (cd "$scratch/previous" && bun install --frozen-lockfile --ignore-scripts)
-# The reader case starts the previous release's Dispatch, before and after the current one, and
-# runs that release's daemon client (PlanDocument) against the current server. The client's test
-# binary is compiled from the same archive with one _test.go file added after the Dispatch build;
-# no production source or generated file is rewritten, and the archive hash above is of the
-# unchanged producer. The overlay's own hash is recorded apart.
 reader_overlay=packages/daemon/internal/dispatch/composed_previous_reader_test.go
 go -C "$scratch/previous/packages/envoy" build -tags testhooks -o "$scratch/previous-dispatch" ./cmd/dispatch
 cp "$root/$reader_overlay" "$scratch/previous/$reader_overlay"
@@ -138,10 +121,6 @@ jq -n --arg producer "$pinned" --arg harness "$harness_revision" \
     credentials:"isolated fixture credentials only; redacted from captures"}' >"$evidence/producer-manifest.json"
 proof_evidence=$evidence
 
-# The shared run (lib/live-daemon-proof.sh) is made in a subshell, whose last command it is, since
-# the script then reads each named case's own line and completion record. That cases
-# check is this script's, and the script's last statement calls run_end (lib/run-verdict.sh), so
-# finish prints PASS only for a run that reached it.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
 evidence=$proof_evidence
@@ -163,8 +142,6 @@ set +e
   export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES="$cases"
   export LEGION_E2E_COMPOSED_PREVIOUS_ROOT="$scratch/previous" LEGION_E2E_COMPOSED_PREVIOUS_DISPATCH="$scratch/previous-dispatch"
   export LEGION_E2E_COMPOSED_PREVIOUS_PLAN_READER="$scratch/previous-plan-reader.test"
-  # A missing manifest row must fail its real value/creation test, not be hidden by an already
-  # installed store's schema nodes. The process proof below independently reads the stored row.
   go -C "$root/packages/envoy" test -count=1 -v -run '^TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion$' ./internal/dispatch/pmdoc 2>&1 | tee "$evidence/manifest.log"
   missing=$(go_tests_passed "$evidence/manifest.log" TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion) || fail "manifest case did not run: $missing"
   require_dispatch_cli
@@ -172,7 +149,6 @@ set +e
 )
 run_status=$?
 set -e
-# The lib's refusal of an input of the caller's is this script's, with its status.
 [[ "$run_status" -ne 2 ]] || exit 2
 [[ "$run_status" -eq 0 ]] || fail "the run failed (status $run_status); its FAIL line is above"
 

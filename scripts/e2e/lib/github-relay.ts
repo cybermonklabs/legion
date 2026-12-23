@@ -1,9 +1,3 @@
-// Posts to a single-node rig's Envoy listener the GitHub deliveries the test repository would send
-// a deployed listener for the run's own pull requests: each pull request's opening, each push to
-// it (synchronize) and its close, and each check run on its head once that run completes. A
-// single-node rig has no address GitHub can deliver to, and the daemon and Dispatch read these
-// facts only from the listener's stream. The relay reads GitHub and writes nothing there.
-// docs/lib/github-relay.md says what it posts and what it leaves to the daemon's own reads.
 import { createHmac, randomUUID } from "node:crypto";
 import { appendFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
@@ -45,8 +39,6 @@ if (
   );
 const secret = (await Bun.file(v["secret-file"]).text()).trim();
 const intervalMs = Number(v.interval ?? "15") * 1000;
-// The App installation's hourly REST budget is shared with every session that reaches GitHub
-// through it, so the relay stops before it takes the last of it.
 const keepCalls = Number(v["keep-calls"] ?? "5000");
 const log = v.log;
 
@@ -54,8 +46,6 @@ async function note(line: Record<string, unknown>) {
   await appendFile(log, `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
 }
 
-// gh prints the response's status line and headers before the body with --include, which is how
-// the relay reads the budget its own calls left.
 async function gh<T>(path: string): Promise<{ body: T; remaining: number }> {
   const proc = Bun.spawn(["gh", "api", "--include", "--hostname", "github.com", path], {
     stdout: "pipe",
@@ -97,9 +87,6 @@ async function deliver(
 }
 
 const seen = new Map<number, { state: string; sha: string }>();
-// Each check run is posted when GitHub first shows it, as `created`, so the listener knows the head
-// has a run still going and settles nothing before it ends, and again once it completed. A
-// completed run of a head never changes, so a head whose runs are all completed is read no more.
 const created = new Set<number>();
 const completed = new Set<number>();
 const settled = new Set<string>();
@@ -122,13 +109,9 @@ async function pass(repository: Record<string, unknown>) {
       await checks(repository, listedPull);
       continue;
     }
-    // The list leaves out `merged`, which a close delivery carries, so the relay reads the pull
-    // request itself for every delivery.
     const pull = (await gh<Pull>(`repos/${repo}/pulls/${n}`)).body;
     const sender = pull.user ?? { login: "" };
     const about = { number: n, head: pull.head.ref, sha: pull.head.sha };
-    // GitHub sends the opening of every pull request, also of one that closed before the relay's
-    // first read of it.
     if (!before)
       await deliver(
         "pull_request",

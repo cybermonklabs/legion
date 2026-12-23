@@ -194,8 +194,7 @@ func (c ProductionCheck) ReplacedAssessment(issue Issue) bool {
 
 // replacedAssessment is ReplacedAssessment of check, of an issue at generation whose newest merge
 // is merge and whose newest next change follows the pull request number of followsRepo
-// (Issue.NextChangeFollows, 0 for none): the one rule the production term leaves an assessment out
-// by (Cores/Close/Rules.lean, Facts.replaced).
+// (Issue.NextChangeFollows, 0 for none): the one rule the production term leaves an assessment out by.
 func replacedAssessment(c ProductionCheck, generation uint64, merge Merge, follows int, followsRepo string) bool {
 	followed := func(repo string, number int) bool {
 		return follows != 0 && number == follows && strings.EqualFold(repo, followsRepo)

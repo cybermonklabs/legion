@@ -15,8 +15,7 @@ import (
 // attests m walks through real moves to its merge step (walkedMergeBesideTasks), and a person's merge
 // of m's own pull request takes the issue into verifying beside the other tasks. Then a's passed head
 // moves, so the join of its attester is stale, and a fact runs the settle (applyInTx, which writes only
-// the issue's record). The copy states the hold in LackingRules.lean (RejoinRecordsHold,
-// HeldRecorded), and Faults/HeldWithoutWait.lean refutes a hold that records no wait.
+// the issue's record).
 //
 //   - t, a passed tester of a: the guard holds its rejoin, and t records why: its step waits for the
 //     verifying (record.StepWaitVerifying), saved by the apply and loaded back as the core's wait.
