@@ -330,6 +330,7 @@ const readmitForeignDead = `
 // never reaches: such a row died from a model service refusing its text (Azure AI Foundry answers
 // HTTP 500 to an empty input) before the queue settled these, and it needs no vector. SKIP LOCKED
 // leaves a row a write is changing to the next pass; a row the write gives text to embed matches
+// no longer, its trigger having made it alive and pending.
 var settleDeadNothingToEmbed = `
 	with picked as (
 		select kind, id from embeddings
@@ -665,6 +666,8 @@ func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
 
 // runCoverage runs the coverage pass (Cover) once at start, then repeats the identity and
 // recordIssueSources steps after each duty.Jittered(identityRecheckInterval) wait, for as long as
+// the process runs. Writes reach the queue through their triggers in their own transactions, so
+// the rest of the pass - what no trigger saw - has nothing new to find until the next boot.
 //
 // The identity steps do have something new to find at any moment: a process of the configuration
 // before a rolling deploy keeps embedding until it stops, and every vector it commits is one

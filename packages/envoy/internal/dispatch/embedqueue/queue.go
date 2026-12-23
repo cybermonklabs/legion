@@ -1,4 +1,18 @@
 // Package embedqueue durably retries the model service's embedding calls for Dispatch's meaning
+// search, on whichever place (Bedrock or Azure AI Foundry) the deployment configures. A write's
+// AFTER INSERT/UPDATE trigger (0073-0077, and 0140's on a new version of an issue's spec) upserts a
+// pending row into embeddings with the latest text and a hash of it in the same transaction as the
+// write, and announces it on dispatch_embeddings (0151); this package's scan loop, woken by that
+// announcement, embeds whatever that enqueue left pending, with the same claim-then-retry shape as
+// the event outbox
+// (internal/dispatch/outbox): a write never fails because the embedder did, since the model
+// service is never called inside the enqueueing transaction. A text with nothing to embed
+// (nothingToEmbed) is settled with no vector and no model call instead. The coverage pass
+// (coverage.go) adds what no trigger saw - items written before the triggers existed or with them
+// off - and, once the configured embedder has answered, drops vectors another model or place
+// made, so the server keeps meaning search's coverage itself. Every server process runs both, but
+// only a process whose embedder has the one active identity (active.go) embeds or drops anything,
+// so two processes configured with different embedders do not undo each other's work.
 package embedqueue
 
 import (
@@ -19,6 +33,9 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// WakeChannel is the Postgres notification channel embeddings_enqueue announces on each time it
+// writes a row (migration 0151): the channel whose pglisten.Hub wake the server passes as
+// Deps.Wake.
 const WakeChannel = "dispatch_embeddings"
 
 const (
@@ -39,7 +56,12 @@ const (
 	// always enough; claimRenewal is what keeps that case's claim from lapsing mid-bisection; a
 	// crashed claimer's rows become eligible again once it passes unrenewed, not stuck forever.
 	claimWindow = 2 * time.Minute
-	batchPause  = 200 * time.Millisecond
+	// batchPause separates one embed call from the next when neither is throttled: pending rows
+	// arrive in bursts (a bulk import, a coverage pass adding everything no trigger saw), and
+	// nothing upstream paces how fast this package reads them back out and calls the embedder -
+	// without this, draining a large burst would fire batch after batch back to back, which is
+	// how a well-behaved client still trips a provider's rate limit.
+	batchPause = 200 * time.Millisecond
 )
 
 // Deps are the durable state and embedding dependencies for the queue.
@@ -47,6 +69,11 @@ type Deps struct {
 	Store    *store.Store
 	Embedder embed.Embedder
 	// Wake is signalled when a write may have left a row pending: in the server, the shared
+	// pglisten.Hub's wake on dispatch_embeddings, which embeddings_enqueue notifies each time it
+	// writes a row (0151) and which the hub also signals after every successful LISTEN, so a row
+	// written while the listener had no connection is scanned once it has one again. Run's scan
+	// loop does not wait for it to start: it scans at start whatever the listener's state. Nil
+	// leaves the loop with its start, its own due times and the coverage pass's rows.
 	Wake <-chan struct{}
 	// Clock is the time the queue's own timers, waits and stamps run on: the scan loop's one
 	// timer and its gap (duty.WokenLoop.Clock), the floor a scan pass holds its due time to
@@ -203,6 +230,9 @@ func (d Deps) signalEnqueued() {
 // notify only for a new row or a changed text hash. The coverage pass (Cover) wakes the queue
 // in-process when it writes pending rows. Scans start at least retryInterval apart. After a scan,
 // scanPass schedules the earliest pending row, no sooner than retryInterval from then. A
+// throttled batch waits retryInterval plus batchBackoff. An idle scan arms no timer and sends
+// no statement.
+// Cover also runs at startup, so content no trigger saw is embedded. The pass runs separately:
 // it can take a while on a large database, and the scan keeps draining what it has already added
 // meanwhile. Each loop gets a connection mark of its own (poolguard.ForConcurrentRead): the pool
 // refuses a caller a second connection while its mark says it holds one, so loops sharing one
@@ -300,6 +330,12 @@ func scanPass(ctx context.Context, deps Deps) time.Time {
 }
 
 // scan drains what is immediately eligible right now: batch after batch while each comes back
+// full, so a burst (a bulk import, a coverage pass) is drained at batchPause's pace rather than a
+// batch per scan. While the model service is throttling it backs off the whole batch cadence (not
+// just the rows it just saw) by retryInterval plus batchBackoff's wait before each next batch,
+// inside the scan, so wakes arriving meanwhile cannot hurry the next call to a provider that has
+// already said to slow down. Each pause runs on the queue's clock (Deps.Clock) and ends early once
+// ctx ends: a cancelled Run should stop promptly, not finish out its pacing delay.
 func scan(ctx context.Context, deps Deps) {
 	throttledBackoff := batchBackoff(rand.Int64N)
 	consecutiveThrottles := 0
@@ -675,6 +711,8 @@ func settledNothingToEmbed(identity string) string {
 // no such row ever reaches the embedder, and the batch it returns holds only the rest. head locks
 // every row it picks, and FOR UPDATE re-reads a row a write changed since the statement began, so
 // whether a row has nothing to embed and the content_hash settling records are read from the
+// same text: a write landing after head picked the row waits for this statement, and its own
+// trigger makes the row pending again with the new text.
 func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled int, err error) {
 	rows, err := deps.Store.Pool.Query(ctx, `
 		with head as (
@@ -733,7 +771,15 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 const commitChunkRows = 3
 
 // commitEmbeddings bulk-writes every row whose vector is finite, commitChunkRows rows per statement
+// (unnest instead of one UPDATE per row), then reports which of them the database actually
 // recorded: a row whose content_hash no longer matches (a write changed its text between the scan
+// and this call) is silently skipped, not retried - the write's own trigger already reset its retry
+// state with the new text, and nothing this call could do would be better than what it already
+// did. Each statement commits on its own, so a failed statement leaves the earlier ones committed;
+// the rows it and the later statements held are claimed by the scan again once their claim ends. A
+// row whose vector came back non-finite (NaN or +/-Inf, which a model should never answer but
+// pgvector's own input parser would otherwise accept or reject with a much less specific error) is
+// reported as permanent: it is the one failure this package can attribute to the row's own content.
 func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors [][]float32) (succeeded int, permanent []pendingRow, err error) {
 	kinds := make([]string, 0, len(rows))
 	ids := make([]string, 0, len(rows))

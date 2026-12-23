@@ -1109,6 +1109,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // widen is set, widens the version column of a table from before the versions became timestamps,
 // in one ALTER TABLE (pgmigrate.EnsureIdentityColumns), so the table's ACCESS EXCLUSIVE lock is
 // taken once, and only where a column is owed. Pin's lock_timeout bounds that lock's wait at the
+// store's lock discipline's Timeout (locking), pgmigrate.LockTimeout (5 s) in every deployment, and
+// the lock is held to the commit of this short transaction: adding a nullable column with no
+// default writes the catalog alone, and widening rewrites a table of a few hundred rows. Every
+// statement an earlier runner sends on the table names its columns, so its prepared statements
+// keep their result types when the columns are added, and a release before this one rolls beside
+// it, its rows recording no name until this runner's next boot fills them.
 //
 // The column is a bigint because a migration added since the set stopped being numbered is named
 // for the UTC moment it was created, 14 digits, which is past the 2147483647 an integer column
@@ -1118,10 +1124,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 // an integer: the release before that change reads `max(version)` uncast, so a widening while its
 // processes still serve fails that read once on every connection that prepared it ("cached plan
 // must not change result type"). A release whose set first holds a timestamped migration is rolled
+// out over processes of that one, which read the version cast.
 //
 // It then judges every row before the runner applies anything (pgmigrate.ReconcileRecorded, whose
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
+// that judgment read as recorded, which the runner applies nothing for (migrateThrough). This
 // transaction gives the table each identity column it lacks before that judgment
 // (pgmigrate.EnsureIdentityColumns), so that judgment, and each migration's recheck after the
 // commit (pgmigrate.RecheckRecorded, in applyMigrationOnce), select the columns by name: a boot
