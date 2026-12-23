@@ -61,6 +61,31 @@ func newEngineEventsCommand(stdout io.Writer) *cobra.Command {
 	return cmd
 }
 
+func newEngineSnapshotCommand(stdout io.Writer) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "snapshot --project <KEY>",
+		Short: "Read the current Dispatch engine snapshot as JSON",
+		Args:  noArguments,
+	}
+	project := cmd.Flags().String("project", "", "Dispatch project key")
+	configPath := cmd.Flags().String("config", defaultConfigPath, "path to legion.yaml for the Dispatch address; AGENT_SECRETS_* supplies the daemon identity")
+	cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+		if !legionclaim.IsProjectKey(*project) {
+			return usageError{errors.New("--project must give a Dispatch project key")}
+		}
+		client, err := engineReadClient(*configPath)
+		if err != nil {
+			return err
+		}
+		snapshot, err := client.Snapshot(cmd.Context(), *project)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(snapshot)
+	}
+	return cmd
+}
+
 func engineReadClient(configPath string) (*dispatch.HTTPClient, error) {
 	cfg, err := config.LoadForValidation(configPath, nil)
 	if err != nil {

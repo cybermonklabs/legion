@@ -1,0 +1,5 @@
+kind: Added
+body: Use `legion engine snapshot --project KEY` to read the current Dispatch engine state and its completed event sequence using the project's daemon identity.
+time: 2026-12-23T11:28:43Z
+custom:
+    Issue: INFRA-3570

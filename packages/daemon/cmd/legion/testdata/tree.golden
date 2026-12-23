@@ -24,6 +24,7 @@ legion controller
 legion controller start	--config string	--daemon-url string
 legion engine
 legion engine events	--after int64	--config string	--project string
+legion engine snapshot	--config string	--project string
 legion gh	hidden	words unread
 legion git	hidden	words unread
 legion git-credential	hidden	words unread
