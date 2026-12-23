@@ -2023,6 +2023,7 @@ func TestRegistrarSettings(t *testing.T) {
 		e := withK8sIssuer()
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = "dispatch-exchange"
 		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, account, curve
 		e["BROKER_NATS_K8S_AUDIENCE"] = "envoy-nats"
 		maps.Copy(e, set)
@@ -2163,12 +2164,14 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 		return e
 	}
 	natsAudience := map[string]string{
-		"BROKER_NATS_URLS":             "nats://hub-a:4222, nats://hub-b:4222",
-		"BROKER_NATS_SEED_FILE":        user,
-		"BROKER_NATS_ISSUER_SEED_FILE": account,
-		"BROKER_NATS_XKEY_SEED_FILE":   curve,
-		"BROKER_NATS_SERVICES":         "listener/dev-stack/*=system:serviceaccount:example-ns:example-listener",
-		"BROKER_NATS_K8S_AUDIENCE":     "example-envoy-nats",
+		"BROKER_NATS_URLS":                 "nats://hub-a:4222, nats://hub-b:4222",
+		"BROKER_NATS_LEGION_PROJECTS":      "FIXTURE",
+		"BROKER_NATS_LISTENER_MACHINE_IDS": "dev-stack",
+		"BROKER_NATS_SEED_FILE":            user,
+		"BROKER_NATS_ISSUER_SEED_FILE":     account,
+		"BROKER_NATS_XKEY_SEED_FILE":       curve,
+		"BROKER_NATS_SERVICES":             "listener/dev-stack/*=system:serviceaccount:example-ns:example-listener",
+		"BROKER_NATS_K8S_AUDIENCE":         "example-envoy-nats",
 	}
 	everyOther := maps.Clone(natsAudience)
 	everyOther["BROKER_EXCHANGE_K8S_AUDIENCE"] = "example-exchange"
@@ -2273,6 +2276,7 @@ func TestLoadRefusesTheIssuerAsAudience(t *testing.T) {
 		e["BROKER_K8S_OIDC_AUDIENCE"] = "agent-secrets " + issuer + "/broker"
 		e["BROKER_EXCHANGE_K8S_AUDIENCE"] = issuer + "/exchange"
 		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 		e["BROKER_NATS_SEED_FILE"], e["BROKER_NATS_ISSUER_SEED_FILE"], e["BROKER_NATS_XKEY_SEED_FILE"] = user, account, curve
 		e["BROKER_NATS_K8S_AUDIENCE"] = issuer + "/nats"
 		e["BROKER_POD_REGISTRATION_AUDIENCE"] = issuer + "/registration"
@@ -3343,6 +3347,7 @@ func TestAnAccountEntryNamesItsIssuers(t *testing.T) {
 	natsGoogleOnly := func() map[string]string {
 		e := validEnv()
 		e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+		e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 		e["BROKER_NATS_SEED_FILE"] = natsUser
 		e["BROKER_NATS_ISSUER_SEED_FILE"] = natsAccount
 		e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve

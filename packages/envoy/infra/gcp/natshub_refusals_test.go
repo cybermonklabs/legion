@@ -370,12 +370,14 @@ func TestNatsHubRefusesAMachineIdItsDurableCannotCarry(t *testing.T) {
 		args := exampleArgs()
 		args.Users[0].MachineID = pulumi.StringRef("example host a")
 		args.Users[2].DispatchMachineID = pulumi.StringRef("example dispatch host")
+		args.Users, args.Listener, args.ProtectedConsumers = args.Users[:3], nil, nil
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 	t.Run("a fully qualified host name is accepted", func(t *testing.T) {
 		args := exampleArgs()
 		args.Users[0].MachineID = pulumi.StringRef("host-a.example.internal")
 		args.Users[3].ListenerMachineID = pulumi.StringRef("listener.example.internal")
+		args.ProtectedConsumers.ListenerMachineIDs = append(args.ProtectedConsumers.ListenerMachineIDs, "listener.example.internal")
 		require.NoError(t, gcp.ResolveNatsHub(args))
 	})
 }
@@ -512,6 +514,12 @@ func TestNatsHubRefusesASeedInAnyPlainInput(t *testing.T) {
 	lower := strings.ToLower(seed)
 	digest := "@sha256:" + strings.Repeat("0", 64)
 	requireSeedRefusals(t, seed, []seedRefusal{
+		{"a seed in protected projects", "protectedConsumers.projects[0]", "protectedConsumers.projects", func(a *gcp.NatsHubArgs) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{seed}, ListenerMachineIDs: []string{"example-hub"}}
+		}},
+		{"a seed in protected machine ids", "protectedConsumers.listenerMachineIds[0]", "protectedConsumers.listenerMachineIds", func(a *gcp.NatsHubArgs) {
+			a.ProtectedConsumers = &gcp.ProtectedConsumersArgs{Projects: []string{"INFRA"}, ListenerMachineIDs: []string{lower}}
+		}},
 		{"a seed as the hostname", "hostname", "hostname", func(a *gcp.NatsHubArgs) { a.Hostname = seed }},
 		{"a seed in a tag", "tags[0]", "tags", func(a *gcp.NatsHubArgs) { a.Tags = []string{"tag:" + seed} }},
 		{"a seed inside the zone", "zone", "zone", func(a *gcp.NatsHubArgs) { a.Zone = inside }},

@@ -2,7 +2,7 @@ package core
 
 import "github.com/sjawhar/envoy/natsgrant"
 
-// Permissions are one NATS user's publish and subscribe rules, as a User takes them.
+// Permissions are a builder's publish and subscribe rules; an issuer adds its stack's protected-consumer denies.
 type Permissions struct {
 	Publish, Subscribe Rules
 }
@@ -12,6 +12,13 @@ func rules(grant natsgrant.Permissions) Permissions {
 		Publish:   Rules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: Rules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}
+}
+
+func WithProtectedConsumerDenies(p Permissions, pc *natsgrant.ProtectedConsumers, owner natsgrant.ConsumerOwner) Permissions {
+	return rules(pc.Deny(natsgrant.Permissions{
+		Publish: p.Publish.Allow, PublishDeny: p.Publish.Deny,
+		Subscribe: p.Subscribe.Allow, SubscribeDeny: p.Subscribe.Deny,
+	}, owner))
 }
 
 // ListenerPermissions is the grant envoy-listener needs as machine machineID (natsgrant.Listener),
@@ -78,8 +85,7 @@ func SessionPermissions() Permissions {
 	return rules(natsgrant.SessionPattern())
 }
 
-// DaemonPermissions is the NATS grant one Legion daemon needs (natsgrant.Daemon), which the
-// daemon's real-NATS proof also reads, so the proof and the hub's rendered user share it.
+// DaemonPermissions is the daemon's base grant; hubs add their protected-consumer denies before rendering it.
 func DaemonPermissions() Permissions {
 	return rules(natsgrant.Daemon())
 }
@@ -101,8 +107,7 @@ func IntakeReceiverPermissions() Permissions {
 // static user holds it (natsgrant.ClickHouse): the info, pull and acknowledgements of ClickHouse's
 // two durables, clickhouse-notifications and clickhouse-ci, and every reply inbox. It holds no
 // consumer create, so each durable must exist before the reader binds it. A gcp:NatsHub or
-// gcp:ClusteredNatsHub user with clickHouse holds it; the auth service answers the reader's
-// broker-minted credential with the same grant.
+// gcp:ClusteredNatsHub user with clickHouse holds it; issuers compose it with the stack's inventory.
 func ClickHousePermissions() Permissions {
 	return rules(natsgrant.ClickHouse())
 }

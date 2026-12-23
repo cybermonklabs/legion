@@ -34,7 +34,10 @@ import (
 func calloutSeedEnv(t *testing.T, keys testnats.CalloutKeys) []string {
 	t.Helper()
 	dir := t.TempDir()
-	var env []string
+	env := []string{
+		"BROKER_NATS_LEGION_PROJECTS=FIXTURE EXAMPLE",
+		"BROKER_NATS_LISTENER_MACHINE_IDS=example-hub fixture-listener",
+	}
 	for _, seed := range []struct{ setting, name, seed string }{
 		{"BROKER_NATS_SEED_FILE", "service.seed", keys.ServiceSeed},
 		{"BROKER_NATS_ISSUER_SEED_FILE", "issuer.seed", keys.IssuerSeed},

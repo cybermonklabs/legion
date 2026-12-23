@@ -201,6 +201,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 				e := withK8sIssuer()
 				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
 				e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+				e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 				e["BROKER_NATS_SEED_FILE"] = natsUser
 				e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 				e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
@@ -219,6 +220,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 				e := namedIssuersEnv()
 				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount + "=" + firstIssuer.Name
 				e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+				e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 				e["BROKER_NATS_SEED_FILE"] = natsUser
 				e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 				e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
@@ -239,6 +241,7 @@ func mappedAccountRefusalCases(t *testing.T) []mappedAccountRefusalCase {
 				e := withK8sIssuer()
 				e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount
 				e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+				e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "FIXTURE", "fixture-listener"
 				e["BROKER_NATS_SEED_FILE"] = natsUser
 				e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 				e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve
@@ -421,6 +424,7 @@ func TestPodOperatorsLoadsMappedAccounts(t *testing.T) {
 	e["BROKER_SERVICE_LOGINS"] = adaLoginService + "=" + adaAccount + " person-ada-batch=" + adaSecondAccount + " person-grace=" + graceAccount
 	e["BROKER_SERVICES"] = "legion-daemon=system:serviceaccount:legion:legion-worker"
 	e["BROKER_NATS_URLS"] = "nats://hub-a:4222"
+	e["BROKER_NATS_LEGION_PROJECTS"], e["BROKER_NATS_LISTENER_MACHINE_IDS"] = "EXAMPLE", "fixture-listener"
 	e["BROKER_NATS_SEED_FILE"] = natsUser
 	e["BROKER_NATS_ISSUER_SEED_FILE"] = natsIssuer
 	e["BROKER_NATS_XKEY_SEED_FILE"] = natsCurve

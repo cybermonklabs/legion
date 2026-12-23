@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/nats-io/nkeys"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -90,8 +93,8 @@ func ParseNATSClickHouseIssuer(raw string) (string, error) {
 // here reads its kind or its account, and BROKER_NATS_ACCOUNT next (ParseNATSAccount). None set is
 // no service; BROKER_NATS_SERVICES alone is no service either, when every entry of it is an edge
 // listener's, which the broker reads for GET /v1/project-repositories whether or not it answers a
-// hub; any other set needs BROKER_NATS_URLS and the three seed files, each holding a seed of its
-// own kind. Each kind of audience a service's token needs is its own identity provider's variable
+// hub; any other set needs BROKER_NATS_URLS, the three seed files and both protected-consumer
+// lists. Each kind of audience a service's token needs is its own identity provider's variable
 // (BROKER_NATS_K8S_AUDIENCE, BROKER_NATS_GOOGLE_AUDIENCE), read by that provider
 // (boot.Settings.NATSAudience) and checked against the listed entries where Load reads them
 // (boot.Settings.Serves). A hub URL carrying user info, an "@" after its host, a query or a
@@ -120,6 +123,8 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		Account:          account,
 		ClickHouseIssuer: clickHouseIssuer,
 	}
+	projects := getenv("BROKER_NATS_LEGION_PROJECTS")
+	machines := getenv("BROKER_NATS_LISTENER_MACHINE_IDS")
 	for index, entry := range strings.Split(getenv("BROKER_NATS_URLS"), ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
@@ -131,16 +136,29 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		settings.URLs = append(settings.URLs, entry)
 	}
 	if settings.URLs == nil && settings.SeedFile == "" && settings.IssuerSeedFile == "" && settings.XKeySeedFile == "" &&
-		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" {
+		!identities.NATSAudience() && rawAccount == "" && clickHouseIssuer == "" && projects == "" && machines == "" {
 		for _, entry := range services {
 			if entry.Kind != NATSEdgeListener {
-				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS and the three seed files", entry.Text, NATSEdgeListener)
+				return NATSCallout{}, fmt.Errorf("BROKER_NATS_SERVICES entry %q is no %s entry, and only the NATS auth service reads one, which needs BROKER_NATS_URLS, the three seed files, BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS", entry.Text, NATSEdgeListener)
 			}
 		}
 		return NATSCallout{Services: services}, nil
 	}
 	if settings.URLs == nil {
 		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")
+	}
+	list := func(raw string) []string {
+		return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	}
+	settings.Protected, err = natsgrant.NewProtectedConsumers(list(projects), list(machines))
+	if err != nil {
+		return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS: %w", err)
+	}
+	listedMachines := settings.Protected.ListenerMachineIDs()
+	for index, entry := range services {
+		if entry.MachineID != "" && !slices.Contains(listedMachines, entry.MachineID) {
+			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS omits machine id %q of BROKER_NATS_SERVICES entry %d", entry.MachineID, index+1)
+		}
 	}
 	for _, file := range []struct {
 		setting, path string

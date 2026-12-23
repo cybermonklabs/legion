@@ -70,7 +70,7 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 		require.NoError(t, err)
 		return consumer.CachedInfo().Config
 	}
-	dispatchConfig := provision(bus.Stream, dispatchDurable, dispatchFilter)
+	dispatchConfig := jetstream.ConsumerConfig{Durable: dispatchDurable, FilterSubject: dispatchFilter, AckPolicy: jetstream.AckExplicitPolicy}
 	_, err = adminJS.Publish(t.Context(), dispatchSubject, []byte(payload))
 	require.NoError(t, err)
 	denied := []struct{ stream, durable, filter string }{
@@ -94,6 +94,14 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 	require.Equal(t, "proof-frontier/"+proofFrontierAccount, authorizedUser(t, server, cid))
 	js, err := jetstream.New(reader.Conn)
 	require.NoError(t, err)
+	t.Run("filtered create", func(t *testing.T) {
+		succeeds(t, reader.Conn,
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.EXAMPLE.>",
+			map[string]any{"stream_name": bus.Stream, "config": dispatchConfig})
+		consumer, err := adminJS.Consumer(t.Context(), bus.Stream, dispatchDurable)
+		require.NoError(t, err)
+		require.Equal(t, dispatchFilter, consumer.CachedInfo().Config.FilterSubject)
+	})
 	t.Run(dispatchDurable, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
@@ -132,6 +140,11 @@ func TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable(t *test
 				})
 			}
 		}
+		t.Run("create with another filter", func(t *testing.T) {
+			reader.refused(t,
+				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.OTHER.>",
+				map[string]any{"stream_name": bus.Stream, "config": dispatchConfig})
+		})
 		t.Run("consumer update", func(t *testing.T) {
 			dispatchConfig.MaxAckPending++
 			reader.refused(t, "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+dispatchDurable,
@@ -184,7 +197,8 @@ func TestAProofFrontierTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
 			require.NoError(t, err)
 			decision, err := Decide(t.Context(), deps, services, serviceRequest(row.taken))
 			require.NoError(t, err)
-			require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want, Expires: now.Add(time.Hour)}, decision)
+			require.Equal(t, Decision{Name: "proof-frontier/" + proofFrontierAccount, Grant: want,
+				Owner: natsgrant.ProofFrontierOwner([]string{"EXAMPLE", "SECOND"}), Expires: now.Add(time.Hour)}, decision)
 			_, err = Decide(t.Context(), deps, services, serviceRequest(row.refused))
 			requireNotListed(t, err, "service not listed: "+proofFrontierAccount)
 		})

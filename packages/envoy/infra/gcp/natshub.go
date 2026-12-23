@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const natsHubType = "envoy-infra:gcp:NatsHub"
@@ -72,23 +73,24 @@ var healthCheckRanges = []string{"130.211.0.0/22", "35.191.0.0/16"}
 
 // NatsHubArgs are the inputs of an envoy-infra:gcp:NatsHub.
 type NatsHubArgs struct {
-	Users           []NATSUserArgs        `pulumi:"users,optional"`
-	TailnetAuthKey  pulumi.StringInput    `pulumi:"tailnetAuthKey" provider:"secret"`
-	Hostname        string                `pulumi:"hostname"`
-	Tags            []string              `pulumi:"tags"`
-	Zone            string                `pulumi:"zone"`
-	MachineType     *string               `pulumi:"machineType,optional"`
-	DiskType        *string               `pulumi:"diskType,optional"`
-	DiskSizeGb      *int                  `pulumi:"diskSizeGb,optional"`
-	NatsImage       string                `pulumi:"natsImage"`
-	TailscaleImage  string                `pulumi:"tailscaleImage"`
-	TailnetDnsName  string                `pulumi:"tailnetDnsName,optional"`
-	Network         pulumi.StringPtrInput `pulumi:"network,optional"`
-	Subnetwork      pulumi.StringPtrInput `pulumi:"subnetwork,optional"`
-	Listener        *HubListenerArgs      `pulumi:"listener,optional"`
-	SessionUser     *SessionUserArgs      `pulumi:"sessionUser,optional"`
-	AuthCallout     *nats.AuthCalloutArgs `pulumi:"authCallout,optional"`
-	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
+	Users              []NATSUserArgs          `pulumi:"users,optional"`
+	TailnetAuthKey     pulumi.StringInput      `pulumi:"tailnetAuthKey" provider:"secret"`
+	Hostname           string                  `pulumi:"hostname"`
+	Tags               []string                `pulumi:"tags"`
+	Zone               string                  `pulumi:"zone"`
+	MachineType        *string                 `pulumi:"machineType,optional"`
+	DiskType           *string                 `pulumi:"diskType,optional"`
+	DiskSizeGb         *int                    `pulumi:"diskSizeGb,optional"`
+	NatsImage          string                  `pulumi:"natsImage"`
+	TailscaleImage     string                  `pulumi:"tailscaleImage"`
+	TailnetDnsName     string                  `pulumi:"tailnetDnsName,optional"`
+	Network            pulumi.StringPtrInput   `pulumi:"network,optional"`
+	Subnetwork         pulumi.StringPtrInput   `pulumi:"subnetwork,optional"`
+	Listener           *HubListenerArgs        `pulumi:"listener,optional"`
+	SessionUser        *SessionUserArgs        `pulumi:"sessionUser,optional"`
+	AuthCallout        *nats.AuthCalloutArgs   `pulumi:"authCallout,optional"`
+	PrivateProjects    bool                    `pulumi:"privateProjects,optional"`
+	ProtectedConsumers *ProtectedConsumersArgs `pulumi:"protectedConsumers,optional"`
 }
 
 // NATSUserArgs are one nkey user of the hub. Exactly one of machineId, listenerMachineId,
@@ -124,7 +126,7 @@ func (p *PermissionsArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "Permi
 // HubListenerArgs are the hub's own Envoy listener: its image, the Secret Manager secret in the
 // hub's project that holds its NATS user's seed, and that seed's public key. The hub renders the
 // user itself, named after the hub's hostname, the listener's machine id, and granted
-// core.ListenerPermissions for that machine.
+// core.ListenerPermissions for that machine with the stack's protected-consumer denies.
 type HubListenerArgs struct {
 	Image                   string   `pulumi:"image"`
 	SeedSecret              string   `pulumi:"seedSecret"`
@@ -243,7 +245,7 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	if args.Listener != nil {
 		hubListener = &listenerUser{path: "listener", machineID: args.Hostname, nkey: args.Listener.NKey}
 	}
-	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects)
+	auth, err := authorization(args.Users, hubListener, args.SessionUser, args.AuthCallout, args.PrivateProjects, args.ProtectedConsumers)
 	if err != nil {
 		return settings{}, err
 	}
@@ -343,6 +345,9 @@ func seededInput(args *NatsHubArgs) (string, bool) {
 		}
 	}
 	for _, f := range calloutSeedFields(args.AuthCallout) {
+		fields = append(fields, f)
+	}
+	for _, f := range protectedConsumersSeedFields(args.ProtectedConsumers) {
 		fields = append(fields, f)
 	}
 	for _, f := range fields {
@@ -465,9 +470,17 @@ type listenerUser struct {
 	byToken   bool
 }
 
-func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
+func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool, protected *ProtectedConsumersArgs) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
+	}
+	pc, err := protectedConsumers(protected)
+	if err != nil {
+		return core.Authorization{}, err
+	}
+	var listed []string
+	if pc != nil {
+		listed = pc.ListenerMachineIDs()
 	}
 	durables := map[string]string{}
 	if l != nil {
@@ -506,16 +519,33 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 				durables[durable] = input
 			}
 		}
-		perms := kind.grant(id)
+		if protectedUserKinds[kind.input].listed {
+			if err := protectedListenerID(pc, listed, id, where+"."+kind.input); err != nil {
+				return core.Authorization{}, err
+			}
+		}
+		perms, err := protectedUserPermissions(kind, id, pc)
+		if err != nil {
+			return core.Authorization{}, err
+		}
 		auth.Users = append(auth.Users, core.User{
 			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 		})
+	}
+	if l != nil {
+		if err := protectedListenerID(pc, listed, l.machineID, l.path); err != nil {
+			return core.Authorization{}, err
+		}
 	}
 	if l != nil && !l.byToken {
 		if l.nkey == "" {
 			return core.Authorization{}, core.InputErrorf(l.path+".nkey", "%s.nkey is required", l.path)
 		}
-		perms := core.ListenerPermissions(l.machineID)
+		if pc == nil {
+			return core.Authorization{}, core.InputErrorf("protectedConsumers",
+				"protectedConsumers is required for the hub's seeded listener: its grant can reach protected consumers")
+		}
+		perms := core.WithProtectedConsumerDenies(core.ListenerPermissions(l.machineID), pc, natsgrant.SessionListenerOwner(l.machineID))
 		auth.Users = append(auth.Users, core.User{
 			Name: l.machineID, NKey: l.nkey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 			Label: "listener",
@@ -526,6 +556,9 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 			return core.Authorization{}, core.InputErrorf("sessionUser", "sessionUser.nkey is required")
 		}
 		perms := core.SessionPermissions()
+		if pc != nil {
+			perms = core.WithProtectedConsumerDenies(perms, pc, natsgrant.ConsumerOwner{})
+		}
 		auth.Users = append(auth.Users, core.User{
 			Name: session.Name, NKey: session.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe,
 			Label: "sessionUser",

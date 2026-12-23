@@ -134,6 +134,13 @@ func websocketArgs(t *testing.T, keys testnats.CalloutKeys, staticKey, fallbackK
 	return args
 }
 
+func websocketProtectedConsumers(t *testing.T, args *gcp.ClusteredNatsHubArgs) *natsgrant.ProtectedConsumers {
+	t.Helper()
+	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
+	require.NoError(t, err)
+	return pc
+}
+
 func websocketTLS(t *testing.T) (string, *tls.Config) {
 	t.Helper()
 	dir := t.TempDir()
@@ -258,6 +265,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	}}
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{server.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+		Protected:    websocketProtectedConsumers(t, args),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)
@@ -397,6 +405,7 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	noFallback := websocketServer(t, without.authConf, withoutWS, certDir)
 	noFallbackCallout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{noFallback.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+		Protected:    websocketProtectedConsumers(t, args),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(noFallbackCallout.Close)
@@ -517,6 +526,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	}}
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{URLs: []string{second.ClientURL()},
 		SeedFile: filepath.Join(seedDir, "service.seed"), IssuerSeedFile: filepath.Join(seedDir, "issuer.seed"),
+		Protected:    websocketProtectedConsumers(t, args),
 		XKeySeedFile: filepath.Join(seedDir, "xkey.seed")}, deps)
 	require.NoError(t, err)
 	t.Cleanup(callout.Close)

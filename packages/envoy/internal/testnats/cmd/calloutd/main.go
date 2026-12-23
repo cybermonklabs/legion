@@ -36,6 +36,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -75,6 +76,27 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
 	}
+	var projects, machines []string
+	for _, entry := range services {
+		for _, project := range entry.Projects {
+			if !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+		}
+		if entry.MachineID != "" && !slices.Contains(machines, entry.MachineID) {
+			machines = append(machines, entry.MachineID)
+		}
+	}
+	if len(projects) == 0 {
+		projects = []string{"FIXTURE"}
+	}
+	if len(machines) == 0 {
+		machines = []string{"fixture-listener"}
+	}
+	protected, err := natsgrant.NewProtectedConsumers(projects, machines)
+	if err != nil {
+		return fmt.Errorf("-services protected consumers: %w", err)
+	}
 	clickHouseIssuer, err := config.ParseNATSClickHouseIssuer(*clickHouse)
 	if err != nil {
 		return fmt.Errorf("-clickhouse-issuer: %w", err)
@@ -104,6 +126,7 @@ func run(args []string) error {
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
 		Account:        *account,
+		Protected:      protected,
 	}, natscallout.Deps{
 		Introspect:       sessions,
 		ServiceToken:     tokens.caller,

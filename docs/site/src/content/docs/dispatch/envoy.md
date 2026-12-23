@@ -1147,10 +1147,14 @@ subject, which an `aws:NatsService`'s `auth-error` log filter counts into its `A
 A release that renames one of the daemon's consumers adds the old name to those deletes, so its
 delete goes into the grant before that release reaches the daemon.
 
-The consumer subjects end in `>`, so the grant reaches every consumer of `ENVOY_NOTIFICATIONS`,
-not just the daemon's three: a holder of the daemon's seed can read, recreate with another filter,
-and drain any consumer of the stream, every host's listener consumer and another project's daemon
-consumers included. It can also create a push consumer whose delivery subject is any subject at
+The builder's consumer subjects end in `>`, but the auth service and the GCP hubs add literal
+denies for each configured protected durable that the daemon does not own.
+The broker requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`, nonempty
+space- or comma-separated lists of the hub's project keys and configured listener machine ids.
+Render both before deploying a broker that requires them; it refuses absent, malformed, repeated
+or inconsistent lists.
+A daemon still reaches every project's daemon durables and unlisted consumers on the stream.
+It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription

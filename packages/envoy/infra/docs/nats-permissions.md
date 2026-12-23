@@ -9,9 +9,14 @@ Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user take
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
-The [NATS authorization service](nats-hub.md#the-auth-service) uses the same permission sets as
-static users of the same kind, including deny lists. It adds the private-projects bucket grants
-described below.
+The [NATS authorization service](nats-hub.md#the-auth-service) uses the same grant builders as
+static users of the same kind.
+It adds the private-projects bucket grants described below.
+The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
+The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
+It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
+The builders' lists alone are not an issued grant.
+The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 ### Listener grant
@@ -412,6 +417,9 @@ trust domain: any process that reaches the server as it, a listener's own proces
 the host, holds the whole grant above, host sessions included, since sessions run as the Unix user
 that already reads the host's seed. See the [host and listener grant tests](../core/permissions_live_test.go)
 and [integration test instructions](development.md).
+
+Its publish deny also covers public and private project wake lanes,
+`notifications.legion.*.wake` and `private.*.notifications.legion.*.wake`, but keeps the shared lane `notifications.legion.wake`.
 
 ### Dedicated listener user
 
@@ -862,11 +870,20 @@ The `proof-frontier` service can read Dispatch issue events for the start page. 
 `BROKER_NATS_SERVICES`. The first `-` means no machine ID. List 1–16 distinct uppercase project
 keys. The scope cannot be `*`, `-`, or empty.
 
-The grant allows consumer info, pull, and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
-on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed durable exists on
-that stream, uses explicit acknowledgements, and has exactly the filter
-`notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
-The broker authorizes by durable name. It does not create consumers or check their filters.
+The grant allows consumer info, pull and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
+on `ENVOY_NOTIFICATIONS`, and creates that durable only with the filter
+`notifications.dispatch.issue.<PROJECT>.>` in the request subject.
+Before adding the entry, verify that every listed durable exists on that stream, uses explicit
+acknowledgements and has exactly that filter, with the same uppercase key as its name.
+Create a missing durable with the proof-frontier credential and a filtered request, not
+`nats consumer add`, whose stream lookup the grant does not allow:
+
+```sh
+nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>.notifications.dispatch.issue.<PROJECT>.>' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"proof-frontier-dispatch-<PROJECT>","ack_policy":"explicit","filter_subject":"notifications.dispatch.issue.<PROJECT>.>"}}'
+```
+
+The broker authorizes the create subject; it creates no consumer itself.
+The grant includes neither the unfiltered create nor `CONSUMER.DURABLE.CREATE`.
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`

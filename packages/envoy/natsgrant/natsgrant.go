@@ -1,10 +1,9 @@
 // Package natsgrant is the one table of NATS grants Envoy's clients hold: the sets a hub renders
 // into its static authorization (packages/envoy/infra/core wraps each as the rules a User takes) and
 // the grants the auth service answers a connection with (internal/cipher/natscallout). Both read
-// the same functions, so a hub's static user and a connection the auth service admits for the same
-// kind hold the same lists, built from the names internal/bus, internal/contracts and topology
-// export, but for the private-projects bucket's calls (PrivateProjectsRead, PrivateProjectsWrite),
-// which the auth service alone adds.
+// the same builders; the protected-consumer inventory adds the denies where each grant leaves
+// Envoy. The private-projects bucket's calls (PrivateProjectsRead, PrivateProjectsWrite) are
+// added by the auth service alone.
 //
 // Each call returns lists of its own, so a caller may narrow a grant without changing another's.
 package natsgrant
@@ -943,6 +942,8 @@ const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 // ENVOY_LISTENER_ROLE=host its start reads the notification stream (cmd/listener's
 // connectListenerBus) and opens only buckets it finds at the deployment's copies, and a listener
 // whose user no session shares creates and raises them.
+// The host's sessions share its user, so neither public nor private project wake lanes may be
+// published directly by it. The shared wake lane remains available for listener readiness.
 func Host(machineID string) Permissions {
 	listener, agent := listenerGrant(machineID), SessionPattern()
 	subscribe := union(listener.Subscribe, []string{bus.NotificationTopicPrefix + ">"})
@@ -952,7 +953,7 @@ func Host(machineID string) Permissions {
 	return Permissions{
 		Publish:       slices.DeleteFunc(union(listener.Publish, agent.Publish), configuresStream),
 		Subscribe:     union(subscribe, outside),
-		PublishDeny:   union(listener.PublishDeny, agent.PublishDeny),
+		PublishDeny:   append(union(listener.PublishDeny, agent.PublishDeny), contracts.LegionWakeSubject("*"), bus.PrivateLegionWakeSubjects()),
 		SubscribeDeny: listener.SubscribeDeny,
 	}
 }
@@ -1051,10 +1052,9 @@ func JSRead() Permissions {
 // ProofFrontierInbox is the workload's reply prefix (nats.CustomInboxPrefix).
 const ProofFrontierInbox = "_INBOX_proof_frontier"
 
-// ProofFrontier grants consumer info, pull, and acknowledgement on ENVOY_NOTIFICATIONS
-// for proof-frontier-dispatch-<PROJECT> only. Projects must be nonempty, sorted, unique
-// uppercase keys. The grant subscribes only under ProofFrontierInbox. Use it only on
-// the patched NATS hub.
+const proofFrontierDurablePrefix = "proof-frontier-dispatch-"
+
+// NATS authorizes subjects, not request bodies, so ProofFrontier's create names its own filter.
 func ProofFrontier(projects []string) (Permissions, error) {
 	if len(projects) == 0 {
 		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
@@ -1063,13 +1063,14 @@ func ProofFrontier(projects []string) (Permissions, error) {
 		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
 	}
 
-	const durablePrefix = bus.Stream + ".proof-frontier-dispatch-"
-	publish := make([]string, 0, 3*len(projects))
+	const durablePrefix = bus.Stream + "." + proofFrontierDurablePrefix
+	publish := make([]string, 0, 4*len(projects))
 	for _, project := range projects {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
 			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
 			jsAck+durablePrefix+project+".>",
+			jsAPI+"CONSUMER.CREATE."+durablePrefix+project+"."+contracts.DispatchIssueTopicPrefix+project+".>",
 		)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}, nil

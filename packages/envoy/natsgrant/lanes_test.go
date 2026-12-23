@@ -106,20 +106,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 	}
 }
 
-// Each grant's deny lists, element for element, for each machine id the merge-base fixture names.
-// TestEachGrantMatchesTheSetItReplaces compares the allow lists alone, and the lane deny adds deny
-// entries alone, so these are the deny's own assertions: the listener grant's deny in every grant
-// built on it, Edge's included, the lanes of each lane's one publisher taken off its own, GitHub's
-// lane and the CI lane taken off Dispatch's too and the resume lane added to it, so Dispatch's deny
-// is the resume lane alone, the CI lane denied in the subscribe of every grant built on the listener
-// grant but Edge's and Dispatch's, neither of whose subscribe allows reaches the lane (Dispatch's
-// may not gain a deny before its pins pass this release: the pin mover holds the broker at a release
-// whose Dispatch grant does not contain every serving Dispatch build's, natsgrant.Dispatch), and no
-// deny in a session's, the daemon's, the measurement job's, the JetStream reader's, the leader
-// step-down service's, the OSS Verify find-index runner's or the grant of the Job that makes its
-// durable. The webhook listener's grants differ from the listener's in that deny and in the CI
-// events stream's calls after the listener's publish list (webhook_ci_stream_test.go holds those).
-// If this test fails because it is brittle, delete it.
+// Dispatch's subscribe list omits the CI lane without a deny: its pin cannot move until the
+// broker's grant contains every serving Dispatch build's, as Dispatch's comment explains.
 func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	ci := []string{"notifications.ci.>"}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
@@ -131,7 +119,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		}{
 			"Listener":            {natsgrant.Listener(id), listenerDeny, ci},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny, ci},
-			"Host":                {natsgrant.Host(id), listenerDeny, ci},
+			"Host":                {natsgrant.Host(id), append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake"), ci},
 			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, ci},
 			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, ci},
 			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.envoy.resume.>"}, nil},
@@ -168,9 +156,6 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	}
 }
 
-// Each call builds its deny lists afresh: a caller that edits one grant's deny changes no later
-// call's, and a grant that takes a lane off its own deny (WebhookListenerHost, Dispatch) changes
-// no other grant's.
 func TestADenyIsTheCallersToChange(t *testing.T) {
 	const id = "example-host-a"
 	host := natsgrant.Host(id)
@@ -178,7 +163,7 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.NotEmpty(t, host.SubscribeDeny, "Host holds no subscribe deny to edit")
 	host.PublishDeny[0] = "edited"
 	host.SubscribeDeny[0] = "edited"
-	require.Equal(t, listenerDeny, natsgrant.Host(id).PublishDeny)
+	require.Equal(t, append(slices.Clone(listenerDeny), "notifications.legion.*.wake", "private.*.notifications.legion.*.wake"), natsgrant.Host(id).PublishDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.ListenerHost(id).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id)

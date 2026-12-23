@@ -48,6 +48,13 @@ broker serves none of the demo secrets below, and the profiles file names no pro
 One of the two alone, the budget alone, and either beside the `DEV_BROKER_GCP_*` settings are
 refused (exit 2).
 
+This stack leaves the NATS auth service off and needs neither protected-consumer list.
+To enable that service with `BROKER_NATS_URLS`, also provide nonempty
+`BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` lists, separated by spaces or
+commas, naming the hub's projects and configured listeners.
+Every listener, webhook-listener, dispatch and edge-listener entry of `BROKER_NATS_SERVICES`
+must have its machine id in the second list.
+
 ## Start the stack
 
 With Docker the command is the script alone; this run used a Postgres server of its own:

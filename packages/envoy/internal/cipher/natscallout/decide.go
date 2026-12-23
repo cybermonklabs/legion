@@ -121,6 +121,7 @@ type Decision struct {
 	Name string
 	// Grant is what the user may publish and subscribe.
 	Grant natsgrant.Permissions
+	Owner natsgrant.ConsumerOwner
 	// Expires is when the user expires: when the credential it was issued for does, and for a
 	// session or the operator no later than ten minutes after the decision (sessionLife,
 	// operatorLife).
@@ -276,6 +277,27 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 	return natsgrant.Permissions{}
 }
 
+func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
+	switch entry.Kind {
+	case config.NATSListener, config.NATSWebhookListener:
+		return natsgrant.SessionListenerOwner(entry.MachineID)
+	case config.NATSEdgeListener:
+		return natsgrant.ListenerPairOwner(entry.MachineID)
+	case config.NATSDispatch:
+		return natsgrant.DispatchOwner(entry.MachineID)
+	case config.NATSDaemon:
+		return natsgrant.DaemonOwner()
+	case config.NATSProofFrontier:
+		return natsgrant.ProofFrontierOwner(entry.Projects)
+	case config.NATSOSSVFind:
+		return natsgrant.OSSVFindOwner()
+	case config.NATSOSSVFindConsumers:
+		return natsgrant.OSSVFindConsumersOwner()
+	default:
+		return natsgrant.ConsumerOwner{}
+	}
+}
+
 // withPublish is grant with subjects after its publish allow list.
 func withPublish(grant natsgrant.Permissions, subjects []string) natsgrant.Permissions {
 	grant.Publish = append(grant.Publish, subjects...)
@@ -320,7 +342,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry}, nil
+	return Decision{Name: entry.Name(), Grant: grant, Owner: natsgrant.OperatorOwner(phase), Expires: expiry}, nil
 }
 
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
@@ -386,7 +408,7 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 	if expires.Sub(time.Unix(user.IssuedAt, 0)) > longestClickHouseCredential || expires.Sub(now) > longestClickHouseCredential {
 		return Decision{}, refuse(labelTokenTooLong, "user JWT lives longer than 30 days")
 	}
-	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Expires: expires}, nil
+	return Decision{Name: credentialClickHouse + "/" + user.Subject, Grant: natsgrant.ClickHouse(), Owner: natsgrant.ClickHouseOwner(), Expires: expires}, nil
 }
 
 // guard refuses a grant the service must never answer with, whatever produced it; admit
@@ -539,9 +561,18 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	decision, err := decideServiceEntry(ctx, deps, *entry, caller.Expiry)
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	decision.Owner = ownerOf(*entry)
+	return decision, nil
+}
+
+func decideServiceEntry(ctx context.Context, deps Deps, entry config.NATSService, expiry time.Time) (Decision, error) {
+	grant, err := scopeGrant(entry, serviceGrant(entry))
+	if err != nil {
+		return Decision{}, err
+	}
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: expiry})
 }

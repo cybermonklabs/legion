@@ -91,7 +91,7 @@ func TestClickHouseIsAdmittedIntoTheHubAccountWithItsGrant(t *testing.T) {
 		require.Equal(t, natsgrant.ClickHouse(), decision.Grant)
 		require.Equal(t, "clickhouse/"+userPublic, decision.Name)
 		require.Equal(t, expires.Unix(), decision.Expires.Unix())
-		user, refused := admit(config.GlobalNATSAccount, req, decision, nil)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, decision, nil)
 		require.Nil(t, refused)
 		require.Equal(t, config.GlobalNATSAccount, user.Audience)
 		require.ElementsMatch(t, natsgrant.ClickHouse().Publish, []string(user.Pub.Allow))

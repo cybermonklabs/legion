@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -121,7 +122,8 @@ type Settings struct {
 	// names (nkeys.FromCurveSeed).
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	// Services are the services it admits by platform identity (config.NATSCallout.Services).
-	Services []config.NATSService
+	Services  []config.NATSService
+	Protected *natsgrant.ProtectedConsumers
 	// Account is the hub account every user it admits is placed in, the audience of each user
 	// JWT it answers (BROKER_NATS_ACCOUNT, config.ParseNATSAccount): the global account, $G, when
 	// empty.
@@ -269,6 +271,9 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	if settings.Protected == nil {
+		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
+	}
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -324,7 +329,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s := &Service{
 		conn:  conn,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
 			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
@@ -512,6 +517,7 @@ type answerer struct {
 	// account is the hub account every user it admits is placed in (Settings.Account), as
 	// config.ParseNATSAccount read it.
 	account     string
+	protected   *natsgrant.ProtectedConsumers
 	deps        Deps
 	services    []config.NATSService
 	decide      DecideFunc
@@ -630,7 +636,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 	default:
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, req, decision, refused)
+	user, refused := admit(a.account, a.protected, req, decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -693,11 +699,12 @@ func asRefusal(err error) *Refusal {
 // in account, which the user's audience names: a hub in config mode places the client in the
 // account its user's audience names (nats-server server/auth_callout.go,
 // assignAccountAndPermissions). Every answer the service sends passes here, whatever decided it, so
-// this is the one place the guard runs and the one place the account is named.
-func admit(account string, req Request, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+// a new credential kind cannot bypass the inventory's denies or the grant guard.
+func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
+	decision.Grant = protected.Deny(decision.Grant, decision.Owner)
 	if refused := guard(decision.Grant); refused != nil {
 		return nil, refused
 	}

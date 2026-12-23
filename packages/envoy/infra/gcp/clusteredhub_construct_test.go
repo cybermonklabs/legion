@@ -35,15 +35,16 @@ func stringArray(values ...string) property.Value {
 
 func clusteredPlainInputs() map[string]property.Value {
 	return map[string]property.Value{
-		"namespace":        property.New("envoy"),
-		"name":             property.New("envoy-nats"),
-		"serviceName":      property.New("envoy-nats"),
-		"natsImage":        property.New(natsImage),
-		"reloaderImage":    property.New(reloaderImage),
-		"exporterImage":    property.New(exporterImage),
-		"clientNamespaces": stringArray("envoy", "dispatch"),
-		"users":            plainInputs()["users"],
-		"sessionUser":      plainInputs()["sessionUser"],
+		"namespace":          property.New("envoy"),
+		"name":               property.New("envoy-nats"),
+		"serviceName":        property.New("envoy-nats"),
+		"natsImage":          property.New(natsImage),
+		"reloaderImage":      property.New(reloaderImage),
+		"exporterImage":      property.New(exporterImage),
+		"clientNamespaces":   stringArray("envoy", "dispatch"),
+		"users":              plainInputs()["users"],
+		"protectedConsumers": plainInputs()["protectedConsumers"],
+		"sessionUser":        plainInputs()["sessionUser"],
 		"tailnet": property.New(property.NewMap(map[string]property.Value{
 			"serviceName":    property.New("envoy-hub"),
 			"tailnetDnsName": property.New("example-tailnet.ts.net"),
