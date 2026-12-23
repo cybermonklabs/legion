@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-
-
-
-
 set -euo pipefail
 for variable in $(compgen -e); do
   case $variable in
@@ -20,6 +16,7 @@ unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 nats_version=v2.15.4
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
+nats_envoy=$root/packages/envoy
 started=$SECONDS
 evidence=${SESSION_SETTINGS_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-session-settings-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/checks"
@@ -121,19 +118,8 @@ refusal=${openai_url:+$(model_base_url_refusal "$openai_url")}
 [ -z "$refusal" ] || fail "SESSION_SETTINGS_OPENAI_BASE_URL $refusal"
 chromium=${SESSION_SETTINGS_CHROMIUM:-/usr/bin/chromium}
 [ -x "$chromium" ] || fail "SESSION_SETTINGS_CHROMIUM names $chromium, which is not an executable file; name the Chromium Playwright launches"
-nats_bin=${LEGION_E2E_NATS_BIN:-}
-if [ -z "$nats_bin" ]; then
-  nats_dir=$work/bin
-  if [ -d /legion/scratch ]; then nats_dir=/legion/scratch/bin; fi
-  nats_bin=$nats_dir/nats-server
-  if ! { [ -x "$nats_bin" ] && "$nats_bin" --version | grep -qF "$nats_version"; }; then
-    note "LEGION_E2E_NATS_BIN names none; building nats-server $nats_version into $nats_dir"
-    build_nats_server "$root/packages/envoy" "$nats_version" "$nats_bin" ||
-      fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-  fi
-fi
-[ -x "$nats_bin" ] || fail "LEGION_E2E_NATS_BIN names $nats_bin, which is not an executable file"
-note "Oh My Pi $omp ($("$omp" --version 2>/dev/null | head -1)); nats-server $("$nats_bin" --version); Chromium $chromium"
+require_nats_server
+note "Oh My Pi $omp ($("$omp" --version 2>/dev/null | head -1)); Chromium $chromium"
 note "models ${models[0]} (the profile's default) and ${models[1]}; LEGION_TEST_PG_DSN set (not printed)"
 note "keys: ANTHROPIC_API_KEY ${#anthropic_key} chars, OPENAI_API_KEY ${#openai_key} chars (passed to Oh My Pi only)"
 anthropic_url_note='unset' openai_url_note='unset'

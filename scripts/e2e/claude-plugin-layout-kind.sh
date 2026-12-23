@@ -164,7 +164,7 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
   -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 \
   "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=90m -test.v -test.run "^$1\$"' \
   "$work/claude-plugin-layout.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "proof driver failed; all reached launch verdicts remain in $evidence"
-missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the five-launch proof did not pass"
+missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the three-launch proof did not pass"
 pass
 
 begin broker-registrations

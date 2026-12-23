@@ -398,7 +398,8 @@ parents_may_carry() {
       return 0
     elif [ "$at" -lt "$shell" ]; then
       "$older" "$parent" "$at" "$@"
-      return $?
+      # A bare return in an EXIT trap can return the trap's incoming status instead.
+      return "$?"
     fi
     [ "${fields[1]}" != 0 ] || [ "$parent" = 1 ] || return 1
     parent=${fields[1]}
@@ -449,8 +450,8 @@ bounds_shown() {
 }
 
 procs_naming() {
-  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread= naming
-  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline= incomplete=
+  local dir=$1 proc=${proc_root:-/proc} p pid before status=0 name err empties complaint line rest shell comm unread='' naming
+  local child child_start at lost='' lineage='' found held again shown walk_snap hold hold_seconds exec_seconds deadline='' incomplete=''
   local batch='awk_failed=
 before=$(awk "$NAMING_SNAP" "$@" 2>/dev/null) || awk_failed="the bounds read before grep (awk exited $?)"
 said=$(grep -lzF "$@" 2>&1 >&3 3>&- 4>&-)
@@ -484,6 +485,7 @@ exit 2'
   walk_snap=$snap
   [ -n "$shown" ] || walk_snap='BEGIN { exit }'
   local -a names=("${@:2}") naming_patterns=() naming_files=() empty_files=() listed=() entries=() unread_pids=() ancestors=()
+  local -a other_users=()
   local -A unread_seen=() named_pids=() grepped=()
   [ -n "$dir" ] || {
     echo "procs_naming: no run directory given, so no process was named" >&2
@@ -501,15 +503,23 @@ exit 2'
     return 2
   }
   for p in "${listed[@]}"; do
-    if [ -r "$p" ]; then
+    if [ ! -O "${p%/environ}" ]; then
+      if [ "${procs_naming_report_other_users:-}" = 1 ] && [ -d "${p%/environ}" ]; then
+        pid=${p%/environ}
+        other_users+=("${pid##*/}")
+      fi
+    elif [ -r "$p" ]; then
       entries+=("$p")
-    elif [ -O "${p%/environ}" ]; then
+    else
       pid=${p%/environ}
       pid=${pid##*/}
       unread_seen[$pid]=1
       unread_pids+=("$pid")
     fi
   done
+  if [ "${#other_users[@]}" -gt 0 ]; then
+    printf "procs_naming: not this run's (other user): %s\n" "${other_users[*]}" >&2
+  fi
   [ "${#entries[@]}" -gt 0 ] || {
     echo "procs_naming: $proc lists no environ this user may read, so the processes naming $dir were not read" >&2
     return 2
@@ -552,6 +562,7 @@ exit 2'
     pid=${p%/environ}
     pid=${pid##*/}
     [ "$pid" != "$$" ] && [ "$pid" != "$BASHPID" ] && [ -z "${named_pids[$pid]:-}" ] || continue
+    [ -O "/proc/$pid" ] || continue
     before=$(proc_start "$pid")
     [ -n "$before" ] || continue
     hold=
@@ -607,6 +618,7 @@ exit 2'
   if [ "${#unread_pids[@]}" -gt 0 ]; then
     naming_lineage || return 2
     for pid in "${unread_pids[@]}"; do
+      [ -O "/proc/$pid" ] || continue
       naming_may_carry "$pid" || continue
       comm=
       { read -r comm <"/proc/$pid/comm"; } 2>/dev/null || :

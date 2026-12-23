@@ -16,7 +16,7 @@ controller_rig_unset_session() {
 controller_rig_prebuilt() {
   [ -n "$1" ] || return 0
   export LIVE_RIG_PREBUILT=$1 LEGION_E2E_LEGION_BINARY=$1/legion LEGION_E2E_PREBUILT_ENVOY=$1
-  export LEGION_E2E_CHECKOUT_ROOT=$2 LEGION_E2E_NATS_BIN=${LEGION_E2E_NATS_BIN:-$(command -v nats-server)}
+  export LEGION_E2E_CHECKOUT_ROOT=$2
 }
 
 controller_rig_scratch_copy() {

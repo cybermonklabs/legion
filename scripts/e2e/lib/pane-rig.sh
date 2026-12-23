@@ -207,15 +207,11 @@ pane_rig_build() {
 pane_rig_services() {
   local nats_bin nats_port
   begin services
-  if [ -x /usr/local/bin/nats-server ]; then
-    nats_bin=/usr/local/bin/nats-server
-    note "nats-server $("$nats_bin" --version) at $nats_bin"
-  else
-    nats_bin=$work/bin/nats-server
-    note "this box has no /usr/local/bin/nats-server, so the run builds $pane_rig_nats_version, the version packages/envoy pins"
-    build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
-      fail "nats-server $pane_rig_nats_version, the version packages/envoy pins, did not build"
-  fi
+  nats_bin=$work/bin/nats-server
+  note "building nats-server $pane_rig_nats_version, the module packages/envoy/go.mod links, into $work/bin"
+  build_nats_server "$root/packages/envoy" "$pane_rig_nats_version" "$nats_bin" ||
+    fail "nats-server $pane_rig_nats_version, the module packages/envoy/go.mod links, did not build"
+  note "$("$nats_bin" --version)"
   mkdir -p "$work/nats-store"
   start_process natsd "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
   await_start natsd "$natsd_pid" 180 "the nats-server to be ready" \

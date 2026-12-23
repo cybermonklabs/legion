@@ -2,9 +2,10 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { linkedStylesheets, rootTokenNames } from "./built-css-tokens";
+import { collectClassTokens, linkedStylesheets, rootTokenNames } from "@legion/design/checks";
+
 import * as classes from "./classes";
-import { collectClassTokens } from "./classes-in-build-css";
+import { DISPATCH_CLASS_MODULES } from "./classes-in-build-css";
 
 /** The excerpts of one `bun run build:web` that `check:classes` reads the whole of: each file's
  *  header comment says what it holds. */
@@ -98,7 +99,7 @@ test("collectClassTokens visits nested class records like pageComposer.chipOff.a
   expect(classes.PAGE_COLORS["page-paper"].light.name).toBe("page-paper");
   expect(classes.THEME_TINTS).toContain("details-scrim");
 
-  const tokens = collectClassTokens();
+  const tokens = collectClassTokens(...DISPATCH_CLASS_MODULES);
   expect(tokens).toContain("border-page-question");
   expect(tokens).toContain("bg-details-scrim");
   for (const skipped of ["urgency:blocking", "badge", "slate-50", "page-paper", "details-scrim"]) {

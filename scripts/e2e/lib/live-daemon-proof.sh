@@ -46,7 +46,6 @@ key_leaks() {
 }
 
 nats_version=v2.15.4
-nats_pin=$nats_version
 nats_envoy=$root/packages/envoy
 
 proof_label=''
@@ -82,23 +81,6 @@ require_test_pg_dsn() {
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
-}
-
-require_nats_server() {
-  nats_bin=${LEGION_E2E_NATS_BIN:-}
-  if [ -z "$nats_bin" ]; then
-    note "LEGION_E2E_NATS_BIN names none; putting nats-server $nats_version into $work/bin"
-    nats_bin=$work/bin/nats-server
-    if [ "$nats_version" = "$nats_pin" ]; then
-      build_nats_server "$nats_envoy" "$nats_version" "$nats_bin" ||
-        fail "could not build nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-    else
-      fetch_nats_release "$nats_version" "$nats_bin" ||
-        fail "could not fetch nats-server $nats_version; name a binary in LEGION_E2E_NATS_BIN instead"
-    fi
-  fi
-  [ -x "$nats_bin" ] || fail "no executable nats-server at $nats_bin"
-  note "nats-server $("$nats_bin" --version)"
 }
 
 start_nats_broker() {
