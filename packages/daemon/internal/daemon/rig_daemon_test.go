@@ -55,12 +55,12 @@ func TestRigDaemon(t *testing.T) {
 	t.Parallel()
 	started := time.Now()
 	t.Cleanup(func() { t.Logf("all daemon rig cases completed in %s", time.Since(started)) })
+	run, wait := subtestsAtOnce(t)
 
 	// The route: in its retro, the implementer sends one report_defect through the daemon's HTTP
 	// API with its claim's grant. The daemon records the defect, the issue stays in retro, and no
 	// retro failed.
-	t.Run("the route", func(t *testing.T) {
-		t.Parallel()
+	run("the route", func(t *testing.T) {
 		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, len(rigDaemonSteps))
 		implementer := r.worker(claim.RoleImplementer)
@@ -92,8 +92,7 @@ func TestRigDaemon(t *testing.T) {
 	// registration on the implementer's claim is refused (claim.SameAgentRefusal). The
 	// controller's fresh session stops the claim and launches it again in a new session, which
 	// then registers and reports ready, and the claim names it.
-	t.Run("the transfer", func(t *testing.T) {
-		t.Parallel()
+	run("the transfer", func(t *testing.T) {
 		r := newRigDaemon(t, rigDaemonSteps)
 		r.passSteps(0, 1)
 		token := r.token(claim.RoleImplementer)
@@ -137,8 +136,7 @@ func TestRigDaemon(t *testing.T) {
 	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
 	// which stays in merging with no Dispatch status written. An architect is told once, through a
 	// redelivery of the merge and a restart.
-	t.Run("the stacked merge", func(t *testing.T) {
-		t.Parallel()
+	run("the stacked merge", func(t *testing.T) {
 		r := newStackedRigDaemon(t)
 		r.passSteps(0, len(rigDaemonSteps))
 		r.retro()
@@ -166,8 +164,7 @@ func TestRigDaemon(t *testing.T) {
 	// phase. ACME-1 then walks its remaining steps and its retro into merging, its pull request
 	// still recorded as merged into another issue's branch and no merge snapshot of its own, and an
 	// architect is told once.
-	t.Run("the stacked merge before merging", func(t *testing.T) {
-		t.Parallel()
+	run("the stacked merge before merging", func(t *testing.T) {
 		r := newStackedRigDaemon(t)
 		r.passSteps(0, 1)
 		recordOutboxWrites(t, r.st.Pool())
@@ -181,9 +178,10 @@ func TestRigDaemon(t *testing.T) {
 		r.wantStackedMergeNotice()
 	})
 
-	t.Run("the moments", testRigMoments)
-	t.Run("the case steps", testRigCaseSteps)
-	t.Run("the retro after a close", testRigRetroAfterClose)
+	run("the moments", testRigMoments)
+	run("the case steps", testRigCaseSteps)
+	run("the retro after a close", testRigRetroAfterClose)
+	wait()
 }
 
 // rigDaemonSteps is the Steps line of the task in TestRigDaemon.
