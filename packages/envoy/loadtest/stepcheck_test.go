@@ -462,6 +462,25 @@ func TestStepCheckReportsNoNegativeLoss(t *testing.T) {
 	if clause := sc.notificationCountsClause(); clause.verdict != clauseOK {
 		t.Errorf("a complete notification reading was refused: %+v", clause)
 	}
+	line := renderedStepCheckClause(t, sc, "R6 notifications expected, received, lost and duplicate")
+	_, rest, found := strings.Cut(line, ", lost ")
+	printedLoss, _, hasDuplicate := strings.Cut(rest, ", duplicate ")
+	if !found || !hasDuplicate || printedLoss != "17" {
+		t.Errorf("reported notification loss = %q, want 17 in %q", printedLoss, line)
+	}
+}
+
+func renderedStepCheckClause(t *testing.T, sc *stepCheck, name string) string {
+	t.Helper()
+	var report strings.Builder
+	printStepCheck(&report, sc, sc.clauses())
+	for line := range strings.SplitSeq(report.String(), "\n") {
+		if strings.HasPrefix(line, name+" ") || strings.HasPrefix(line, name+":") {
+			return line
+		}
+	}
+	t.Fatalf("report has no %q clause:\n%s", name, report.String())
+	return ""
 }
 
 func TestStepCheckReadsCriterionFFromWhatTheStepHolds(t *testing.T) {
@@ -470,18 +489,19 @@ func TestStepCheckReadsCriterionFFromWhatTheStepHolds(t *testing.T) {
 		name   string
 		change func(*stepFixture)
 		want   stepFileState
+		reason []string
 	}{
-		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, filesNoCgroup},
+		{"no cgroup.json", func(f *stepFixture) { f.cgroup = nil }, filesNoCgroup, []string{"no cgroup.json"}},
 		{"a cgroup.json of no role", func(f *stepFixture) {
 			f.cgroup.Roles = map[string]cgroupRole{}
 			// A run that names a generator role the sampler read no series for is an error and
 			// no reading at all (curves.go markVoid), which would never reach a clause; this
 			// step recorded no generator, so the file is read as it stands.
 			f.sum.Config.GeneratorRole = ""
-		}, filesNoRoles},
+		}, filesNoRoles, []string{"cgroup.json", "no role at all"}},
 		{"a cgroup.json that did not sample Dispatch", func(f *stepFixture) {
 			delete(f.cgroup.Roles, dispatchRoleName)
-		}, filesNoDispatch},
+		}, filesNoDispatch, []string{"no dispatch role", "auth-proxy"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newStepFixture()
@@ -494,8 +514,11 @@ func TestStepCheckReadsCriterionFFromWhatTheStepHolds(t *testing.T) {
 			if result.verdict != clauseFail {
 				t.Errorf("criterion (f) accepted incomplete files: %+v", result)
 			}
-			if strings.Contains(result.reading, "cgroup.json is there") {
-				t.Errorf("criterion (f) reports complete cgroup evidence: %q", result.reading)
+			line := renderedStepCheckClause(t, sc, clause)
+			for _, want := range c.reason {
+				if !strings.Contains(line, want) {
+					t.Errorf("criterion (f) reason missing %q in %q", want, line)
+				}
 			}
 		})
 	}

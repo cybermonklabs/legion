@@ -150,17 +150,36 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 
 	t.Run("command", func(t *testing.T) {
 		good := line(from, question, 200, 12, 4)
-		log := strings.Join([]string{
+		lines := []string{
 			line(from, question, 200, 5, 1), good, line(from, question, 200, 17, 7),
-			line(from, answers, 503, 2500, 10),
 			strings.Replace(good, `msg="dispatch: request"`, `msg="dispatch: request closed by its client"`, 1),
-		}, "\n")
+		}
+		for rank := 1; rank <= 100; rank++ {
+			status, elapsed := 200, 12
+			switch {
+			case rank == 100:
+				status, elapsed = 503, 2700
+			case rank == 99:
+				elapsed = 1300
+			case rank == 98:
+				elapsed = 1000
+			case rank >= 95:
+				elapsed = 240
+			case rank == 1:
+				status = 500
+			}
+			lines = append(lines, line(from, answers, status, elapsed, 10))
+		}
+		log := strings.Join(lines, "\n")
 		out, err := runLatencyFixture(t, log, []string{question.String()}, nil)
 		if err != nil {
 			t.Errorf("an unlisted failing route took a verdict: %v", err)
 		}
 		wantLatencyCells(t, out, question.String(), map[string]string{"count": "3", "p50 ms": "12", "mean db_ms": "4.0", "verdict": "pass"})
-		wantLatencyCells(t, out, answers.String(), map[string]string{"count": "1", "503": "1", "verdict": "not listed"})
+		wantLatencyCells(t, out, answers.String(), map[string]string{
+			"count": "100", "p50 ms": "12", "p95 ms": "240", "p99 ms": "1,300", "max ms": "2,700",
+			"≥ 1 s": "3", "5xx": "2", "503": "1", "verdict": "not listed",
+		})
 
 		malformed := good + "\n" + strings.TrimSuffix(good, " elapsed_ms=12 db_ms=4") + "\n" + good + ` caller="unterminated`
 		out, err = runLatencyFixture(t, malformed, []string{question.String()}, nil)

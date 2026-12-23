@@ -208,6 +208,9 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := checkRouteMixSeed(mix, nil); err == nil || !strings.Contains(err.Error(), "{search_term}") || !strings.Contains(err.Error(), "-loop-seed") {
+		t.Fatalf("committed loop mix without a seed: %v, want refusal naming {search_term} and -loop-seed", err)
+	}
 	seed := routeLoopSeed()
 	if err := checkRouteMixSeed(mix, seed); err != nil {
 		t.Fatalf("committed loop profile with all required records: %v", err)

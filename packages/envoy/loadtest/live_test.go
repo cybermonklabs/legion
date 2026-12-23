@@ -110,6 +110,7 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		},
 	}
 	done := make(chan struct{})
+	before := time.Now().UnixNano()
 	go func() {
 		defer close(done)
 		sockets.run(ctx, 0)
@@ -131,6 +132,7 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 	}
 	cancel()
 	<-done
+	after := time.Now().UnixNano()
 
 	for i, want := range []liveFrame{
 		{id: 41, created: time.Date(2026, 10, 27, 5, 0, 0, 123456789, time.UTC).UnixNano(), marker: 1234, bytes: int64(len(first[2]))},
@@ -139,8 +141,8 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		{id: 39, created: time.Date(2026, 10, 27, 5, 0, 2, 0, time.UTC).UnixNano(), bytes: int64(len(second[1]))},
 	} {
 		frame := got[i]
-		if frame.at == 0 {
-			t.Errorf("frame %d has no arrival timestamp", i)
+		if frame.at < before || frame.at > after {
+			t.Errorf("frame %d arrived at %d, outside [%d, %d]", i, frame.at, before, after)
 		}
 		frame.at = 0
 		if frame != want {
@@ -170,6 +172,94 @@ func TestLiveSocketsFollowTheEventsView(t *testing.T) {
 		if len(frame) != 3 || frame["type"] != "subscribe" || frame["sub"] != "events" || len(view) != 1 || view["kind"] != "events" {
 			t.Errorf("subscription = %s, want only type, sub and the events view (no resume)", msg)
 		}
+	}
+}
+
+func TestReadLiveResumesAfterTheLastEventAndReportsReplayCompletion(t *testing.T) {
+	batches := [2][]string{
+		{
+			`{"type":"events_start","sub":"events","since":"40","replay_complete":true}`,
+			`{"type":"event","sub":"events","id":"41","event":{"id":41}}`,
+			`{"type":"event","sub":"events","id":"40","event":{"id":40}}`,
+			`{"type":"ended","sub":"events","reason":"behind"}`,
+		},
+		{`{"type":"events_start","sub":"events","since":"41","replay_complete":false}`},
+	}
+	type result struct {
+		since [2]string
+		err   error
+	}
+	served := make(chan result, 1)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var observed result
+		defer func() { served <- observed }()
+		conn, err := upgrader.Upgrade(w, req, nil)
+		if err != nil {
+			observed.err = err
+			return
+		}
+		defer conn.Close()
+		deadline := time.Now().Add(5 * time.Second)
+		_ = conn.SetReadDeadline(deadline)
+		_ = conn.SetWriteDeadline(deadline)
+		for i, batch := range batches {
+			var subscription struct {
+				Resume struct {
+					Since string `json:"since"`
+				} `json:"resume"`
+			}
+			if err := conn.ReadJSON(&subscription); err != nil {
+				observed.err = fmt.Errorf("read subscription %d: %w", i, err)
+				return
+			}
+			observed.since[i] = subscription.Resume.Since
+			for _, message := range batch {
+				if err := conn.WriteMessage(websocket.TextMessage, []byte(message)); err != nil {
+					observed.err = fmt.Errorf("write feed batch %d: %w", i, err)
+					return
+				}
+			}
+		}
+		observed.err = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4001, "max age"), deadline)
+	}))
+	defer srv.Close()
+	address, err := liveSocketURL(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	at := time.Unix(1_700_000_000, 17)
+	type start struct {
+		at       int64
+		complete bool
+	}
+	var starts []start
+	var ids []int64
+	_, readErr := readLive(conn, 42, 40, func() time.Time { return at },
+		func(ns int64, complete bool) { starts = append(starts, start{ns, complete}) },
+		func(frame liveFrame) { ids = append(ids, frame.id) })
+	observed := <-served
+	if observed.err != nil {
+		t.Fatal(observed.err)
+	}
+	if !websocket.IsCloseError(readErr, 4001) {
+		t.Errorf("socket ended with %v, want the server's max-age close", readErr)
+	}
+	if want := [2]string{"40", "41"}; observed.since != want {
+		t.Errorf("subscribe resume IDs = %q, want %q", observed.since, want)
+	}
+	if want := []start{{at.UnixNano(), true}, {at.UnixNano(), false}}; !slices.Equal(starts, want) {
+		t.Errorf("subscription starts = %+v, want %+v", starts, want)
+	}
+	if !slices.Equal(ids, []int64{41, 40}) {
+		t.Errorf("delivered IDs = %v, want 41 then 40", ids)
 	}
 }
 
