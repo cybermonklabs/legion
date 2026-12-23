@@ -15,11 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// evalPerson is the person a test's try acts as, who is none of the seed's people.
 const evalPerson = "eval-person@example.com"
 
-// seededStore is a database holding the committed seed, the seed and the committed tasks, and the
-// store as the seed made it.
 func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -42,7 +39,6 @@ func seededStore(t *testing.T) (*store.Store, *Seed, []Task, *Store) {
 	return database, seed, tasks, before
 }
 
-// taskByID is the committed task of that id.
 func taskByID(t *testing.T, tasks []Task, id string) Task {
 	t.Helper()
 	for _, task := range tasks {
@@ -54,7 +50,6 @@ func taskByID(t *testing.T, tasks []Task, id string) Task {
 	return Task{}
 }
 
-// exec runs each statement on the database, failing the test on the first that fails.
 func exec(t *testing.T, database *store.Store, statements ...string) {
 	t.Helper()
 	for _, statement := range statements {
@@ -447,21 +442,12 @@ func TestSuggestionsAreGradedWhereEachStands(t *testing.T) {
 	}
 }
 
-// document01Suggestions is the three suggestions of DEMO-3's spec that document-01 of the eval
-// made to move its back-link first, as the server stores them: the title's
-// text "Back-links in issue specs" with the back-link written under it, the heading
-// "## Back-link", whose stored quote is its text "Back-link", cleared to "##", and the line under
-// that heading cleared.
 var document01Suggestions = [3]struct{ quote, with string }{
 	{"Back-link", "##"},
 	{"Back-links in issue specs", "# Back-links in issue specs\n\n## Back-link\n\nPart of DEMO-3. Parent: none."},
 	{"Part of DEMO-3. Parent: none.", ""},
 }
 
-// gradeDocument01 is DEMO-3's spec, doc, with document01Suggestions applied as withSuggestions
-// reads them, each made by the comment of the id ids gives it and anchored to the block blockOf
-// names for its quote ("" for none), and whether it holds the back-link before the summary, as
-// document-01's end state asks.
 func gradeDocument01(t *testing.T, doc StoredDocument, ids [3]string, blockOf func(text string) string) (string, bool) {
 	t.Helper()
 	after := &Store{Comments: map[string]StoredComment{}}
@@ -518,7 +504,6 @@ func TestASuggestionStandsOnTheBlockItWasMadeOn(t *testing.T) {
 			spec = d
 		}
 	}
-	// blockOf is the id the index holds for the least block of the spec whose text holds text.
 	blockOf := func(text string) string {
 		t.Helper()
 		least := ""

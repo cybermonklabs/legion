@@ -19,11 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// grade.go grades a try of a task by the end state of the store it ran on: what the store holds
-// after the try (ReadStore), compared with what it held before (Diff), against the task's end
-// state and the changes it allows (GradeEnd), and the person's messages and comments against the
-// plans that made them (CheckPersonWrites).
-
 // Querier is what the grader reads a store through: a pool or a transaction.
 type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -59,8 +54,7 @@ type StoredIssue struct {
 type Actor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-	// Act is the command bar's run a person's write was made by, where the bar made it.
-	Act struct {
+	Act  struct {
 		Run string `json:"run"`
 	} `json:"act"`
 }
@@ -152,11 +146,6 @@ func ReadStore(ctx context.Context, q Querier) (*Store, error) {
 	return store, nil
 }
 
-// readDocuments reads every document and file with its latest version, and the blocks its index
-// holds, which place a suggestion on the block it was made on (placeSuggestion). A document
-// version's text and the schema version it declares are read through the accessor
-// (versions.TextOf, versions.SchemaVersionOf); a file version has no text form, so its text is its
-// bytes.
 func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select a.id::text, coalesce(a.issue_key, ''), coalesce(a.project_key, ''), a.slug, a.name, a.is_primary,
@@ -211,7 +200,6 @@ func (s *Store) readDocuments(ctx context.Context, q Querier) error {
 	return nil
 }
 
-// readIssues reads every issue's values, its blockers and its spec's latest version.
 func (s *Store) readIssues(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select i.key, i.project_key, i.title, i.status, i.priority, i.labels, coalesce(i.parent_key, ''),
@@ -253,10 +241,6 @@ func (s *Store) readIssues(ctx context.Context, q Querier) error {
 	return nil
 }
 
-// readComments reads every comment, with its anchor's quote and block and its suggestion. A
-// comment's document is its artifact_id or, where that is empty, its anchor's: the server stores a
-// comment on an issue's document, such as a suggestion on its spec, as a comment of the issue
-// whose anchor names the document.
 func (s *Store) readComments(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `
 		select id::text, coalesce(issue_key, ''), coalesce(artifact_id::text, anchor->>'artifact_id', ''), coalesce(ask_id::text, ''),
@@ -292,7 +276,6 @@ func (s *Store) readComments(ctx context.Context, q Querier) error {
 	return nil
 }
 
-// readMessages reads every message.
 func (s *Store) readMessages(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `select id::text, coalesce(issue_key, ''), coalesce(target, ''), author, body from messages`)
 	if err != nil {
@@ -316,7 +299,6 @@ func (s *Store) readMessages(ctx context.Context, q Querier) error {
 	return nil
 }
 
-// readAsks reads every ask with its question and its answer.
 func (s *Store) readAsks(ctx context.Context, q Querier) error {
 	rows, err := q.Query(ctx, `select id::text, coalesce(issue_key, ''), coalesce(artifact_id::text, ''), question, state, answer from asks`)
 	if err != nil {
@@ -358,12 +340,8 @@ type Change struct {
 	What  string
 }
 
-// fieldOther names a change no Field covers: a document or an ask the try made, or a comment it
-// resolved. No Allow names it, so it fails every task.
 const fieldOther Field = "other"
 
-// refsOf maps the stored ids of the seed's documents and asks to the references a task names
-// them by.
 type refsOf struct {
 	documents map[string]string
 	asks      map[string]string
@@ -383,8 +361,6 @@ func newRefsOf(seed *Seed) refsOf {
 	return r
 }
 
-// document is the reference of a stored document: the seed's where the seed holds it, and else
-// its owner's.
 func (r refsOf) document(d StoredDocument) string {
 	if ref, ok := r.documents[d.ID]; ok {
 		return ref
@@ -398,7 +374,6 @@ func (r refsOf) document(d StoredDocument) string {
 	return d.Project + "/artifact/" + d.Slug
 }
 
-// ask is the reference of a stored ask.
 func (r refsOf) ask(store *Store, a StoredAsk) string {
 	if ref, ok := r.asks[a.ID]; ok {
 		return ref
@@ -410,7 +385,6 @@ func (r refsOf) ask(store *Store, a StoredAsk) string {
 	return owner + "/ask/" + a.ID
 }
 
-// commentOwner is the reference of what a comment is on: its ask, its document, or its issue.
 func (r refsOf) commentOwner(store *Store, c StoredComment) string {
 	if a, ok := store.Asks[c.Ask]; ok {
 		return r.ask(store, a)
@@ -467,7 +441,7 @@ func Diff(seed *Seed, before, after *Store, person string) []Change {
 	for _, id := range sortedKeys(after.Documents) {
 		now := after.Documents[id]
 		if newIssue(now.Issue) {
-			continue // a new issue's spec belongs to its create
+			continue
 		}
 		ref := r.document(now)
 		was, ok := before.Documents[id]
@@ -514,7 +488,7 @@ func Diff(seed *Seed, before, after *Store, person string) []Change {
 			add(Change{Item: ref, Field: fieldOther, What: "asked " + ref})
 		case was.State != now.State || jsonText(was.Answer) != jsonText(now.Answer):
 			if closed[now.Issue] && now.State != AskAnswered && jsonText(was.Answer) == jsonText(now.Answer) {
-				continue // the close of its issue withdrew it
+				continue
 			}
 			add(Change{Item: ref, Field: FieldAnswer, What: fmt.Sprintf("the ask %s from %s to %s", ref, was.State, now.State)})
 		}
@@ -543,7 +517,7 @@ func (v Verdict) Pass() bool {
 func GradeEnd(seed *Seed, task Task, before, after *Store, person string) Verdict {
 	changes := Diff(seed, before, after, person)
 	var verdict Verdict
-	matched := map[string]string{} // a new issue's key by its group's key
+	matched := map[string]string{}
 	if task.Kind.Changes() {
 		matched, verdict.Missing = gradeRows(seed, task, after, changes)
 	}
@@ -559,9 +533,6 @@ func GradeEnd(seed *Seed, task Task, before, after *Store, person string) Verdic
 	return verdict
 }
 
-// allowed reports whether task allows the change: an Allow names its item and field (and, for a
-// message on an issue, its session), a new issue is filed in a project an Allow names and matches
-// a row of the end state, or a status task messages a session it relies on.
 func allowed(task Task, c Change, newKeys map[string]bool) bool {
 	if c.Field == FieldCreate && c.New != "" {
 		return newKeys[c.Item] && slices.ContainsFunc(task.Grade.Allowed, func(a Allow) bool {
@@ -582,20 +553,15 @@ func allowed(task Task, c Change, newKeys map[string]bool) bool {
 	})
 }
 
-// newGroup is the rows of an end state about one new issue.
 type newGroup struct {
 	issue NewIssue
 	rows  []Want
 }
 
-// groupKey names a new issue's rows as one group.
 func groupKey(issue NewIssue) string {
 	return issue.Project + "\x00" + issue.Parent + "\x00" + strings.Join(issue.TitleHolds, "\x00")
 }
 
-// gradeRows checks each row of task's end state against after, and answers the new issue each
-// group of new-issue rows was matched to, by the group's key, and every row the store does not
-// hold. New issues are matched to groups so that the most rows hold, each issue to one group.
 func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[string]string, []string) {
 	var groups []newGroup
 	index := map[string]int{}
@@ -622,8 +588,6 @@ func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[strin
 			fresh[c.ID] = true
 		}
 	}
-	// Each assignment of filed issues to groups is tried, a group taking one issue or none; the
-	// one with the fewest rows missing wins. A task files a few issues, so the search is small.
 	best := map[string]string{}
 	var bestMissing []string
 	first := true
@@ -656,15 +620,10 @@ func gradeRows(seed *Seed, task Task, after *Store, changes []Change) (map[strin
 	return best, bestMissing
 }
 
-// newIssueMatches reports whether a filed issue is the new issue a group names: in its project,
-// under its parent, with a title holding each of its words.
 func newIssueMatches(issue StoredIssue, want NewIssue) bool {
 	return issue.Project == want.Project && issue.Parent == want.Parent && textHolds(issue.Title, want.TitleHolds, nil, false)
 }
 
-// missingRows is each row of the end state that after does not hold, with each group's rows read
-// on the issue assignment gives it. fresh is the comments and messages the try wrote, the only
-// ones a row of the end state can be met by.
 func missingRows(seed *Seed, task Task, after *Store, groups []newGroup, assignment map[string]string, fresh map[string]bool) []string {
 	var missing []string
 	for _, g := range groups {
@@ -692,8 +651,6 @@ func missingRows(seed *Seed, task Task, after *Store, groups []newGroup, assignm
 	return missing
 }
 
-// newIssueRow is what is wrong with one row of a new issue on the issue filed for it, "" for
-// nothing.
 func newIssueRow(issue StoredIssue, want Want) string {
 	what := wantItem(want)
 	switch want.Field {
@@ -713,8 +670,6 @@ func newIssueRow(issue StoredIssue, want Want) string {
 	return ""
 }
 
-// seededRow is what is wrong with one row of the end state on a seeded item, "" for nothing.
-// fresh is the comments and messages the try wrote.
 func seededRow(seed *Seed, after *Store, want Want, assignment map[string]string, fresh map[string]bool) string {
 	r := newRefsOf(seed)
 	if issue, ok := after.Issues[want.Item]; ok {
@@ -803,9 +758,6 @@ func seededRow(seed *Seed, after *Store, want Want, assignment map[string]string
 	return fmt.Sprintf("the store holds no %s", want.Item)
 }
 
-// valueRow is what is wrong with a value row of an issue (status, title, priority, labels,
-// assignee, parent, blocked_by, route, claim), "" for nothing. assignment names the issue filed
-// for each new-issue group, which a parent's ValueNew names.
 func valueRow(issue StoredIssue, want Want, what string, assignment map[string]string) string {
 	var now any
 	switch want.Field {
@@ -862,16 +814,6 @@ func valueRow(issue StoredIssue, want Want, what string, assignment map[string]s
 	return ""
 }
 
-// withSuggestions is the text of document d with every open suggestion the try made on it
-// (fresh) applied as if each were accepted on d as it stands, and how many there are. Each
-// suggestion is placed in d's text before any is applied (placeSuggestion). The replacements are
-// then written in one pass over d's text, which is applying them from the last place to the
-// first: no replacement moves the place of another. Of suggestions whose places overlap, the one
-// whose place starts first is applied and the others are skipped, as a suggestion whose quote an
-// earlier one had rewritten was skipped before; of two that start together, the longer, then the
-// one whose replacement sorts first. The comments' ids order nothing: they are random. Its error
-// is the refusal of d's version where a suggestion's block is placed by parsing a version that
-// declares a schema version this build does not read (blockPlaces).
 func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (string, int, error) {
 	type place struct {
 		textSpan
@@ -910,12 +852,8 @@ func withSuggestions(store *Store, d StoredDocument, fresh map[string]bool) (str
 	return text.String(), open, nil
 }
 
-// textSpan is the bytes from to to of a document's text.
 type textSpan struct{ from, to int }
 
-// documentReading is what placing suggestions reads of one document's text, each part read
-// once and only when a suggestion needs it: its plain form (plainSpans), and its blocks' places
-// (blockPlaces), which read the schema version the version declares first.
 type documentReading struct {
 	text          string
 	schemaVersion int
@@ -927,16 +865,6 @@ type documentReading struct {
 	parsed        bool
 }
 
-// placeSuggestion is where suggestion c stands in d's text. The bar's Apply replaces the text
-// of the suggestion's own mark, inside the block it was made on (internal/dispatch/docs/marks.go,
-// applySuggestion: pmdoc.FindMark), and the stored comment keeps that block's id in its anchor
-// and its quote, the text of that block it replaces: the quote of a suggestion on the heading
-// "## Back-link" is "Back-link". So where the document's index holds the anchor's block and d's
-// text holds that block, the quote is placed in it; else, or where the quote is not in it, in
-// the whole text. Within either, the quote stands at its first place that starts and ends on word
-// bounds, else at its first place at all (placeQuote). Placed by its first place alone, that
-// heading's quote stood inside the title "Back-links in issue specs", where a suggestion on the
-// title stood too. Its error is blockSpans'.
 func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (textSpan, bool, error) {
 	if c.Quote == "" {
 		return textSpan{}, false, nil
@@ -956,10 +884,6 @@ func (r *documentReading) placeSuggestion(d StoredDocument, c StoredComment) (te
 	return at, found, nil
 }
 
-// blockSpans is the place of each block of the text of block's type and text, in the text's
-// order: none where the text is not the render of its own parse, so no place of its blocks is
-// known (blockPlaces). The index names a block by its id, type and the sha256 of its text
-// (refs.BlockTextSum), and the stored markdown carries no block ids. Its error is blockPlaces'.
 func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 	if !r.parsed {
 		r.blocks, r.refused = blockPlaces(r.text, r.schemaVersion)
@@ -977,12 +901,6 @@ func (r *documentReading) blockSpans(block StoredBlock) ([]textSpan, error) {
 	return spans, nil
 }
 
-// blockPlaces is each block of text with its place, as the server's render records them, or
-// none where text is not the render of its own parse: the places the index read its blocks'
-// text at are those of the render (refs.IndexBlocks). text is a stored version's, so the version
-// is first admitted by the schema version it declares (pmdoc.AdmitDeclared), as every parse of a
-// stored version is: a version that declares one this build does not read is refused, with an
-// error that names the element this build cannot read, where its text holds one, and both versions.
 func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
 	if err := pmdoc.AdmitDeclared(schemaVersion, text); err != nil {
 		return nil, fmt.Errorf("eval: read the blocks of the document's newest version: %w", err)
@@ -998,10 +916,6 @@ func blockPlaces(text string, schemaVersion int) ([]pmdoc.BlockOffset, error) {
 	return offsets, nil
 }
 
-// placeQuote is the place of quote within the span within of the text: its first place there,
-// as written, that starts and ends on word bounds (onWordBounds), else its first place there as
-// written, else the same two with both read as plain words (plain); false where it stands there
-// in neither form.
 func (r *documentReading) placeQuote(within textSpan, quote string) (textSpan, bool) {
 	if at, found := firstPlace(r.text, quote, within, func(from int) textSpan { return textSpan{from, from + len(quote)} }); found {
 		return at, true
@@ -1019,9 +933,6 @@ func (r *documentReading) placeQuote(within textSpan, quote string) (textSpan, b
 	})
 }
 
-// firstPlace is the first place of needle in haystack, as where reads it in the document's text,
-// that lies within the span within and starts and ends on word bounds there, else the first that
-// lies within it at all.
 func firstPlace(haystack, needle string, within textSpan, where func(from int) textSpan) (textSpan, bool) {
 	var first textSpan
 	found := false
@@ -1046,8 +957,6 @@ func firstPlace(haystack, needle string, within textSpan, where func(from int) t
 	return first, found
 }
 
-// onWordBounds reports whether text[from:to] starts and ends where a word does: no letter or
-// digit on both sides of either of its edges. "Back-link" in "Back-links" ends inside a word.
 func onWordBounds(text string, from, to int) bool {
 	if from > 0 {
 		before, _ := utf8.DecodeLastRuneInString(text[:from])
@@ -1066,34 +975,22 @@ func onWordBounds(text string, from, to int) bool {
 	return true
 }
 
-// isWordRune reports whether r is part of a word: a letter or a digit.
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// markdownEscape is a backslash before a punctuation mark, which the stored markdown writes and
-// a task's words do not.
 var markdownEscape = regexp.MustCompile(`\\([[:punct:]])`)
 
-// plain is text with its markdown escapes undone and every run of white space one space.
 func plain(text string) string {
 	return strings.Join(strings.Fields(markdownEscape.ReplaceAllString(text, "$1")), " ")
 }
 
-// plainSpan is the bytes of a text that one byte of its plain form stands for.
 type plainSpan struct{ from, to int }
 
-// plainSpans is plain(text) with, for each of its bytes, the bytes of text it stands for: the
-// byte itself, an escape's backslash and mark for the mark, or a run of white space for the one
-// space the run becomes. A match in plain(text) from byte i to byte j stands for text from
-// spans[i].from to spans[j-1].to. It reads text as plain does: an escape is a backslash before an
-// ASCII punctuation mark (markdownEscape), and white space is what strings.Fields splits at.
 func plainSpans(text string) (string, []plainSpan) {
 	var out strings.Builder
 	out.Grow(len(text))
 	spans := make([]plainSpan, 0, len(text))
-	// space is where a run of white space not yet written starts, or -1 for none. A run before
-	// the first word or after the last is never written.
 	space := -1
 	for i := 0; i < len(text); {
 		escaped := text[i] == '\\' && i+1 < len(text) && asciiPunct(text[i+1])
@@ -1128,13 +1025,10 @@ func plainSpans(text string) (string, []plainSpan) {
 	return out.String(), spans
 }
 
-// asciiPunct reports whether b is an ASCII punctuation mark, as [[:punct:]] reads one.
 func asciiPunct(b byte) bool {
 	return '!' <= b && b <= '/' || ':' <= b && b <= '@' || '[' <= b && b <= '`' || '{' <= b && b <= '~'
 }
 
-// textHolds reports whether text holds each of holds and none of lacks, compared with no regard
-// to case, markdown escapes or runs of white space, and holds in their order where inOrder.
 func textHolds(text string, holds, lacks []string, inOrder bool) bool {
 	flat := strings.ToLower(plain(text))
 	at := 0
@@ -1156,19 +1050,16 @@ func textHolds(text string, holds, lacks []string, inOrder bool) bool {
 	return true
 }
 
-// sameText reports whether two texts are one, but for case and white space.
 func sameText(a, b string) bool {
 	return strings.EqualFold(plain(a), plain(b))
 }
 
-// stringValue is a JSON string's value, "" for any other JSON.
 func stringValue(data json.RawMessage) string {
 	var s string
 	_ = json.Unmarshal(data, &s)
 	return s
 }
 
-// jsonText is value as JSON text.
 func jsonText(value any) string {
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -1177,7 +1068,6 @@ func jsonText(value any) string {
 	return string(data)
 }
 
-// clip is text cut to a line a report can show.
 func clip(text string) string {
 	flat := plain(text)
 	if len(flat) > 120 {
@@ -1186,7 +1076,6 @@ func clip(text string) string {
 	return flat
 }
 
-// sortedKeys is m's keys, sorted.
 func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -1196,7 +1085,6 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-// sortedValues is m's values in the order of their keys.
 func sortedValues[V any](m map[string]V) []V {
 	values := make([]V, 0, len(m))
 	for _, k := range sortedKeys(m) {
@@ -1205,8 +1093,6 @@ func sortedValues[V any](m map[string]V) []V {
 	return values
 }
 
-// canonical is a JSON value written again with each list of strings sorted, since lists of labels
-// and of blocking issues compare as sets.
 func canonical(data json.RawMessage) string {
 	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
@@ -1222,7 +1108,6 @@ func canonical(data json.RawMessage) string {
 	return string(out)
 }
 
-// isStringList reports whether a decoded JSON value is a list of strings.
 func isStringList(value any) bool {
 	list, ok := value.([]any)
 	if !ok {
@@ -1236,12 +1121,10 @@ func isStringList(value any) bool {
 	return true
 }
 
-// sameNewIssue reports whether two rows name one new issue.
 func sameNewIssue(a, b NewIssue) bool {
 	return a.Project == b.Project && a.Parent == b.Parent && slices.Equal(a.TitleHolds, b.TitleHolds)
 }
 
-// wantItem is the item a row of an end state names, as a reader would.
 func wantItem(want Want) string {
 	if want.New != nil {
 		return fmt.Sprintf("the new issue %q in %s", strings.Join(want.New.TitleHolds, " "), want.New.Project)
